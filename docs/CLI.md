@@ -157,7 +157,13 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
 - `-r` / `-r0` / `-r-` — recurse into subdirectories (with / without / none)
 - `-ep` / `-ep1` / `-ep2` / `-ep3` / `-ep4<path>` — path strip
 - `-ap<path>` — archive path prefix
-- `-x` / `-x@<list>` — exclude; `-n` / `-n@<list>` — include
+- `-x` / `-x@<list>` — exclude; `-n` / `-n@<list>` — include. Masks use the
+  same rule as member selectors: one without a path separator matches the
+  basename (`-n*f1.txt` stores `t/f1.txt`), one with a separator matches the
+  whole stored path with a leading `*` crossing separators, and a mask with no
+  wildcard also selects a directory's subtree (`-xsub` drops `sub/...`).
+  Directory records take part too, so `-n*` keeps the tree while `-n*.txt`
+  stores no directory (official 6.23 behavior)
 - `-ed` / `-ed1` / `-as` — store no directory records at all / skip only empty
   directories / sync
 - `-ad` / `-ad1` / `-ad2` / `-am` — append the archive name to the destination;

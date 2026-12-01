@@ -15,6 +15,15 @@ fn cli_path_switches_and_filters() {
             vec!["f1.txt", "sub", "sub/f3.txt", "sub/f4.bin"],
         ),
         (vec!["-n*.txt"], vec!["f1.txt", "sub/f3.txt"]),
+        // Include masks take part for directory entries too: `-n*` keeps the
+        // tree WinRAR keeps, `-ns*` matches the `sub` directory basename and
+        // nothing under it (measured against 6.23).
+        (
+            vec!["-n*"],
+            vec!["f1.txt", "f2.tmp", "sub", "sub/f3.txt", "sub/f4.bin"],
+        ),
+        (vec!["-ns*"], vec!["sub"]),
+        (vec!["-n*f1.txt"], vec!["f1.txt"]),
         (vec!["-xsub/*"], vec!["f1.txt", "f2.tmp", "sub"]),
         (vec!["-xsub"], vec!["f1.txt", "f2.tmp"]),
         (

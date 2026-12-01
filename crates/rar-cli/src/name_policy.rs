@@ -41,26 +41,41 @@ pub struct NamePolicy {
 }
 
 impl NamePolicy {
-    /// Whether a file with the relative archive name should be added
-    /// (masks match the relative name, like `rar -x`/`-n`).
+    /// Whether a file with the relative archive name should be added.
+    ///
+    /// The masks go through `selector::name_matches`, i.e. the same rule the
+    /// extractor uses: a mask without a separator matches the basename, one
+    /// with a separator matches the whole stored path, and a mask with no
+    /// wildcard also selects a directory's subtree. Verified against 6.23
+    /// (`a -n*f1.txt` stores `t/f1.txt`, `a -ns*` stores the `t/sub`
+    /// directory, `a -nsub` stores nothing because the stored path is
+    /// `t/sub`).
     fn file_kept(&self, rel: &str) -> bool {
-        let included =
-            self.include_masks.is_empty() || self.include_masks.iter().any(|m| mask_match(m, rel));
-        let excluded = self.exclude_masks.iter().any(|m| mask_match(m, rel));
+        let included = self.include_masks.is_empty()
+            || self
+                .include_masks
+                .iter()
+                .any(|m| crate::selector::name_matches(rel, m));
+        let excluded = self
+            .exclude_masks
+            .iter()
+            .any(|m| crate::selector::name_matches(rel, m));
         included && !excluded
     }
 
-    /// Whether a directory entry should be written (dirs are skipped with
-    /// `-ep` and when include masks are present, like `rar -n`).
+    /// Whether a directory entry should be written. Directories take part in
+    /// the masks exactly like files -- official `a -n*` stores `t` and `t/sub`
+    /// while `a -n*.txt` stores neither, because `*.txt` matches no directory
+    /// basename. `-ep`/`-ep1` still drop them.
     fn dir_entry_kept(&self, rel: &str) -> bool {
-        !self.basename_only
-            && self.include_masks.is_empty()
-            && !self.exclude_masks.iter().any(|m| mask_match(m, rel))
+        !self.basename_only && self.file_kept(rel)
     }
 
     /// Whether the whole directory subtree should be skipped.
     fn dir_subtree_skipped(&self, rel: &str) -> bool {
-        self.exclude_masks.iter().any(|m| mask_match(m, rel))
+        self.exclude_masks
+            .iter()
+            .any(|m| crate::selector::name_matches(rel, m))
     }
 
     /// The stored archive name for a member with the relative name `rel`,
