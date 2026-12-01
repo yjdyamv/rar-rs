@@ -234,8 +234,8 @@ fn cli_overwrite_never_skips_existing_files() {
         .unwrap();
     assert_eq!(
         status.code(),
-        Some(10),
-        "an all-skipped run exits 10 like official UnRAR"
+        Some(0),
+        "`-o-` is a deliberate choice: official UnRAR 6.23 exits 0 when it          skipped everything, and so do we"
     );
     assert_eq!(
         std::fs::read(out.join("f.txt")).unwrap(),

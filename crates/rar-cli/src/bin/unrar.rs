@@ -456,6 +456,7 @@ fn cmd_extract(
         max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
         mark_web: motw,
         overwrite: args.overwrite.clone(),
+        explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
         assume_yes,
         auto_rename: args.auto_rename,
         freshen: misc.freshen,
@@ -476,10 +477,14 @@ fn cmd_extract(
             common::delete_archive_set(&args.archive)?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
-            // Like official UnRAR: every member was skipped -> "No files to
-            // extract", exit 10 (the message is the whole report).
+            // Every member was skipped. `-o-` is a deliberate choice and
+            // stays a success (official `UnRAR.exe x -o-` exits 0); `-f`/`-u`
+            // narrowing the set down to nothing is "No files to extract"
+            // (10). The message is the whole report.
             info!("No files to extract");
-            return Err(error::CliError::silent(error::EXIT_NO_FILES));
+            if !request.explicit_overwrite_never {
+                return Err(error::CliError::silent(error::EXIT_NO_FILES));
+            }
         }
         info!(
             "Extracted {} entries to {}",
@@ -515,6 +520,7 @@ fn cmd_extract_flat(
         max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
         mark_web: motw,
         overwrite: args.overwrite.clone(),
+        explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
         assume_yes,
         auto_rename: args.auto_rename,
         freshen: misc.freshen,
@@ -536,7 +542,9 @@ fn cmd_extract_flat(
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
             info!("No files to extract");
-            return Err(error::CliError::silent(error::EXIT_NO_FILES));
+            if !request.explicit_overwrite_never {
+                return Err(error::CliError::silent(error::EXIT_NO_FILES));
+            }
         }
         info!(
             "Extracted {} entries to {}",

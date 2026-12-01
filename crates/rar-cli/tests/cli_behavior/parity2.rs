@@ -1,4 +1,4 @@
-use crate::support::{RAR_CLI, UNRAR_CLI, make_temp_dir, sfx_stub};
+use crate::support::{RAR_CLI, UNRAR_CLI, make_temp_dir, set_mtime, set_mtime_ago, sfx_stub};
 // ── WinRAR CLI parity batch 2: -x@/-n@, -ta/-tb, -ag, -ep2/-ep3, -r0 ──────
 
 #[test]
@@ -749,7 +749,9 @@ fn cli_extract_overwrite_defaults_to_skip() {
         ("default", vec!["-idq"], "old", 10),
         ("-y", vec!["-y", "-idq"], "new", 0),
         ("-o+", vec!["-o+", "-idq"], "new", 0),
-        ("-o-", vec!["-o-", "-idq"], "old", 10),
+        // `-o-` is deliberate, so an all-skipped run is a success: official
+        // UnRAR 6.23 exits 0 here.
+        ("-o-", vec!["-o-", "-idq"], "old", 0),
     ] {
         std::fs::write(&out_file, b"old").unwrap();
         let mut command = std::process::Command::new(UNRAR_CLI);
@@ -763,7 +765,7 @@ fn cli_extract_overwrite_defaults_to_skip() {
         assert_eq!(
             status.code(),
             Some(code),
-            "{label}: an all-skipped run exits 10 like official UnRAR"
+            "{label}: exit code parity with official UnRAR"
         );
         assert_eq!(
             std::fs::read(&out_file).unwrap(),
@@ -1518,4 +1520,76 @@ fn cli_bare_list_prints_split_member_on_every_volume() {
         ["big.bin"],
         "a continuation volume lists the split member by name"
     );
+}
+
+/// Exit-code parity for the two ways a run can write nothing: an explicit
+/// `-o-` (deliberate, so it stays a success) and `-f`/`-u` narrowing the set
+/// down to nothing (`No files to extract`, exit 10). Measured on 6.23:
+/// `Rar.exe x -o-` and `UnRAR.exe x -o-` both exit 0, `Rar.exe x -f` and
+/// `Rar.exe x -u` exit 10.
+#[test]
+fn cli_all_skipped_exit_codes_match_the_official_tools() {
+    let dir = make_temp_dir();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("a.txt"), b"new-a\n").unwrap();
+    std::fs::write(src.join("b.txt"), b"new-b\n").unwrap();
+    let archive = dir.path().join("code.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-ma5", "-m0", "-r", "-idq"])
+        .arg(&archive)
+        .arg("src")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "create the fixture archive");
+
+    // `mode` is the timestamp shape copied into the destination before the
+    // run: `older` leaves everything in place under -f/-u, `newer` makes the
+    // destinations skip themselves.
+    for (mode, flags, expected) in [
+        ("older", vec!["-o-", "-idq"], 0),
+        ("older", vec!["-f", "-idq"], 0),
+        ("older", vec!["-u", "-idq"], 0),
+        ("newer", vec!["-o-", "-idq"], 0),
+        ("newer", vec!["-f", "-idq"], 10),
+        ("newer", vec!["-u", "-idq"], 10),
+    ] {
+        let out = dir
+            .path()
+            .join(format!("out-{mode}-{}", flags[0].trim_start_matches('-')));
+        std::fs::create_dir_all(out.join("src")).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(out.join("src").join(name), b"local\n").unwrap();
+        }
+        // `older` predates the archive members (so `-f`/`-u` replace them and
+        // something is written), `newer` postdates them (so every destination
+        // skips itself and nothing is written).
+        for name in ["a.txt", "b.txt"] {
+            let path = out.join("src").join(name);
+            if mode == "older" {
+                set_mtime_ago(&path, 86_400);
+            } else {
+                let soon = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+                let since = soon
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("the host clock is after the epoch");
+                set_mtime(&path, since);
+            }
+        }
+        let status = std::process::Command::new(RAR_CLI)
+            .arg("x")
+            .args(&flags)
+            .arg(&archive)
+            .arg("--dest")
+            .arg(&out)
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert_eq!(
+            status.code(),
+            Some(expected),
+            "{mode} {flags:?}: exit code parity with the official tools"
+        );
+    }
 }

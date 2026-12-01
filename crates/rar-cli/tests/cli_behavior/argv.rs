@@ -276,10 +276,15 @@ fn cli_repeated_switches_last_wins() {
             .unwrap();
         let got = std::fs::read(dest.join("f.txt")).unwrap();
         if kept_stale {
-            // The last -o is `-o-` (never): the existing file is kept and the
-            // run reports "no files" (10), exactly like `Rar x -o-`.
+            // The last -o is `-o-` (never): the existing file is kept. An
+            // explicit `-o-` that skips everything is a success (0), exactly
+            // like `Rar.exe x -o-`.
             assert_eq!(got, b"STALE", "{flags:?}: the last -o (never) must win");
-            assert_eq!(status.code(), Some(10), "{flags:?}: a full skip exits 10");
+            assert_eq!(
+                status.code(),
+                Some(0),
+                "{flags:?}: an explicit -o- skip is not an error"
+            );
         } else {
             // The last -o is `-o+` (always): the existing file is replaced.
             assert_eq!(got, b"x", "{flags:?}: the last -o (always) must win");

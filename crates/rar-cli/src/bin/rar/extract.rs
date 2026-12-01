@@ -60,6 +60,7 @@ pub(crate) fn cmd_extract(
         mark_web: common::mark_web(misc.mark_web.as_deref())?,
         overwrite: args.overwrite.clone(),
         assume_yes,
+        explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
         auto_rename: args.auto_rename,
         freshen: misc.freshen,
         update: misc.update_files,
@@ -82,9 +83,14 @@ pub(crate) fn cmd_extract(
             common::delete_archive_set(&args.archive)?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
-            // Like WinRAR/UnRAR: nothing was extracted because every selected
-            // member was left untouched -> "No files to extract", exit 10.
-            return Err(error::CliError::silent(error::EXIT_NO_FILES));
+            // Every selected member was left untouched. `-o-` is a deliberate
+            // choice, so it stays a success (official `Rar.exe x -o-` and
+            // `UnRAR.exe x -o-` both exit 0); `-f`/`-u` narrowing the set down
+            // to nothing is "No files to extract" (10), like the official
+            // tools.
+            if !request.explicit_overwrite_never {
+                return Err(error::CliError::silent(error::EXIT_NO_FILES));
+            }
         }
         ops::refused_link_exit(&report)?;
     }
@@ -166,6 +172,7 @@ pub(crate) fn cmd_extract_flat(
         mark_web: common::mark_web(misc.mark_web.as_deref())?,
         overwrite: args.overwrite.clone(),
         assume_yes,
+        explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
         auto_rename: args.auto_rename,
         freshen: misc.freshen,
         update: misc.update_files,
@@ -187,7 +194,14 @@ pub(crate) fn cmd_extract_flat(
             common::delete_archive_set(&args.archive)?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
-            return Err(error::CliError::silent(error::EXIT_NO_FILES));
+            // Every selected member was left untouched. `-o-` is a deliberate
+            // choice, so it stays a success (official `Rar.exe x -o-` and
+            // `UnRAR.exe x -o-` both exit 0); `-f`/`-u` narrowing the set down
+            // to nothing is "No files to extract" (10), like the official
+            // tools.
+            if !request.explicit_overwrite_never {
+                return Err(error::CliError::silent(error::EXIT_NO_FILES));
+            }
         }
         ops::refused_link_exit(&report)?;
     }

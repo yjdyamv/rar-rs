@@ -309,7 +309,7 @@ CRC failure or a locked archive instead of seeing every failure as exit 1.
 | 7    | Bad command line    | Unknown command, unknown switch, a switch missing its value                                                                      |
 | 8    | Not enough memory   | `ErrorCode::LimitExceeded` (an enforced size/catalog/chunk cap)                                                                  |
 | 9    | Create error        | Extraction could not create a destination: a non-empty directory in the way, a hostile name that cannot be corrected             |
-| 10   | No files found      | Missing archive, or a member selector that matched nothing                                                                       |
+| 10   | No files found      | Missing archive, a selector that matched nothing, or an extraction that wrote nothing because `-f`/`-u` filtered every destination out. An explicit `-o-` that skips every existing file is a **success** (0), like `Rar.exe x -o-` |
 | 11   | Wrong password      | `ErrorCode::WrongPassword`/`Encrypted` — RAR4 cannot tell a wrong password from a damaged header, so both land here              |
 | 14   | Delete error        | A `-da`/`-df`/`-dr` source deletion failed                                                                                       |
 | 15   | Timeout exceeded    | `--time-limit` (`-limt<sec>`, `rar` only) expired                                                                                |

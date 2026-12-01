@@ -972,6 +972,10 @@ pub struct ExtractRequest {
     pub overwrite: Option<String>,
     /// `-y`: overwrite instead of skip when no explicit `-o` was given.
     pub assume_yes: bool,
+    /// An explicit `-o-` chose the overwrite policy. A run that writes
+    /// nothing because `-o-` skipped every member is a success; one narrowed
+    /// to nothing by `-f`/`-u` is the official "No files to extract" (10).
+    pub explicit_overwrite_never: bool,
     /// Rename an existing destination instead of overwriting (like `-or`).
     pub auto_rename: bool,
     /// Freshen (`-f`): replace only existing, older destinations.
@@ -1356,6 +1360,7 @@ mod tests {
             mark_web: None,
             overwrite: None,
             assume_yes: false,
+            explicit_overwrite_never: false,
             auto_rename: false,
             freshen: false,
             update: false,
