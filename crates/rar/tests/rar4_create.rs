@@ -1527,6 +1527,52 @@ fn create_rar4_solid_never_stores_or_breaks() {
     }
 }
 
+/// An empty member in RAR29 solid chain owes no output, so no block of its own
+/// is ever decoded: WinRAR writes a two-byte tail there that nothing reads, and
+/// the decoder must not carry the previous member's block state into the next
+/// member. Before this the reader inherited `Ppmd` from the member before the
+/// empty one and reported `PPMd member has trailing data` on our own archives
+/// (`Rar.exe a -ma4 -s` accepted them, `unrar x` too).
+#[test]
+fn create_rar4_solid_empty_member_keeps_the_chain_readable() {
+    for level in [0u8, 1, 3, 4, 5] {
+        let dir = make_temp_dir();
+        let arc = dir.path().join(format!("empty-{level}.rar"));
+        let text = b"repeat this line \n".repeat(3000);
+        let mut archive = ArchiveWriter::create_with(
+            &arc,
+            WriterOptions::default()
+                .compression(ArchiveVersion::V29)
+                .solid_mode(SolidMode::Continuous),
+        )
+        .expect("create");
+        archive
+            .add_bytes("a.txt", &text, ewo(level))
+            .expect("add a");
+        archive.add_bytes("b.txt", &[], ewo(level)).expect("add b");
+        archive
+            .add_bytes("c.txt", &text, ewo(level))
+            .expect("add c");
+        archive.finish().expect("close");
+
+        let mut reader = ArchiveReader::open(&arc).expect("reopen");
+        for (name, expected) in [
+            ("a.txt", text.as_slice()),
+            ("b.txt", &[][..]),
+            ("c.txt", text.as_slice()),
+        ] {
+            assert_eq!(
+                reader
+                    .read_entry(reader.unique_entry(name).unwrap())
+                    .unwrap_or_else(|e| panic!("-m{level} {name}: {e}"))
+                    .as_slice(),
+                expected,
+                "-m{level} {name}"
+            );
+        }
+    }
+}
+
 /// The `FHD` window bits are archive-wide (the *largest* member), not per
 /// member: an 8 MiB + 10 KiB pair declares 6 for both, matching WinRAR.
 #[test]

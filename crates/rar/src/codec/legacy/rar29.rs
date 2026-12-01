@@ -245,6 +245,16 @@ impl Rar29Decoder {
         let target = start
             .checked_add(output_size)
             .ok_or_else(|| RarError::format("RAR 2.9 output size overflows"))?;
+        if output_size == 0 {
+            // An empty member owes no output, so there is no block to decode
+            // and no end-of-block terminator to consume: WinRAR writes a
+            // two-byte tail for an empty solid member that its own decoder
+            // never reads. Dropping the per-member bit reader is safe because
+            // the next member starts with a fresh one; only the block state
+            // has to be cleared so the next member reads its own tables.
+            self.in_lz_block = false;
+            return Ok(Vec::new());
+        }
         if !packed.is_empty() {
             self.bits = BitReader::new();
         }
@@ -284,6 +294,11 @@ impl Rar29Decoder {
         }
         self.bits.append(packed);
 
+        if output_size == 0 {
+            // See `decode_member`: an empty member has no block to decode.
+            self.in_lz_block = false;
+            return Ok(());
+        }
         let mut flushed = member_start;
         let mut decode_target = member_start.saturating_add(FLUSH).min(target);
         while flushed < target {

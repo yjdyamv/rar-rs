@@ -312,6 +312,18 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   才有滤波；要体积对比必须用文件路径或 CLI。契约
   `rar5_solid_filters::solid_archive_filters_are_applied_and_roundtrip`。
 
+- **固实链里的空成员没有自己的块**：`decode_until(target)` 的循环条件是
+  `while current_pos < target`，0 字节成员一次都不进循环，于是上一成员的
+  `block_mode`（可能是 `Ppmd`）被 `finish_member` 继续吃，报
+  `PPMd member has trailing data`——只在我们自己写的 `-ma4 -s` 链上（可压成员后紧跟空文件）
+  复现；同一档官方 `Rar.exe t` / `UnRAR.exe x` 都是 `All OK`。官方给空成员写的是
+  2 字节尾巴（`fe 80`，所在成员头 bit0=1 表示 PPMd）且自己从不读它，我们写的是
+  15 字节自造块，同样不读。修法：`decode_member` / `decode_member_streaming_to` 在
+  `output_size == 0` 时直接返回并置 `in_lz_block = false`，**不要**改成
+  `read_tables()`——那样反而读不动官方那 2 字节尾巴，会报
+  `RAR 2.9 bitstream is truncated`。契约
+  `rar4_create::create_rar4_solid_empty_member_keeps_the_chain_readable`。
+
 - **不安全链接目标只跳过该链接、不中止整轮**（记进
   `ExtractionReport::refused`，与 `-o-` 的 `skipped` 分开，exit 1）；
   链接目标的校验在删除既有目标**之前**。
