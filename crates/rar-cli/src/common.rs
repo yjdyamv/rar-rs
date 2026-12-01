@@ -988,6 +988,28 @@ macro_rules! info {
     };
 }
 
+/// Delete the source directories an archiving run took, deepest first.
+///
+/// WinRAR's `-df` removes the source directories too, not just the files it
+/// archived: `Rar.exe a -df arc.rar src` leaves nothing behind, and a
+/// directory that still holds files the archive did not take (an `-x`
+/// exclusion, say) prints `Cannot delete src\sub` / `Directory is not empty`
+/// and keeps exit 0. Only a failure to delete a *file* is an error.
+#[allow(dead_code)] // only `rar` archives; `unrar` shares this module
+pub fn delete_empty_source_dirs<'a>(dirs: impl IntoIterator<Item = &'a std::path::Path>) {
+    let mut dirs: Vec<&std::path::Path> = dirs.into_iter().collect();
+    dirs.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+    dirs.dedup();
+    for dir in dirs {
+        match std::fs::remove_dir(dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // Not empty, or in use: WinRAR warns and carries on.
+            Err(_) => {}
+        }
+    }
+}
+
 /// `-da`: remove the archive after extraction, WinRAR 7.30 style — the whole
 /// volume set plus the `.rev` recovery volumes of the set. It runs once the
 /// extraction completed (WinRAR deletes even when every member was skipped); a

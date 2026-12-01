@@ -459,7 +459,9 @@ fn cmd_update_freshen(
             return Err(format!("test failed: {} member(s) failed", report.failed()).into());
         }
     }
-    // `-df`: delete the updated sources; a failure surfaces as a warning.
+    // `-df`: delete the updated sources, then the source directories WinRAR
+    // removes as well (deepest first, ignoring a directory that still holds
+    // files the archive did not take); a file failure surfaces as a warning.
     let mut undeleted = 0usize;
     if args.delete_after {
         for item in &to_add {
@@ -475,6 +477,12 @@ fn cmd_update_freshen(
                 }
             }
         }
+        crate::common::delete_empty_source_dirs(
+            to_add
+                .iter()
+                .filter(|item| item.is_dir)
+                .map(|item| item.path.as_path()),
+        );
     }
     if undeleted > 0 {
         return Err(crate::error::CliError::with_code(

@@ -1022,9 +1022,11 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
             return Err(format!("test failed: {} member(s) failed", report.failed()).into());
         }
     }
-    // -df: delete the source files after archiving (the archive keeps
-    // them; directories are left in place, like WinRAR). Failures surface as
-    // a warning: a locked or read-only source must not look like a success.
+    // -df: delete the source files after archiving (the archive keeps them),
+    // then the source directories WinRAR also removes — deepest first, warning
+    // only when one still holds files the archive did not take. Failures to
+    // delete a file surface as a warning: a locked or read-only source must
+    // not look like a success.
     let mut undeleted = 0usize;
     if args.delete_after {
         for c in &collected {
@@ -1039,6 +1041,12 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                 }
             }
         }
+        crate::common::delete_empty_source_dirs(
+            collected
+                .iter()
+                .filter(|c| c.is_dir)
+                .map(|c| c.path.as_path()),
+        );
     }
     if undeleted > 0 {
         return Err(error::CliError::with_code(

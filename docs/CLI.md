@@ -228,6 +228,12 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
 - `-da` / `-df` / `-kb` / `-si<name>` — delete the archive after a successful
   extraction (volumes and `.rev` included) / delete sources / keep broken /
   stdin member. A delete failure exits 14 (WinRAR 7.30)
+- `-df` also removes the source directories the run emptied, deepest first; a
+  directory that still holds files the archive did not take (an `-x`
+  exclusion) is kept with a warning, like WinRAR
+- `-df` also removes the source **directories** the run emptied, deepest
+  first; a directory that still holds files the archive did not take (an
+  `-x` exclusion) is kept with a warning, like WinRAR
 - `-limt<sec>` — abort a long operation once that many seconds have elapsed: the
   timer sets a cancel flag installed on every archive the run opens, and a
   timeout exits 15 with `Timeout exceeded.` (rar only; UnRAR rejects the switch,

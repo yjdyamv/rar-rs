@@ -207,6 +207,49 @@ fn cli_delete_after_reports_sources_it_could_not_delete() {
     std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// `-df` removes the source directories too, deepest first, and keeps the
+/// ones that still hold files the archive did not take (WinRAR prints
+/// `Cannot delete src\sub` and stays at exit 0).
+#[test]
+fn cli_delete_after_df_removes_empty_source_directories() {
+    let dir = make_temp_dir();
+    let tree = dir.path().join("src");
+    std::fs::create_dir_all(tree.join("sub/deep")).unwrap();
+    std::fs::create_dir(tree.join("emptydir")).unwrap();
+    std::fs::write(tree.join("a.txt"), b"a").unwrap();
+    std::fs::write(tree.join("sub/b.txt"), b"b").unwrap();
+    std::fs::write(tree.join("sub/deep/d.txt"), b"d").unwrap();
+    std::fs::write(tree.join("sub/keep.log"), b"k").unwrap();
+
+    let archive = dir.path().join("dfdirs.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-df", "-idq", "-ma5", "-m0", "-x*.log"])
+        .arg(&archive)
+        .arg("src")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    // `src` and `src/sub` survive because they still hold excluded files;
+    // the emptied `sub/deep` and `emptydir` do not.
+    assert!(tree.join("sub/keep.log").exists());
+    assert!(!tree.join("sub/deep").exists(), "emptied dirs must go");
+    assert!(!tree.join("emptydir").exists(), "empty dirs must go");
+    assert!(!tree.join("a.txt").exists());
+
+    // Without an exclusion the whole tree disappears.
+    let archive = dir.path().join("dfall.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-df", "-idq", "-ma5", "-m0"])
+        .arg(&archive)
+        .arg("src")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(!tree.exists(), "-df must remove the empty source tree");
+}
+
 /// `-t` tests the archive right after creating it.
 #[test]
 fn cli_test_after_t_validates_new_archive() {
