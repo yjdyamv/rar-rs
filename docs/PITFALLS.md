@@ -310,6 +310,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `cli_directory_members_carry_no_trailing_separator`。
 - **`-idn` 仍不生效、`-idc` 恒等效**（我们不打印官方版权/Trial 横幅）、`-iver`
   文案与官方不同；`rar r` 对载荷损坏的处置见上。
+- **`rar d` 的成员参数是掩码，不是字面名**：`*`/`?` 生效、`\` 当分隔符、裸目录名连子树带目录条目一起删（实测 6.23：`d d` 删 `d\a.txt d\sub\b.txt d\sub d`，留 `keep.txt`）；名单里有的名字没命中就跳过、只要有一个命中就 exit 0，全部没命中才是 `No files to delete`（exit 10）；重复名字继续删后续同名成员，删完再遇到同名**不算错**。实现对 `d` 走 `editor_delete_selector_plan`（`crates/rar-cli/src/bin/rar/edit.rs`），内部只剩「精确名 + 必存在」语义的 `editor_delete_plan` 保留给替换/更新/超量版本丢弃那些已经算好名的路径。**不追平**两条官方怪癖：带尾斜杠的名字（`d/`）在官方会匹配一切并删空归档（6.23 与 7.23 一致，`Erasing empty archive`），我们只把它当普通选择器（去尾斜杠后删该子树，没命中就 `member not found` 退 10）；无分隔符掩码（`d*`）在官方只匹配整条存储路径，我们额外匹配基本名（`docs/CLI.md` 已按后者写成规格，改它会影响 `x`/`t`/`l`/`p` 全线）。契约 `cli_delete_expands_directories_and_masks`。
 - **`-mt` / `--threads` 不设上限**：官方 `Rar.exe`/`UnRAR.exe`（6.23、7.23 实测）拒绝 `-mt65`+（退 7），但我们接受任意正整数，只拒 0 与非数字；worker 池按宿主 `available_parallelism` clamp、OS 拒绝时退回单线程（`parallel::build_pool`），所以 `-mt100` 在 128 核机器上正常、也不会 panic。这是**有意不追平官方**，别按官方把它修回 64。
 
 ## RAR4 读取

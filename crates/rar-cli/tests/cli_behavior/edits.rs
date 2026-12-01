@@ -340,3 +340,96 @@ fn cli_header_encrypted_multivolume_delete_works() {
         String::from_utf8_lossy(&test.stderr)
     );
 }
+
+/// `d` treats every argument as a member mask, like `x`/`t`: a plain
+/// directory name takes the whole subtree, `*`/`?` masks work, `\` is
+/// accepted as a separator, and a name that matches nothing is skipped
+/// instead of failing the whole command (WinRAR only reports "No files to
+/// delete", exit 10, when nothing at all matched).
+#[test]
+fn cli_delete_expands_directories_and_masks() {
+    let dir = make_temp_dir();
+    let tree = dir.path().join("src");
+    std::fs::create_dir_all(tree.join("d/sub")).unwrap();
+    std::fs::write(tree.join("d/a.txt"), b"a").unwrap();
+    std::fs::write(tree.join("d/sub/b.txt"), b"b").unwrap();
+    std::fs::write(tree.join("keep.txt"), b"k").unwrap();
+    std::fs::write(tree.join("drop.log"), b"l").unwrap();
+
+    let run = |names: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .args(["d", "-idq", "src.rar"])
+            .args(names)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    let create = std::process::Command::new(RAR_CLI)
+        .args(["a", "-ma4", "-m0", "-r", "-idq", "src.rar", "src"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(create.success(), "create the fixture archive");
+
+    let names = || {
+        let out = std::process::Command::new(RAR_CLI)
+            .args(["lb"])
+            .arg(dir.path().join("src.rar"))
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|line| line.replace('\\', "/"))
+            .collect::<Vec<_>>()
+    };
+    let listed = names();
+    assert_eq!(listed.len(), 7, "{listed:?}");
+    for want in [
+        "src/d/a.txt",
+        "src/d/sub/b.txt",
+        "src/drop.log",
+        "src/keep.txt",
+        "src/d/sub",
+        "src/d",
+        "src",
+    ] {
+        assert!(
+            listed.iter().any(|n| n == want),
+            "{want} missing: {listed:?}"
+        );
+    }
+
+    // A mixed list of a present and a missing name deletes what it can and
+    // still succeeds, like WinRAR.
+    let mixed = run(&["src/d/a.txt", "src/nope.txt"]);
+    assert!(
+        mixed.status.success(),
+        "mixed delete:\n{}",
+        String::from_utf8_lossy(&mixed.stderr)
+    );
+    let after_mixed = names();
+    assert!(
+        !after_mixed.iter().any(|n| n.ends_with("a.txt")),
+        "{after_mixed:?}"
+    );
+    assert_eq!(after_mixed.len(), 6, "{after_mixed:?}");
+
+    // A backslash path and a mask both select descendants.
+    let mask = run(&[r"src\d\*"]);
+    assert!(
+        mask.status.success(),
+        "mask delete:\n{}",
+        String::from_utf8_lossy(&mask.stderr)
+    );
+    let after_mask = names();
+    assert!(
+        !after_mask
+            .iter()
+            .any(|n| n.contains("sub") || n.ends_with("b.txt")),
+        "{after_mask:?}"
+    );
+
+    // Nothing matched at all is the only failure.
+    let missing = run(&["src/nope.txt"]);
+    assert_eq!(missing.status.code(), Some(10), "missing member exit code");
+}

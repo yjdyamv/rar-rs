@@ -27,10 +27,10 @@ pub(crate) fn open_editor(
     Ok(editor)
 }
 
-/// Resolve delete names onto an [`rar_rs::EditPlan`] with the legacy `rar d`
-/// semantics: every name deletes the first matching member that is not
-/// already selected, so repeated names delete successive duplicates, and a
-/// missing name fails the whole plan before any rewrite starts.
+/// Resolve delete names onto an [`rar_rs::EditPlan`] by exact stored name.
+/// Used by the internal replacement paths, which already know the exact
+/// members to drop: every name deletes the first matching member that is not
+/// already selected, and a missing name fails the whole plan.
 pub(crate) fn editor_delete_plan(
     editor: &rar_rs::ArchiveEditor,
     names: &[&str],
@@ -45,6 +45,39 @@ pub(crate) fn editor_delete_plan(
             .ok_or_else(|| rar_rs::RarError::member_not_found((*name).to_string()))?;
         chosen.push(id);
         plan = plan.delete(id);
+    }
+    Ok(plan)
+}
+
+/// Resolve the `d` command's names the way WinRAR does: every name is a
+/// *member selector*, so a `*`/`?` mask matches across the whole tree, a
+/// plain name deletes the member together with everything under it, and `\`
+/// works as a separator. Names that match nothing are skipped — WinRAR only
+/// fails, with "No files to delete", when no name matched at all.
+pub(crate) fn editor_delete_selector_plan(
+    editor: &rar_rs::ArchiveEditor,
+    names: &[&str],
+) -> Result<rar_rs::EditPlan, rar_rs::RarError> {
+    let mut plan = rar_rs::EditPlan::new();
+    let mut chosen: Vec<rar_rs::EntryId> = Vec::new();
+    let mut missing: Vec<&str> = Vec::new();
+    for name in names {
+        let mut matched = false;
+        for entry in editor.entries() {
+            let id = entry.id();
+            if chosen.contains(&id) || !crate::selector::name_matches(entry.name(), name) {
+                continue;
+            }
+            matched = true;
+            chosen.push(id);
+            plan = plan.delete(id);
+        }
+        if !matched {
+            missing.push(name);
+        }
+    }
+    if chosen.is_empty() && !names.is_empty() {
+        return Err(rar_rs::RarError::member_not_found(missing.join(", ")));
     }
     Ok(plan)
 }
@@ -233,7 +266,7 @@ pub(crate) fn cmd_delete(args: &DeleteArgs, misc: &common::MiscSwitches) -> CliR
     }
     let names: Vec<&str> = expanded.iter().map(|s| s.as_str()).collect();
     let mut editor = open_editor(archive_path, args.password.password.as_deref())?;
-    let plan = editor_delete_plan(&editor, &names)
+    let plan = editor_delete_selector_plan(&editor, &names)
         .map_err(|e| crate::error::CliError::from(e).context("delete"))?;
     let deleted = editor
         .apply(plan)
