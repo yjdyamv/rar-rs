@@ -417,15 +417,39 @@ pub(crate) fn build_owner_extra_record(owner: &str, group: &str) -> Vec<u8> {
 /// Serialize a "CMT" archive comment service block (type 3, name "CMT",
 /// comment bytes in the data area), matching the official `rar c` format.
 ///
-/// Returns only the block header frame; the comment bytes are the block's
-/// data area and must be written separately right after it. Splitting them
-/// is what lets header encryption (`-hp`) wrap only the header — the data
-/// area stays plaintext, like every other block.
-pub(crate) fn build_comment_block(comment: &[u8]) -> Vec<u8> {
+/// Returns the block header frame plus the exact bytes of the data area that
+/// must follow it. Splitting them is what lets header encryption (`-hp`) wrap
+/// only the header.
+///
+/// `encryption` is `Some` for a header-encrypted archive: WinRAR encrypts the
+/// comment data area too (a plaintext comment inside a `-hp` archive leaks it
+/// and the official `rar cw` prints mojibake for ours), carrying the
+/// per-record salt/IV in an encryption record in the extra area. The stored
+/// CRC32 stays the plaintext checksum and the unpacked size stays the
+/// plaintext length, exactly like an `STM` stream record.
+pub(crate) fn build_comment_block(
+    comment: &[u8],
+    encryption: Option<&crate::crypto::MemberEncryption>,
+) -> (Vec<u8>, Vec<u8>) {
+    let payload = match encryption {
+        Some(session) => session.encrypt(comment),
+        None => comment.to_vec(),
+    };
+    let extra = encryption
+        .map(|session| session.extra_bytes())
+        .unwrap_or_default();
+
     let mut body = Vec::new();
     body.extend(vint::encode(BLOCK_TYPE_SERVICE_HEADER));
-    body.extend(vint::encode(BLOCK_FLAG_DATA_AREA));
-    body.extend(vint_at_least(comment.len() as u64, 2)); // data size
+    let mut flags = BLOCK_FLAG_DATA_AREA;
+    if !extra.is_empty() {
+        flags |= BLOCK_FLAG_EXTRA_DATA;
+    }
+    body.extend(vint::encode(flags));
+    if !extra.is_empty() {
+        body.extend(vint::encode(extra.len() as u64)); // extra area size
+    }
+    body.extend(vint_at_least(payload.len() as u64, 2)); // data size
     body.extend(vint::encode(FILE_FLAG_CRC32));
     body.extend(vint_at_least(comment.len() as u64, 2)); // unpacked size
     body.extend(vint::encode(0u64)); // attributes
@@ -437,8 +461,9 @@ pub(crate) fn build_comment_block(comment: &[u8]) -> Vec<u8> {
     body.extend(vint::encode(crate::platform::host_os()));
     body.extend(vint::encode(3u64)); // name length
     body.extend(b"CMT");
+    body.extend(extra);
 
-    frame_block(&body)
+    (frame_block(&body), payload)
 }
 /// Serialize a "QO"/"RR"/"STM"-style service block: type 3, the given
 /// name, an extra area holding the service-data record (`subdata`),

@@ -10,7 +10,8 @@ use std::io::{Read, Seek, SeekFrom};
 use super::super::{Mode, RarArchive};
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::headers::{
-    BlockCursor, parse_service_block_name, parse_service_recovery_percent,
+    BlockCursor, block_extra_area, parse_service_block_name, parse_service_recovery_percent,
+    parse_stream_params,
 };
 use crate::format::rar5::{ARCHIVE_FLAG_LOCKED, BLOCK_TYPE_END_ARCHIVE, BLOCK_TYPE_SERVICE_HEADER};
 
@@ -363,9 +364,10 @@ impl RarArchive {
     /// Read the archive comment (the "CMT" service block for RAR5, the
     /// NEWSUB `CMT` block for RAR 1.5–4.x), if any.
     ///
-    /// Header-encrypted archives store the comment encrypted; reading it
-    /// requires the archive password, which the open path has already
-    /// verified and cached (`archive_block_key`).
+    /// Header-encrypted archives (`-hp`) store the comment encrypted under a
+    /// per-record salt/IV carried in the block's extra area, so reading one
+    /// requires the archive password (a plain `-p` archive keeps it in the
+    /// clear).
     pub fn get_comment(&mut self) -> RarResult<Option<Vec<u8>>> {
         if self.is_rar13() {
             return crate::format::rar13::extract::rar13_archive_comment(self);
@@ -422,7 +424,53 @@ impl RarArchive {
                     let mut data = vec![0u8; declared];
                     reader.seek(SeekFrom::Start(meta.data_offset))?;
                     reader.read_exact(&mut data)?;
-                    return Ok(Some(data));
+                    // `-hp`: the data area is AES-256-CBC ciphertext whose
+                    // IV/salt live in the block's own encryption record, so
+                    // the archive header key alone does not open it (the
+                    // record's key is the archive key only because WinRAR
+                    // reuses the archive salt).
+                    let extra = block_extra_area(&meta.raw.header_data)?;
+                    let Some(params) = crate::crypto::parse_encryption_extra(&extra)? else {
+                        // A plain `-p` archive keeps the comment in the clear,
+                        // still NUL-terminated and padded to the declared size.
+                        return Ok(Some(crate::format::rar4::comment::trim_comment_terminator(
+                            &data,
+                        )));
+                    };
+                    let password = self.password.clone().ok_or_else(|| {
+                        RarError::encrypted(
+                            "archive comment is encrypted; a password is required to read it",
+                        )
+                    })?;
+                    let keys = params
+                        .derive_and_verify(&password)?
+                        .ok_or(RarError::WrongPassword)?;
+                    let plain = crate::crypto::decrypt_data(&data, &keys.key, &params.iv)?;
+                    // The stored CRC32 and unpacked size describe the
+                    // plaintext: drop the zero-fill padding the cipher added.
+                    let unpacked = parse_stream_params(&meta.raw.header_data)
+                        .map(|(unpacked, _, _, crc)| (unpacked, crc))
+                        .unwrap_or((plain.len() as u64, None));
+                    let len = usize::try_from(unpacked.0).unwrap_or(plain.len());
+                    if len > plain.len() {
+                        return Err(RarError::format(
+                            "archive comment declares more plaintext than its data area holds",
+                        ));
+                    }
+                    let plain = &plain[..len];
+                    if let Some(crc) = unpacked.1
+                        && crc32fast::hash(plain) != crc
+                    {
+                        return Err(RarError::format(
+                            "archive comment failed its plaintext CRC32 check",
+                        ));
+                    }
+                    // WinRAR stores the comment as a NUL-terminated string and
+                    // declares the padded length, so everything from the first
+                    // NUL on is terminator and cipher padding, not comment.
+                    return Ok(Some(crate::format::rar4::comment::trim_comment_terminator(
+                        plain,
+                    )));
                 }
                 _ => {}
             }

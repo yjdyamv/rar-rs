@@ -312,9 +312,9 @@ fn embed_legacy_main_comment(cx: &mut dyn Engine) -> RarResult<()> {
 /// Emit a queued RAR4 archive comment. RAR 1.5/2.x keeps the comment inside
 /// the main header (a nested `0x75` block), so it is spliced into the header
 /// written at creation; RAR 3.0+ writes a NEWSUB `CMT` block at the current
-/// position and clears the queue. Only the 35-byte CMT header is
-/// header-encrypted under `-hp`; the comment payload follows as plaintext
-/// data (the same rule as FILE members).
+/// position and clears the queue. Under `-hp` the header is header-encrypted
+/// and the payload is its own AES stream (see
+/// [`crate::format::rar4::comment::build_comment_block`]).
 pub(crate) fn emit_pending_rar4_comment(cx: &mut dyn Engine) -> RarResult<()> {
     if cx.write_ctx().solid.rar4_unp_ver < 29 {
         return embed_legacy_main_comment(cx);
@@ -325,28 +325,29 @@ pub(crate) fn emit_pending_rar4_comment(cx: &mut dyn Engine) -> RarResult<()> {
     if text.is_empty() {
         return Ok(());
     }
-    const CMT_HEAD: usize = crate::format::rar4::comment::CMT_HEAD_SIZE;
     let (payload, unicode) = crate::format::rar4::comment::encode_comment_text(&text);
-    let block = crate::format::rar4::comment::build_comment_block(&payload, unicode);
     let header_encryption = cx.header_encryption();
     // The password is taken before the stream borrow: `cx.password()` and
     // `cx.stream_mut()` both borrow the whole engine.
     let password = header_encryption
         .then(|| cx.password().map(str::to_owned))
         .flatten();
+    let (block, data) =
+        crate::format::rar4::comment::build_comment_block(&payload, unicode, password.as_deref())?;
     let stream = cx.stream_mut()?;
     if header_encryption {
         let password = password
             .as_deref()
             .ok_or_else(|| RarError::encrypted("header encryption requires a password"))?;
         let (ciphertext, on_disk) =
-            crate::format::rar4::write::encrypt_block_header(&block[..CMT_HEAD], password)?;
+            crate::format::rar4::write::encrypt_block_header(&block, password)?;
         stream.write_all(&ciphertext)?;
-        stream.write_all(&block[CMT_HEAD..])?;
-        cx.add_bytes_written(on_disk + (block.len() - CMT_HEAD) as u64);
+        stream.write_all(&data)?;
+        cx.add_bytes_written(on_disk + data.len() as u64);
     } else {
         stream.write_all(&block)?;
-        cx.add_bytes_written(block.len() as u64);
+        stream.write_all(&data)?;
+        cx.add_bytes_written((block.len() + data.len()) as u64);
     }
     Ok(())
 }

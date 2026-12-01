@@ -159,7 +159,6 @@ fn hp_comment_sets_reads_and_removes() {
             p
         );
     }
-
     let mut editor = crate::archive::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
     editor
         .apply(crate::archive::editor::EditPlan::new().set_comment(Vec::new()))
@@ -167,6 +166,36 @@ fn hp_comment_sets_reads_and_removes() {
     drop(editor);
     let mut ar = RarArchive::open_with_password(&path, HP).unwrap();
     assert_eq!(ar.get_comment().unwrap(), None);
+}
+
+/// `-hp` hides the archive comment too: the `CMT` data area is its own
+/// AES-128-CBC stream (salt in the header tail, `FHD_SALT` set), not
+/// plaintext. Leaving it in the clear leaked the comment inside an archive
+/// whose point is hiding its contents, and the reader handed the raw bytes to
+/// the LZ decoder (official `-hp` archives failed with a Huffman/PPMd error).
+#[test]
+fn hp_archive_comment_payload_is_encrypted_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hp-cmt-cipher.rar");
+    let p = noise(2_000);
+    build_hp(&path, &[("a.bin", &p)], false);
+    let comment = b"hp archive comment that must not leak";
+    {
+        let mut editor =
+            crate::archive::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
+        editor
+            .apply(crate::archive::editor::EditPlan::new().set_comment(comment.to_vec()))
+            .unwrap();
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(
+        !bytes
+            .windows(comment.len())
+            .any(|w| w == comment.as_slice()),
+        "the archive comment payload must be encrypted on disk under -hp"
+    );
+    let mut ar = RarArchive::open_with_password(&path, HP).unwrap();
+    assert_eq!(ar.get_comment().unwrap(), Some(comment.to_vec()));
 }
 
 /// `rar cf` on a header-encrypted archive: the standalone comment block is

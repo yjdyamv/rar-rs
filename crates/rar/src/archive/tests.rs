@@ -886,6 +886,49 @@ fn header_encryption_roundtrip() {
 }
 
 #[test]
+fn hp_archive_comment_is_encrypted_on_disk() {
+    // `-hp` hides the archive comment too: WinRAR writes the "CMT" data area
+    // as AES-256-CBC ciphertext whose salt/IV live in the block's own
+    // encryption record. Writing it in the clear leaked the comment text
+    // inside an archive whose purpose is hiding it, and the reader used to
+    // hand the raw data area back (mojibake for official archives).
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hp-comment.rar");
+    let comment = b"hidden comment payload";
+    {
+        let mut ar = RarArchive::create_with_options(
+            &path,
+            crate::options::CreateOptions {
+                password: Some("hdr-pw".into()),
+                encrypt_headers: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        ar.add_bytes("a.txt", b"data", 0).unwrap();
+        ar.close().unwrap();
+    }
+    {
+        let mut editor =
+            crate::archive::editor::ArchiveEditor::open_with_password(&path, "hdr-pw").unwrap();
+        editor
+            .apply(crate::archive::editor::EditPlan::new().set_comment(comment.to_vec()))
+            .unwrap();
+    }
+    let raw = std::fs::read(&path).unwrap();
+    assert!(
+        !raw.windows(comment.len()).any(|w| w == comment),
+        "the comment payload must be encrypted under -hp"
+    );
+    let mut ar = RarArchive::open_with_password(&path, "hdr-pw").unwrap();
+    assert_eq!(ar.get_comment().unwrap(), Some(comment.to_vec()));
+    assert_eq!(
+        ar.read_with_options("a.txt", Default::default()).unwrap(),
+        b"data"
+    );
+}
+
+#[test]
 fn header_encryption_requires_password() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     let path = tmp.path().with_extension("rar");

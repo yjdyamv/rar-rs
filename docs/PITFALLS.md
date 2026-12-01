@@ -360,10 +360,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **恢复记录要检测/修复它自己那个不完整尾扇区**（按前缀零填充算
   tag，只写回前缀部分，绝不改写记录自身字节）；修不动时逐条报
   `cannot recover data` 并询问是否重建。
-- **RAR5 `-hp` 编辑**：重写头走 `write_block_header`
-  重加密，多卷重写首卷补发明文 ENCR 头；注释块只返回头 frame、payload
-  单独写（`-hp` 下加密 data area 是 bug）。`-hp`
-  与内联恢复记录**可以共存**（记录重建，`.rev`
+- **RAR5 `-hp` 注释块的数据区是加密的**：CMT service 块带 `BLOCK_FLAG_EXTRA_DATA`，extra 区里有一条独立 ENCR 记录（`[rec_size][rec_type=1][version][flags=1][strength][salt16][iv16][checksum12]`），data area 用该记录的 salt/IV 走 AES-256-CBC 加密，header 里的 CRC32 仍是**明文**校验值（所以只置 `ENCR_FLAG_CHECKSUM`，不置 `HASH_MAC`）——与 STM 流记录同一条规则。6.23 写出的 `-ma5 -hp` 档就是这么排的：注释在数据区不可见，`decrypt_data(&data, &keys.key, &params.iv)` 才得到原文。`-p`（只加密成员、不加密头）时注释仍然是明文，别把那条路也「修」了。回归：`crates/rar/src/archive/tests.rs` 的 `hp_archive_comment_is_encrypted_on_disk`。
+- **RAR5 `-hp` 编辑**：重写头走 `write_block_header` 重加密，多卷重写首卷补发明文 ENCR 头；注释块写成「头 frame + 加密 data area」两段（`build_comment_block` 返回 `(frame, payload)`，接受 `Option<&MemberEncryption>`，录加密记录后 `data_size` 取密文长度、`unpacked` 取明文长度）。`-hp` 与内联恢复记录**可以共存**（记录重建，`.rev`
   可选），`-k`（锁定档）先把整档重写（新 IV 重加密 main header），因此 main
   header 的 flags vint 变宽也能锁。重读 `-hp` 首块时**必须按明文读**（第一个
   块是无密钥的明文 ENCR 头）：已打开的归档再用档案密钥读它会解密密文 失败、报
@@ -379,6 +377,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   parity 改坏数据），并在装好新卷后从新卷重建 legacy `.rev`。
   **显式请求新强度（`rar rr <set>` / `-rr`）自 2026-11 起也支持**：
   走整集重打包，按新强度逐卷重建记录并同步重建 `.rev`（见「一致拒绝」）。
+- **RAR4 `-hp` 的注释 payload 也是加密的**：官方把 CMT NEWSUB 的数据区写成**独立**的 `Rar30Cipher::new(password, Some(salt))`（零 IV，覆盖恰好 `add_size` 字节，起点是 `head_size` 向上取整到 16），salt 追加在 `CMT` 名字之后（`head_size = 35 + 8`）、并在 flags 里置 `FHD_SALT`（0x0400）；此时 `packed` 是补齐后的密文长度而 `unpacked` 仍是明文长度，`file_crc` 依旧是明文的 CRC32。早先只加密 35 字节块头、数据区写明文，导致读官方 6.23 写的 `-ma4 -hp` 档时把密文喂进 LZ 解码器（报 `RAR 2.9 stream: RAR PPMd …` / `oversubscribed Huffman table`）。`-p`（只加密成员、不加密头）时注释仍是明文。回归：`crates/rar/src/archive/rar4_edit/tests/hp.rs` 的 `hp_archive_comment_payload_is_encrypted_on_disk`。
+- **注释是 NUL 结尾的字符串，`unpacked`/数据区长度是补齐后的长度**：官方 6.23 写注释时把 ``\0`` 也算进去并补齐到块边界（RAR4 的 AES 块、RAR5 的 16 字节记录填充），所以 `cw` 必须从第一个 NUL 截断（`crate::format::rar4::comment::trim_comment_terminator`）——否则 `-hp` 档会把密文填充当注释输出（5200 字节的注释会多出 16 字节 `00…`）。官方读 RAR4/RAR5 的 `-hp` 注释也按此截断，长度 1/8/15/16/31/32/48/5199/5200 逐一与 `Rar.exe cw -psecret -idq` 字节一致。
+- **非 ASCII 注释走 UTF-16LE + `attr` bit0，两边 `cw` 的终端字节不同不是 bug**：官方对非 ASCII 注释做 UTF-16LE 编码（无 BOM）并置 CMT 的 `attr` bit0；读回时官方 `Rar.exe cw` 按 Windows ANSI 代码页（如 CP936）打印，我们按 UTF-8 打印，所以管道里拿到的字节不同（同一个“中文注释”官方给 `d6d0cec4d7a2cacd0a`、我们给 `e4b8ade69687e6b3a8e9878a0a`）。ASCII 注释两边逐字节一致。判定一致性时比较写入的 payload 字节与控制台代码页，不要直接拿 `cw` 的管道输出 compared。
 - **分卷 append（RAR4/RAR5）是整集重打包，不是就地拼最后一卷**：`prepare_append`
   把整个卷集重写到暂存目录（原卷大小 = 除末卷外最小卷长、编号、固实标志、注释、
   逐卷 RR、`.rev` 比例），只留最后一卷的写入流打开，随后普通 `add` 追加；关闭时

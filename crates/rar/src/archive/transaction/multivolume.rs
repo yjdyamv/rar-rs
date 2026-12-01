@@ -351,11 +351,13 @@ impl RarArchive {
         if let Some(comment) = comment
             && !comment.is_empty()
         {
-            let block = crate::format::rar5::headers::build_comment_block(comment);
-            // The comment bytes are the block's data area (plaintext); only
-            // the header goes through the encrypting writer.
+            // Same rule as the single-volume writer: under `-hp` the comment
+            // data area is ciphertext with its own encryption record.
+            let session = self.service_block_encryption()?;
+            let (block, payload) =
+                crate::format::rar5::headers::build_comment_block(comment, session.as_ref());
             let comment_on_disk =
-                self.on_disk_header_len(block.len() as u64) + comment.len() as u64;
+                self.on_disk_header_len(block.len() as u64) + payload.len() as u64;
             let eoa_size = self.on_disk_header_len(8);
             let prefix = self.write_ctx().output.bytes_written + comment_on_disk;
             if prefix + eoa_size + self.recovery_volume_reserve(prefix) > volume_size {
@@ -364,7 +366,7 @@ impl RarArchive {
                 ));
             }
             self.write_block_header(&block)?;
-            self.stream.as_mut().unwrap().write_all(comment)?;
+            self.stream.as_mut().unwrap().write_all(&payload)?;
             self.write_ctx_mut().output.bytes_written =
                 self.stream.as_mut().unwrap().stream_position()?;
         }

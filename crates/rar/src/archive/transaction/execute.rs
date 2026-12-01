@@ -119,11 +119,14 @@ impl RarArchive {
         if let Some(ref comment) = plan.comment
             && !comment.is_empty()
         {
-            // The comment bytes are the block's data area and stay plaintext:
-            // only the header goes through the encrypting writer.
-            let block = build_comment_block(comment);
+            // A header-encrypted archive encrypts the comment data area too
+            // (a plaintext comment in a `-hp` archive leaks its text and is
+            // not what WinRAR writes), so the session is built here and the
+            // header/record/payload all come from one builder call.
+            let session = self.service_block_encryption()?;
+            let (block, payload) = build_comment_block(comment, session.as_ref());
             self.write_block_header(&block)?;
-            self.stream.as_mut().unwrap().write_all(comment)?;
+            self.stream.as_mut().unwrap().write_all(&payload)?;
         }
 
         // Prefetch every verbatim block with a background reader when the

@@ -21,10 +21,6 @@ use crate::error::{RarError, RarResult};
 use crate::format::rar4::{COMM_HEAD, LONG_BLOCK, NEWSUB_HEAD};
 use crate::format::shared::checksum::header_crc16;
 
-/// Header byte count of the NEWSUB `CMT` archive-comment block (32 fixed
-/// bytes + the 3-byte name `CMT`); the payload follows as data.
-pub(crate) const CMT_HEAD_SIZE: usize = 35;
-
 /// Header byte count of the legacy comment block (RAR 1.5/2.x): a nested
 /// `0x75` header with no name, whose payload follows immediately. It sits
 /// *inside* the main header, so the main header's `head_size` covers it.
@@ -142,6 +138,18 @@ pub(crate) fn encode_comment_text(bytes: &[u8]) -> (Vec<u8>, bool) {
     (out, true)
 }
 
+/// Trim the terminator WinRAR appends to every archive comment.
+///
+/// Both writers store the comment as a NUL-terminated string and declare the
+/// padded length, so everything from the first NUL on is terminator plus
+/// cipher/alignment padding. Dropping it is what makes `rar cw` print the
+/// same bytes the official tool prints (it stops at the terminator), and it
+/// keeps the AES data-area padding from leaking into the comment.
+pub(crate) fn trim_comment_terminator(data: &[u8]) -> Vec<u8> {
+    let end = data.iter().position(|&b| b == 0).unwrap_or(data.len());
+    data[..end].to_vec()
+}
+
 /// Decode a comment payload back to UTF-8 bytes. The block's `attr` bit 0
 /// (WinRAR's unicode marker) selects UTF-16LE decoding; otherwise valid
 /// UTF-8 is kept as-is and an even-length non-UTF-8 payload falls back to
@@ -174,16 +182,54 @@ pub(crate) fn decode_comment_payload(payload: &[u8], unicode: bool) -> Vec<u8> {
 /// (32 fixed bytes + the 3-byte name `CMT`) followed by the payload.
 /// `unicode` sets the comment's bit 0 of the attr field (WinRAR's marker
 /// for a UTF-16LE payload).
-pub(crate) fn build_comment_block(payload: &[u8], unicode: bool) -> Vec<u8> {
-    let head_size = 32u16 + 3;
-    let mut block = Vec::with_capacity(head_size as usize + payload.len());
+///
+/// `password` is `Some` for a header-encrypted (`-hp`) archive: WinRAR then
+/// stores the comment data area as its own AES-128-CBC stream with a fresh
+/// 8-byte salt written into the header tail and flagged with `FHD_SALT`
+/// (the same shape as a `-p` member payload). Writing it in the clear leaks
+/// the comment's text inside an archive whose point is hiding it.
+///
+/// Returns `(header, data_area)`: the caller header-encrypts the former when
+/// the archive is `-hp` and appends the latter verbatim.
+pub(crate) fn build_comment_block(
+    payload: &[u8],
+    unicode: bool,
+    password: Option<&str>,
+) -> RarResult<(Vec<u8>, Vec<u8>)> {
+    use crate::format::rar4::{FHD_PASSWORD, FHD_SALT};
+
+    let mut salt = None;
+    let mut data = payload.to_vec();
+    if let Some(password) = password {
+        let mut fresh = [0u8; 8];
+        rand::fill(&mut fresh);
+        // Zero-fill to the 16-byte block boundary, like an encrypted member.
+        data.resize(
+            crate::crypto::zero_padded_len(data.len() as u64) as usize,
+            0,
+        );
+        let mut cipher = crate::crypto::Rar30Cipher::new(password.as_bytes(), Some(fresh))
+            .map_err(|e| RarError::format(format!("RAR4 comment key setup: {e:?}")))?;
+        cipher
+            .encrypt_in_place(&mut data)
+            .map_err(|e| RarError::format(format!("RAR4 comment encrypt: {e:?}")))?;
+        salt = Some(fresh);
+    }
+
+    let head_size = 32u16 + 3 + if salt.is_some() { 8 } else { 0 };
+    let mut block = Vec::with_capacity(head_size as usize);
     block.extend_from_slice(&[0u8, 0]); // header CRC, filled last
     block.push(NEWSUB_HEAD);
-    block.extend_from_slice(&LONG_BLOCK.to_le_bytes());
+    let mut flags = LONG_BLOCK;
+    if salt.is_some() {
+        flags |= FHD_PASSWORD | FHD_SALT;
+    }
+    block.extend_from_slice(&flags.to_le_bytes());
     block.extend_from_slice(&head_size.to_le_bytes());
-    let len = payload.len() as u32;
-    block.extend_from_slice(&len.to_le_bytes()); // packed
-    block.extend_from_slice(&len.to_le_bytes()); // unpacked
+    // PACKED covers the (padded) ciphertext; UNPACKED and FILE_CRC stay the
+    // plaintext ones, exactly like an encrypted member header.
+    block.extend_from_slice(&(data.len() as u32).to_le_bytes()); // packed
+    block.extend_from_slice(&(payload.len() as u32).to_le_bytes()); // unpacked
     block.push(2); // host_os: Windows
     block.extend_from_slice(&crate::crc32::crc32(payload).to_le_bytes()); // file_crc
     block.extend_from_slice(&0u32.to_le_bytes()); // file_time
@@ -192,12 +238,14 @@ pub(crate) fn build_comment_block(payload: &[u8], unicode: bool) -> Vec<u8> {
     block.extend_from_slice(&3u16.to_le_bytes()); // name_size
     block.extend_from_slice(&u32::from(unicode).to_le_bytes()); // attr: bit 0 = UTF-16 payload
     block.extend_from_slice(b"CMT");
-    block.extend_from_slice(payload);
-    // Header CRC16 covers the 35-byte header body only (like WinRAR's
-    // block, whose payload follows the covered region).
+    if let Some(salt) = salt {
+        block.extend_from_slice(&salt);
+    }
+    // Header CRC16 covers the whole header body, salt included, like
+    // WinRAR's block (whose payload follows the covered region).
     let crc = header_crc16(&block[2..head_size as usize]);
     block[..2].copy_from_slice(&crc.to_le_bytes());
-    block
+    Ok((block, data))
 }
 
 /// Whether a (plaintext) NEWSUB header names the archive-comment block.

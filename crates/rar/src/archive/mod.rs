@@ -268,6 +268,29 @@ impl RarArchive {
         Ok(key)
     }
 
+    /// The encryption session for a service block's data area (the "CMT"
+    /// archive comment), or `None` when the archive is not header-encrypted.
+    ///
+    /// WinRAR encrypts that payload too: a plaintext comment inside a `-hp`
+    /// archive leaks its text, and it is not what the official tools write.
+    /// The record carries its own salt/IV (the archive salt in practice) and
+    /// only the password-check flag, because the stored CRC32 stays a
+    /// plaintext checksum.
+    pub(crate) fn service_block_encryption(&self) -> RarResult<Option<crypto::MemberEncryption>> {
+        if !self.header_encryption {
+            return Ok(None);
+        }
+        let password = self
+            .password
+            .as_deref()
+            .ok_or_else(|| RarError::encrypted("header encryption requires a password"))?;
+        Ok(Some(crypto::MemberEncryption::generate_with_flags(
+            password,
+            crate::crypto::ENCR_PBKDF2_ITER_LOG,
+            crate::crypto::ENCR_FLAG_CHECKSUM,
+        )))
+    }
+
     // ── Read/Write context accessors ─────────────────────────────────────
 
     /// Immutable access to the read-side state. Panics if not opened for reading.

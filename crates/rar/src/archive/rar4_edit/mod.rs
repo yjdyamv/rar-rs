@@ -52,7 +52,6 @@ mod repack;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use crate::format::rar4::comment::CMT_HEAD_SIZE;
 pub(crate) use comment::read_comment;
 pub(crate) use engine::{append_prelude, edit_rar4};
 pub(crate) use layout::lock_archive;

@@ -16,13 +16,13 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use super::RECOVERY_HEAD_SIZE;
 use super::headers::{file_header_name, rebuild_rar4_header, rename_file_header};
 use super::layout::{
     archive_is_locked, copy_range, emit_block, first_volume, header_password, locate_signature,
     main_flags, patch_main_header, scan_layout_stream,
 };
 use super::repack::{repack_multivolume_archive, repack_solid_archive};
-use super::{CMT_HEAD_SIZE, RECOVERY_HEAD_SIZE};
 use crate::archive::RarArchive;
 use crate::archive::transaction::EditSummary;
 use crate::error::{RarError, RarResult};
@@ -115,14 +115,9 @@ fn apply_multivolume_edits(
                         && !text.is_empty()
                     {
                         let (payload, unicode) = encode_comment_text(text);
-                        let block = build_comment_block(&payload, unicode);
+                        let (block, data) = build_comment_block(&payload, unicode, hp_password)?;
                         let mut emitted = Vec::new();
-                        emit_block(
-                            &mut emitted,
-                            &block[..CMT_HEAD_SIZE],
-                            &block[CMT_HEAD_SIZE..],
-                            hp_password,
-                        )?;
+                        emit_block(&mut emitted, &block, &data, hp_password)?;
                         out.write_all(&emitted).map_err(RarError::Io)?;
                     }
                 } else if view.head_type == FILE_HEAD {
@@ -597,16 +592,11 @@ pub(crate) fn edit_rar4(
             && !text.is_empty()
         {
             let (payload, unicode) = encode_comment_text(text);
-            let block = build_comment_block(&payload, unicode);
-            // Only the 35-byte CMT header is header-encrypted; the payload
-            // follows as plaintext data (the same rule as FILE members).
+            // Under `-hp` the payload is an encrypted member stream of its
+            // own (its salt sits in the header tail), not plaintext.
+            let (block, data) = build_comment_block(&payload, unicode, hp)?;
             let mut emitted = Vec::new();
-            emit_block(
-                &mut emitted,
-                &block[..CMT_HEAD_SIZE],
-                &block[CMT_HEAD_SIZE..],
-                hp,
-            )?;
+            emit_block(&mut emitted, &block, &data, hp)?;
             out.write_all(&emitted).map_err(RarError::Io)?;
         }
 
