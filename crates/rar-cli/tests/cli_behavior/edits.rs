@@ -433,3 +433,75 @@ fn cli_delete_expands_directories_and_masks() {
     let missing = run(&["src/nope.txt"]);
     assert_eq!(missing.status.code(), Some(10), "missing member exit code");
 }
+
+/// `rn` takes names the same way `lb` prints them and never fails on a pair
+/// that matches nothing: WinRAR prints "Done" and exits 0 for
+/// `rn arc.rar gone.txt new.txt`, renames the pairs that do match, and
+/// accepts both `\` and `/` on the old side.
+#[test]
+fn cli_rename_skips_unmatched_pairs_and_accepts_both_separators() {
+    let dir = make_temp_dir();
+    std::fs::create_dir_all(dir.path().join("src/d")).unwrap();
+    std::fs::write(dir.path().join("src/a.txt"), b"one\n").unwrap();
+    std::fs::write(dir.path().join("src/d/b.txt"), b"two\n").unwrap();
+    let archive = dir.path().join("rn.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-ma5", "-m0", "-r", "-idq"])
+        .arg(&archive)
+        .arg("src")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "create the fixture archive");
+
+    let names = || -> Vec<String> {
+        let list = std::process::Command::new(RAR_CLI)
+            .args(["lb"])
+            .arg(&archive)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&list.stdout)
+            .lines()
+            .map(|line| line.trim().replace('\\', "/"))
+            .filter(|line| !line.is_empty())
+            .collect()
+    };
+
+    // A pair that matches nothing is a no-op, not a failure.
+    let missing = std::process::Command::new(RAR_CLI)
+        .args(["rn", "-idq"])
+        .arg(&archive)
+        .args(["src/nope.txt", "z.txt"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(missing.success(), "unmatched rename must exit 0");
+    assert!(names().contains(&"src/a.txt".to_string()));
+
+    // The backslash spelling that our own `lb` prints works on the old side.
+    let backslash = std::process::Command::new(RAR_CLI)
+        .args(["rn", "-idq"])
+        .arg(&archive)
+        .args([r"src\a.txt", "q.txt"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(backslash.success(), "backslash rename");
+    let after = names();
+    assert!(after.contains(&"q.txt".to_string()), "{after:?}");
+    assert!(!after.contains(&"src/a.txt".to_string()), "{after:?}");
+
+    // A slash-spelled directory renames the subtree, like WinRAR's `\` form.
+    let dir_rename = std::process::Command::new(RAR_CLI)
+        .args(["rn", "-idq"])
+        .arg(&archive)
+        .args(["src/d", "dst"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(dir_rename.success(), "directory rename");
+    let after = names();
+    assert!(after.contains(&"dst/b.txt".to_string()), "{after:?}");
+    assert!(!after.iter().any(|n| n.starts_with("src/d")), "{after:?}");
+}

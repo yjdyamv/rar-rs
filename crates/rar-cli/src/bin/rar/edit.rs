@@ -82,10 +82,13 @@ pub(crate) fn editor_delete_selector_plan(
     Ok(plan)
 }
 
-/// Resolve rename pairs onto an [`rar_rs::EditPlan`]: each old name targets
-/// the first member with that stored name (trailing `/` ignored) that is
-/// not already renamed in the plan; directory expansion to descendants is
-/// handled by the rewrite core.
+/// Resolve rename pairs onto an [`rar_rs::EditPlan`]. A pair whose old name
+/// matches nothing is skipped — WinRAR's `rn` treats the list as a filter, not
+/// as an assertion, so `rn arc.rar gone.txt new.txt` succeeds and leaves the
+/// archive alone. Names are compared with both separators folded, so the
+/// `dir\file.txt` spelling our own `lb` prints can be pasted straight back.
+/// Renaming a directory renames the directory member and every descendant
+/// under it (the rewrite core expands that).
 pub(crate) fn editor_rename_plan(
     editor: &rar_rs::ArchiveEditor,
     pairs: &[(&str, &str)],
@@ -93,18 +96,31 @@ pub(crate) fn editor_rename_plan(
     let mut plan = rar_rs::EditPlan::new();
     let mut chosen: Vec<rar_rs::EntryId> = Vec::new();
     for (old, new) in pairs {
-        let old_norm = old.trim_end_matches('/');
-        let id = editor
+        let old_norm = normalized_name(old);
+        let Some(id) = editor
             .entries()
             .find(|entry| {
-                entry.name().trim_end_matches('/') == old_norm && !chosen.contains(&entry.id())
+                normalized_name(entry.name()) == old_norm && !chosen.contains(&entry.id())
             })
             .map(|entry| entry.id())
-            .ok_or_else(|| rar_rs::RarError::member_not_found((*old).to_string()))?;
+        else {
+            continue;
+        };
         chosen.push(id);
         plan = plan.rename(id, (*new).to_string());
     }
     Ok(plan)
+}
+
+/// Fold `\` to `/` and drop trailing separators: the spelling WinRAR accepts
+/// on the old side of a rename pair.
+fn normalized_name(name: &str) -> String {
+    let name = name.trim_end_matches(['/', '\\']);
+    if name.contains('\\') {
+        name.replace('\\', "/")
+    } else {
+        name.to_string()
+    }
 }
 
 /// Resolve chained rename pairs onto an [`rar_rs::EditPlan`] mirroring the
@@ -121,19 +137,21 @@ pub(crate) fn editor_chained_rename_plan(
     let mut planned: std::collections::HashMap<rar_rs::EntryId, String> =
         std::collections::HashMap::new();
     for (old, new) in pairs {
-        let old_norm = old.trim_end_matches('/');
-        let id = editor
+        let old_norm = normalized_name(old);
+        let Some(id) = editor
             .entries()
             .find(|entry| {
-                planned
-                    .get(&entry.id())
-                    .map(String::as_str)
-                    .unwrap_or_else(|| entry.name())
-                    .trim_end_matches('/')
-                    == old_norm
+                normalized_name(
+                    planned
+                        .get(&entry.id())
+                        .map(String::as_str)
+                        .unwrap_or_else(|| entry.name()),
+                ) == old_norm
             })
             .map(|entry| entry.id())
-            .ok_or_else(|| rar_rs::RarError::member_not_found((*old).to_string()))?;
+        else {
+            continue;
+        };
         planned.insert(id, (*new).to_string());
         plan = plan.rename(id, (*new).to_string());
     }
@@ -295,6 +313,12 @@ pub(crate) fn cmd_rename(args: &RenameArgs) -> CliResult<()> {
     let mut editor = open_editor(archive_path, args.password.password.as_deref())?;
     let plan = editor_rename_plan(&editor, &pairs)
         .map_err(|e| crate::error::CliError::from(e).context("rename"))?;
+    // WinRAR treats a pair list that matches nothing as a no-op, not a
+    // failure: `rar rn arc.rar gone.txt new.txt` prints nothing and exits 0.
+    if plan.is_empty() {
+        info!("Renamed 0 file(s) in {archive_path}");
+        return Ok(());
+    }
     let renamed = editor
         .apply(plan)
         .map_err(|e| crate::error::CliError::from(e).context("rename"))?
