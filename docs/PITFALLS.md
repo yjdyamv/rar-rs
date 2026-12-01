@@ -71,6 +71,19 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   locator。契约 `edits_rebuild_the_quick_open_record` /
   `edits_do_not_invent_a_quick_open_record`。注意我们总是缓存**全部**成员头，
   而官方默认只缓存相对大的文件，故编辑官方归档后记录会变大（合法但有别）。
+- **QO 记录只是「部分目录」，不能当成员表用**：官方自动规则只把数据块 > 4096
+  字节的成员头缓存进记录，目录、空文件和小文件一律不缓存（全小成员的归档干脆
+  没有记录）。因此 `l`/`lb`/`lt`/`i` 若直接用 `open_quick` 的目录，会静默少列
+  成员（官方 6.23 写的 `-ma5 -m0` 归档配上目录/空文件即可复现：`lb` 只出
+  一个成员）。修法是 `ScanStrategy::QuickOpenComplete` /
+  `open_quick_complete`：先读记录，再补一次只读头的扫描（`rebuild_catalog`，
+  `seek_past_data_area` 跳过 payload），并以 `ReadState::catalog_complete`
+  （全扫是否见到 end-of-archive 块）判断是否需要补；补扫失败而 QO 目录已在时
+  保留 QO 目录（官方对「真实头损坏但 QO 里有副本」的归档也是照列、退出码 0）。
+  读指定成员仍可用 `open_quick`——要的头按构造一定在记录里。契约
+  `quick_open_listing::open_quick_complete_lists_members_the_record_omits`、
+  `open_quick_listing::open_quick_lists_identically_to_full_scan`、
+  `cli_behavior::switches::cli_listing_uses_the_quick_open_record`。
 - **`-qo` 裸写法＝官方默认的自动规则**：成员数据块 > 4096 字节才写 QO 记录
   （实测 4096 不写、4097 写），`-qo+` 强制每卷都写、`-qo-` 关掉。CLI 把裸 `-qo`
   映射成 `--quick-open-auto`、`-qo+` 映射成 `--quick-open`；

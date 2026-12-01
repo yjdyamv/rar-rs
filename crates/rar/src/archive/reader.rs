@@ -50,7 +50,22 @@ pub enum ScanStrategy {
     Full,
     /// Prefer the RAR5 quick-open record and transparently fall back to a full
     /// scan when the record is unavailable or unusable.
+    ///
+    /// The record is not the whole member list: WinRAR caches a file header
+    /// only for members whose packed data run exceeds 4 KiB, so directories,
+    /// zero-byte and small members are missing from it. Use this only when
+    /// the catalog is a stepping stone to reading named members (whose
+    /// headers are cached by construction); a lister must use
+    /// [`ScanStrategy::QuickOpenComplete`] instead.
     PreferQuickOpen,
+    /// Prefer the quick-open record, then complete it with a header-only scan
+    /// when the record may be partial.
+    ///
+    /// Cost is still O(record + headers) with no payload reads, and the
+    /// catalog is guaranteed to match [`ScanStrategy::Full`] whenever the
+    /// archive is intact (a scan that never reaches the end-of-archive block,
+    /// e.g. a truncated archive, is not retried).
+    QuickOpenComplete,
 }
 
 /// Options used by [`ArchiveReader::open_with`].
@@ -402,6 +417,10 @@ impl ArchiveReader {
             (ScanStrategy::PreferQuickOpen, None) => RarArchive::open_quick(path)?,
             (ScanStrategy::PreferQuickOpen, Some(password)) => {
                 RarArchive::open_quick_with_password(path, password)?
+            }
+            (ScanStrategy::QuickOpenComplete, None) => RarArchive::open_quick_complete(path)?,
+            (ScanStrategy::QuickOpenComplete, Some(password)) => {
+                RarArchive::open_quick_complete_with_password(path, password)?
             }
         };
         Ok(Self { archive })

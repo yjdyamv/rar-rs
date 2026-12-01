@@ -101,13 +101,19 @@ pub fn open_reader(path: impl AsRef<Path>, password: Option<&str>) -> CliResult<
 
 /// Open an archive for a *listing* command, preferring the RAR5 quick-open
 /// record and transparently falling back to a full scan when the archive has
-/// none, like WinRAR. Listing never needs member data, so the headers cached
-/// in the QO record are enough (and the scan is O(QO) instead of O(archive)).
+/// none, like WinRAR.
+///
+/// Listing does not need member data, but it does need the *whole* member
+/// list, which the quick-open record does not carry: WinRAR caches a header
+/// only for members whose packed data run exceeds 4 KiB, so directories,
+/// empty and small members are absent from it. The opener therefore always
+/// finishes with a header-only scan when the record could be partial, which
+/// keeps the cost at O(record + headers) with no payload reads.
 pub fn open_reader_quick(
     path: impl AsRef<Path>,
     password: Option<&str>,
 ) -> CliResult<ArchiveReader> {
-    open_reader_with_strategy(path, password, ScanStrategy::PreferQuickOpen)
+    open_reader_with_strategy(path, password, ScanStrategy::QuickOpenComplete)
 }
 
 /// [`open_reader`] with an explicit catalog-scan strategy.

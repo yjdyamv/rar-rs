@@ -71,6 +71,8 @@ impl CatalogBuilder {
     /// keeps whatever still parses, so a damaged archive yields the members
     /// around the damage (WinRAR's `rar r` behavior). Header-encrypted streams
     /// (where the block key is known) and real I/O errors still abort.
+    /// Returns whether the walk stopped at the end-of-archive block, which is
+    /// the only proof that no member follows the last one it parsed.
     fn scan_source<R: Read + Seek>(
         &mut self,
         stream: &mut R,
@@ -79,7 +81,7 @@ impl CatalogBuilder {
         password: Option<&str>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
         salvage: bool,
-    ) -> RarResult<()> {
+    ) -> RarResult<bool> {
         // None until this source's plaintext archive-level encryption header
         // arrives (header-encrypted archives: every block after it is
         // `[IV][AES-256-CBC header]`; volume sets repeat the header on every
@@ -90,7 +92,7 @@ impl CatalogBuilder {
             let block_start = stream.stream_position()?;
             let meta = match crate::format::rar5::headers::read_block(stream, encr_key.as_ref()) {
                 Ok(Some(meta)) => meta,
-                Ok(None) => return Ok(()),
+                Ok(None) => return Ok(false),
                 Err(error) => {
                     let salvageable =
                         salvage && encr_key.is_none() && !matches!(error, RarError::Io(_));
@@ -106,7 +108,7 @@ impl CatalogBuilder {
                         volume_len,
                     )? {
                         Some(meta) => meta,
-                        None => return Ok(()),
+                        None => return Ok(false),
                     }
                 }
             };
@@ -213,7 +215,7 @@ impl CatalogBuilder {
                     // Parsed for validation, like the volume-set walker
                     // always did; the walker stops at the end block.
                     let _ = crate::format::rar5::headers::EndOfArchiveHeader::from_raw(raw)?;
-                    return Ok(());
+                    return Ok(true);
                 }
                 BLOCK_TYPE_ENCRYPT_HEADER => {
                     encr_key = Some(crate::format::rar5::headers::derive_header_key(
@@ -226,7 +228,7 @@ impl CatalogBuilder {
             if raw.data_size > 0
                 && !crate::format::shared::seek_past_data_area(stream, meta.data_end, volume_len)?
             {
-                return Ok(());
+                return Ok(false);
             }
         }
     }
@@ -444,6 +446,39 @@ pub(crate) fn ensure_full_catalog(cx: &mut dyn Engine) -> RarResult<()> {
     rebuild_catalog(cx)
 }
 
+/// Replace a catalog that is only a partial view with the complete one.
+///
+/// The quick-open record is not the whole member list: WinRAR caches a file
+/// header only when the member's packed data run exceeds a threshold
+/// (4 KiB), so directories, zero-byte members and small files are missing
+/// from it — and so are archives whose members are all small. A catalog
+/// built from it is therefore fine for extracting a named member (its
+/// header is cached by construction) but wrong for listing, and also wrong
+/// for a full extraction, which is what [`ensure_full_catalog`] already
+/// guards.
+///
+/// Unlike that guard this one keys off whether a scan reached the
+/// end-of-archive block ([`crate::engine::ReadState::catalog_complete`]),
+/// not off the catalog's origin: a truncated archive ends the scan early
+/// and stays incomplete rather than being rescanned forever.
+pub(crate) fn ensure_complete_catalog(cx: &mut dyn Engine) -> RarResult<()> {
+    if cx.read_ctx().catalog_complete {
+        return Ok(());
+    }
+    match rebuild_catalog(cx) {
+        Ok(()) => Ok(()),
+        // The record exists precisely to answer this command when the block
+        // walk cannot: WinRAR lists a `-qo` archive whose real file header is
+        // corrupt, because the cached copy of that header is still intact
+        // (and exits 0). Keep the cached catalog instead of failing the
+        // listing. Header-encrypted archives never carry a record
+        // (`CombinationRules` rejects the pair), so no password error is
+        // masked here.
+        Err(_) if cx.read_ctx().quick_open_catalog => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Rebuild the catalog from every volume (a single-volume archive is one
 /// source): the single-volume stream is rewound to the archive start,
 /// while volume sets are reopened from the volume paths.
@@ -470,6 +505,7 @@ fn rebuild_catalog_capped(
     salvage: bool,
 ) -> RarResult<()> {
     let mut builder = CatalogBuilder::new(max_entries, max_chunks);
+    let mut saw_end_block = false;
 
     if cx.volume_paths().len() > 1 {
         let volume_paths = cx.volume_paths().to_vec();
@@ -494,7 +530,12 @@ fn rebuild_catalog_capped(
                     vol_path.display()
                 )));
             }
-            builder.scan_source(
+            // Only the last volume's walk can prove the set complete: a
+            // volume that ends because its data area ran past the end has no
+            // end block, so the walk stops early and the flag goes back to
+            // false. Every volume's walk therefore has to report its own
+            // verdict instead of the set keeping an earlier `true`.
+            saw_end_block = builder.scan_source(
                 &mut stream,
                 vol_idx,
                 volume_len,
@@ -517,7 +558,7 @@ fn rebuild_catalog_capped(
         let cancel = cx.cancel_token();
         let start = cx.sfx_offset() + RAR5_SIGNATURE.len() as u64;
         cx.stream_mut()?.seek(SeekFrom::Start(start))?;
-        builder.scan_source(
+        saw_end_block = builder.scan_source(
             cx.stream_mut()?,
             0,
             volume_len,
@@ -552,6 +593,12 @@ fn rebuild_catalog_capped(
     let streams = builder.streams;
     cx.read_ctx_mut().streams = streams;
     cx.read_ctx_mut().quick_open_catalog = false;
+    // The quick-open record is only a summary of the members that earned a
+    // cache slot, so a catalog built from it can be incomplete. Remember
+    // whether a full scan actually saw the end block: only then does the
+    // catalog provably hold every member of the archive (see
+    // [`ensure_complete_catalog`]).
+    cx.read_ctx_mut().catalog_complete = saw_end_block;
     cx.read_ctx_mut().salvage_damaged = builder.damaged;
     let solid = cx.archive_solid() || builder.archive_solid;
     cx.set_archive_solid(solid);

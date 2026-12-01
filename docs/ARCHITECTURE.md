@@ -258,9 +258,16 @@ solid 链同样走 chunk 级 MT（`encode_chunked_mt`）：窗口经共享 tail
 solid 链保持串行。压缩性能的契约与已否决方向见 [`../PLAN.md`](../PLAN.md)
 的「性能」 段。
 
-**Quick-open 与取消。** `open_quick` 只读主头 + QO 记录，列目录是 O(QO) 而非
-O(归档)；没有 QO 时回退全扫。长任务通过共享 `AtomicBool`
-协作取消，下一个检查点返回 `RarError::Cancelled`。
+**Quick-open 与取消。** `open_quick` 只读主头 + QO 记录；没有 QO 时回退全扫。
+**QO 记录不是完整目录**：官方自动模式只缓存数据块 > 4096 字节的成员头（`-qo+
+--quick-open` 才全缓存），所以目录、空文件、小文件都不在记录里，全小成员的归档
+干脆没有记录。因此（a）读指定成员可用 `open_quick`（要的头按构造一定在记录里）；
+（b）列目录必须用 `QuickOpenComplete`（`open_quick_complete`，CLI 的
+`l`/`lb`/`lt`/`i` 走这条）：先读记录，再用只读头的扫描补全，成本仍是
+O(记录 + 头) 且不读 payload，结果与全扫一致；（c）全扫描若没走到
+end-of-archive 块（截断归档）就记为不完整而不反复重扫（`ReadState::catalog_complete`）；
+（d）补全扫描失败但 QO 目录已在时保留它以给 `l` 结果——官方也这么列损坏归档
+（退出码 0）。长任务通过共享 `AtomicBool` 协作取消，下一个检查点返回 `RarError::Cancelled`。
 
 **流式修复。** `repair_archive_path` 在磁盘上修复受损归档，内存里只持有恢复数据
 （不是整个归档），因此能修远大于 RAM 的归档；完好时不写输出，失败时不留残留。

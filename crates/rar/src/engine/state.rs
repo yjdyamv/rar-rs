@@ -112,6 +112,15 @@ pub(crate) struct ReadState {
     /// carries no "STM" service records; extraction replaces such a
     /// catalog with a full scan first (see `ensure_full_catalog`).
     pub quick_open_catalog: bool,
+    /// True once a full scan walked this archive (or one of its volumes)
+    /// all the way to the end-of-archive block, so `entries` provably holds
+    /// every member. The quick-open record is only a summary of the members
+    /// that earned a cache slot — WinRAR caches nothing below 4 KiB of
+    /// packed data, which drops directories, empty and small members — so a
+    /// catalog built from it is never complete. Listing must check this
+    /// (see `ensure_complete_catalog`): `t`/`x` already force a full scan,
+    /// but `l`/`lb`/`lt` report the catalog as-is.
+    pub catalog_complete: bool,
     /// Identity token of the current entry catalog (`0` until the first
     /// catalog is built). [`EntryId`](crate::EntryId) values embed this
     /// token plus the member's payload offset; each `open` mints a fresh
@@ -140,6 +149,7 @@ impl Default for ReadState {
             extract_options: crate::options::ExtractOptions::default(),
             streams: Vec::new(),
             quick_open_catalog: false,
+            catalog_complete: false,
             catalog_token: 0,
             overwrite_prompt: None,
             salvage_damaged: false,

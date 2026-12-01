@@ -594,3 +594,53 @@ fn open_quick_reports_solid_archives() {
         "quick-open must report the archive-level solid flag"
     );
 }
+
+/// WinRAR's automatic mode caches a file header only when the member's packed
+/// data run exceeds 4 KiB, so a record can list strictly fewer members than
+/// the archive holds (small files, empty files and directories are omitted).
+/// `PreferQuickOpen` publishes that partial catalog — that is what makes it
+/// useful for reading a named member — while `QuickOpenComplete` must finish
+/// the scan and list everything.
+#[test]
+fn open_quick_complete_lists_members_the_record_omits() {
+    let dir = temp_dir();
+    let path = dir.path().join("qo-partial.rar");
+    let big: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    {
+        let mut rar = rar_rs::ArchiveWriter::create_with(
+            &path,
+            rar_rs::WriterOptions::default().quick_open_automatic(true),
+        )
+        .expect("create");
+        let opts = rar_rs::EntryWriteOptions::new()
+            .compression_level(rar_rs::CompressionLevel::try_from(0).unwrap());
+        rar.add_bytes("big.bin", &big, opts).expect("add big");
+        rar.add_bytes("small.txt", b"tiny\n", opts)
+            .expect("add small");
+        rar.add_bytes("zero.txt", b"", opts).expect("add empty");
+        rar.finish().expect("close");
+    }
+
+    let names = |reader: &ArchiveReader| -> Vec<String> {
+        reader.entries().map(|e| e.name().to_string()).collect()
+    };
+    let open = |strategy: rar_rs::ScanStrategy| {
+        ArchiveReader::open_with(&path, rar_rs::OpenOptions::new().scan_strategy(strategy))
+            .expect("open")
+    };
+
+    let full = names(&open(rar_rs::ScanStrategy::Full));
+    let partial = names(&open(rar_rs::ScanStrategy::PreferQuickOpen));
+    let complete = names(&open(rar_rs::ScanStrategy::QuickOpenComplete));
+
+    assert_eq!(full.len(), 3, "full scan sees every member: {full:?}");
+    assert_eq!(
+        partial,
+        vec!["big.bin".to_string()],
+        "the auto record caches only the member with a long data run: {partial:?}"
+    );
+    assert_eq!(
+        complete, full,
+        "completing the record must list every member: {complete:?}"
+    );
+}

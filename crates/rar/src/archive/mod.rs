@@ -365,19 +365,26 @@ impl RarArchive {
     /// Open an existing RAR5 archive for reading without a full block
     /// scan, using the quick-open record when present.
     ///
-    /// Archives written with `quick_open` carry a cached copy of every
-    /// file header; this opener reads only the main header + the QO
-    /// record, so listing (`list` / `namelist`) is O(QO size) instead of
-    /// O(archive size). Archives without a usable record (multi-volume,
-    /// header-encrypted, or `-qo-`) transparently fall back to the full
-    /// scan. Listing therefore always stays fast, while extraction first
-    /// performs a header-only rescan (payload areas are skipped, never
-    /// read) because the QO payload caches file headers only and would
-    /// otherwise silently drop "STM" NTFS alternate data streams; after
-    /// that, reading and extraction work identically to a full scan.
+    /// The record is not the whole member list. WinRAR's auto mode caches a
+    /// file header only when the member's packed data run exceeds 4 KiB, so
+    /// directories, zero-byte members and small files are missing from it —
+    /// and an archive whose members are all small carries no record at all.
+    /// Use this opener when the caller knows the member it wants (the cached
+    /// header is what it needs); for a listing use [`Self::open_quick_complete`],
+    /// which finishes with a header-only scan so the catalog matches
+    /// [`Self::open`]. Extraction is safe either way: it rebuilds the catalog
+    /// before writing anything (`ensure_full_catalog`).
     pub fn open_quick(path: impl AsRef<Path>) -> RarResult<Self> {
         let mut archive = Self::new_for_mode(path.as_ref().to_path_buf(), Mode::Read, None);
         crate::format::shared::extract::open::open_read_quick(&mut archive)?;
+        Ok(archive)
+    }
+
+    /// [`Self::open_quick`] followed by a header-only scan when the record
+    /// could be partial, so the catalog always lists every member.
+    pub fn open_quick_complete(path: impl AsRef<Path>) -> RarResult<Self> {
+        let mut archive = Self::new_for_mode(path.as_ref().to_path_buf(), Mode::Read, None);
+        crate::format::shared::extract::open::open_read_complete(&mut archive)?;
         Ok(archive)
     }
 
@@ -401,6 +408,20 @@ impl RarArchive {
             Some(password.to_string()),
         );
         crate::format::shared::extract::open::open_read_quick(&mut archive)?;
+        Ok(archive)
+    }
+
+    /// Password variant of [`Self::open_quick_complete`].
+    pub fn open_quick_complete_with_password(
+        path: impl AsRef<Path>,
+        password: &str,
+    ) -> RarResult<Self> {
+        let mut archive = Self::new_for_mode(
+            path.as_ref().to_path_buf(),
+            Mode::Read,
+            Some(password.to_string()),
+        );
+        crate::format::shared::extract::open::open_read_complete(&mut archive)?;
         Ok(archive)
     }
 

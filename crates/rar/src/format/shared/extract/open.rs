@@ -13,8 +13,14 @@ use crate::error::{RarError, RarResult};
 pub(crate) fn open_read(cx: &mut dyn Engine) -> RarResult<()> {
     open_common(cx)?;
     match cx.family() {
-        ArchiveFamily::Rar13 => crate::format::rar13::extract::open_read_rar13(cx)?,
-        ArchiveFamily::Rar15To40 => crate::format::rar4::extract::open_read_rar4(cx)?,
+        ArchiveFamily::Rar13 => {
+            crate::format::rar13::extract::open_read_rar13(cx)?;
+            cx.read_ctx_mut().catalog_complete = true;
+        }
+        ArchiveFamily::Rar15To40 => {
+            crate::format::rar4::extract::open_read_rar4(cx)?;
+            cx.read_ctx_mut().catalog_complete = true;
+        }
         ArchiveFamily::Rar50Plus => crate::format::rar5::extract::open::open_read_rar5(cx)?,
     }
     cx.reset_catalog_token()?;
@@ -38,6 +44,8 @@ pub(crate) fn open_read_salvage(cx: &mut dyn Engine) -> RarResult<()> {
             ));
         }
     }
+    // A salvage scan recovered what it could, not the whole archive.
+    cx.read_ctx_mut().catalog_complete = false;
     cx.reset_catalog_token()?;
     Ok(())
 }
@@ -47,11 +55,33 @@ pub(crate) fn open_read_salvage(cx: &mut dyn Engine) -> RarResult<()> {
 pub(crate) fn open_read_quick(cx: &mut dyn Engine) -> RarResult<()> {
     open_common(cx)?;
     match cx.family() {
-        ArchiveFamily::Rar13 => crate::format::rar13::extract::open_read_rar13(cx)?,
-        ArchiveFamily::Rar15To40 => crate::format::rar4::extract::open_read_rar4(cx)?,
+        ArchiveFamily::Rar13 => {
+            crate::format::rar13::extract::open_read_rar13(cx)?;
+            cx.read_ctx_mut().catalog_complete = true;
+        }
+        ArchiveFamily::Rar15To40 => {
+            crate::format::rar4::extract::open_read_rar4(cx)?;
+            cx.read_ctx_mut().catalog_complete = true;
+        }
         ArchiveFamily::Rar50Plus => crate::format::rar5::extract::open::open_read_quick_rar5(cx)?,
     }
     cx.reset_catalog_token()?;
+    Ok(())
+}
+
+/// Complete a quick-open catalog before it is used as the whole member list.
+///
+/// `open_quick` may publish a catalog built from the RAR5 quick-open record,
+/// which lists only the members whose packed data exceeded WinRAR's cache
+/// threshold. Listing is exactly the operation that must not trust it (the
+/// user asked which members exist), so a lister calls this after opening and
+/// gets a full header scan when needed. Extraction of a named member does not
+/// need it: the cached header is what the caller asked for.
+pub(crate) fn open_read_complete(cx: &mut dyn Engine) -> RarResult<()> {
+    open_read_quick(cx)?;
+    if cx.family() == ArchiveFamily::Rar50Plus {
+        crate::format::rar5::extract::open::ensure_complete_catalog(cx)?;
+    }
     Ok(())
 }
 
