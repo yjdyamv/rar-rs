@@ -280,6 +280,13 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   都能解，这是 RAR4 唯一能拿到 PPMd 比率的路径 （见
   `docs/rar4-creation-spec.md`）。代价是 PPMd 试压比 LZ 慢约 4 倍 （30 MB
   文本、`-mt1`、匹配查找器优化后：18.9 s vs 5.0 s）。
+- **`u`/`f` 的时间比较要看到纳秒**：官方比较的是完整时间戳，源文件在同
+  一秒内被改成 `…:00.900`、归档里存的是 `…:00.100` 时，`Rar.exe u` 仍然替换成员
+  （实测 `-ma4`/`-ma5` 都是）。只比整秒会走到「no files to Updated」退 10 并留下旧
+  内容。实现按 `Entry::mtime_ns()`（`None` 表示归档只存到秒）分两档：
+  `source_ns > archived_ns` 也算更新。RAR4 头只存 2 秒精度的 DOS 时间，纳秒来自
+  `FILE_TIME` 额外记录，所以老归档天然退回整秒比较。契约
+  `cli_update_replaces_a_source_that_changed_within_the_same_second`。
 - **solid 成员的顺序是官方的分组规则，不是参数顺序**：`-s` 且压缩时（`-m0` 与
   `-ds` 除外），官方先把成员按**扩展名**分组（大小写不敏感、无扩展名在前、 `a.`
   这类尾点算无扩展名、`a.tar.gz` 取 `gz`），组内按**基本名**（不含目录

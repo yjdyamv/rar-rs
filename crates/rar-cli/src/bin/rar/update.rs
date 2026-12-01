@@ -122,7 +122,27 @@ fn cmd_update_freshen(
             } else {
                 source_mtime
             };
-            if source_mtime > entry.mtime() {
+            // Compare the source against the archived stamp at the finest
+            // precision the archive carries. WinRAR compares the full
+            // timestamp, so a source that changed within the same second is
+            // still newer (measured: archived `…:00.100`, source
+            // `…:00.900` → `Rar.exe u` updates; the second-only comparison
+            // reported "no files" and kept the old member). `mtime_ns()` is
+            // `None` when the archive stored one-second precision.
+            let source_ns = std::fs::metadata(&item.path)
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|since| since.subsec_nanos())
+                .unwrap_or(0);
+            let newer = match entry.mtime_ns() {
+                Some(archived_ns) => {
+                    source_mtime > entry.mtime()
+                        || (source_mtime == entry.mtime() && source_ns > archived_ns)
+                }
+                None => source_mtime > entry.mtime(),
+            };
+            if newer {
                 to_delete.push(item.name.clone());
                 to_add.push(item.clone());
             }

@@ -135,6 +135,18 @@ pub(crate) fn set_mtime_ago(path: &Path, secs_ago: u64) {
         .unwrap();
 }
 
+/// Set a file's mtime to an exact instant, so two writes can land in the same
+/// second and still differ (the `u`/`f` comparison must look at nanoseconds).
+pub(crate) fn set_mtime(path: &Path, since_epoch: std::time::Duration) {
+    let t = std::time::UNIX_EPOCH + since_epoch;
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(t))
+        .unwrap();
+}
+
 /// Write a 32 MiB file of repeated text (compressible, uniform head so the
 /// incompressibility probe does not misfire).
 pub(crate) fn write_rep_text(path: &Path, size: usize) {

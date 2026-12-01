@@ -1,7 +1,8 @@
 use rar_rs::{CompressionLevel, EntryWriteOptions};
 
 use crate::support::{
-    RAR_CLI, UNRAR_CLI, make_temp_dir, pseudo_random_bytes, set_mtime_ago, write_rep_text,
+    RAR_CLI, UNRAR_CLI, make_temp_dir, pseudo_random_bytes, set_mtime, set_mtime_ago,
+    write_rep_text,
 };
 
 /// Member names in stored (archive) order.
@@ -1176,4 +1177,66 @@ fn cli_update_solid_refresh_keeps_member_in_place() {
         vec![b'c'; 48 * 1024],
         "the member after the replaced one still decodes"
     );
+}
+
+/// WinRAR compares the full timestamp, not whole seconds: a source rewritten
+/// inside the same second as the archived copy is still newer. Comparing
+/// seconds only made `u`/`f` report "no files" and keep the stale member
+/// (measured against `Rar.exe u` on `-ma4` and `-ma5`).
+#[test]
+fn cli_update_replaces_a_source_that_changed_within_the_same_second() {
+    let dir = make_temp_dir();
+    let file = dir.path().join("same-second.txt");
+    let base = std::time::Duration::from_secs(1_735_689_600);
+    std::fs::write(
+        &file, b"aaaa
+",
+    )
+    .unwrap();
+    set_mtime(&file, base + std::time::Duration::from_millis(100));
+    let archive = dir.path().join("same-second.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-ma4", "-m0", "-idq"])
+        .arg(&archive)
+        .arg("same-second.txt")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    std::fs::write(
+        &file,
+        b"bbbbbbbb
+",
+    )
+    .unwrap();
+    set_mtime(&file, base + std::time::Duration::from_millis(900));
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["u", "-idq"])
+        .arg(&archive)
+        .arg("same-second.txt")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "a source newer by nanoseconds must be replaced, not reported as \"no files\""
+    );
+    let mut reader = rar_rs::ArchiveReader::open(&archive).unwrap();
+    let id = reader.unique_entry("same-second.txt").unwrap();
+    assert_eq!(
+        reader.read_entry(id).unwrap(),
+        b"bbbbbbbb
+"
+    );
+
+    // A second `u` with nothing changed must still report "no files" (10).
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["u", "-idq"])
+        .arg(&archive)
+        .arg("same-second.txt")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(10));
 }
