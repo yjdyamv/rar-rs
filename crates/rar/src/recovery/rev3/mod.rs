@@ -56,7 +56,7 @@ mod tests {
     use super::layout::{collect_recovery_volumes, identify};
     use super::name::{
         NameKind, part_width_candidates, rev_name_belongs_to_set, rev_name_candidates,
-        trailer_style,
+        trailer_style, trailing_digits,
     };
     use super::repair::rebuild_missing_volumes_chunked;
     use super::rs8::Rsc8;
@@ -625,6 +625,27 @@ mod tests {
                 .iter()
                 .all(|candidate| !candidate.base.is_empty())
         );
+    }
+
+    /// The staged base of a RAR4 volume set is `.{base}.rar4tmp-<nanos><counter>`
+    /// in hex, and the staging `{base}{N}.rev` appends the recovery index to
+    /// it, so the trailing digit run absorbs the base's own trailing digits.
+    /// On a 32-bit host a 13+ digit run overflowed `usize`, leaving the whole
+    /// candidate list empty and failing the `-rv` install with
+    /// `not a recovery-volume name`.
+    #[test]
+    fn old_trailer_names_survive_a_digit_run_past_usize() {
+        let candidates = rev_name_candidates(".vn.rar4tmp-18ed20670874056201.rev");
+        assert!(
+            candidates.iter().any(|candidate| {
+                candidate.kind == NameKind::OldTrailer && candidate.base == ".vn.rar4tmp-18ed"
+            }),
+            "a long but valid old-naming trailer parse must be offered: {candidates:?}"
+        );
+        // The value is only compared against zero, never counted.
+        assert!(trailing_digits("set0").is_some_and(|(_, non_zero)| !non_zero));
+        assert!(trailing_digits("set01").is_some_and(|(_, non_zero)| non_zero));
+        assert_eq!(trailing_digits(".hidden"), None);
     }
 
     /// `set44_2_1.rev` reads as `set` plus data volume 44 or `set4` plus

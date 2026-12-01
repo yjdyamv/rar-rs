@@ -65,8 +65,39 @@ impl RevName {
     }
 }
 
+/// The trailing decimal run of `stem`, as `(start index, is non-zero)`.
+///
+/// Unlike [`trailing_groups`] this never converts the run to `usize`: the
+/// old-naming trailer parse only needs the run's position and whether it is
+/// zero, and a run too long for the host's `usize` is still a valid part
+/// number. Staged bases are the real case — `.{base}.rar4tmp-<hex>` ends in
+/// a 13–16 digit run often enough that a 32-bit `usize` overflows it, which
+/// used to leave the whole candidate list empty and fail the `-rv` install
+/// with `not a recovery-volume name`.
+pub(super) fn trailing_digits(stem: &str) -> Option<(usize, bool)> {
+    let bytes = stem.as_bytes();
+    let mut cursor = bytes.len();
+    while cursor > 0 && !bytes[cursor - 1].is_ascii_digit() {
+        cursor -= 1;
+    }
+    if cursor == 0 {
+        return None;
+    }
+    let end = cursor;
+    while cursor > 0 && bytes[cursor - 1].is_ascii_digit() {
+        cursor -= 1;
+    }
+    let non_zero = bytes[cursor..end].iter().any(|byte| *byte != b'0');
+    Some((cursor, non_zero))
+}
+
 /// Split trailing decimal groups off a stem. Groups are returned
 /// right-to-left (closest to the end first) so `x4_2_1` yields `[1, 2, 4]`.
+///
+/// A group that does not fit `usize` is not a countable group, so the whole
+/// split is rejected — the counts a legacy `.rev` name encodes are bounded
+/// by `MAX_CODEWORD` anyway. Callers that only need the run's position use
+/// [`trailing_digits`].
 pub(super) fn trailing_groups(stem: &str, count: usize) -> Option<(Vec<usize>, usize)> {
     let bytes = stem.as_bytes();
     let mut cursor = bytes.len();
@@ -167,10 +198,11 @@ pub(super) fn rev_name_candidates(name: &str) -> Vec<RevName> {
         }
     }
 
-    // Old-naming trailer format: a single trailing group.
-    if let Some((groups, cursor)) = trailing_groups(stem, 1) {
+    // Old-naming trailer format: a single trailing group. Its value is only
+    // compared against zero, so an over-long run is fine here.
+    if let Some((cursor, non_zero)) = trailing_digits(stem) {
         let base = &stem[..cursor];
-        if !base.is_empty() && groups[0] != 0 {
+        if !base.is_empty() && non_zero {
             candidates.push(RevName {
                 base: base.to_string(),
                 new_naming: false,

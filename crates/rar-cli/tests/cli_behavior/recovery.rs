@@ -221,14 +221,18 @@ fn cli_vn_creates_old_style_rar4_volume_names() {
     let src = dir.path().join("rnd.bin");
     std::fs::write(&src, &big).unwrap();
     let base = dir.path().join("vn.rar");
-    let status = std::process::Command::new(RAR_CLI)
+    let out = std::process::Command::new(RAR_CLI)
         .args(["a", "-ma4", "-m0", "-vn", "-v100k", "-rv2", "-idq"])
         .arg(&base)
         .arg(&src)
         .current_dir(dir.path())
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(
         dir.path().join("vn.rar").exists(),
         "old-naming first volume"
