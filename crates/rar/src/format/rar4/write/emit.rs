@@ -328,13 +328,23 @@ pub(super) fn emit_rar4_split<'a>(
     let mut sent = 0u64;
     let mut vol_index = this.current_volume_index();
     let mut split_before = false;
-    while sent < packed_size {
+    // A zero-byte member still gets one FILE_HEAD: `while sent < packed_size`
+    // would run zero times and drop the member from the volume set entirely
+    // (the single-volume path writes the head unconditionally).
+    loop {
         // Roll to a volume with room for a header, the tail reserve and at
         // least one byte of segment data.
         let mut rolled = false;
         loop {
             let used = this.bytes_written();
-            if legacy_data_budget(this, used, segment_reserve, eoa, volume_size) >= 1 {
+            let room = if packed_size == 0 && !split_before {
+                // Nothing to place behind the header, so only the header and
+                // the tail reserve have to fit.
+                segment_reserve + eoa <= volume_size.saturating_sub(used)
+            } else {
+                legacy_data_budget(this, used, segment_reserve, eoa, volume_size) >= 1
+            };
+            if room {
                 break;
             }
             if rolled {
@@ -387,6 +397,9 @@ pub(super) fn emit_rar4_split<'a>(
         });
         sent += chunk_size;
         split_before = true;
+        if sent >= packed_size {
+            break;
+        }
     }
     Ok(chunks)
 }

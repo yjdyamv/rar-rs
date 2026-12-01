@@ -1573,6 +1573,56 @@ fn create_rar4_solid_empty_member_keeps_the_chain_readable() {
     }
 }
 
+/// A zero-byte member in a RAR4 volume set still needs its `FILE_HEAD`: the
+/// splitter walks `while sent < packed_size`, so an empty member used to emit
+/// no head at all and vanish from the finished set (WinRAR writes it with
+/// `add`/`unp` 0). Single-volume archives were unaffected because that path
+/// writes the head unconditionally.
+#[test]
+fn create_rar4_multivolume_keeps_empty_members() {
+    let dir = make_temp_dir();
+    let src = dir.path().join("s");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("a.txt"), b"x".repeat(9_000)).unwrap();
+    std::fs::write(src.join("e.txt"), []).unwrap();
+    std::fs::write(src.join("z.txt"), b"z\n").unwrap();
+
+    let arc = dir.path().join("mv-empty.rar");
+    let mut archive = ArchiveWriter::create_with(
+        &arc,
+        WriterOptions::default()
+            .compression(ArchiveVersion::V29)
+            .volume_size(4_000),
+    )
+    .expect("create");
+    archive.add_path(&src, ewo(3)).expect("add tree");
+    archive.finish().expect("close");
+
+    let mut reader = ArchiveReader::open(&arc).expect("reopen");
+    let names: Vec<String> = reader
+        .entries()
+        .map(|entry| entry.name().to_string())
+        .collect();
+    assert!(
+        names.iter().any(|name| name.ends_with("e.txt")),
+        "empty member dropped from the set: {names:?}"
+    );
+    assert_eq!(
+        reader
+            .read_entry(reader.unique_entry("s/e.txt").expect("empty member"))
+            .expect("read empty")
+            .as_slice(),
+        &[][..]
+    );
+    assert_eq!(
+        reader
+            .read_entry(reader.unique_entry("s/z.txt").expect("trailing member"))
+            .expect("read z")
+            .as_slice(),
+        b"z\n"
+    );
+}
+
 /// The `FHD` window bits are archive-wide (the *largest* member), not per
 /// member: an 8 MiB + 10 KiB pair declares 6 for both, matching WinRAR.
 #[test]
