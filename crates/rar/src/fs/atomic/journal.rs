@@ -15,7 +15,9 @@ pub(super) fn backup_sibling_path(dest: &Path, suffix: &str) -> PathBuf {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "entry".to_string());
-    dest.with_file_name(format!(".{file_name}.rar5bak-{suffix}"))
+    // The suffix leads the name so the last component never ends in a digit
+    // run that a reader could mistake for a count (see `temp_suffix`).
+    dest.with_file_name(format!(".{suffix}-{file_name}.rar5bak"))
 }
 
 /// Move `src` onto `dest`, replacing an existing destination. Only the

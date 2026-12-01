@@ -16,7 +16,7 @@ use crate::engine::DecryptedPayload;
 use crate::engine::Engine;
 use crate::engine::{ArchiveEntry, MAX_DICT_SIZE_LOG};
 use crate::error::{RarError, RarResult};
-use crate::fs::atomic::{read_write_create, replace_file, temp_sibling_path};
+use crate::fs::atomic::{create_temp, replace_file, temp_sibling_path};
 use crate::fs::safe_path::sanitize_archive_path_corrected;
 #[cfg(feature = "parallel")]
 use crate::model::FileHeader;
@@ -273,13 +273,15 @@ fn materialize_member_file<F>(dest_path: &Path, keep_broken: bool, produce: F) -
 where
     F: FnOnce(&mut File) -> RarResult<()>,
 {
-    let tmp_path = temp_sibling_path(dest_path);
+    let (tmp_path, mut file) = create_temp(|| temp_sibling_path(dest_path))?;
     let result = (|| -> RarResult<()> {
-        let mut file = read_write_create(&tmp_path)?;
         produce(&mut file)?;
         file.flush()?;
         Ok(())
     })();
+    // Release the handle before installing: on Windows the replacement fails
+    // while another handle still has the staged file open.
+    drop(file);
     match result {
         Ok(()) => install_member_file(&tmp_path, dest_path),
         Err(e) => {

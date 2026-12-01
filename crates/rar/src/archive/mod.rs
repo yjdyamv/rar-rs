@@ -45,7 +45,7 @@ use crate::format::rar5::{
     ARCHIVE_FLAG_LOCKED, BLOCK_FLAG_EXTRA_DATA, BLOCK_TYPE_END_ARCHIVE, BLOCK_TYPE_FILE_HEADER,
     BLOCK_TYPE_SERVICE_HEADER,
 };
-use crate::fs::atomic::{copy_prefix, install_durable, read_write_create, temp_sibling_path};
+use crate::fs::atomic::{copy_prefix, create_temp, install_durable, temp_sibling_path};
 use crate::vint;
 use crate::write_progress::ProgressTracker;
 
@@ -628,10 +628,10 @@ impl RarArchive {
                 return Ok(());
             }
             let path = self.path.clone();
-            let tmp_path = temp_sibling_path(&path);
+            let (tmp_path, dst) = create_temp(|| temp_sibling_path(&path))?;
             self.write_ctx_mut().output.pending = Some(PendingCommit::Single(tmp_path.clone()));
             let mut src = File::open(&path)?;
-            let mut dst = read_write_create(&tmp_path)?;
+            let mut dst = dst;
             copy_prefix(
                 &mut src,
                 &mut dst,
@@ -728,10 +728,10 @@ impl RarArchive {
         // sibling file and append the new members there. The temp is moved
         // over the archive on close, so a failed or interrupted append
         // never truncates or corrupts the original archive.
-        let tmp_path = temp_sibling_path(&path);
+        let (tmp_path, dst) = create_temp(|| temp_sibling_path(&path))?;
         self.write_ctx_mut().output.pending = Some(PendingCommit::Single(tmp_path.clone()));
         let mut src = File::open(&path)?;
-        let mut dst = read_write_create(&tmp_path)?;
+        let mut dst = dst;
         copy_prefix(&mut src, &mut dst, truncate_pos)?;
         self.stream = Some(Box::new(dst));
         Ok(())
@@ -1065,12 +1065,14 @@ fn stage_file(
     write_staged: impl FnOnce(&mut File) -> RarResult<()>,
     install: impl FnOnce(&Path, &Path) -> RarResult<()>,
 ) -> RarResult<()> {
-    let tmp_path = temp_sibling_path(dest);
+    let (tmp_path, mut file) = create_temp(|| temp_sibling_path(dest))?;
     let staged = (|| -> RarResult<()> {
-        let mut file = read_write_create(&tmp_path)?;
         write_staged(&mut file)?;
         file.sync_all().map_err(RarError::Io)
     })();
+    // Release the handle before installing: on Windows the replacement fails
+    // while another handle still has the staged file open.
+    drop(file);
     let installed = staged.and_then(|()| install(&tmp_path, dest));
     if installed.is_err() {
         let _ = std::fs::remove_file(&tmp_path);

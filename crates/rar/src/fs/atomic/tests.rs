@@ -946,3 +946,54 @@ fn recovery_clears_a_stale_done_marker_without_a_journal() {
 
     assert!(!super::commit_done_path(parent, "set").exists());
 }
+
+/// A name another writer already owns must not turn into a hard failure:
+/// `create_temp` re-rolls until it creates a file.
+#[test]
+fn create_temp_re_rolls_a_taken_name() {
+    let dir = tempfile::tempdir().unwrap();
+    for index in 0..3 {
+        std::fs::write(dir.path().join(format!("{index}.taken")), b"x").unwrap();
+    }
+    let mut index = 0usize;
+    let (path, file) = super::create_temp(|| {
+        let path = dir.path().join(format!("{index}.taken"));
+        index += 1;
+        path
+    })
+    .unwrap();
+    drop(file);
+    assert_eq!(path, dir.path().join("3.taken"));
+    assert_eq!(std::fs::read(&path).unwrap(), b"");
+    assert_eq!(std::fs::read(dir.path().join("0.taken")).unwrap(), b"x");
+    assert_eq!(index, 4);
+}
+
+/// Temp names must not end in a digit run: `recovery::rev3` parses the tail of
+/// a `.rev` name as a volume counter, and a hex run of 11+ digits used to
+/// overflow a 32-bit `usize`. See `docs/PITFALLS.md` ("临时文件名只保证唯一性").
+#[test]
+fn temp_names_do_not_end_in_a_digit_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("archive.rar");
+    let name = super::temp_sibling_path(&dest);
+    let file_name = name.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(file_name.ends_with(".rar5tmp"), "{file_name}");
+    let stem = file_name.trim_start_matches('.');
+    let (prefix, rest) = stem.split_once(".rar5tmp").unwrap();
+    assert_eq!(rest, "", "{file_name}");
+    // The archive's own name stays last, so no counter can be read off its
+    // tail; the unique part leads the name as `<pid>-<nanos>-<counter>`.
+    let (suffix, archive) = prefix.rsplit_once("-archive.rar").unwrap();
+    assert_eq!(archive, "", "{prefix}");
+    let fields: Vec<&str> = suffix.split('-').collect();
+    assert_eq!(fields.len(), 3, "{suffix}");
+    assert!(fields.iter().all(|field| !field.is_empty()), "{suffix}");
+
+    // The archive's own file name must stay the tail of the base: a
+    // `.{base}.rev` sibling derives its counter from there, and that counter
+    // is small by construction (`01`, `02`, …).
+    assert!(file_name.ends_with(".rar5tmp"), "{file_name}");
+    assert!(file_name.contains("-archive.rar.rar5tmp"), "{file_name}");
+    assert_ne!(super::temp_suffix(), suffix);
+}

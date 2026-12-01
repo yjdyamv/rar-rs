@@ -91,7 +91,7 @@ impl RarArchive {
             let parent = parent_dir(&self.path);
             // Stage the volumes under a temporary volume base; they are
             // moved over the final `{base}.partN.rar` names on close.
-            let tmp_base = format!(".{base}.rar5tmp-{}", temp_suffix());
+            let tmp_base = format!(".{}-{base}.rar5tmp", temp_suffix());
             self.volume_paths = vec![volume_path(&parent, &base, 1)];
             self.write_ctx_mut().output.current_volume = 1;
             self.write_ctx_mut().output.pending = Some(PendingCommit::Volumes {
@@ -956,7 +956,7 @@ impl RarArchive {
             }
             let base = volume_base_of(&self.path);
             let parent = parent_dir(&self.path);
-            let tmp_base = format!(".{base}.rar13tmp-{}", temp_suffix());
+            let tmp_base = format!(".{}-{base}.rar13tmp", temp_suffix());
             self.volume_paths = vec![volume_path_rar4(&parent, &base, 1)];
             self.write_ctx_mut().output.current_volume = 1;
             self.write_ctx_mut().output.pending = Some(PendingCommit::Volumes {
@@ -1000,7 +1000,7 @@ impl RarArchive {
             }
             let base = volume_base_of(&self.path);
             let parent = parent_dir(&self.path);
-            let tmp_base = format!(".{base}.rar4tmp-{}", temp_suffix());
+            let tmp_base = format!(".{}-{base}.rar4tmp", temp_suffix());
             self.volume_paths = vec![self.rar4_final_volume_path(&parent, &base, 1, 1)];
             self.write_ctx_mut().output.current_volume = 1;
             self.write_ctx_mut().output.pending = Some(PendingCommit::Volumes {

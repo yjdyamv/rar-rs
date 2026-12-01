@@ -118,5 +118,5 @@ pub(crate) fn spill_path_for(archive_path: &Path) -> PathBuf {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "archive".to_string());
-    archive_path.with_file_name(format!(".{name}.spill-{}", temp_suffix()))
+    archive_path.with_file_name(format!(".{}-{name}.spill", temp_suffix()))
 }

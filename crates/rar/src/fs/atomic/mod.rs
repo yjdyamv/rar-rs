@@ -18,8 +18,8 @@ mod staged;
 mod tests;
 
 pub(crate) use primitives::{
-    copy_prefix, install_durable, parent_dir, read_write_create, replace_file, temp_sibling_path,
-    temp_suffix,
+    copy_prefix, create_temp, install_durable, parent_dir, read_write_create, replace_file,
+    temp_sibling_path, temp_suffix,
 };
 pub(crate) use set::{StagedSet, commit_files, recover_interrupted_commit};
 pub(crate) use staged::StagedFile;

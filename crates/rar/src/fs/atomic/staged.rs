@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{RarError, RarResult};
 
-use super::primitives::{install_durable, read_write_create, temp_sibling_path};
+use super::primitives::{create_temp, install_durable, temp_sibling_path};
 
 /// One staged file: a fresh sibling created atomically, installed over its
 /// destination by [`Self::commit`], and removed on drop while uncommitted.
@@ -25,8 +25,7 @@ pub(crate) struct StagedFile {
 impl StagedFile {
     /// Create a fresh staged sibling for `dest` and return its write handle.
     pub(crate) fn create(dest: &Path) -> RarResult<(Self, File)> {
-        let staged = temp_sibling_path(dest);
-        let file = read_write_create(&staged)?;
+        let (staged, file) = create_temp(|| temp_sibling_path(dest))?;
         Ok((Self::adopt(staged, dest), file))
     }
 
@@ -237,8 +236,7 @@ pub struct StagedCopy {
 impl StagedCopy {
     /// Copy `dest` to a fresh sibling next to it.
     pub fn create(dest: &Path) -> RarResult<Self> {
-        let staged = temp_sibling_path(dest);
-        let file = read_write_create(&staged)?;
+        let (staged, file) = create_temp(|| temp_sibling_path(dest))?;
         drop(file);
         if let Err(error) = fs::copy(dest, &staged) {
             let _ = fs::remove_file(&staged);

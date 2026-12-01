@@ -8,8 +8,19 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{RarError, RarResult};
 
-/// `std::process::id`, so derive uniqueness from the monotonic counter and
-/// the system clock instead.
+/// Build the distinguishing part of a temp-sibling name.
+///
+/// Uniqueness rests on three independent pieces, so losing one does not lose
+/// the property: the process id (two `rar` processes on the same archive),
+/// the wall clock in nanoseconds (two processes started in the same
+/// tick-ish window), and a process-local counter (two staging calls inside
+/// one process). The clock degrades to `0` when the system time is unreadable
+/// (`duration_since` errors on a clock before the epoch), which is why it
+/// cannot be the only piece.
+///
+/// The result is a hex string on purpose: no digit run at the end of it can
+/// be mistaken for a *count*. Temp names are opaque; see `docs/PITFALLS.md`
+/// ("临时文件名只保证唯一性"), where parsing one back is called out as a bug.
 pub(crate) fn temp_suffix() -> String {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let counter = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -17,7 +28,10 @@ pub(crate) fn temp_suffix() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
-    format!("{nanos:x}{counter:x}")
+    // `-` keeps the three variable-width hex fields unambiguous: plain
+    // concatenation would let pid 0x1 + nanos 0x23 and pid 0x12 + nanos 0x3
+    // produce the same string.
+    format!("{:x}-{nanos:x}-{counter:x}", std::process::id())
 }
 
 /// Build a unique temporary sibling path for atomic extraction.
@@ -26,7 +40,7 @@ pub(crate) fn temp_sibling_path(dest_path: &Path) -> PathBuf {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "entry".to_string());
-    let tmp_name = format!(".{file_name}.rar5tmp-{}", temp_suffix());
+    let tmp_name = format!(".{}-{file_name}.rar5tmp", temp_suffix());
     dest_path.with_file_name(tmp_name)
 }
 
@@ -39,6 +53,35 @@ pub(crate) fn read_write_create(path: &Path) -> io::Result<File> {
         .write(true)
         .create_new(true)
         .open(path)
+}
+
+/// Retry [`read_write_create`] with a fresh sibling name while another writer
+/// already owns the name.
+///
+/// `rename` here is a pure file-name replacement: the suffix is not a
+/// parameter of the name, so re-rolling the whole path is the honest way to
+/// avoid a collision. `AlreadyExists` is the only retried error — a missing
+/// directory or a permission failure is reported on the first try.
+pub(crate) fn create_temp<F>(mut make_path: F) -> io::Result<(PathBuf, File)>
+where
+    F: FnMut() -> PathBuf,
+{
+    const ATTEMPTS: usize = 8;
+    let mut last = None;
+    for _ in 0..ATTEMPTS {
+        let path = make_path();
+        match read_write_create(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not create a unique temporary file",
+        )
+    }))
 }
 
 /// Copy exactly `limit` bytes from `reader` to `writer`.

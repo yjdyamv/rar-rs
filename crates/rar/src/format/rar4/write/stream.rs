@@ -49,8 +49,12 @@ pub(super) fn add_rar4_file_streaming(
     let password = cx.password().is_some_and(|pw| !pw.is_empty());
     let codec = LegacyCodec::from_unp_ver(cx.write_ctx().solid.rar4_unp_ver);
     let solid_mode = cx.write_ctx().solid.mode;
-    let spill = spill_path_for(cx.path());
-    let _guard = SpillGuard(spill.clone());
+    // The name is re-rolled by `create_temp` below when another writer owns
+    // it, so the created path is stored back here: the payload is streamed
+    // out of the spill after the branch that fills it, which means both the
+    // path and the cleanup guard have to live at function scope.
+    let mut spill = spill_path_for(cx.path());
+    let mut spill_guard: Option<SpillGuard> = None;
 
     // ── Compress into the spill (level 0 skips straight to STORE) and
     // hash the plaintext in the same pass. ──
@@ -89,7 +93,10 @@ pub(super) fn add_rar4_file_streaming(
             hasher: crc32fast::Hasher::new(),
             read: 0,
         };
-        let mut spill_file = crate::fs::atomic::read_write_create(&spill)?;
+        let (created, spill_file) = crate::fs::atomic::create_temp(|| spill_path_for(cx.path()))?;
+        spill = created;
+        spill_guard = Some(SpillGuard(spill.clone()));
+        let mut spill_file = spill_file;
         let mut counter = CountingWriter::new(&mut spill_file);
         // A RAR 1.5 solid run's encoder is advanced by the trial encode
         // and committed only when this member actually packs: the reader
@@ -257,6 +264,8 @@ pub(super) fn add_rar4_file_streaming(
             file: File::open(&source_path)?,
         }
     };
+    // The spill must outlive every payload read below.
+    let _spill_guard = spill_guard;
     let packed_size = if padded {
         plain_len.next_multiple_of(16)
     } else {

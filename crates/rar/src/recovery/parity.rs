@@ -10,7 +10,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use crate::error::{RarError, RarResult};
-use crate::fs::atomic::{StagedSet, read_write_create, temp_sibling_path};
+use crate::fs::atomic::{StagedSet, create_temp, temp_sibling_path};
 
 /// A set of parity files staged as temporary siblings and installed as one
 /// journaled commit.
@@ -40,8 +40,7 @@ impl ParitySet {
     /// write handle. The set removes it unless [`Self::commit`] succeeds;
     /// builders must close the handle before committing.
     pub(crate) fn stage(&mut self, final_path: &Path) -> RarResult<(PathBuf, File)> {
-        let staged = temp_sibling_path(final_path);
-        let file = read_write_create(&staged)?;
+        let (staged, file) = create_temp(|| temp_sibling_path(final_path))?;
         self.finals.push(final_path.to_path_buf());
         self.staged.track(staged.clone(), final_path);
         Ok((staged, file))

@@ -153,8 +153,8 @@ pub(super) fn rebuild_missing_volumes_chunked(
     let mut outputs: Vec<(usize, PathBuf, fs::File)> = Vec::new();
     for &index in &rebuild_indices {
         let final_path = data_paths[index].clone();
-        let tmp = crate::fs::atomic::temp_sibling_path(&final_path);
-        let file = crate::fs::atomic::read_write_create(&tmp)?;
+        let (tmp, file) =
+            crate::fs::atomic::create_temp(|| crate::fs::atomic::temp_sibling_path(&final_path))?;
         outputs.push((index, tmp, file));
     }
 

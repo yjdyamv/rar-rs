@@ -191,7 +191,7 @@ impl RarArchive {
         // Write to a temporary volume base and rename over the originals
         // only after every volume succeeded (a failure never destroys the
         // original set).
-        let tmp_base = format!(".{base}.rar5tmp-{}", temp_suffix());
+        let tmp_base = format!(".{}-{base}.rar5tmp", temp_suffix());
         let tmp_base_path = parent.join(&tmp_base);
         let saved_path = self.path.clone();
 
@@ -263,7 +263,7 @@ impl RarArchive {
         let base = volume_base_of(&self.path);
         let parent = parent_dir(&self.path);
         crate::fs::atomic::recover_interrupted_commit(&parent, &base)?;
-        let tmp_base = format!(".{base}.rar5tmp-{}", temp_suffix());
+        let tmp_base = format!(".{}-{base}.rar5tmp", temp_suffix());
         let tmp_base_path = parent.join(&tmp_base);
         let saved_path = self.path.clone();
         let deleted = vec![false; self.entries.len()];

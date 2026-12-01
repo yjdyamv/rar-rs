@@ -34,7 +34,7 @@ use crate::format::rar4::{
     COMM_HEAD, ENDARC_HEAD, EnvelopePolicy, FILE_HEAD, MAIN_HEAD, MHD_LOCK, MHD_NEWNUMBERING,
     MHD_PASSWORD, MHD_RECOVERY, MHD_SOLID, MHD_VOLUME, NEWSUB_HEAD, read_block,
 };
-use crate::fs::atomic::{commit_files, install_durable, read_write_create, temp_sibling_path};
+use crate::fs::atomic::{commit_files, create_temp, install_durable, temp_sibling_path};
 use crate::fs::volume::{stale_volume_paths, volume_base_of};
 use crate::recovery::legacy_rr::{build_legacy_recovery_block, recovery_sector_count};
 
@@ -69,7 +69,7 @@ fn apply_multivolume_edits(
     let mut install: Vec<(PathBuf, PathBuf)> = Vec::new();
     for volume in archive.volume_paths.clone() {
         let is_first = volume == first_path;
-        let tmp = temp_sibling_path(&volume);
+        let (tmp, mut out) = create_temp(|| temp_sibling_path(&volume)).map_err(RarError::Io)?;
         let staged = (|| -> RarResult<()> {
             let mut src = File::open(&volume).map_err(RarError::Io)?;
             // The first volume may carry an SFX stub; every later volume
@@ -82,7 +82,6 @@ fn apply_multivolume_edits(
                 locate_signature(&mut src)?
             };
             let file_len = src.metadata().map_err(RarError::Io)?.len();
-            let mut out = read_write_create(&tmp).map_err(RarError::Io)?;
             // Signature (and any SFX stub) through the end of the signature.
             copy_range(&mut src, &mut out, 0, sig as u64 + 7)?;
             src.seek(SeekFrom::Start(sig as u64 + 7))
@@ -580,10 +579,9 @@ pub(crate) fn edit_rar4(
     // block by block: member payloads are copied through a bounded buffer,
     // never materialized.
     let src_path = archive.path.clone();
-    let tmp_path = temp_sibling_path(&src_path);
+    let (tmp_path, mut out) = create_temp(|| temp_sibling_path(&src_path)).map_err(RarError::Io)?;
     let rewrite = (|| -> RarResult<()> {
         let mut src = File::open(&src_path).map_err(RarError::Io)?;
-        let mut out = read_write_create(&tmp_path).map_err(RarError::Io)?;
         // The SFX stub (when any) is copied verbatim.
         copy_range(&mut src, &mut out, 0, layout.main_offset as u64)?;
         out.write_all(&patched_main).map_err(RarError::Io)?;
@@ -778,6 +776,9 @@ pub(crate) fn edit_rar4(
         let _ = fs::remove_file(&tmp_path);
         return Err(error);
     }
+    // Release the staging handle before validating and installing: Windows
+    // refuses to move a file another handle still has open.
+    drop(out);
     // Validate the staged rewrite before installing it: reopening it runs
     // the same CRC-checked block scan the reader uses, so a structurally
     // broken output (misaligned blocks, a stale header CRC) can never

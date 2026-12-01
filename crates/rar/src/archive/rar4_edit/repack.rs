@@ -18,7 +18,7 @@ use crate::archive::RarArchive;
 use crate::archive::transaction::EditSummary;
 use crate::engine::SolidAppendEntry;
 use crate::error::{RarError, RarResult};
-use crate::fs::atomic::{install_durable, temp_sibling_path};
+use crate::fs::atomic::{create_temp, install_durable, temp_sibling_path};
 use crate::recovery::legacy_rr::scan_protect_file;
 
 /// Member generation the repacked archive is written with, derived from the
@@ -212,7 +212,7 @@ pub(crate) fn repack_solid_archive(
         }
     }
 
-    let tmp_path = temp_sibling_path(&archive.path);
+    let (tmp_path, _) = create_temp(|| temp_sibling_path(&archive.path))?;
     let repack = (|| -> RarResult<EditSummary> {
         // Decode every member in chain order (deleted ones included — their
         // compressed data references the shared window) and re-encode the

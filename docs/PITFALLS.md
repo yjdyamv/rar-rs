@@ -932,6 +932,26 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   pre-RAR3 的 codec 依赖 `MHD_SOLID`（这些版本不写 `FHD_SOLID`），并行路径
   必须用同一个判定，否则会把固实链拆到多个线程、解码出垃圾。两种格式的判定统一
   走 `parallel_solid_member`。
+- **临时文件名只保证唯一性，绝不能被解析回语义**：所有暂存/落盘/备份名都由
+  `fs::atomic::temp_suffix()` 拼成 `{pid:x}-{nanos:x}-{counter:x}`，唯一部分放在
+  名字**最前面**（`.<suffix>-<name>.rar5tmp`、`.spill`、`.rar4tmp`…）。进程内并发
+  靠计数器、跨进程靠 pid、时钟兜底，三者都不需要重试；`create_temp` 仍对
+  `AlreadyExists` 重试 8 次，只是为了容忍外部侵占。反例是 0.17.0 之前的
+  `.vn.rar4tmp-<hex>`：数字段落在**名字末尾**，`recovery::rev3::name` 的
+  `trailing_groups` 会把它当计数器解析成 `usize`，64 位下解析成功但值从不被使用，
+  32 位（i686 CI）下越界返回 `None`，整条 `.rev` 候选被丢弃，`rar a -vn -rv2`
+  报 `not a recovery-volume name`（约 1/28 的 CI 作业）。因此：需要「名字里有几段
+  数字/是否为零」时用 `trailing_digits`（不转数值），确实要计数时用 `u64` 解析并
+  显式限界；临时名自己不承载任何语义。回归：
+  `fs::atomic::tests::temp_names_do_not_end_in_a_digit_run`、
+  `fs::atomic::tests::create_temp_re_rolls_a_taken_name`。
+- **`create_temp` 返回的句柄必须先关闭再安装**：Windows 上 `replace_file` 移动
+  staging 文件时，若同进程还有句柄持有它，会失败为
+  `os error 32（另一个程序正在使用此文件）`。`materialize_member_file`、
+  `stage_file`、RAR4 rewrite 都在 `sync_all()` 之后 `drop(file)` 再安装；流式压缩
+  的 spill 则相反——句柄和 `SpillGuard` 都必须活到函数末尾（payload 是在分支之后
+  才回读的），所以 guard 用 `Option<SpillGuard>` 提到函数作用域，spill 路径也在
+  函数作用域里被 `create_temp` 的结果覆盖。
 - **提取进度的粒度是逐成员，且不许倒退**：成员经临时兄弟文件**原子安装**，中途没有可发布的字节数；因此
   `on_progress` 的 `bytes_written`
   在一个成员落盘后才前进（单个巨成员会长时间只报很少）。终态事件必须重发**库给出的真实总量**，写
