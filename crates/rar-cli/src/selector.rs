@@ -12,10 +12,15 @@ pub fn normalize_mask_separators(mask: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Wildcard mask match: `*` matches any sequence (including `/`), `?`
-/// matches a single character, everything else is literal. WinRAR folds
-/// ASCII case in masks, so matching is case-insensitive on Windows; on
-/// Unix the stored names are case-sensitive and matching stays exact.
+/// Wildcard mask match: `*` matches any sequence, `?` matches a single
+/// character, everything else is literal. WinRAR folds ASCII case in masks,
+/// so matching is case-insensitive on Windows; on Unix the stored names are
+/// case-sensitive and matching stays exact.
+///
+/// A `*` that sits at the start of a mask segment also crosses separators
+/// (`src\*b.txt` selects `src/d/sub/b.txt`), while a `*` that follows a
+/// literal stays inside its segment (`src\d\s*` selects only `src/d/sub`).
+/// That asymmetry was measured against 6.23 `UnRAR lb`.
 pub fn mask_match(mask: &str, name: &str) -> bool {
     let mask = normalize_mask_separators(mask);
     let mask = mask.as_ref();
@@ -30,18 +35,25 @@ pub fn mask_match(mask: &str, name: &str) -> bool {
     let n: Vec<char> = name.chars().collect();
     let mut prev = vec![false; n.len() + 1];
     prev[0] = true;
-    for mc in &m {
+    for (i, mc) in m.iter().enumerate() {
         let mut cur = vec![false; n.len() + 1];
-        for (i, nc) in n.iter().enumerate() {
-            let take = match mc {
-                '*' => prev[i] || cur[i],
-                '?' => prev[i],
-                c => char_eq(*c, *nc) && prev[i],
-            };
-            cur[i + 1] = take;
-        }
+        let crosses = i == 0 || m[i - 1] == '/';
         if *mc == '*' {
             cur[0] = prev[0];
+        }
+        for (j, nc) in n.iter().enumerate() {
+            let take = match mc {
+                '*' => {
+                    if crosses {
+                        prev[j + 1] || cur[j]
+                    } else {
+                        prev[j + 1] || (cur[j] && *nc != '/')
+                    }
+                }
+                '?' => prev[j] && *nc != '/',
+                c => char_eq(*c, *nc) && prev[j],
+            };
+            cur[j + 1] = take;
         }
         prev = cur;
     }
@@ -55,8 +67,21 @@ pub fn mask_match(mask: &str, name: &str) -> bool {
 /// member's directory (selecting the whole `dir/...` subtree), like the
 /// official extractor: `rar x arc.rar file.txt` does not match a member
 /// stored as `dir/file.txt` (official tools report "No files to extract").
-/// Masks use the shared [`mask_match`] policy and additionally match the
-/// basename anywhere in the tree (ASCII case is folded on Windows).
+///
+/// Masks follow WinRAR's two-way rule, measured against 6.23 `UnRAR lb` on a
+/// tree stored as `src/d/a.txt`, `src/d/sub/b.txt`, `src/d/sub`, `src/e/c.txt`,
+/// `src/root.txt`, `src/d`, `src/e`, `src`:
+///
+/// * a mask **with** a separator is matched against the whole stored path,
+///   and its `*` crosses separators — `src\*` selects `src/d/a.txt`,
+///   `src/d/sub/b.txt` and `src/d/sub`, while `src/d/s*` selects only the
+///   `src/d/sub` entries;
+/// * a mask **without** a separator is matched against the basename only —
+///   `d*` selects the member `src/d`, not `src/d/a.txt`, and `sr*` selects
+///   `src` alone.
+///
+/// A mask never expands to a subtree: there is no `src/d/**`. ASCII case is
+/// folded on Windows.
 pub fn name_matches(member: &str, requested: &str) -> bool {
     let member = member.replace('\\', "/");
     let requested = requested.replace('\\', "/");
@@ -65,12 +90,14 @@ pub fn name_matches(member: &str, requested: &str) -> bool {
         return false;
     }
     if requested.contains(['*', '?']) {
-        return mask_match(requested, &member)
-            || (!requested.contains('/')
-                && member
-                    .rsplit('/')
-                    .next()
-                    .is_some_and(|name| mask_match(requested, name)));
+        return if requested.contains('/') {
+            mask_match(requested, &member)
+        } else {
+            member
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| mask_match(requested, name))
+        };
     }
     eq_name(&member, requested) || under_dir(&member, requested)
 }
@@ -162,6 +189,10 @@ mod tests {
         assert!(name_matches("sub/f3.txt", "sub/"));
         assert!(!name_matches("submarine/f.txt", "sub"));
         assert!(!name_matches("top/sub/f.txt", "sub"));
+        // A directory name is a path prefix, so it has to name the path: a
+        // bare `b` only selects a top-level `b`, as with WinRAR.
+        assert!(!name_matches("a/b", "b"));
+        assert!(name_matches("a/b/c", "a/b"));
     }
 
     #[test]
@@ -172,6 +203,33 @@ mod tests {
         assert!(!name_matches("other/sub/f3.txt", "sub/*.txt"));
         assert!(!name_matches("a.bin", "*.txt"));
         assert!(name_matches("big.txt", "big?txt"));
+    }
+
+    /// WinRAR matches a mask on one side only: a mask with a separator is
+    /// tested against the whole stored path, a mask without one against the
+    /// basename. `*` still crosses separators, and a mask never selects a
+    /// subtree.
+    #[test]
+    fn masks_match_the_stored_path_or_the_basename_but_never_a_subtree() {
+        // Separator masks: whole path only.
+        assert!(name_matches("src/d/sub/b.txt", "*\\b.txt"));
+        assert!(name_matches("src/d/sub/b.txt", "src/*/b.txt"));
+        assert!(!name_matches("src/d/a.txt", "src/d/sub"));
+        assert!(name_matches("src/d/sub/b.txt", "src/d/*"));
+        assert!(name_matches("src/d/a.txt", "src/d/*"));
+        // Bare masks: basename only, so they never reach into a directory.
+        assert!(name_matches("src/d", "d*"));
+        assert!(!name_matches("src/d/a.txt", "d*"));
+        assert!(name_matches("src/d/sub", "*sub*"));
+        assert!(!name_matches("src/d/sub/b.txt", "*sub*"));
+        assert!(name_matches("src", "sr*"));
+        assert!(!name_matches("src/root.txt", "sr*"));
+        // A `*` behind a literal stays inside its segment; one at a segment
+        // start reaches across separators.
+        assert!(!name_matches("src/d/sub/b.txt", "src/d/s*"));
+        assert!(name_matches("src/d/sub", "src/d/s*"));
+        assert!(name_matches("src/d/sub/b.txt", "src/*b.txt"));
+        assert!(name_matches("src/d/sub/b.txt", "*sub/b.txt"));
     }
 
     #[cfg(windows)]

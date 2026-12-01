@@ -18,8 +18,10 @@ rar <command> [switches] archive[.rar] [files...]
 
 For extract commands (`x`/`e`), every `files...` argument is a **member
 selector**: a non-mask name must match the full stored path or name a
-directory (selecting its subtree), while `*`/`?` masks also match the
-basename anywhere in the tree. The destination directory is set with
+directory (selecting its subtree), while `*`/`?` masks match the basename
+when the mask has no path separator and the full stored path when it has
+one (a `*` that starts a mask segment also crosses separators, so
+`src\*b.txt` finds `src/d/sub/b.txt`). The destination directory is set with
 `--dest <path>` (default `.`). A name matching nothing is a hard error,
 never a silent dump into a `<name>/` folder.
 ```
@@ -339,8 +341,10 @@ unrar <command> [-p<password>] [--dest <path>] archive[.rar] [names...]
 The destination directory is set with `--dest <path>` (default `.`); every
 `names...` argument is a **member selector**: a non-mask name must match the
 full stored path or name a directory (selecting its subtree), while `*`/`?`
-masks also match the basename anywhere in the tree. A name matching nothing is a
-hard error, never a silent dump into a `<name>/` folder.
+masks match the basename when the mask has no path separator and the full
+stored path when it has one (a `*` that starts a mask segment also crosses
+separators, so `src\*b.txt` finds `src/d/sub/b.txt`). A name matching nothing
+is a hard error, never a silent dump into a `<name>/` folder.
 
 | Command                         | Action                                                                       |
 | ------------------------------- | ---------------------------------------------------------------------------- |
