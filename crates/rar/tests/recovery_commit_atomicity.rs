@@ -30,9 +30,7 @@ fn staging_leftovers(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| {
-            name.contains("rar5tmp") || name.contains("rar5bak") || name.contains("rar5commit")
-        })
+        .filter(|name| rar_rs::is_staging_name(name))
         .collect()
 }
 
@@ -163,7 +161,7 @@ fn failed_recovery_build_leaves_the_previous_set_intact() {
     let staged: Vec<std::path::PathBuf> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.to_string_lossy().contains("rar5tmp"))
+        .filter(|path| rar_rs::is_staging_name(&path.to_string_lossy()))
         .filter(|path| path.extension().is_some_and(|ext| ext == "rar"))
         .collect();
     assert!(!staged.is_empty(), "expected staged volumes");
@@ -212,7 +210,7 @@ fn failed_commit_sweeps_staged_recovery_volumes() {
     )
     .unwrap();
     writer.add_bytes("big.bin", &payload, stored()).unwrap();
-    std::fs::create_dir(dir.path().join(".journalfail.rar5commit.journal.tmp")).unwrap();
+    std::fs::create_dir(dir.path().join(".journalfail.commit.j.tmp")).unwrap();
 
     assert!(writer.finish().is_err(), "the commit must fail");
 
@@ -227,7 +225,7 @@ fn failed_commit_sweeps_staged_recovery_volumes() {
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains("rar5tmp") || name.contains("rar5bak"))
+        .filter(|name| rar_rs::is_staging_name(name))
         .collect();
     assert!(
         leftovers.is_empty(),

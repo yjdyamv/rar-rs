@@ -18,7 +18,7 @@ use crate::archive::RarArchive;
 use crate::archive::transaction::EditSummary;
 use crate::engine::SolidAppendEntry;
 use crate::error::{RarError, RarResult};
-use crate::fs::atomic::{create_temp, install_durable, temp_sibling_path};
+use crate::fs::atomic::{create_temp, install_durable};
 use crate::recovery::legacy_rr::scan_protect_file;
 
 /// Member generation the repacked archive is written with, derived from the
@@ -212,7 +212,7 @@ pub(crate) fn repack_solid_archive(
         }
     }
 
-    let (tmp_path, _) = create_temp(|| temp_sibling_path(&archive.path))?;
+    let (tmp_path, _) = create_temp(&archive.path)?;
     let repack = (|| -> RarResult<EditSummary> {
         // Decode every member in chain order (deleted ones included — their
         // compressed data references the shared window) and re-encode the
@@ -496,11 +496,7 @@ pub(crate) fn repack_multivolume_archive(
         });
     }
 
-    let staging = parent.join(format!(
-        ".{base}.repack-{}",
-        crate::fs::atomic::temp_suffix()
-    ));
-    fs::create_dir_all(&staging).map_err(RarError::Io)?;
+    let staging = crate::fs::atomic::create_dir_temp(&parent, &base).map_err(RarError::Io)?;
     let staged_path = staging.join(format!("{base}.rar"));
     let result = (|| -> RarResult<EditSummary> {
         {

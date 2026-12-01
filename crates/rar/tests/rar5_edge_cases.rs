@@ -59,9 +59,7 @@ mod rar5_erase_volume_errors {
         std::fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| {
-                name.contains("rar5tmp") || name.contains("rar5bak") || name.contains("rar5commit")
-            })
+            .filter(|name| rar_rs::is_staging_name(name))
             .collect()
     }
 
@@ -1095,7 +1093,7 @@ mod extract_type_mismatch {
     //! A member whose destination is taken by the other kind of entry:
     //! WinRAR replaces an *empty* directory with a file and a file with a
     //! directory member once overwrite is allowed, while a non-empty
-    //! directory is a create error. Either way the staged `.name.rar5tmp-*`
+    //! directory is a create error. Either way the staged `.name.tmp`
     //! sibling must not survive the attempt.
 
     #[allow(unused_imports)] // the merged modules share the parent's support import
@@ -1113,11 +1111,8 @@ mod extract_type_mismatch {
 
     fn staged_temp_left(dest: &std::path::Path) -> bool {
         std::fs::read_dir(dest).unwrap().any(|entry| {
-            entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .contains("rar5tmp")
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            rar_rs::is_staging_name(&name)
         })
     }
 

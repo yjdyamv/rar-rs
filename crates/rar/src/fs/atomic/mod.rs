@@ -15,11 +15,13 @@ mod primitives;
 mod set;
 mod staged;
 #[cfg(test)]
+#[allow(unused_imports)] // the suite reaches into `primitives` for the constants
 mod tests;
 
+pub use primitives::is_staging_name;
 pub(crate) use primitives::{
-    copy_prefix, create_temp, install_durable, parent_dir, read_write_create, replace_file,
-    temp_sibling_path, temp_suffix,
+    VOLUME_TAIL, copy_prefix, create_dir_temp, create_staged_volume, create_temp, install_durable,
+    parent_dir, read_write_create, replace_file, temp_name,
 };
 pub(crate) use set::{StagedSet, commit_files, recover_interrupted_commit};
 pub(crate) use staged::StagedFile;

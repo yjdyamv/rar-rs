@@ -216,7 +216,7 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
 
 - STORE（含加密 STORE）按 1 MiB 块直拷进归档。
 - 压缩成员走 **spill
-  文件**（`SpillGuard`，`*.spill-*`）：逐窗压缩，压缩字节先写进归档旁的临时文件，同时算明文
+  文件**（`SpillGuard`，`.{归档名}.tmp`）：逐窗压缩，压缩字节先写进归档旁的临时文件，同时算明文
   CRC/BLAKE2；等 packed 大小与校验和齐了才写成员头，再把 spill
   流式拷入。所以磁盘上有一份 packed 大小的中间文件，内存只驻留 **编码器状态 +
   I/O 缓冲**。

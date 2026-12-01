@@ -18,9 +18,7 @@ use crate::engine::Engine;
 use crate::engine::MemberPlan;
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::{COMP_METHOD_STORE, FILE_FLAG_CRC32, FILE_FLAG_TIME_UNIX};
-use crate::format::shared::engine::{
-    CountingWriter, CrcSink, ProgressWriter, SpillGuard, spill_path_for,
-};
+use crate::format::shared::engine::{CountingWriter, CrcSink, ProgressWriter, SpillGuard};
 use crate::model::{DataChunk, FileHeader};
 use crate::options::FilterMode;
 
@@ -528,11 +526,10 @@ pub(super) fn add_file_streaming(
     let threads = cx.effective_threads();
     let cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = cx.cancel_token();
     let cancel_ref = cancel_flag.as_deref();
-    let spill_path = spill_path_for(cx.path());
+    let (spill_path, spill_file) = crate::fs::atomic::create_temp(cx.path())?;
     let _spill_guard = SpillGuard(spill_path.clone());
+    let mut spill = spill_file;
     {
-        let mut spill = File::create(&spill_path)?;
-
         /// Encode one buffered window to the spill file. With the
         /// `parallel` feature and enough data, the window is split
         /// across the compression pool's workers; otherwise it falls
@@ -809,7 +806,6 @@ pub(super) fn add_file_streaming(
         stored_hash,
     };
     plan.push_extra(time_extra.as_deref(), owner_extra.as_deref());
-    let mut spill = File::open(&spill_path)?;
     // Encrypted members store the zero-padded ciphertext length in
     // the header and on disk (the streaming encryptor pads the final
     // partial block); plain members store the packed length as-is.

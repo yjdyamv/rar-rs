@@ -255,21 +255,26 @@ mod tests {
         volumes
     }
 
-    /// Staging temp names the builder may have leaked into `dir`.
+    /// Staging temp names the builder may have leaked into `dir`: `.tmp`
+    /// staging siblings and `.tmp` staging directories.
     fn temp_leftovers(dir: &Path) -> Vec<String> {
         std::fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.contains("rar5tmp"))
+            .filter(|name| std::path::Path::new(name).extension() == Some("tmp".as_ref()))
             .collect()
     }
 
-    /// Commit-transaction names (`rar5bak`/`rar5commit`) left in `dir`.
+    /// Commit-transaction names (`.commit.j`, `.commit.done`, `.bak`) left in
+    /// `dir`.
     fn commit_leftovers(dir: &Path) -> Vec<String> {
         std::fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.contains("rar5bak") || name.contains("rar5commit"))
+            .filter(|name| {
+                name.contains(".commit.")
+                    || std::path::Path::new(name).extension() == Some("bak".as_ref())
+            })
             .collect()
     }
 
@@ -469,14 +474,14 @@ mod tests {
         std::fs::write(&first, &keep_first).unwrap();
         std::fs::write(&second, &keep_second).unwrap();
         // `commit_files` writes its journal through this exact sibling name.
-        std::fs::create_dir(dir.path().join(".set.rar5commit.journal.tmp")).unwrap();
+        std::fs::create_dir(dir.path().join(".set.commit.j.tmp")).unwrap();
 
         let error = build_recovery_volumes_for_set_chunked(&volumes, 2, 64).unwrap_err();
         assert!(matches!(error, RarError::Io(_)), "got {error}");
         assert_eq!(std::fs::read(&first).unwrap(), keep_first);
         assert_eq!(std::fs::read(&second).unwrap(), keep_second);
         // Drop the planted conflict so only transaction leftovers remain.
-        std::fs::remove_dir(dir.path().join(".set.rar5commit.journal.tmp")).unwrap();
+        std::fs::remove_dir(dir.path().join(".set.commit.j.tmp")).unwrap();
         assert!(
             temp_leftovers(dir.path()).is_empty(),
             "temps left behind: {:?}",
@@ -500,7 +505,7 @@ mod tests {
         std::fs::write(&final_path, &damaged).unwrap();
         // The staged rebuild never exists, so the commit fails after
         // `final_path` was renamed to `set.part2.rar.bad`.
-        let missing_tmp = dir.path().join(".set.part2.rar.rar5tmp-x");
+        let missing_tmp = dir.path().join(".set.part2.rar.5.tmp");
         let handle = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -539,7 +544,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let final_path = dir.path().join("set.part2.rar");
         std::fs::write(&final_path, b"damaged").unwrap();
-        let tmp = dir.path().join(".set.part2.rar.rar5tmp-x");
+        let tmp = dir.path().join(".set.part2.rar.5.tmp");
         std::fs::write(&tmp, b"rebuilt").unwrap();
         let handle = std::fs::OpenOptions::new()
             .read(true)
@@ -627,12 +632,13 @@ mod tests {
         );
     }
 
-    /// The staged base of a RAR4 volume set is `.{base}.rar4tmp-<nanos><counter>`
-    /// in hex, and the staging `{base}{N}.rev` appends the recovery index to
-    /// it, so the trailing digit run absorbs the base's own trailing digits.
-    /// On a 32-bit host a 13+ digit run overflowed `usize`, leaving the whole
-    /// candidate list empty and failing the `-rv` install with
-    /// `not a recovery-volume name`.
+    /// A pre-0.18 staged base was `.{base}.rar4tmp-<nanos><counter>` in hex,
+    /// and the staging `{base}{N}.rev` appends the recovery index to it, so the
+    /// trailing digit run absorbs the base's own trailing digits. On a 32-bit
+    /// host a 13+ digit run overflowed `usize`, leaving the whole candidate
+    /// list empty and failing the `-rv` install with
+    /// `not a recovery-volume name`. Such names still exist on disk from
+    /// earlier releases, so the parse has to keep working.
     #[test]
     fn old_trailer_names_survive_a_digit_run_past_usize() {
         let candidates = rev_name_candidates(".vn.rar4tmp-18ed20670874056201.rev");

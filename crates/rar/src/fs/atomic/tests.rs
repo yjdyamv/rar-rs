@@ -63,7 +63,7 @@ fn commit_files_restores_the_old_set_when_a_later_install_fails() {
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains("rar5bak"))
+        .filter(|name| super::is_staging_name(name))
         .collect();
     assert!(leftovers.is_empty(), "backup leftovers: {leftovers:?}");
 }
@@ -90,7 +90,7 @@ fn commit_files_replaces_and_retires_a_set() {
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains("rar5commit") || name.contains("rar5bak"))
+        .filter(|name| super::is_staging_name(name))
         .collect();
     assert!(leftovers.is_empty(), "commit leftovers: {leftovers:?}");
 }
@@ -308,7 +308,7 @@ fn install_durable_replaces_the_destination_and_consumes_the_stage() {
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains("rar5tmp") || name.contains("rar5bak"))
+        .filter(|name| super::is_staging_name(name))
         .collect();
     assert!(leftovers.is_empty(), "install leftovers: {leftovers:?}");
 }
@@ -558,7 +558,7 @@ fn staged_file_drops_its_temp_when_uncommitted() {
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains("rar5tmp"))
+        .filter(|name| super::is_staging_name(name))
         .collect();
     assert!(leftovers.is_empty(), "staged leftovers: {leftovers:?}");
 }
@@ -687,7 +687,7 @@ fn staged_copy_leaves_nothing_behind_when_the_source_is_missing() {
 /// Write a staged sibling for `final_path` the way a lower-level builder
 /// would, and hand it to a set with [`super::StagedSet::track`].
 fn staged_sibling(final_path: &Path, bytes: &[u8]) -> std::path::PathBuf {
-    let staged = super::temp_sibling_path(final_path);
+    let (staged, _file) = super::create_temp(final_path).unwrap();
     std::fs::write(&staged, bytes).unwrap();
     staged
 }
@@ -729,7 +729,7 @@ fn staged_set_commits_tracked_files() {
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains("rar5"))
+        .filter(|name| super::is_staging_name(name))
         .collect();
     assert!(leftovers.is_empty(), "commit leftovers: {leftovers:?}");
 }
@@ -761,7 +761,7 @@ fn staged_set_failed_commit_cleans_the_staged_files() {
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains("rar5"))
+        .filter(|name| super::is_staging_name(name))
         .collect();
     assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
 }
@@ -786,7 +786,7 @@ fn staged_set_commit_keeps_a_parked_original() {
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains("rar5"))
+        .filter(|name| super::is_staging_name(name))
         .collect();
     assert!(leftovers.is_empty(), "commit leftovers: {leftovers:?}");
 }
@@ -928,7 +928,7 @@ fn staged_set_park_rename_failure_restores_earlier_parks() {
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains("rar5"))
+        .filter(|name| super::is_staging_name(name))
         .collect();
     assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
 }
@@ -952,21 +952,29 @@ fn recovery_clears_a_stale_done_marker_without_a_journal() {
 #[test]
 fn create_temp_re_rolls_a_taken_name() {
     let dir = tempfile::tempdir().unwrap();
-    for index in 0..3 {
-        std::fs::write(dir.path().join(format!("{index}.taken")), b"x").unwrap();
+    let dest = dir.path().join("archive.rar");
+    // Occupy the first three names the generator would try.
+    for attempt in 0..3 {
+        std::fs::write(
+            dir.path()
+                .join(super::temp_name("archive.rar", attempt, "")),
+            b"x",
+        )
+        .unwrap();
     }
-    let mut index = 0usize;
-    let (path, file) = super::create_temp(|| {
-        let path = dir.path().join(format!("{index}.taken"));
-        index += 1;
-        path
-    })
-    .unwrap();
+
+    let (path, file) = super::create_temp(&dest).unwrap();
     drop(file);
-    assert_eq!(path, dir.path().join("3.taken"));
+
+    assert_eq!(
+        path.file_name().unwrap().to_string_lossy(),
+        super::temp_name("archive.rar", 3, "")
+    );
     assert_eq!(std::fs::read(&path).unwrap(), b"");
-    assert_eq!(std::fs::read(dir.path().join("0.taken")).unwrap(), b"x");
-    assert_eq!(index, 4);
+    assert_eq!(
+        std::fs::read(dir.path().join(".archive.rar.tmp")).unwrap(),
+        b"x"
+    );
 }
 
 /// Temp names must not end in a digit run: `recovery::rev3` parses the tail of
@@ -976,24 +984,89 @@ fn create_temp_re_rolls_a_taken_name() {
 fn temp_names_do_not_end_in_a_digit_run() {
     let dir = tempfile::tempdir().unwrap();
     let dest = dir.path().join("archive.rar");
-    let name = super::temp_sibling_path(&dest);
-    let file_name = name.file_name().unwrap().to_string_lossy().into_owned();
-    assert!(file_name.ends_with(".rar5tmp"), "{file_name}");
-    let stem = file_name.trim_start_matches('.');
-    let (prefix, rest) = stem.split_once(".rar5tmp").unwrap();
-    assert_eq!(rest, "", "{file_name}");
-    // The archive's own name stays last, so no counter can be read off its
-    // tail; the unique part leads the name as `<pid>-<nanos>-<counter>`.
-    let (suffix, archive) = prefix.rsplit_once("-archive.rar").unwrap();
-    assert_eq!(archive, "", "{prefix}");
-    let fields: Vec<&str> = suffix.split('-').collect();
-    assert_eq!(fields.len(), 3, "{suffix}");
-    assert!(fields.iter().all(|field| !field.is_empty()), "{suffix}");
+    let (path, file) = super::create_temp(&dest).unwrap();
+    drop(file);
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
 
-    // The archive's own file name must stay the tail of the base: a
-    // `.{base}.rev` sibling derives its counter from there, and that counter
-    // is small by construction (`01`, `02`, …).
-    assert!(file_name.ends_with(".rar5tmp"), "{file_name}");
-    assert!(file_name.contains("-archive.rar.rar5tmp"), "{file_name}");
-    assert_ne!(super::temp_suffix(), suffix);
+    // `.archive.rar.tmp`: hidden, the original name kept whole, and the
+    // extension last so nothing numeric can be read off the tail.
+    assert_eq!(name, ".archive.rar.tmp");
+    assert!(name.ends_with(super::primitives::TEMP_EXT), "{name}");
+    assert!(name[..name.len() - 4].ends_with(".rar"), "{name}");
+
+    // A collision adds a counter *before* the extension, never after it.
+    std::fs::write(dir.path().join(&name), b"taken").unwrap();
+    let (second, file) = super::create_temp(&dest).unwrap();
+    drop(file);
+    let second = second.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(second, ".archive.rar.1.tmp");
+    assert!(second.ends_with(super::primitives::TEMP_EXT), "{second}");
+    std::fs::remove_file(dir.path().join(&second)).unwrap();
+}
+
+/// A name component is capped at 255 bytes, so a temporary sibling must not
+/// repeat a long original name in full: a legal 240-byte member has to stay
+/// extractable, and the widest volume suffix must still fit after the base.
+#[test]
+fn temp_names_fit_a_component_next_to_a_long_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = "a".repeat(240) + ".txt";
+    let dest = dir.path().join(&long);
+    let (sibling, file) = super::create_temp(&dest).unwrap();
+    drop(file);
+    let sibling_name = sibling.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        sibling_name.len() <= super::primitives::COMPONENT_MAX,
+        "temp sibling is {} bytes: {sibling_name}",
+        sibling_name.len()
+    );
+    // The extension and the hidden leading dot always survive truncation.
+    assert!(
+        sibling_name.ends_with(super::primitives::TEMP_EXT),
+        "{sibling_name}"
+    );
+    assert!(sibling_name.starts_with('.'), "{sibling_name}");
+    // …and so does the collision counter, even on the last attempt.
+    let last = super::temp_name(&long, 999, "");
+    assert!(last.ends_with(".999.tmp"), "{last}");
+    assert!(last.len() <= super::primitives::COMPONENT_MAX, "{last}");
+
+    // A staged volume base must leave room for the widest part suffix.
+    let base = "b".repeat(240);
+    let staged = super::temp_name(&base, 0, super::VOLUME_TAIL);
+    let longest = format!("{staged}{}", super::VOLUME_TAIL);
+    assert!(
+        longest.len() <= super::primitives::COMPONENT_MAX,
+        "staged volume is {} bytes: {longest}",
+        longest.len()
+    );
+
+    // A short name is passed through untouched.
+    assert_eq!(super::temp_name("set", 0, ""), ".set.tmp");
+    assert_eq!(super::temp_name("set", 12, ""), ".set.12.tmp");
+    assert_eq!(
+        super::primitives::shortened_to("short.txt", 64),
+        "short.txt"
+    );
+}
+
+/// Truncation must land on a character boundary: a CJK name is 3 bytes per
+/// character, so a byte budget can split one.
+#[test]
+fn temp_name_truncation_is_char_boundary_safe() {
+    let base = "中文名称".repeat(60); // 720 bytes
+    let name = super::temp_name(&base, 999, super::VOLUME_TAIL);
+    assert!(
+        name.len() <= super::primitives::COMPONENT_MAX,
+        "{}",
+        name.len()
+    );
+    assert!(name.ends_with(".999.tmp"));
+    // Every character is either part of the original name or the suffix,
+    // which can only hold if the slice stayed on a boundary.
+    assert!(
+        name.chars()
+            .all(|c| "中文名称".contains(c) || c.is_ascii() || c == '.'),
+        "{name}"
+    );
 }

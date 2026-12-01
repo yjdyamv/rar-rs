@@ -219,7 +219,7 @@ fn multivolume_edit_recovers_state_after_an_abort() {
     let leftovers: Vec<String> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains("rar5tmp"))
+        .filter(|name| rar_rs::is_staging_name(name))
         .collect();
     assert!(leftovers.is_empty(), "staged leftovers: {leftovers:?}");
 

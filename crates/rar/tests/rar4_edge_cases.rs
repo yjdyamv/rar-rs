@@ -435,9 +435,7 @@ mod rar4_erase_multivolume {
         let leftovers: Vec<String> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| {
-                name.contains("rar5tmp") || name.contains("rar5bak") || name.contains("rar5commit")
-            })
+            .filter(|name| rar_rs::is_staging_name(name))
             .collect();
         assert!(leftovers.is_empty(), "commit leftovers: {leftovers:?}");
     }

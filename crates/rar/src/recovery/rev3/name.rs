@@ -70,10 +70,11 @@ impl RevName {
 /// Unlike [`trailing_groups`] this never converts the run to `usize`: the
 /// old-naming trailer parse only needs the run's position and whether it is
 /// zero, and a run too long for the host's `usize` is still a valid part
-/// number. Staged bases are the real case — `.{base}.rar4tmp-<hex>` ends in
-/// a 13–16 digit run often enough that a 32-bit `usize` overflows it, which
-/// used to leave the whole candidate list empty and fail the `-rv` install
-/// with `not a recovery-volume name`.
+/// number. Names a builder generates are the real case: the pre-0.18 staged
+/// base `.{base}.rar4tmp-<hex>` ended in a 13–16 digit run that overflows a
+/// 32-bit `usize`, which left the whole candidate list empty and failed the
+/// `-rv` install with `not a recovery-volume name`. Temporary names are now
+/// derived from `fs::atomic::temp_name`, which always ends in `.tmp`.
 pub(super) fn trailing_digits(stem: &str) -> Option<(usize, bool)> {
     let bytes = stem.as_bytes();
     let mut cursor = bytes.len();

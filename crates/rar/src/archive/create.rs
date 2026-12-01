@@ -20,8 +20,8 @@ use crate::format::rar5::{
     END_FLAG_NEXT_VOLUME,
 };
 use crate::fs::atomic::{
-    commit_files, install_durable, parent_dir, read_write_create, recover_interrupted_commit,
-    temp_sibling_path, temp_suffix,
+    commit_files, create_staged_volume, create_temp, install_durable, parent_dir,
+    read_write_create, recover_interrupted_commit,
 };
 use crate::vint;
 
@@ -89,17 +89,20 @@ impl RarArchive {
             }
             let base = volume_base_of(&self.path);
             let parent = parent_dir(&self.path);
-            // Stage the volumes under a temporary volume base; they are
-            // moved over the final `{base}.partN.rar` names on close.
-            let tmp_base = format!(".{}-{base}.rar5tmp", temp_suffix());
+            // Stage the volumes under a temporary volume base hidden next to
+            // the archive (`.{base}.tmp.part1.rar`); they are moved over the
+            // final `{base}.partN.rar` names on close. The staged base is
+            // budgeted so the widest part suffix still fits one component;
+            // the final names are never shortened.
+            let (tmp_base, f) =
+                create_staged_volume(&base, |staged| volume_path(&parent, staged, 1))?;
             self.volume_paths = vec![volume_path(&parent, &base, 1)];
             self.write_ctx_mut().output.current_volume = 1;
             self.write_ctx_mut().output.pending = Some(PendingCommit::Volumes {
                 parent: parent.clone(),
-                tmp_base: tmp_base.clone(),
+                tmp_base,
                 final_base: base,
             });
-            let f = read_write_create(&volume_path(&parent, &tmp_base, 1))?;
             self.stream = Some(Box::new(f));
             self.write_signature()?;
             self.write_archive_encryption_header_if_needed()?;
@@ -113,9 +116,8 @@ impl RarArchive {
         // over the final path on close, so a failed or interrupted
         // creation never leaves a partial archive at the target path.
         self.volume_paths = vec![self.path.clone()];
-        let tmp_path = temp_sibling_path(&self.path);
-        self.write_ctx_mut().output.pending = Some(PendingCommit::Single(tmp_path.clone()));
-        let f = read_write_create(&tmp_path)?;
+        let (tmp_path, f) = create_temp(&self.path)?;
+        self.write_ctx_mut().output.pending = Some(PendingCommit::Single(tmp_path));
         self.stream = Some(Box::new(f));
         self.write_signature()?;
         self.write_archive_encryption_header_if_needed()?;
@@ -956,15 +958,15 @@ impl RarArchive {
             }
             let base = volume_base_of(&self.path);
             let parent = parent_dir(&self.path);
-            let tmp_base = format!(".{}-{base}.rar13tmp", temp_suffix());
+            let (tmp_base, f) =
+                create_staged_volume(&base, |staged| volume_path(&parent, staged, 1))?;
             self.volume_paths = vec![volume_path_rar4(&parent, &base, 1)];
             self.write_ctx_mut().output.current_volume = 1;
             self.write_ctx_mut().output.pending = Some(PendingCommit::Volumes {
                 parent: parent.clone(),
-                tmp_base: tmp_base.clone(),
+                tmp_base,
                 final_base: base,
             });
-            let f = read_write_create(&volume_path(&parent, &tmp_base, 1))?;
             self.stream = Some(Box::new(f));
             let ctx = self.write_ctx_mut();
             ctx.output.rar13_header_pending = true;
@@ -973,9 +975,8 @@ impl RarArchive {
         }
 
         self.volume_paths = vec![self.path.clone()];
-        let tmp_path = temp_sibling_path(&self.path);
-        self.write_ctx_mut().output.pending = Some(PendingCommit::Single(tmp_path.clone()));
-        let f = read_write_create(&tmp_path)?;
+        let (tmp_path, f) = create_temp(&self.path)?;
+        self.write_ctx_mut().output.pending = Some(PendingCommit::Single(tmp_path));
         self.stream = Some(Box::new(f));
         // The main header (signature included) is deferred until the archive
         // comment is known: first member or close.
@@ -1000,16 +1001,21 @@ impl RarArchive {
             }
             let base = volume_base_of(&self.path);
             let parent = parent_dir(&self.path);
-            let tmp_base = format!(".{}-{base}.rar4tmp", temp_suffix());
+            let old_numbering = self.old_volume_numbering();
+            let (tmp_base, f) = create_staged_volume(&base, |staged| {
+                if old_numbering {
+                    volume_path_rar4(&parent, staged, 1)
+                } else {
+                    volume_path(&parent, staged, 1)
+                }
+            })?;
             self.volume_paths = vec![self.rar4_final_volume_path(&parent, &base, 1, 1)];
             self.write_ctx_mut().output.current_volume = 1;
             self.write_ctx_mut().output.pending = Some(PendingCommit::Volumes {
                 parent: parent.clone(),
-                tmp_base: tmp_base.clone(),
+                tmp_base,
                 final_base: base,
             });
-            let staged = self.rar4_staged_volume_path(&parent, &tmp_base, 1);
-            let f = read_write_create(&staged)?;
             self.stream = Some(Box::new(f));
             self.write_rar4_signature()?;
             self.write_rar4_main_header()?;
@@ -1019,9 +1025,8 @@ impl RarArchive {
         }
 
         self.volume_paths = vec![self.path.clone()];
-        let tmp_path = temp_sibling_path(&self.path);
-        self.write_ctx_mut().output.pending = Some(PendingCommit::Single(tmp_path.clone()));
-        let f = read_write_create(&tmp_path)?;
+        let (tmp_path, f) = create_temp(&self.path)?;
+        self.write_ctx_mut().output.pending = Some(PendingCommit::Single(tmp_path));
         self.stream = Some(Box::new(f));
         self.write_rar4_signature()?;
         self.write_rar4_main_header()?;

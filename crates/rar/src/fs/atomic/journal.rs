@@ -10,14 +10,15 @@ use std::path::{Component, Path, PathBuf};
 use crate::error::RarResult;
 
 /// Hidden sibling used to park a destination file during [`commit_files`].
-pub(super) fn backup_sibling_path(dest: &Path, suffix: &str) -> PathBuf {
-    let file_name = dest
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "entry".to_string());
-    // The suffix leads the name so the last component never ends in a digit
-    // run that a reader could mistake for a count (see `temp_suffix`).
-    dest.with_file_name(format!(".{suffix}-{file_name}.rar5bak"))
+///
+/// Fixed, not unique: the name has to be recomputable from the base alone when
+/// the journal is replayed after a crash (`fixed_name` budgets the component
+/// so a 240-byte archive name still yields a legal 255-byte sibling).
+pub(super) fn backup_sibling_path(dest: &Path, _suffix: &str) -> PathBuf {
+    dest.with_file_name(super::primitives::fixed_name(
+        &super::primitives::base_name(dest),
+        super::primitives::BACKUP_TAIL,
+    ))
 }
 
 /// Move `src` onto `dest`, replacing an existing destination. Only the
@@ -37,14 +38,32 @@ pub(super) fn restore_file(src: &Path, dest: &Path) -> io::Result<()> {
 /// Journal file recording an in-flight multi-file commit, next to the archive
 /// being replaced. One per base name: writes to the same archive are
 /// serialized by the caller.
+///
+/// The name must be recomputable from the base alone after a crash, so it is
+/// fixed (no counter) and its length is budgeted to one component — a plain
+/// `.{base}.commit.j` overflowed 255 bytes for a legal 240-byte base.
 pub(super) fn journal_path(parent: &Path, base: &str) -> PathBuf {
-    parent.join(format!(".{base}.rar5commit.journal"))
+    parent.join(super::primitives::fixed_name(
+        base,
+        super::primitives::COMMIT_JOURNAL_TAIL,
+    ))
 }
 
 /// Marker written after every staged file is installed, before the backups
 /// are dropped. Its presence tells recovery the new set won.
 pub(super) fn commit_done_path(parent: &Path, base: &str) -> PathBuf {
-    parent.join(format!(".{base}.rar5commit.done"))
+    parent.join(super::primitives::fixed_name(
+        base,
+        super::primitives::COMMIT_DONE_TAIL,
+    ))
+}
+
+/// Where the journal is written before it is renamed into place.
+pub(super) fn journal_writing_path(parent: &Path, base: &str) -> PathBuf {
+    parent.join(super::primitives::fixed_name(
+        base,
+        super::primitives::COMMIT_JOURNAL_WRITING_TAIL,
+    ))
 }
 
 /// Journal format for the escaped layout with explicit `park` records.
@@ -293,7 +312,7 @@ pub(super) fn write_commit_journal(
         push("install", staged, final_path);
     }
     let path = journal_path(parent, base);
-    let tmp = path.with_extension("journal.tmp");
+    let tmp = journal_writing_path(parent, base);
     fs::write(&tmp, text.as_bytes())?;
     fs::rename(&tmp, &path)?;
     Ok(())

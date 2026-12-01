@@ -10,10 +10,10 @@ use crate::error::{RarError, RarResult};
 
 use super::journal::{
     COMMIT_JOURNAL_VERSION, COMMIT_JOURNAL_VERSION_V1, COMMIT_JOURNAL_VERSION_V2,
-    backup_sibling_path, commit_done_path, journal_path, plain_journal_name, restore_file,
-    unescape_journal_name, write_commit_journal,
+    backup_sibling_path, commit_done_path, journal_path, journal_writing_path, plain_journal_name,
+    restore_file, unescape_journal_name, write_commit_journal,
 };
-use super::primitives::{replace_file, sync_file, sync_parent_dir, temp_suffix};
+use super::primitives::{replace_file, sync_file, sync_parent_dir};
 
 /// A set of staged files installed as one journaled commit.
 ///
@@ -113,7 +113,7 @@ impl Drop for StagedSet {
 pub(crate) fn recover_interrupted_commit(parent: &Path, base: &str) -> RarResult<()> {
     let journal = journal_path(parent, base);
     // A crash between writing and renaming the journal leaves only this.
-    let _ = fs::remove_file(journal.with_extension("journal.tmp"));
+    let _ = fs::remove_file(journal_writing_path(parent, base));
     let Ok(text) = fs::read_to_string(&journal) else {
         // No journal: any done marker is stale (the commit that wrote it
         // removed its journal). Clear it so a later commit killed mid-write
@@ -261,7 +261,6 @@ fn commit_files_impl(
     } else {
         parent
     };
-    let suffix = temp_suffix();
     // Plan the backups up front so the journal can name them before any file
     // moves. A final with an explicit park already has a caller-owned
     // parking spot, so it is not backed up again.
@@ -275,7 +274,7 @@ fn commit_files_impl(
             continue;
         }
         if final_path.exists() {
-            backups.push((backup_sibling_path(final_path, &suffix), final_path.clone()));
+            backups.push((backup_sibling_path(final_path, ""), final_path.clone()));
         }
     }
     // A marker left by a commit killed between removing the journal and the

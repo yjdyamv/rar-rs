@@ -15,7 +15,7 @@
 //! * the read/extract path never panics (a panic is a defect);
 //! * a *successful* read or extraction never returns bytes other than the
 //!   member's original content (silent corruption is a defect);
-//! * a failed extraction never leaves a `.rar5tmp` staging sibling behind.
+//! * a failed extraction never leaves a `.tmp` staging sibling behind.
 //!
 //! A few targeted cases then pin the *classification* the sweep cannot: a
 //! flipped STORE payload must surface as `RarError::Crc`, and a damaged
@@ -276,7 +276,7 @@ fn check_safe(path: &Path, out: &Path, original: &[(String, Vec<u8>)]) {
         for entry in std::fs::read_dir(out).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
             assert!(
-                !name.contains("rar5tmp"),
+                !rar_rs::is_staging_name(&name),
                 "a failed extraction left staging sibling {name}"
             );
             let expected = original
@@ -922,7 +922,10 @@ fn keep_broken_extraction_writes_partial_but_no_staging() {
     }
     for entry in std::fs::read_dir(&out).unwrap() {
         let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-        assert!(!name.contains("rar5tmp"), "keep_broken left staging {name}");
+        assert!(
+            !rar_rs::is_staging_name(&name),
+            "keep_broken left staging {name}"
+        );
     }
     let broken = out.join(STORED_NAME);
     if broken.exists() {

@@ -109,7 +109,7 @@ pub use codec::lzss_huff::{EncoderState, encode_chunked_mt};
 pub use detect::sfx_offset_of;
 pub use error::{ErrorCode, RarError, RarResult};
 pub use features::{Feature, FeatureSet};
-pub use fs::atomic::{StagedCopy, StagedVolumeSet};
+pub use fs::atomic::{StagedCopy, StagedVolumeSet, is_staging_name};
 pub use options::{
     DictionarySize, ExtractErrorPolicy, ExtractOptions, ExtractionCallback, ExtractionProgress,
     FilterMode, FilterOptions, MarkOfTheWeb, OverwriteChoice, OverwritePrompt, SolidReset,

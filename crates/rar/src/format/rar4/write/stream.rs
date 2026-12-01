@@ -15,7 +15,7 @@ use super::member::{
 };
 use crate::engine::Engine;
 use crate::error::{RarError, RarResult};
-use crate::format::shared::engine::{CountingWriter, CrcReader, SpillGuard, spill_path_for};
+use crate::format::shared::engine::{CountingWriter, CrcReader, SpillGuard};
 use crate::version::LegacyCodec;
 /// Create one large RAR4 member with bounded memory: compress the source
 /// into a spill file (falling back to STORE when compression does not
@@ -49,11 +49,10 @@ pub(super) fn add_rar4_file_streaming(
     let password = cx.password().is_some_and(|pw| !pw.is_empty());
     let codec = LegacyCodec::from_unp_ver(cx.write_ctx().solid.rar4_unp_ver);
     let solid_mode = cx.write_ctx().solid.mode;
-    // The name is re-rolled by `create_temp` below when another writer owns
-    // it, so the created path is stored back here: the payload is streamed
-    // out of the spill after the branch that fills it, which means both the
-    // path and the cleanup guard have to live at function scope.
-    let mut spill = spill_path_for(cx.path());
+    // The path of the spill created below has to live at function scope: the
+    // payload is streamed out of it after the branch that fills it, so both
+    // the path and the cleanup guard outlive that branch.
+    let mut spill: Option<std::path::PathBuf> = None;
     let mut spill_guard: Option<SpillGuard> = None;
 
     // ── Compress into the spill (level 0 skips straight to STORE) and
@@ -93,9 +92,9 @@ pub(super) fn add_rar4_file_streaming(
             hasher: crc32fast::Hasher::new(),
             read: 0,
         };
-        let (created, spill_file) = crate::fs::atomic::create_temp(|| spill_path_for(cx.path()))?;
-        spill = created;
-        spill_guard = Some(SpillGuard(spill.clone()));
+        let (created, spill_file) = crate::fs::atomic::create_temp(cx.path())?;
+        spill_guard = Some(SpillGuard(created.clone()));
+        spill = Some(created);
         let mut spill_file = spill_file;
         let mut counter = CountingWriter::new(&mut spill_file);
         // A RAR 1.5 solid run's encoder is advanced by the trial encode
@@ -219,7 +218,9 @@ pub(super) fn add_rar4_file_streaming(
     let source_path = if method == crate::format::rar4::RAR4_METHOD_STORE {
         path.to_path_buf()
     } else {
-        spill.clone()
+        spill
+            .clone()
+            .expect("a compressed member is streamed out of its spill")
     };
     // Each generation has its own cipher for the member payload, and only
     // RAR 3.x adds a salt: RAR 2.x and 3.x encrypt whole 16-byte blocks

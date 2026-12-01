@@ -34,7 +34,7 @@ use crate::format::rar4::{
     COMM_HEAD, ENDARC_HEAD, EnvelopePolicy, FILE_HEAD, MAIN_HEAD, MHD_LOCK, MHD_NEWNUMBERING,
     MHD_PASSWORD, MHD_RECOVERY, MHD_SOLID, MHD_VOLUME, NEWSUB_HEAD, read_block,
 };
-use crate::fs::atomic::{commit_files, create_temp, install_durable, temp_sibling_path};
+use crate::fs::atomic::{commit_files, create_temp, install_durable};
 use crate::fs::volume::{stale_volume_paths, volume_base_of};
 use crate::recovery::legacy_rr::{build_legacy_recovery_block, recovery_sector_count};
 
@@ -69,7 +69,7 @@ fn apply_multivolume_edits(
     let mut install: Vec<(PathBuf, PathBuf)> = Vec::new();
     for volume in archive.volume_paths.clone() {
         let is_first = volume == first_path;
-        let (tmp, mut out) = create_temp(|| temp_sibling_path(&volume)).map_err(RarError::Io)?;
+        let (tmp, mut out) = create_temp(&volume).map_err(RarError::Io)?;
         let staged = (|| -> RarResult<()> {
             let mut src = File::open(&volume).map_err(RarError::Io)?;
             // The first volume may carry an SFX stub; every later volume
@@ -579,7 +579,7 @@ pub(crate) fn edit_rar4(
     // block by block: member payloads are copied through a bounded buffer,
     // never materialized.
     let src_path = archive.path.clone();
-    let (tmp_path, mut out) = create_temp(|| temp_sibling_path(&src_path)).map_err(RarError::Io)?;
+    let (tmp_path, mut out) = create_temp(&src_path).map_err(RarError::Io)?;
     let rewrite = (|| -> RarResult<()> {
         let mut src = File::open(&src_path).map_err(RarError::Io)?;
         // The SFX stub (when any) is copied verbatim.

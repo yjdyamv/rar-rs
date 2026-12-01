@@ -342,7 +342,7 @@ mod tests {
         let parent = dir.path();
         std::fs::write(parent.join("set.part01.rar"), b"old").unwrap();
         std::fs::write(parent.join("set.part02.rar"), b"old").unwrap();
-        std::fs::write(parent.join(".set.rar.rar5tmp-1.part1.rar"), b"stage").unwrap();
+        std::fs::write(parent.join(".set.rar.1.tmp.part1.rar"), b"stage").unwrap();
         std::fs::write(parent.join("other.part01.rar"), b"other").unwrap();
 
         let keep = vec![parent.join("set.part01.rar")];

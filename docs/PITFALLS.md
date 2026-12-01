@@ -932,19 +932,35 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   pre-RAR3 的 codec 依赖 `MHD_SOLID`（这些版本不写 `FHD_SOLID`），并行路径
   必须用同一个判定，否则会把固实链拆到多个线程、解码出垃圾。两种格式的判定统一
   走 `parallel_solid_member`。
-- **临时文件名只保证唯一性，绝不能被解析回语义**：所有暂存/落盘/备份名都由
-  `fs::atomic::temp_suffix()` 拼成 `{pid:x}-{nanos:x}-{counter:x}`，唯一部分放在
-  名字**最前面**（`.<suffix>-<name>.rar5tmp`、`.spill`、`.rar4tmp`…）。进程内并发
-  靠计数器、跨进程靠 pid、时钟兜底，三者都不需要重试；`create_temp` 仍对
-  `AlreadyExists` 重试 8 次，只是为了容忍外部侵占。反例是 0.17.0 之前的
-  `.vn.rar4tmp-<hex>`：数字段落在**名字末尾**，`recovery::rev3::name` 的
-  `trailing_groups` 会把它当计数器解析成 `usize`，64 位下解析成功但值从不被使用，
-  32 位（i686 CI）下越界返回 `None`，整条 `.rev` 候选被丢弃，`rar a -vn -rv2`
-  报 `not a recovery-volume name`（约 1/28 的 CI 作业）。因此：需要「名字里有几段
-  数字/是否为零」时用 `trailing_digits`（不转数值），确实要计数时用 `u64` 解析并
-  显式限界；临时名自己不承载任何语义。回归：
+- **临时文件名一律 `.{原名}.tmp`，`.N` 只用于撞名**：所有暂存/落盘/备份/日志名
+  都由 `fs::atomic::primitives` 生成，形状固定为 `.{原名}.tmp`（撞名时
+  `.{原名}.1.tmp`，最多到 `.999.tmp`）、`.{原名}.commit.j`、`.{原名}.commit.done`、
+  `.{原名}.bak`，暂存目录同形（`.{原名}.tmp/`）。三条约束同时成立：名字以点开头
+  （在暂存期间不可见）、`.tmp` 永远在最后（因此**永远不会以数字段结尾**）、撞名只在
+  `.tmp` 前插入计数器。`temp_name(base, attempt, tail)` 把「调用方之后还要追加的尾
+  巴」（最宽的是 `VOLUME_TAIL = ".part16384.rar"`）也计入 255 字节预算，只截断
+  `base`，所以任何原本合法的名字都能派生出合法的临时名——0.17.0 之前
+  `VOLUME_TAIL_RESERVE` 只留 15 字节，base ≥ 233 的 `-v` 建卷直接报
+  `os error 123`。截断按字符边界走（`shortened_to`），CJK 名不会产生半个字符。
+  **被截断的只是暂存名**：`PendingCommit::Volumes { tmp_base, final_base }` 用
+  `final_base` 重算最终卷名，安装出去的归档名与用户输入完全一致；真正超长的**最终
+  名**仍然拒绝（截断不是让人写出非法名字的许可）。
+  反例是 0.17.0 之前的 `.vn.rar4tmp-<hex>`：数字段落在**名字末尾**，
+  `recovery::rev3::name` 的 `trailing_groups` 会把它当计数器解析成 `usize`，64
+  位下解析成功但值从不被使用，32 位（i686 CI）下越界返回 `None`，整条 `.rev`
+  候选被丢弃，`rar a -vn -rv2` 报 `not a recovery-volume name`（约 1/28 的 CI
+  作业）。因此：需要「名字里有几段数字/是否为零」时用 `trailing_digits`（不转数
+  值），确实要计数时用 `u64` 解析并显式限界；临时名自己不承载任何语义。
+  进程内唯一性靠 `create_temp` 的 `AlreadyExists` 重试（最多 999），跨进程靠文件
+  系统本身——名字里不再放 pid/时钟，**「看起来唯一」不等于唯一，只有 `create_new`
+  成功才算**。
+  「没有残留暂存文件」之类的断言必须用 `rar_rs::is_staging_name(name)` 判形
+  （`.tmp`/`.bak` 扩展名、`.commit.` 子串），不要再写 `contains("rar5tmp")`：
+  改名之后那种过滤条件匹配不到任何东西，断言会静默变成永真。回归：
   `fs::atomic::tests::temp_names_do_not_end_in_a_digit_run`、
-  `fs::atomic::tests::create_temp_re_rolls_a_taken_name`。
+  `fs::atomic::tests::create_temp_re_rolls_a_taken_name`、
+  `fs::atomic::tests::temp_names_fit_a_component_next_to_a_long_name`、
+  `fs::atomic::tests::temp_name_truncation_is_char_boundary_safe`。
 - **`create_temp` 返回的句柄必须先关闭再安装**：Windows 上 `replace_file` 移动
   staging 文件时，若同进程还有句柄持有它，会失败为
   `os error 32（另一个程序正在使用此文件）`。`materialize_member_file`、

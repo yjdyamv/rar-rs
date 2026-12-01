@@ -14,7 +14,7 @@ use crate::engine::MemberPlan;
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::headers::FileHeader;
 use crate::format::rar5::{COMP_METHOD_STORE, FILE_FLAG_DIRECTORY};
-use crate::fs::atomic::{parent_dir, read_write_create, temp_suffix};
+use crate::fs::atomic::{VOLUME_TAIL, parent_dir, read_write_create, temp_name};
 
 use super::super::{PendingCommit, volume_base_of, volume_path, volume_path_padded};
 
@@ -191,7 +191,7 @@ impl RarArchive {
         // Write to a temporary volume base and rename over the originals
         // only after every volume succeeded (a failure never destroys the
         // original set).
-        let tmp_base = format!(".{}-{base}.rar5tmp", temp_suffix());
+        let tmp_base = temp_name(&base, 0, VOLUME_TAIL);
         let tmp_base_path = parent.join(&tmp_base);
         let saved_path = self.path.clone();
 
@@ -263,7 +263,7 @@ impl RarArchive {
         let base = volume_base_of(&self.path);
         let parent = parent_dir(&self.path);
         crate::fs::atomic::recover_interrupted_commit(&parent, &base)?;
-        let tmp_base = format!(".{}-{base}.rar5tmp", temp_suffix());
+        let tmp_base = temp_name(&base, 0, VOLUME_TAIL);
         let tmp_base_path = parent.join(&tmp_base);
         let saved_path = self.path.clone();
         let deleted = vec![false; self.entries.len()];
@@ -324,10 +324,12 @@ impl RarArchive {
         saved_path: &Path,
         defer_close: bool,
     ) -> RarResult<()> {
-        // Write the new volume set. Swapping `self.path` makes the
-        // streamed payload spill file land next to the temporary volumes;
-        // volume naming itself comes from the staged `pending` set.
-        self.path = tmp_base_path.to_path_buf();
+        // Write the new volume set. `self.path` is only used to place the
+        // streamed payload spill (`.{base}.rar.tmp`, next to the final
+        // archive); volume naming itself comes from the staged `pending`
+        // set, so the staged base never has to reach the spill path.
+        let _ = tmp_base_path;
+        self.path = parent.join(format!("{base}.rar"));
         self.write_ctx_mut().output.volume_size = Some(volume_size);
         self.volume_paths = vec![volume_path(parent, base, 1)];
         self.write_ctx_mut().output.current_volume = 1;

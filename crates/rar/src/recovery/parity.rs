@@ -10,7 +10,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use crate::error::{RarError, RarResult};
-use crate::fs::atomic::{StagedSet, create_temp, temp_sibling_path};
+use crate::fs::atomic::{StagedSet, create_temp};
 
 /// A set of parity files staged as temporary siblings and installed as one
 /// journaled commit.
@@ -40,7 +40,7 @@ impl ParitySet {
     /// write handle. The set removes it unless [`Self::commit`] succeeds;
     /// builders must close the handle before committing.
     pub(crate) fn stage(&mut self, final_path: &Path) -> RarResult<(PathBuf, File)> {
-        let (staged, file) = create_temp(|| temp_sibling_path(final_path))?;
+        let (staged, file) = create_temp(final_path)?;
         self.finals.push(final_path.to_path_buf());
         self.staged.track(staged.clone(), final_path);
         Ok((staged, file))
@@ -95,7 +95,7 @@ mod tests {
         let leftovers: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.contains("rar5"))
+            .filter(|name| crate::fs::atomic::is_staging_name(name))
             .collect();
         assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
     }

@@ -1339,20 +1339,20 @@ fn sanitize_archive_path_normalizes_safe_names() {
     assert_eq!(sanitize_archive_path("dir/", false).unwrap(), "dir");
 }
 
-/// Names of leftover staging files (`.rar5tmp-*`) in `dir`.
+/// Names of leftover staging files (`.<name>.tmp`) in `dir`.
 fn temp_leftovers(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.contains("rar5tmp"))
+        .filter(|n| crate::fs::atomic::is_staging_name(n))
         .collect()
 }
 
 fn staging_size(dir: &Path) -> u64 {
     let staged = temp_leftovers(dir)
         .into_iter()
-        .find(|name| name.contains("rar5tmp"))
+        .find(|name| std::path::Path::new(name).extension() == Some("tmp".as_ref()))
         .expect("a staged archive file");
     std::fs::metadata(dir.join(staged)).unwrap().len()
 }
@@ -1636,6 +1636,48 @@ fn multivolume_creation_stages_volumes_until_close() {
     assert!(dir.path().join("mv.part2.rar").exists());
     assert!(temp_leftovers(dir.path()).is_empty());
     let mut rar = RarArchive::open(&path).unwrap();
+    assert_eq!(
+        rar.read_with_options("data.bin", Default::default())
+            .unwrap(),
+        data
+    );
+}
+
+/// A volume set whose *final* names fill a 255-byte component must still
+/// build: the staged names are the ones that get truncated, and the install
+/// puts the volume back on the user's own base.
+#[test]
+fn multivolume_creation_fits_a_long_base() {
+    let dir = tempfile::tempdir().unwrap();
+    // 240 + `.part16384.rar` (14) + `.part1.rar` (10) lands within 255 for
+    // the widest part; the shortest base that used to fail was 233.
+    let base = "n".repeat(240);
+    let path = dir.path().join(format!("{base}.rar"));
+    let data = vec![7u8; 80000];
+    let mut ar = RarArchive::create_with_options(
+        &path,
+        crate::options::CreateOptions {
+            volume_size: Some(30000),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    ar.add_bytes("data.bin", &data, 0).unwrap();
+    // The staged volume names are truncated to fit; the finals are not.
+    assert!(!dir.path().join(format!("{base}.part1.rar")).exists());
+    ar.close().unwrap();
+
+    let first = dir.path().join(format!("{base}.part1.rar"));
+    assert!(
+        first.exists(),
+        "the final volume keeps the full base: {:?}",
+        all_files(dir.path())
+    );
+    assert!(
+        !all_files(dir.path()).iter().any(|name| name.len() > 255),
+        "a component exceeded 255 bytes"
+    );
+    let mut rar = RarArchive::open(&first).unwrap();
     assert_eq!(
         rar.read_with_options("data.bin", Default::default())
             .unwrap(),

@@ -8,40 +8,179 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{RarError, RarResult};
 
-/// Build the distinguishing part of a temp-sibling name.
+/// Longest file-name component the common filesystems accept.
 ///
-/// Uniqueness rests on three independent pieces, so losing one does not lose
-/// the property: the process id (two `rar` processes on the same archive),
-/// the wall clock in nanoseconds (two processes started in the same
-/// tick-ish window), and a process-local counter (two staging calls inside
-/// one process). The clock degrades to `0` when the system time is unreadable
-/// (`duration_since` errors on a clock before the epoch), which is why it
-/// cannot be the only piece.
+/// This is a filesystem limit, not a Windows one: 255 bytes on
+/// ext4/xfs/btrfs/APFS (`NAME_MAX`, byte-based, so ~85 CJK characters), 255
+/// UTF-16 code units on NTFS. Only a *component* is budgeted here; the length
+/// of a whole path is the platform's business (std adds the `\?\` verbatim
+/// prefix on Windows, Linux has `PATH_MAX` = 4096).
+pub(crate) const COMPONENT_MAX: usize = 255;
+
+/// Extension every staged sibling carries. It sits last so a temporary name
+/// never ends in a digit run, which keeps `recovery::rev3::name` from reading
+/// a counter off a staging name (see `docs/PITFALLS.md`). Its two characters
+/// also cap the collision counter at three digits.
+pub(crate) const TEMP_EXT: &str = ".tmp";
+
+/// Highest collision counter tried before giving up (`.999.tmp`).
+const MAX_TEMP_COUNTER: usize = 999;
+
+/// Widest tail a caller appends *after* a staging name, charged to the name
+/// budget so the result still fits one component. A volume set is the worst
+/// case: `{base}.part16384.rar`.
+pub(crate) const VOLUME_TAIL: &str = ".part16384.rar";
+
+/// Fixed name of the commit marker. Recomputable from the base after a crash,
+/// so it carries no counter of its own.
+pub(crate) const COMMIT_DONE_TAIL: &str = ".commit.done";
+
+/// Fixed name of the in-flight commit journal, recomputable after a crash.
+pub(crate) const COMMIT_JOURNAL_TAIL: &str = ".commit.j";
+
+/// Name of the journal while it is being written: what a reader sweeps after
+/// a crash between writing and renaming it.
+pub(crate) const COMMIT_JOURNAL_WRITING_TAIL: &str = ".commit.j.tmp";
+
+/// Hidden sibling used to park a destination file during a commit.
+pub(crate) const BACKUP_TAIL: &str = ".bak";
+
+/// Whether `path` (a bare file name or a full path) is one of the transient
+/// names this module generates: a staging sibling or directory
+/// (`.<name>.tmp`), a staged volume (`.<name>.tmp.part1.rar`, where only the
+/// inner `.tmp` survives), a commit journal or marker (`.commit.`), or a
+/// parked destination (`.bak`).
 ///
-/// The result is a hex string on purpose: no digit run at the end of it can
-/// be mistaken for a *count*. Temp names are opaque; see `docs/PITFALLS.md`
-/// ("临时文件名只保证唯一性"), where parsing one back is called out as a bug.
-pub(crate) fn temp_suffix() -> String {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let counter = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    // `-` keeps the three variable-width hex fields unambiguous: plain
-    // concatenation would let pid 0x1 + nanos 0x23 and pid 0x12 + nanos 0x3
-    // produce the same string.
-    format!("{:x}-{nanos:x}-{counter:x}", std::process::id())
+/// Every generated name is hidden, so the leading dot on the last component is
+/// part of the test: a user's own `foo.tmp.rar` is not a staging file.
+/// Identification is deliberately by *shape* rather than by one suffix — the
+/// old `contains("rar5tmp")` filters could not match the current names at all,
+/// so every "no staging leftover" assertion silently stopped asserting.
+pub fn is_staging_name(path: &str) -> bool {
+    let Some(leaf) = Path::new(path).file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !leaf.starts_with('.') {
+        return false;
+    }
+    let leaf_path = Path::new(leaf);
+    leaf_path.extension() == Some("tmp".as_ref())
+        || leaf_path.extension() == Some("bak".as_ref())
+        || leaf.contains(".tmp.")
+        || leaf.contains(".commit.")
 }
 
-/// Build a unique temporary sibling path for atomic extraction.
-pub(crate) fn temp_sibling_path(dest_path: &Path) -> PathBuf {
-    let file_name = dest_path
-        .file_name()
+/// Shorten `text` to `budget` bytes on a character boundary.
+pub(crate) fn shortened_to(text: &str, budget: usize) -> &str {
+    if text.len() <= budget {
+        return text;
+    }
+    let mut end = budget;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Build the `attempt`-th temporary name for `base`: `.{base}.tmp`,
+/// `.{base}.1.tmp`, `.{base}.2.tmp`, …
+///
+/// `tail` is whatever the caller appends after the name (a volume suffix, or
+/// nothing), so it is charged against the component budget here instead of by
+/// every caller. Only `base` is shortened: the leading dot, the counter, the
+/// extension and the tail always survive, so the result is a legal name for
+/// any base that was legal to begin with.
+pub(crate) fn temp_name(base: &str, attempt: usize, tail: &str) -> String {
+    let counter = if attempt == 0 {
+        String::new()
+    } else {
+        format!(".{attempt}")
+    };
+    let fixed = 1 + counter.len() + TEMP_EXT.len() + tail.len();
+    let budget = COMPONENT_MAX.saturating_sub(fixed);
+    format!(".{}{counter}{TEMP_EXT}", shortened_to(base, budget))
+}
+
+/// Build a name that must stay *recomputable* from the base after a crash, so
+/// it carries no counter: `.commit.j`, `.commit.done`, `.bak`.
+pub(crate) fn fixed_name(base: &str, tail: &str) -> String {
+    let fixed = 1 + tail.len();
+    let budget = COMPONENT_MAX.saturating_sub(fixed);
+    format!(".{}{tail}", shortened_to(base, budget))
+}
+
+/// The file name of `path` as text, or `entry` when it has none.
+pub(crate) fn base_name(path: &Path) -> String {
+    path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "entry".to_string());
-    let tmp_name = format!(".{}-{file_name}.rar5tmp", temp_suffix());
-    dest_path.with_file_name(tmp_name)
+        .unwrap_or_else(|| "entry".to_string())
+}
+
+/// The temporary sibling `name` of `dest_path`, in the same directory.
+pub(crate) fn temp_sibling_named(dest_path: &Path, name: &str) -> PathBuf {
+    dest_path.with_file_name(name)
+}
+
+/// Whether a failed creation of `temp_name(base, attempt, _)` should move on
+/// to the next counter. Only a name another writer already owns is retried: a
+/// missing directory or a permission failure is reported on the first try.
+fn retryable(error: &io::Error, attempt: usize) -> bool {
+    error.kind() == io::ErrorKind::AlreadyExists && attempt < MAX_TEMP_COUNTER
+}
+
+/// Create the staged sibling of `dest` and return it with its open handle.
+///
+/// The returned path is what the caller stages into and later installs; the
+/// final destination name is never derived from it.
+pub(crate) fn create_temp(dest: &Path) -> io::Result<(PathBuf, File)> {
+    let base = base_name(dest);
+    let mut attempt = 0;
+    loop {
+        let path = temp_sibling_named(dest, &temp_name(&base, attempt, ""));
+        match read_write_create(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if retryable(&error, attempt) => attempt += 1,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Create the first volume of a staged volume set and return the temporary
+/// *base* name the pending commit has to remember, with its open handle.
+///
+/// `volume_path` maps that base to the actual first-volume path, because the
+/// three writers disagree on the naming (`{base}.part1.rar`,
+/// `{base}.rar`, `{base}.rNN`). [`VOLUME_TAIL`] is charged to the base budget
+/// so the widest part suffix still fits one component.
+pub(crate) fn create_staged_volume(
+    base: &str,
+    volume_path: impl Fn(&str) -> PathBuf,
+) -> io::Result<(String, File)> {
+    let mut attempt = 0;
+    loop {
+        let staged = temp_name(base, attempt, VOLUME_TAIL);
+        match read_write_create(&volume_path(&staged)) {
+            Ok(file) => return Ok((staged, file)),
+            Err(error) if retryable(&error, attempt) => attempt += 1,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Create a staging *directory* for the volume base `base`, in `dir`.
+///
+/// Returns the directory's full path; a directory another process (or a
+/// crashed run) already owns is skipped, never reused.
+pub(crate) fn create_dir_temp(dir: &Path, base: &str) -> io::Result<PathBuf> {
+    let mut attempt = 0;
+    loop {
+        let path = dir.join(temp_name(base, attempt, VOLUME_TAIL));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if retryable(&error, attempt) => attempt += 1,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Create a new file for both reading and writing. Archive staging paths must
@@ -53,35 +192,6 @@ pub(crate) fn read_write_create(path: &Path) -> io::Result<File> {
         .write(true)
         .create_new(true)
         .open(path)
-}
-
-/// Retry [`read_write_create`] with a fresh sibling name while another writer
-/// already owns the name.
-///
-/// `rename` here is a pure file-name replacement: the suffix is not a
-/// parameter of the name, so re-rolling the whole path is the honest way to
-/// avoid a collision. `AlreadyExists` is the only retried error — a missing
-/// directory or a permission failure is reported on the first try.
-pub(crate) fn create_temp<F>(mut make_path: F) -> io::Result<(PathBuf, File)>
-where
-    F: FnMut() -> PathBuf,
-{
-    const ATTEMPTS: usize = 8;
-    let mut last = None;
-    for _ in 0..ATTEMPTS {
-        let path = make_path();
-        match read_write_create(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last = Some(error),
-            Err(error) => return Err(error),
-        }
-    }
-    Err(last.unwrap_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "could not create a unique temporary file",
-        )
-    }))
 }
 
 /// Copy exactly `limit` bytes from `reader` to `writer`.

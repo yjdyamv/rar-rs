@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{RarError, RarResult};
 
-use super::primitives::{create_temp, install_durable, temp_sibling_path};
+use super::primitives::{create_temp, install_durable};
 
 /// One staged file: a fresh sibling created atomically, installed over its
 /// destination by [`Self::commit`], and removed on drop while uncommitted.
@@ -25,7 +25,7 @@ pub(crate) struct StagedFile {
 impl StagedFile {
     /// Create a fresh staged sibling for `dest` and return its write handle.
     pub(crate) fn create(dest: &Path) -> RarResult<(Self, File)> {
-        let (staged, file) = create_temp(|| temp_sibling_path(dest))?;
+        let (staged, file) = create_temp(dest)?;
         Ok((Self::adopt(staged, dest), file))
     }
 
@@ -109,11 +109,10 @@ impl StagedVolumeSet {
         }
         let parent = crate::fs::atomic::parent_dir(&volumes[0]).to_path_buf();
         let base = crate::fs::volume::volume_base_of(&volumes[0]);
-        let dir = parent.join(format!(
-            ".{base}.stage-{}",
-            crate::fs::atomic::temp_suffix()
-        ));
-        fs::create_dir_all(&dir).map_err(RarError::Io)?;
+        // The staging directory keeps the original volume names inside it,
+        // so a restore-aware scheme can still find them; only the directory
+        // name is generated (`.{base}.tmp`).
+        let dir = crate::fs::atomic::create_dir_temp(&parent, &base).map_err(RarError::Io)?;
         {
             let copy = |path: &Path| -> RarResult<()> {
                 let name = path
@@ -236,7 +235,7 @@ pub struct StagedCopy {
 impl StagedCopy {
     /// Copy `dest` to a fresh sibling next to it.
     pub fn create(dest: &Path) -> RarResult<Self> {
-        let (staged, file) = create_temp(|| temp_sibling_path(dest))?;
+        let (staged, file) = create_temp(dest)?;
         drop(file);
         if let Err(error) = fs::copy(dest, &staged) {
             let _ = fs::remove_file(&staged);

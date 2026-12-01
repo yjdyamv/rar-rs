@@ -16,7 +16,7 @@ use crate::engine::DecryptedPayload;
 use crate::engine::Engine;
 use crate::engine::{ArchiveEntry, MAX_DICT_SIZE_LOG};
 use crate::error::{RarError, RarResult};
-use crate::fs::atomic::{create_temp, replace_file, temp_sibling_path};
+use crate::fs::atomic::{create_temp, replace_file};
 use crate::fs::safe_path::sanitize_archive_path_corrected;
 #[cfg(feature = "parallel")]
 use crate::model::FileHeader;
@@ -215,7 +215,7 @@ fn member_mtime(hdr: &crate::model::FileHeader) -> Option<std::time::SystemTime>
 /// denied"), while a non-empty directory is a create error. The directory
 /// case has to be explicit on Windows, where `ReplaceFileW` cannot replace a
 /// directory — and a failed install removes the staged temp rather than
-/// leaving a stray `.name.rar5tmp-*` sibling behind.
+/// leaving a stray `.name.tmp` sibling behind.
 fn install_member_file(tmp_path: &Path, dest_path: &Path) -> RarResult<()> {
     let result = if dest_path.is_dir() {
         match fs::remove_dir(dest_path) {
@@ -273,7 +273,7 @@ fn materialize_member_file<F>(dest_path: &Path, keep_broken: bool, produce: F) -
 where
     F: FnOnce(&mut File) -> RarResult<()>,
 {
-    let (tmp_path, mut file) = create_temp(|| temp_sibling_path(dest_path))?;
+    let (tmp_path, mut file) = create_temp(dest_path)?;
     let result = (|| -> RarResult<()> {
         produce(&mut file)?;
         file.flush()?;

@@ -4,9 +4,8 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use crate::fs::atomic::temp_suffix;
 use crate::write_progress::ProgressTracker;
 
 /// Wraps a writer and counts the bytes written through it.
@@ -109,14 +108,4 @@ impl Drop for SpillGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
-}
-
-/// Temporary spill file for the streaming compressed paths, kept next to
-/// the archive being written.
-pub(crate) fn spill_path_for(archive_path: &Path) -> PathBuf {
-    let name = archive_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "archive".to_string());
-    archive_path.with_file_name(format!(".{}-{name}.spill", temp_suffix()))
 }

@@ -35,7 +35,7 @@ use super::{
 use crate::codec::legacy::rar15_encoder::{EncodeOptions, Unpack15Encoder};
 use crate::engine::{ArchiveEntry, Engine, LegacySolidEncoder, STREAM_COMPRESS_THRESHOLD};
 use crate::error::{RarError, RarResult};
-use crate::format::shared::engine::{CountingWriter, SpillGuard, spill_path_for};
+use crate::format::shared::engine::{CountingWriter, SpillGuard};
 use crate::model::DataChunk;
 
 /// The RAR 1.4 encoder policy for a compression level, mirroring the
@@ -412,7 +412,7 @@ fn add_rar13_file_streaming(
         (path.to_path_buf(), file_size, METHOD_STORE)
     } else {
         let mut source = fs::File::open(path)?;
-        let (spill, spill_file) = crate::fs::atomic::create_temp(|| spill_path_for(cx.path()))?;
+        let (spill, spill_file) = crate::fs::atomic::create_temp(cx.path())?;
         spill_guard = Some(SpillGuard(spill.clone()));
         let mut spill_file = spill_file;
         let mut counter = CountingWriter::new(&mut spill_file);
