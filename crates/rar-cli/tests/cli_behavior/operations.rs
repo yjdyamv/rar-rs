@@ -495,9 +495,10 @@ fn cli_sfx_strip_rejects_non_archive() {
 }
 
 /// `rar s` must not silently overwrite an existing `<base>.exe` (WinRAR asks
-/// first): a plain `s` refuses and leaves the file, `-y` overwrites it.
+/// first): without a console the official tool answers its prompt with EOF and
+/// aborts (255), `n` leaves the file, `y` and `-y` replace it.
 #[test]
-fn cli_sfx_refuses_to_clobber_existing_exe() {
+fn cli_sfx_asks_before_replacing_an_existing_exe() {
     let dir = make_temp_dir();
     std::fs::write(dir.path().join("f.txt"), b"sfx payload").unwrap();
     let module = dir.path().join("module.sfx");
@@ -513,16 +514,21 @@ fn cli_sfx_refuses_to_clobber_existing_exe() {
 
     let sfx_path = dir.path().join(format!("base.{}", sfx_ext()));
     std::fs::write(&sfx_path, b"EXISTING-PROGRAM").unwrap();
-    let status = std::process::Command::new(RAR_CLI)
+
+    // No console: WinRAR's prompt reads end-of-input and the run aborts with
+    // "Program aborted" and exit 255, leaving the program alone.
+    let out = std::process::Command::new(RAR_CLI)
         .args(["s", "--sfx-module"])
         .arg(&module)
         .arg("base.rar")
         .current_dir(dir.path())
-        .status()
+        .stdin(std::process::Stdio::null())
+        .output()
         .unwrap();
+    assert_eq!(out.status.code(), Some(255), "headless s must abort");
     assert!(
-        !status.success(),
-        "s must refuse to clobber an existing .exe"
+        String::from_utf8_lossy(&out.stdout).contains("Program aborted"),
+        "the abort must be reported"
     );
     assert_eq!(
         std::fs::read(&sfx_path).unwrap(),
@@ -530,11 +536,42 @@ fn cli_sfx_refuses_to_clobber_existing_exe() {
         "the existing executable must be untouched"
     );
 
+    // A terminal is not available to the test binary, so the prompt is forced
+    // on and answered from a file, like the `r` prompt tests do.
+    for (answer, replaced) in [("n", false), ("y", true)] {
+        let reply = dir.path().join(format!("reply-{answer}.txt"));
+        std::fs::write(&reply, format!("{answer}\n")).unwrap();
+        let out = std::process::Command::new(RAR_CLI)
+            .args(["s", "--sfx-module"])
+            .arg(&module)
+            .arg("base.rar")
+            .current_dir(dir.path())
+            .env("RAR_RS_FORCE_PROMPT", "1")
+            .stdin(std::fs::File::open(&reply).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "answer {answer}");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("Overwrite base.") && text.contains("[Y]es, [N]o"),
+            "answer {answer}: {text}"
+        );
+        assert_eq!(
+            std::fs::read(&sfx_path).unwrap() != b"EXISTING-PROGRAM",
+            replaced,
+            "answer {answer}: {text}"
+        );
+        if replaced {
+            std::fs::write(&sfx_path, b"EXISTING-PROGRAM").unwrap();
+        }
+    }
+
     let status = std::process::Command::new(RAR_CLI)
         .args(["s", "-y", "--sfx-module"])
         .arg(&module)
         .arg("base.rar")
         .current_dir(dir.path())
+        .stdin(std::process::Stdio::null())
         .status()
         .unwrap();
     assert!(status.success(), "s -y must overwrite");

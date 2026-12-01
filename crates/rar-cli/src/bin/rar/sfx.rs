@@ -1,8 +1,9 @@
 //! SFX conversion and the `default.sfx` module lookup.
 
 use crate::args::{ArchiveArgs, SfxArgs};
-use crate::error::CliResult;
+use crate::error::{self, CliResult};
 use crate::info;
+use crate::output;
 /// Convert an archive to or from SFX (like `rar s` / `rar s-`).
 pub(crate) fn cmd_sfx_strip(args: &ArchiveArgs) -> CliResult<()> {
     let archive_path = &args.archive;
@@ -59,9 +60,22 @@ pub(crate) fn cmd_sfx(args: &SfxArgs, assume_yes: bool) -> CliResult<()> {
         .unwrap_or_else(|| "archive".to_string());
     let out_path = format!("{base}.{}", sfx_extension());
     // Never clobber an existing executable -- and `<base>.exe` is very likely
-    // someone's program -- without `-y`, matching WinRAR's overwrite query.
+    // someone's program -- without `-y`. WinRAR asks its console overwrite
+    // question here and aborts with "Program aborted" (255) when the answer
+    // cannot be read, so a non-interactive `rar s` fails the same way instead
+    // of silently replacing a program.
     if !assume_yes && std::path::Path::new(&out_path).exists() {
-        return Err(format!("{out_path} already exists (use -y to overwrite)").into());
+        match confirm_sfx_overwrite(&out_path)? {
+            Some(true) => {}
+            Some(false) => {
+                info!("Done");
+                return Ok(());
+            }
+            None => {
+                info!("Program aborted");
+                return Err(error::CliError::silent(error::EXIT_USER_BREAK));
+            }
+        }
     }
     // Official `rar s` re-serializes the embedded archive (shortest member size
     // fields, rebuilt quick-open catalog, no inline recovery record, recomputed
@@ -126,6 +140,37 @@ pub(crate) fn make_executable(_path: &std::path::Path) {}
 /// Windows, `.sfx` elsewhere (official `rar s` on Linux writes `name.sfx`).
 pub(crate) fn sfx_extension() -> &'static str {
     if cfg!(windows) { "exe" } else { "sfx" }
+}
+
+/// WinRAR's `s` overwrite question: `Overwrite <name> ?` followed by its
+/// `[Y]es, [N]o, [A]ll, n[E]ver, [R]ename, [Q]uit` line, printed on stdout even
+/// under `-idq`. `Some(true)` replaces the file, `Some(false)` leaves it alone
+/// and the run still succeeds, and `None` means the answer could not be read --
+/// the caller reports "Program aborted" and exits 255, exactly what the official
+/// tool does without a console. An unrecognized answer asks again, like WinRAR;
+/// `r`/rename is not implemented and asks again too.
+fn confirm_sfx_overwrite(path: &str) -> CliResult<Option<bool>> {
+    use std::io::Write;
+
+    // Only ask when someone can answer: a headless run has no console, and the
+    // read below would otherwise block it forever.
+    if !output::interactive() {
+        return Ok(None);
+    }
+    loop {
+        print!("Overwrite {path} ?\n[Y]es, [N]o, [A]ll, n[E]ver, [R]ename, [Q]uit ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+            return Ok(None);
+        }
+        match line.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" | "a" | "all" => return Ok(Some(true)),
+            "n" | "no" | "e" | "never" => return Ok(Some(false)),
+            "q" | "quit" => return Ok(None),
+            _ => continue,
+        }
+    }
 }
 
 /// Locate an SFX module. Our own console stub (`rar-sfx[.exe]` next to the
