@@ -247,9 +247,15 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **无控制台且非静默时的覆盖询问**：官方先打印再读 stdin 失败并
   `Program aborted`；我们直接按跳过处理（不询问、继续、全跳则 exit 10）。同一
   TTY 场景与官方一致。
-- **RAR4 成员注释（`cf`）**：v29+ 写侧在成员数据后发射**独立**
-  `COMM_HEAD`（0x75），官方 6.23/7.23 `t`/`x` 均
-  `All OK`；pre-RAR3（`unp_ver`<29）保持嵌套布局。多卷成员注释继续拒绝。
+- **RAR4 成员注释（`cf`）是 `CMT` 子块，不是 `COMM_HEAD`**：member 数据之后是一个
+  `NEWSUB`（0x7a）`CMT` 块，`attr` 最高位（`0x80000000`）标记「属于成员」
+  （归档注释同形但该位为 0），flag 上带 `FHD_SOLID`（0x0010），payload 用 `0x33`
+  或 `0x30` 均可（4.20 实测都能 `v` 出 `Comment:`）。旧实现写的是独立
+  `COMM_HEAD`（0x75），官方 3.93/4.20 的 `v` 根本看不见（`t`/`x` 之所以
+  `All OK` 是因为它们忽略未知块），读取侧也不认官方布局、还会把成员注释误当
+  归档注释——回归 `rar4_edit::tests::basic::member_comment_uses_the_official_cmt_block_layout`。
+  pre-RAR3（`unp_ver`<29）仍是嵌套 `COMM_HEAD` 布局，多卷成员注释继续拒绝。
+  `-hp` 时头被 header 加密、payload 是自己的 AES 流（与归档注释同一套两条加密层）。
 - **`-ed` / `-ed1` 语义**：`-ed` 是「完全不写目录记录」（属性丢失），`-ed1` 才是
   「只排除不含文件的目录」（子树有文件的目录保留）。
 - **Windows 联接点的 redirect 目标串**：我们写原始路径（反斜杠），WinRAR 写 NT

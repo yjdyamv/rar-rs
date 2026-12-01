@@ -12,8 +12,8 @@ use std::io::{Read, Seek, SeekFrom};
 use crate::archive::RarArchive;
 use crate::error::{RarError, RarResult};
 use crate::format::rar4::comment::{
-    comment_block_name_is_cmt, decode_comment_payload, decode_comment_stream,
-    decode_legacy_comment, parse_legacy_comment, trim_comment_terminator,
+    comment_block_is_member, comment_block_name_is_cmt, decode_comment_payload,
+    decode_comment_stream, decode_legacy_comment, parse_legacy_comment, trim_comment_terminator,
 };
 use crate::format::rar4::{
     ENDARC_HEAD, EnvelopePolicy, FHD_SALT, MAIN_HEAD, MHD_COMMENT, MHD_PASSWORD, NEWSUB_HEAD,
@@ -72,6 +72,10 @@ pub(crate) fn read_comment(archive: &RarArchive) -> RarResult<Option<Vec<u8>>> {
         } else if view.head_type == NEWSUB_HEAD
             && view.header.len() >= 32
             && comment_block_name_is_cmt(&view.header)
+            // A member comment (`rar cf`) is the same block shape with the
+            // member bit in `attr`; it sits after its member, not after the
+            // main header, and is not the archive comment.
+            && !comment_block_is_member(&view.header)
         {
             let method = view.header[25];
             let unp = u32::from_le_bytes(view.header[11..15].try_into().unwrap());

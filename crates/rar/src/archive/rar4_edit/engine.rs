@@ -27,7 +27,8 @@ use crate::archive::RarArchive;
 use crate::archive::transaction::EditSummary;
 use crate::error::{RarError, RarResult};
 use crate::format::rar4::comment::{
-    build_comment_block, comment_block_name_is_cmt, encode_comment_text, parse_legacy_comment,
+    build_comment_block, comment_block_is_member, comment_block_name_is_cmt, encode_comment_text,
+    parse_legacy_comment,
 };
 use crate::format::rar4::{
     COMM_HEAD, ENDARC_HEAD, EnvelopePolicy, FILE_HEAD, MAIN_HEAD, MHD_LOCK, MHD_NEWNUMBERING,
@@ -636,16 +637,22 @@ pub(crate) fn edit_rar4(
                         emit_block(&mut emitted, &rebuilt, &[], hp)?;
                         out.write_all(&emitted).map_err(RarError::Io)?;
                         copy_range(&mut src, &mut out, view.data_offset(), view.add_size)?;
-                        // RAR 3.x/4.x stores the replacement comment as a
-                        // standalone COMM_HEAD block after the member data.
+                        // RAR 3.x/4.x stores the replacement member comment
+                        // as a `CMT` NEWSUB block right after the member data,
+                        // flagged as a member comment (`attr` bit 31).
                         if let Some(Some(text)) = comment_change
                             && !text.is_empty()
                         {
-                            let block = crate::format::rar4::write::build_file_comment_block(text);
-                            // `HEAD_SIZE` spans the payload, so under `-hp`
-                            // the whole block is one encrypted header block.
+                            let (payload, unicode) = encode_comment_text(text);
+                            let (block, comment_data) =
+                                crate::format::rar4::write::build_member_comment_block(
+                                    &payload, unicode, hp,
+                                )?;
+                            // `HEAD_SIZE` covers the header only; the payload
+                            // follows it on disk. Under `-hp` the header is the
+                            // encrypted part.
                             let mut emitted = Vec::new();
-                            emit_block(&mut emitted, &block, &[], hp)?;
+                            emit_block(&mut emitted, &block, &comment_data, hp)?;
                             out.write_all(&emitted).map_err(RarError::Io)?;
                         }
                     } else {
@@ -660,10 +667,21 @@ pub(crate) fn edit_rar4(
                 // The member's old standalone comment: dropped (the
                 // replacement, if any, was emitted after its data).
                 drop_standalone_comment = false;
+            } else if view.head_type == NEWSUB_HEAD
+                && view.header.len() >= 32
+                && comment_block_name_is_cmt(&view.header)
+                && comment_block_is_member(&view.header)
+                && drop_standalone_comment
+            {
+                // The member's previous comment block (the official RAR
+                // 3.x/4.x layout): dropped, the replacement was emitted
+                // after the member's data.
+                drop_standalone_comment = false;
             } else if replace_comment
                 && view.head_type == NEWSUB_HEAD
                 && view.header.len() >= 32
                 && comment_block_name_is_cmt(&view.header)
+                && !comment_block_is_member(&view.header)
             {
                 // A comment change replaces the existing CMT block (the new
                 // one was already emitted after the main header).

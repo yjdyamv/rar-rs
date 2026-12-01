@@ -8,7 +8,7 @@ use crate::format::rar4::RAR4_METHOD_STORE;
 use crate::format::rar4::write::{
     FileHeaderParams, build_endarc_single, build_file_header, encode_file_name,
 };
-use crate::format::rar4::{COMM_HEAD, FHD_COMMENT, FHD_UNICODE, MHD_LOCK, MHD_RECOVERY};
+use crate::format::rar4::{FHD_COMMENT, FHD_UNICODE, MHD_LOCK, MHD_RECOVERY};
 use crate::recovery::legacy_rr::{
     build_legacy_recovery_block, recovery_sector_count, scan_protect,
 };
@@ -603,11 +603,12 @@ fn comment_encode_decode_symmetry() {
     );
 }
 
-/// `rar cf` writes the official RAR 3.x/4.x standalone member comment: no
-/// `FHD_COMMENT` nesting, a `COMM_HEAD` block after the member data whose
-/// HEAD_CRC covers only the 13-byte block header. Clearing drops the block.
+/// `rar cf` writes the official RAR 3.x/4.x member comment: no
+/// `FHD_COMMENT` nesting, a `CMT` NEWSUB block after the member data whose
+/// `attr` member bit marks it as a member comment (WinRAR 3.93/4.20 read it
+/// back with `v`). Clearing drops the block.
 #[test]
-fn member_comment_uses_the_standalone_comm_head_layout() {
+fn member_comment_uses_the_official_cmt_block_layout() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cf_layout.rar");
     let payload = b"payload for the commented member".to_vec();
@@ -642,18 +643,32 @@ fn member_comment_uses_the_standalone_comm_head_layout() {
     let head_size = u16::from_le_bytes([header[5], header[6]]) as usize;
     let packed = u32::from_le_bytes(header[7..11].try_into().unwrap()) as usize;
     let comment_offset = file_offset + head_size + packed;
-    assert_eq!(bytes[comment_offset + 2], COMM_HEAD);
-    let block_size =
-        u16::from_le_bytes([bytes[comment_offset + 5], bytes[comment_offset + 6]]) as usize;
-    assert_eq!(block_size, 13 + comment.len());
-    let head_crc = u16::from_le_bytes([bytes[comment_offset], bytes[comment_offset + 1]]);
     assert_eq!(
-        head_crc,
-        (crate::crc32::crc32(&bytes[comment_offset + 2..comment_offset + 13]) & 0xffff) as u16,
-        "HEAD_CRC covers only the 13-byte block header"
+        bytes[comment_offset + 2],
+        crate::format::rar4::NEWSUB_HEAD,
+        "the member comment is a CMT sub-block, not the legacy COMM_HEAD"
+    );
+    let block_flags = u16::from_le_bytes([bytes[comment_offset + 3], bytes[comment_offset + 4]]);
+    assert_ne!(
+        block_flags & crate::format::rar4::FHD_SOLID,
+        0,
+        "WinRAR flags a member comment block solid"
+    );
+    let block_head =
+        u16::from_le_bytes([bytes[comment_offset + 5], bytes[comment_offset + 6]]) as usize;
+    assert_eq!(block_head, 35);
+    let attr = u32::from_le_bytes(
+        bytes[comment_offset + 28..comment_offset + 32]
+            .try_into()
+            .unwrap(),
+    );
+    assert_ne!(
+        attr & crate::format::rar4::comment::MEMBER_COMMENT_ATTR,
+        0,
+        "the member bit distinguishes it from the archive comment"
     );
     assert_eq!(
-        &bytes[comment_offset + 13..comment_offset + block_size],
+        &bytes[comment_offset + block_head..comment_offset + block_head + comment.len()],
         comment
     );
 

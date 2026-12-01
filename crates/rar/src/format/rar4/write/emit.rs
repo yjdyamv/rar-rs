@@ -59,7 +59,7 @@ pub(super) fn emit_rar4_segment(
     level: u8,
 ) -> RarResult<(u64, u64)> {
     use crate::format::rar4::write::{
-        FileHeaderParams, build_file_comment_block, build_file_header,
+        FileHeaderParams, build_file_comment_block, build_file_header, build_member_comment_block,
     };
     use crate::format::rar4::{
         FHD_COMMENT, FHD_EXTTIME, FHD_PASSWORD, FHD_SALT, FHD_SOLID, FHD_SPLIT_AFTER,
@@ -84,10 +84,10 @@ pub(super) fn emit_rar4_segment(
     if solid_continuation {
         fhd |= FHD_SOLID;
     }
-    // RAR 3.x/4.x stores a member comment as a standalone COMM_HEAD block
-    // after the member's data (the layout official UnRAR accepts); pre-RAR3
-    // archives nest it inside the FILE_HEAD behind `FHD_COMMENT`, their
-    // historical layout.
+    // RAR 3.x/4.x stores a member comment as a `CMT` sub-block after the
+    // member's data (the layout WinRAR 3.93/4.20 read back with `v`);
+    // pre-RAR3 archives nest it inside the FILE_HEAD behind `FHD_COMMENT`,
+    // their historical layout.
     let standalone_comment =
         comment.is_some() && LegacyCodec::from_unp_ver(unp_ver) == Some(LegacyCodec::Rar29);
     if comment.is_some() && !standalone_comment {
@@ -178,16 +178,16 @@ pub(super) fn emit_rar4_segment(
     stream.write_all(&header_bytes)?;
     stream.write_all(data)?;
     let mut written = header_on_disk + data.len() as u64;
-    // Standalone member comment (RAR 3.x/4.x): a COMM_HEAD block right
-    // after the member data. The split path passes the comment to every
-    // segment, so only the final one carries it. Under `-hp` the whole
-    // block is header-encrypted (`HEAD_SIZE` spans its payload, matching
-    // the reader's `align16(head_size)` ciphertext block).
+    // Member comment (RAR 3.x/4.x): a `CMT` sub-block carrying the member
+    // bit in `attr`, right after the member data. The split path passes the
+    // comment to every segment, so only the final one carries it. Under
+    // `-hp` the block header is header-encrypted while the payload is its
+    // own AES stream, like the archive comment.
     if let Some(comment) = &comment
         && standalone_comment
         && !split_after
     {
-        let block = build_file_comment_block(comment);
+        let (block, comment_data) = build_member_comment_block(comment, false, None)?;
         let block_bytes = if header_encryption {
             let password = password
                 .as_deref()
@@ -197,7 +197,8 @@ pub(super) fn emit_rar4_segment(
             block
         };
         stream.write_all(&block_bytes)?;
-        written += block_bytes.len() as u64;
+        stream.write_all(&comment_data)?;
+        written += block_bytes.len() as u64 + comment_data.len() as u64;
     }
     this.add_bytes_written(written);
     Ok((data_offset, data.len() as u64))

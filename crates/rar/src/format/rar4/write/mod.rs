@@ -19,6 +19,7 @@ pub(crate) mod member;
 pub(crate) mod stream;
 
 use crate::error::{RarError, RarResult};
+pub(crate) use crate::format::rar4::comment::build_member_comment_block;
 use crate::format::rar4::{
     COMM_HEAD, ENDARC_HEAD, FHD_UNICODE, FILE_HEAD, LONG_BLOCK, MAIN_HEAD, RAR4_METHOD_STORE,
 };
@@ -158,11 +159,13 @@ pub(crate) fn build_file_header(p: &FileHeaderParams<'_>) -> RarResult<Vec<u8>> 
     Ok(buf)
 }
 
-/// Build a RAR4 per-file comment block (`COMM_HEAD` 0x75): the caller emits
-/// it either standalone after the member data (RAR 3.x/4.x layout) or nested
-/// after the extended-time area of a `FHD_COMMENT` `FILE_HEAD` (RAR 1.5–2.9
-/// layout). The comment is stored uncompressed (method `0x30`); the payload
-/// is the raw text bytes (UTF-8). Layout:
+/// Build the legacy RAR 1.5–2.9 per-file comment block (`COMM_HEAD` 0x75):
+/// the caller nests it after the extended-time area of a `FHD_COMMENT`
+/// `FILE_HEAD`. RAR 3.x/4.x member comments do **not** use this block — they
+/// are `CMT` sub-blocks (see
+/// [`build_member_comment_block`](crate::format::rar4::comment::build_member_comment_block)).
+/// The comment is stored uncompressed (method `0x30`); the payload is the raw
+/// text bytes (UTF-8). Layout:
 /// `HEAD_CRC(2) HEAD_TYPE(1)=0x75 HEAD_FLAGS(2) HEAD_SIZE(2) UNP_SIZE(2)
 ///  UNP_VER(1) METHOD(1)=0x30 COMM_CRC(2) payload`.
 pub(crate) fn build_file_comment_block(comment: &[u8]) -> Vec<u8> {

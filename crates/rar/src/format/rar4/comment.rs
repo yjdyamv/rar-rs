@@ -177,6 +177,33 @@ pub(crate) fn decode_comment_payload(payload: &[u8], unicode: bool) -> Vec<u8> {
     String::from_utf16_lossy(&units).into_bytes()
 }
 
+/// `attr` bit marking a `CMT` block as a *member* comment: WinRAR (3.x/4.x)
+/// writes `cf` comments as a `NEWSUB` `CMT` block placed right after the
+/// member's data, with this bit set and `FHD_SOLID` in its flags. The
+/// archive comment's block carries neither.
+pub(crate) const MEMBER_COMMENT_ATTR: u32 = 0x8000_0000;
+
+/// Whether a `CMT` header (as matched by [`comment_block_name_is_cmt`])
+/// belongs to a member rather than to the archive.
+pub(crate) fn comment_block_is_member(header: &[u8]) -> bool {
+    header.len() >= 32
+        && u32::from_le_bytes(header[28..32].try_into().unwrap()) & MEMBER_COMMENT_ATTR != 0
+}
+
+/// Build a `CMT` block for a *member* comment (`rar cf`), the official
+/// RAR 3.x/4.x layout: the caller emits it right after the member's data.
+/// Same envelope as the archive comment, plus the `FHD_SOLID` flag and
+/// [`MEMBER_COMMENT_ATTR`] in `attr`, which is how WinRAR tells the two
+/// apart (verified against 4.20). The payload is stored (method `0x30`),
+/// which 3.93, 4.20 and 6.23 all display.
+pub(crate) fn build_member_comment_block(
+    payload: &[u8],
+    unicode: bool,
+    password: Option<&str>,
+) -> RarResult<(Vec<u8>, Vec<u8>)> {
+    build_cmt_block(payload, unicode, password, true)
+}
+
 /// Build a NEWSUB `CMT` block carrying `payload` uncompressed (method
 /// STORE), shaped like WinRAR's comment block: a FILE_HEAD-form header
 /// (32 fixed bytes + the 3-byte name `CMT`) followed by the payload.
@@ -196,7 +223,19 @@ pub(crate) fn build_comment_block(
     unicode: bool,
     password: Option<&str>,
 ) -> RarResult<(Vec<u8>, Vec<u8>)> {
-    use crate::format::rar4::{FHD_PASSWORD, FHD_SALT};
+    build_cmt_block(payload, unicode, password, false)
+}
+
+/// Shared builder for the archive comment ([`build_comment_block`]) and the
+/// member comment ([`build_member_comment_block`]): a `member` block adds
+/// `FHD_SOLID` to its flags and [`MEMBER_COMMENT_ATTR`] to its attributes.
+fn build_cmt_block(
+    payload: &[u8],
+    unicode: bool,
+    password: Option<&str>,
+    member: bool,
+) -> RarResult<(Vec<u8>, Vec<u8>)> {
+    use crate::format::rar4::{FHD_PASSWORD, FHD_SALT, FHD_SOLID};
 
     let mut salt = None;
     let mut data = payload.to_vec();
@@ -221,6 +260,9 @@ pub(crate) fn build_comment_block(
     block.extend_from_slice(&[0u8, 0]); // header CRC, filled last
     block.push(NEWSUB_HEAD);
     let mut flags = LONG_BLOCK;
+    if member {
+        flags |= FHD_SOLID;
+    }
     if salt.is_some() {
         flags |= FHD_PASSWORD | FHD_SALT;
     }
@@ -236,7 +278,11 @@ pub(crate) fn build_comment_block(
     block.push(29); // unp_ver
     block.push(crate::format::rar4::RAR4_METHOD_STORE); // method
     block.extend_from_slice(&3u16.to_le_bytes()); // name_size
-    block.extend_from_slice(&u32::from(unicode).to_le_bytes()); // attr: bit 0 = UTF-16 payload
+    let mut attr = u32::from(unicode); // bit 0 = UTF-16 payload
+    if member {
+        attr |= MEMBER_COMMENT_ATTR;
+    }
+    block.extend_from_slice(&attr.to_le_bytes());
     block.extend_from_slice(b"CMT");
     if let Some(salt) = salt {
         block.extend_from_slice(&salt);

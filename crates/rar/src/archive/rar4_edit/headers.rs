@@ -3,10 +3,10 @@
 //! Both operations keep every other field byte-identical (high sizes, salt,
 //! extended time, flags) and recompute the header CRC16 over the reader's
 //! coverage; a legacy header carrying a nested comment has that coverage
-//! stop before the comment area. RAR 3.x/4.x comments are standalone
-//! `COMM_HEAD` blocks after the member data, so a comment change only
-//! strips the old nested layout here — the caller emits the replacement
-//! block itself (see `engine.rs`).
+//! stop before the comment area. RAR 3.x/4.x comments are `CMT` sub-blocks
+//! after the member data, so a comment change only strips the old nested
+//! layout here — the caller emits the replacement block itself (see
+//! `engine.rs`).
 
 use super::header_crc16;
 use crate::error::{RarError, RarResult};
@@ -101,8 +101,8 @@ pub(super) fn file_header_name(header: &[u8]) -> RarResult<String> {
 /// name or comment changes: the compressed payload is copied as-is, so only
 /// the header is rewritten. `strip_comment` truncates a legacy nested
 /// `FHD_COMMENT` subblock and clears the flag; the replacement comment is a
-/// standalone `COMM_HEAD` block the caller emits after the member data
-/// (RAR 3.x/4.x layout).
+/// `CMT` sub-block the caller emits after the member data (RAR 3.x/4.x
+/// layout).
 ///
 /// Everything except the name and the trailing comment area is preserved
 /// byte-identically (high sizes, salt, extended time, flags), matching the

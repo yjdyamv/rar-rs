@@ -721,6 +721,13 @@ pub fn list_technical(
             );
         }
         println!("{:>12}: {}", "Attributes", attributes_cell(&entry));
+        // RAR 1.5-4.x per-member comment (`rar cf`); WinRAR 4.20 prints it as a
+        // `Comment:` line under the member. RAR5 has no such block.
+        if let Some(comment) = entry.comment()
+            && !comment.is_empty()
+        {
+            println!("{:>12}: {}", "Comment", String::from_utf8_lossy(comment));
+        }
         if !entry.version().is_rar13() {
             let is_final = view.is_final_fragment(&entry, position);
             let label = if is_final { "CRC32" } else { "Pack-CRC32" };

@@ -23,11 +23,12 @@ use crate::error::{RarError, RarResult};
 use crate::format::decode_system_ansi;
 use crate::format::shared::split::{SplitMerge, SplitMergeError};
 use crate::model::{DataChunk, FileHeader};
+use crate::options::MAX_METADATA_BYTES;
 pub(crate) use envelope::{EnvelopePolicy, Rar4Block, read_block, resync_block};
 pub(crate) use read::{
     MemberDecodeOptions, decode_member_bytes, decode_member_bytes_to, member_crc,
 };
-use std::io::{Read, Seek};
+use std::io::{Read, Seek, SeekFrom};
 
 // ── Block types ────────────────────────────────────────────────────────────
 
@@ -44,10 +45,12 @@ pub(crate) const NEWSUB_HEAD: u8 = 0x7a;
 /// NEWSUB `RR` block but still read and rebuilt.
 pub(crate) const PROTECT_HEAD: u8 = 0x78;
 
-/// COMM_HEAD: a per-member comment block. RAR 3.x/4.x stores it as a
-/// standalone block after the member data; RAR 1.5–2.9 nested it inside the
-/// `FILE_HEAD` (flagged `FHD_COMMENT`). Distinct from `FILE_HEAD` (0x74) and
-/// `NEWSUB_HEAD` (0x7a).
+/// COMM_HEAD: the *legacy* per-member comment block. RAR 1.5–2.9 nested it
+/// inside the `FILE_HEAD` (flagged `FHD_COMMENT`); RAR 3.x/4.x replaced it
+/// with a `CMT` [`NEWSUB_HEAD`] block after the member data (see
+/// [`comment::build_member_comment_block`]). Accepted on read for old
+/// archives and for the `-hp` RAR 2.x writer path, never emitted for a
+/// RAR 3.x/4.x member comment.
 pub(crate) const COMM_HEAD: u8 = 0x75;
 
 /// Whether `head_type` is one of the RAR 1.5–4.x block types: `MARK_HEAD`
@@ -278,6 +281,96 @@ impl Rar4VolumeScan {
                             && entry.header.comment.is_none()
                         {
                             entry.header.comment = Some(comment);
+                        }
+                    }
+                }
+                NEWSUB_HEAD => {
+                    // A member comment is a `CMT` block flagged with the
+                    // member bit, placed after the member's data (the same
+                    // shape as an archive comment; `attr` tells them apart).
+                    // Its data area is bounded by the metadata limit like
+                    // every other comment payload.
+                    if block.header.len() >= 32
+                        && crate::format::rar4::comment::comment_block_name_is_cmt(&block.header)
+                        && crate::format::rar4::comment::comment_block_is_member(&block.header)
+                        && block.add_size <= MAX_METADATA_BYTES
+                    {
+                        // The data area was skipped by `read_block`; read it
+                        // back for decode.
+                        let data_len = block.add_size as usize;
+                        let mut data = vec![0u8; data_len];
+                        stream.seek(SeekFrom::Start(block.data_offset()))?;
+                        stream.read_exact(&mut data)?;
+                        let method = block.header[25];
+                        let unp = u32::from_le_bytes(block.header[11..15].try_into().unwrap());
+                        let unicode =
+                            u32::from_le_bytes(block.header[28..32].try_into().unwrap()) & 1 != 0;
+                        let payload = if block.flags & FHD_SALT != 0 {
+                            // Two cipher layers: the header was decrypted by
+                            // `read_block`, the data area is its own AES-128
+                            // stream keyed by the header-tail salt. Without
+                            // the password the comment stays unreadable.
+                            match password_bytes {
+                                Some(password) => {
+                                    let head_size =
+                                        u16::from_le_bytes([block.header[5], block.header[6]])
+                                            as usize;
+                                    let salt: Option<[u8; 8]> = head_size
+                                        .checked_sub(8)
+                                        .and_then(|start| block.header.get(start..head_size))
+                                        .and_then(|bytes| bytes.try_into().ok());
+                                    match salt {
+                                        Some(salt) => {
+                                            match crate::crypto::Rar30Cipher::new(
+                                                password,
+                                                Some(salt),
+                                            )
+                                            .and_then(|mut cipher| {
+                                                cipher.decrypt_in_place(&mut data)
+                                            }) {
+                                                Ok(()) => Some(data),
+                                                Err(_) => None,
+                                            }
+                                        }
+                                        None => None,
+                                    }
+                                }
+                                None => None,
+                            }
+                        } else {
+                            Some(data)
+                        };
+                        let payload = match payload {
+                            Some(mut payload) => {
+                                if method == RAR4_METHOD_STORE {
+                                    payload.truncate((unp as usize).min(payload.len()));
+                                    Some(payload)
+                                } else {
+                                    crate::format::rar4::comment::decode_comment_stream(
+                                        &mut std::io::Cursor::new(payload.as_slice()),
+                                        0,
+                                        payload.len() as u64,
+                                        method,
+                                        29,
+                                        unp as usize,
+                                    )
+                                    .ok()
+                                }
+                            }
+                            None => None,
+                        };
+                        if let Some(payload) = payload {
+                            let comment = crate::format::rar4::comment::decode_comment_payload(
+                                &payload, unicode,
+                            );
+                            let comment =
+                                crate::format::rar4::comment::trim_comment_terminator(&comment);
+                            let entry = self.merge.pending_mut().or_else(|| out.last_mut());
+                            if let Some(entry) = entry
+                                && entry.header.comment.is_none()
+                            {
+                                entry.header.comment = Some(comment);
+                            }
                         }
                     }
                 }
