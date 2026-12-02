@@ -507,59 +507,39 @@ fn cmd_extract(
     assume_yes: bool,
 ) -> CliResult<()> {
     let limits = size_limits(args)?;
-    let archives = ops::expand_archive_mask(&args.archive);
-    if archives.is_empty() {
-        // Official `x nomatch*.rar` finds no archives and exits 10.
-        info!("No files to extract");
-        return Err(error::CliError::silent(error::EXIT_NO_FILES));
-    }
-    let mut first_error: Option<error::CliError> = None;
-    for archive in &archives {
-        let (names, dest) = resolve_target_for(archive, args, misc)?;
-        let request = ops::ExtractRequest {
-            names,
-            include_masks: misc.include_masks.clone(),
-            exclude_masks: misc.exclude_masks.clone(),
-            dest,
-            flat: args.flat,
-            stdout: args.stdout,
-            threads: args.threads,
-            max_dict_size,
-            max_unpacked_bytes: limits.max_unpacked_bytes,
-            max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
-            mark_web: motw.clone(),
-            overwrite: args.overwrite.clone(),
-            explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
-            assume_yes,
-            auto_rename: args.auto_rename,
-            freshen: misc.freshen,
-            update: misc.update_files,
-            keep_broken: args.keep_broken,
-            set_mtime: ts.save_mtime,
-            set_creation_time: ts.save_ctime,
-            set_access_time: ts.save_atime,
-            skip_links: misc.skip_links,
-            allow_unsafe_links: misc.unsafe_links,
-            allow_names: misc.allow_names,
-            quiet_answers_yes: false,
-            version: common::version_selection(misc.version_control.as_deref())?,
-            strip_path_prefix: args.archive_path.clone(),
-        };
-        // Per-archive errors print and the run carries on with the next
-        // archive: official `x a*.rar` with a corrupt member archive reports
-        // `ERROR: Bad archive <name>` + "Total errors: 1" and still extracts
-        // the good ones, ending with the first error's code (measured 13
-        // with a corrupt archive in the mix).
-        let result = extract_one(archive, &request, password, args);
-        if let Err(e) = result {
-            eprintln!("ERROR: {e}");
-            first_error.get_or_insert(error::CliError::silent(e.exit_code()));
-        }
-    }
-    match first_error {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+    // The archive is already concrete: the dispatch layer expanded any
+    // archive-name mask (`ops::for_each_matched_archive`).
+    let (names, dest) = resolve_target_for(&args.archive, args, misc)?;
+    let request = ops::ExtractRequest {
+        names,
+        include_masks: misc.include_masks.clone(),
+        exclude_masks: misc.exclude_masks.clone(),
+        dest,
+        flat: args.flat,
+        stdout: args.stdout,
+        threads: args.threads,
+        max_dict_size,
+        max_unpacked_bytes: limits.max_unpacked_bytes,
+        max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
+        mark_web: motw,
+        overwrite: args.overwrite.clone(),
+        explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
+        assume_yes,
+        auto_rename: args.auto_rename,
+        freshen: misc.freshen,
+        update: misc.update_files,
+        keep_broken: args.keep_broken,
+        set_mtime: ts.save_mtime,
+        set_creation_time: ts.save_ctime,
+        set_access_time: ts.save_atime,
+        skip_links: misc.skip_links,
+        allow_unsafe_links: misc.unsafe_links,
+        allow_names: misc.allow_names,
+        quiet_answers_yes: false,
+        version: common::version_selection(misc.version_control.as_deref())?,
+        strip_path_prefix: args.archive_path.clone(),
+    };
+    extract_one(&args.archive, &request, password, args)
 }
 
 /// Extract one archive (the per-archive body of a wildcard expansion or the
@@ -609,53 +589,39 @@ fn cmd_extract_flat(
     assume_yes: bool,
 ) -> CliResult<()> {
     let limits = size_limits(args)?;
-    let archives = ops::expand_archive_mask(&args.archive);
-    if archives.is_empty() {
-        info!("No files to extract");
-        return Err(error::CliError::silent(error::EXIT_NO_FILES));
-    }
-    let mut first_error: Option<error::CliError> = None;
-    for archive in &archives {
-        let (names, dest) = resolve_target_for(archive, args, misc)?;
-        let request = ops::ExtractRequest {
-            names,
-            include_masks: misc.include_masks.clone(),
-            exclude_masks: misc.exclude_masks.clone(),
-            dest,
-            flat: true,
-            stdout: args.stdout,
-            threads: args.threads,
-            max_dict_size,
-            max_unpacked_bytes: limits.max_unpacked_bytes,
-            max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
-            mark_web: motw.clone(),
-            overwrite: args.overwrite.clone(),
-            explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
-            assume_yes,
-            auto_rename: args.auto_rename,
-            freshen: misc.freshen,
-            update: misc.update_files,
-            keep_broken: args.keep_broken,
-            set_mtime: ts.save_mtime,
-            set_creation_time: ts.save_ctime,
-            set_access_time: ts.save_atime,
-            skip_links: misc.skip_links,
-            allow_unsafe_links: misc.unsafe_links,
-            allow_names: misc.allow_names,
-            quiet_answers_yes: false,
-            version: common::version_selection(misc.version_control.as_deref())?,
-            strip_path_prefix: args.archive_path.clone(),
-        };
-        let result = extract_one(archive, &request, password, args);
-        if let Err(e) = result {
-            eprintln!("ERROR: {e}");
-            first_error.get_or_insert(error::CliError::silent(e.exit_code()));
-        }
-    }
-    match first_error {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+    // The archive is already concrete: the dispatch layer expanded any
+    // archive-name mask (`ops::for_each_matched_archive`).
+    let (names, dest) = resolve_target_for(&args.archive, args, misc)?;
+    let request = ops::ExtractRequest {
+        names,
+        include_masks: misc.include_masks.clone(),
+        exclude_masks: misc.exclude_masks.clone(),
+        dest,
+        flat: true,
+        stdout: args.stdout,
+        threads: args.threads,
+        max_dict_size,
+        max_unpacked_bytes: limits.max_unpacked_bytes,
+        max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
+        mark_web: motw,
+        overwrite: args.overwrite.clone(),
+        explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
+        assume_yes,
+        auto_rename: args.auto_rename,
+        freshen: misc.freshen,
+        update: misc.update_files,
+        keep_broken: args.keep_broken,
+        set_mtime: ts.save_mtime,
+        set_creation_time: ts.save_ctime,
+        set_access_time: ts.save_atime,
+        skip_links: misc.skip_links,
+        allow_unsafe_links: misc.unsafe_links,
+        allow_names: misc.allow_names,
+        quiet_answers_yes: false,
+        version: common::version_selection(misc.version_control.as_deref())?,
+        strip_path_prefix: args.archive_path.clone(),
+    };
+    extract_one(&args.archive, &request, password, args)
 }
 
 fn cmd_list(

@@ -1438,7 +1438,9 @@ where
     let mut first_error: Option<CliError> = None;
     for archive in &archives {
         if let Err(e) = op(archive) {
-            if !crate::output::silent() {
+            // Silent errors (an empty message) were already reported by the
+            // op itself; -inul suppresses even those lines, like official.
+            if !e.message().is_empty() && !crate::output::silent() {
                 eprintln!("ERROR: {e}");
             }
             first_error.get_or_insert(CliError::silent(e.exit_code()));
@@ -1468,7 +1470,7 @@ where
     for archive in &archives {
         if let Err(e) = op(archive) {
             if e.exit_code() == crate::error::EXIT_BAD_ARCHIVE {
-                if !crate::output::silent() {
+                if !e.message().is_empty() && !crate::output::silent() {
                     eprintln!("ERROR: {e}");
                 }
             } else {

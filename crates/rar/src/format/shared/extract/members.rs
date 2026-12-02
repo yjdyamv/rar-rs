@@ -158,12 +158,17 @@ const PARALLEL_MIN_UNPACKED: u64 = 8 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Destination {
     /// Extract the member to this path. `corrected` records that a Windows
-    /// reserved device name was rewritten (WinRAR warns about that case).
+    /// reserved device name was rewritten (WinRAR warns about that case);
+    /// `create_corrected` records that the literal name was rejected by the
+    /// host (invalid characters) and every invalid character became `_` —
+    /// official counts that as a create error (exit 9 through the CLI).
     Extract {
         /// Where the member is written.
         path: PathBuf,
         /// Whether a device name was corrected during sanitization.
         corrected: bool,
+        /// The literal member name when the host rejected it, else `None`.
+        create_corrected: Option<String>,
     },
     /// `-o-`: the destination already exists and must be left untouched.
     Skip(PathBuf),
@@ -173,14 +178,6 @@ pub(crate) enum Destination {
     /// members, ending the run with the create-error code (9) — measured
     /// against 7.23.
     CreateRefused(PathBuf),
-    /// The member's name carries characters the host filesystem rejects
-    /// (`* ? " < > |` on Windows). Official Rar/UnRAR attempt the literal
-    /// name, print "Cannot create <name>", correct every invalid character
-    /// to `_` ("Attempting to correct..." / "Renaming *.txt to _.txt"),
-    /// extract under the corrected name and end the run with the
-    /// create-error code (9) — measured against 7.23. The member IS
-    /// extracted; Unix hosts accept these names and never take this path.
-    CreateCorrected(PathBuf),
 }
 
 /// Whether an outcome for `entry` belongs in an [`ExtractionReport`]:
@@ -1276,18 +1273,27 @@ pub(crate) fn resolve_dest_path_with(
         }
     }
     // Members whose name carries characters the host filesystem rejects
-    // (`* ? " < > |` on Windows): official extracts them under a corrected
-    // name with every invalid character replaced by `_` (measured against
-    // 7.23), counting each as a create error. Unix hosts accept these names
-    // verbatim.
+    // (`* ? " < > |` on Windows): official attempts the literal name (fails),
+    // prints "Cannot create <name>", corrects every invalid character to `_`
+    // and extracts under the corrected name (measured against 7.23). The
+    // substitution is a pure name transform applied before everything else,
+    // so the corrected name flows through the same safe-path policy, the
+    // overwrite modes and the collision handling as any other member. Unix
+    // hosts accept these names verbatim. The literal name is threaded to the
+    // report ("Cannot create <literal>"); the extraction outcome decides
+    // whether the correction is reported at all.
+    let mut create_corrected = None;
     if let Some(corrected) = correct_host_invalid_name(&member_name) {
-        return Ok(Destination::CreateCorrected(dest_dir.join(corrected)));
+        let literal = std::mem::take(&mut member_name);
+        member_name = corrected;
+        create_corrected = Some(literal);
     }
     let (dest_path, corrected) = if options.flat_paths {
         if is_directory_entry(entry) {
             return Ok(Destination::Extract {
                 path: dest_dir.to_path_buf(),
                 corrected: false,
+                create_corrected: None,
             });
         }
         let (safe_name, corrected) =
@@ -1336,6 +1342,7 @@ pub(crate) fn resolve_dest_path_with(
                 return Ok(Destination::Extract {
                     path: next_free_name(&dest_path),
                     corrected,
+                    create_corrected: create_corrected.clone(),
                 });
             }
             crate::options::OverwriteChoice::Quit => return Err(RarError::Cancelled),
@@ -1395,6 +1402,7 @@ pub(crate) fn resolve_dest_path_with(
     Ok(Destination::Extract {
         path: dest_path,
         corrected,
+        create_corrected,
     })
 }
 
@@ -1444,9 +1452,18 @@ fn resolve_member_target(
     report: &mut ExtractionReport,
 ) -> RarResult<MemberTarget> {
     let dest_path = match resolve_dest_path(cx, entry, dest_dir)? {
-        Destination::Extract { path, corrected } => {
+        Destination::Extract {
+            path,
+            corrected,
+            create_corrected,
+        } => {
             if corrected && reports_outcome(entry, &cx.read_ctx().extract_options) {
                 report.record_corrected(entry.name().to_string());
+            }
+            if let Some(literal) = create_corrected
+                && reports_outcome(entry, &cx.read_ctx().extract_options)
+            {
+                report.record_create_corrected(literal);
             }
             path
         }
@@ -1461,14 +1478,6 @@ fn resolve_member_target(
                 report.record_create_refused(path.clone());
             }
             return Ok(MemberTarget::Done(path));
-        }
-        Destination::CreateCorrected(path) => {
-            if reports_outcome(entry, &cx.read_ctx().extract_options) {
-                report.record_create_corrected(entry.name().to_string());
-            }
-            // Fall through: the corrected path is materialized like any
-            // other file destination.
-            path
         }
     };
 
