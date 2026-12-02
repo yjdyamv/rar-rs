@@ -1436,19 +1436,35 @@ where
         return Err(CliError::silent(crate::error::EXIT_NO_FILES));
     }
     let mut first_error: Option<CliError> = None;
+    // A later archive whose members all exist (the default skip-existing) or
+    // whose members the -f/-u masks filtered away reports "no files" — in a
+    // multi-archive run that is not fatal: official carries on with the
+    // remaining archives (the -o+ run over them exits 0, measured). The run
+    // ends 10 only when EVERY archive came up empty.
+    let mut any_extracted = false;
     for archive in &archives {
-        if let Err(e) = op(archive) {
-            // Silent errors (an empty message) were already reported by the
-            // op itself; -inul suppresses even those lines, like official.
-            if !e.message().is_empty() && !crate::output::silent() {
-                eprintln!("ERROR: {e}");
+        match op(archive) {
+            Ok(()) => any_extracted = true,
+            Err(e) if e.exit_code() == crate::error::EXIT_NO_FILES => {
+                // The all-skipped variant carries an empty message and was
+                // already reported ("No files to extract") by the op; a
+                // member-mask no-match has a real message and prints here.
+                if !e.message().is_empty() && !crate::output::silent() {
+                    eprintln!("ERROR: {e}");
+                }
             }
-            first_error.get_or_insert(CliError::silent(e.exit_code()));
+            Err(e) => {
+                if !e.message().is_empty() && !crate::output::silent() {
+                    eprintln!("ERROR: {e}");
+                }
+                first_error.get_or_insert(CliError::silent(e.exit_code()));
+            }
         }
     }
     match first_error {
         Some(e) => Err(e),
-        None => Ok(()),
+        None if any_extracted => Ok(()),
+        None => Err(CliError::silent(crate::error::EXIT_NO_FILES)),
     }
 }
 
