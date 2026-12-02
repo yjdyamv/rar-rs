@@ -385,22 +385,24 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
                 )
             })
         }
-        Command::VerboseList(args) => ops::for_each_matched_archive(&args.archive, |archive| {
-            let mut args = args.clone();
-            args.archive = archive.to_string();
-            let names = listfile::expand(&args.names, cli.misc.list_files.as_deref())
-                .map_err(error::CliError::from)?;
-            let rar = ops::open_reader_quick(&args.archive, password)?;
-            let damaged = ops::report_damage(&rar);
-            ops::list_entries(
-                &rar,
-                &args.archive,
-                &names,
-                true,
-                ops::ServiceListing::default(),
-            );
-            ops::finish_read(damaged)
-        }),
+        Command::VerboseList(args) => {
+            ops::for_each_matched_archive_lenient(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                let names = listfile::expand(&args.names, cli.misc.list_files.as_deref())
+                    .map_err(error::CliError::from)?;
+                let rar = ops::open_reader_quick(&args.archive, password)?;
+                let damaged = ops::report_damage(&rar);
+                ops::list_entries(
+                    &rar,
+                    &args.archive,
+                    &names,
+                    true,
+                    ops::ServiceListing::default(),
+                );
+                ops::finish_read(damaged)
+            })
+        }
         Command::VerboseListBare(args) => {
             ops::for_each_matched_archive_lenient(&args.archive, |archive| {
                 let mut args = args.clone();
@@ -409,7 +411,7 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
             })
         }
         Command::VerboseListTechnical(args) => {
-            ops::for_each_matched_archive(&args.archive, |archive| {
+            ops::for_each_matched_archive_lenient(&args.archive, |archive| {
                 let mut args = args.clone();
                 args.archive = archive.to_string();
                 cmd_list_technical(

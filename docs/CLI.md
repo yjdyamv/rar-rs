@@ -112,9 +112,11 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   `ERROR: Bad archive <name>` + `Total errors: 1` per bad archive and ends
   with the first error's code (13 for a non-archive; measured against 7.23) —
   while the listing commands report a bad archive on stderr but always exit 0.
-  A mask matching no archive is exit 10. A volume set covered by the mask is
-  extracted once through its first volume (`x set.part*.rar` does not
-  re-extract the set per part).
+  A mask matching no archive exits 10 for `x`/`e`/`t`/`p`; the listing commands
+  treat it as an empty listing and exit 0 (6.23/7.23). A volume set covered by
+  the mask — bare or behind a directory prefix — is extracted once through its
+  first volume (`x set.part*.rar` and `x sub/set.part*.rar` do not re-extract
+  the set per part).
 - **Extraction destination**: the trailing argument is the destination when it
   ends with a path separator (`rar x arc.rar dest\`); an explicit `--dest` wins.
 - `rar d archive` without members is a successful no-op, like WinRAR.

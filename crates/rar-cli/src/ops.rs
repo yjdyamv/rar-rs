@@ -1406,7 +1406,12 @@ pub fn expand_archive_mask(archive: &str) -> Vec<String> {
         })
         .collect();
     matches.sort();
-    let expanded: std::collections::HashSet<String> = matches.iter().cloned().collect();
+    // Compare as `Path`s, not as strings: `matches` is built with `/` above,
+    // while `discover_volumes` returns a `PathBuf` whose display form uses the
+    // native separator (`sub\set.part1.rar` on Windows). A string set made
+    // every prefixed mask lose the dedup and reprocess each volume.
+    let expanded: std::collections::HashSet<std::path::PathBuf> =
+        matches.iter().map(std::path::PathBuf::from).collect();
     matches
         .into_iter()
         .filter(|archive| {
@@ -1414,7 +1419,7 @@ pub fn expand_archive_mask(archive: &str) -> Vec<String> {
             match volumes.first() {
                 Some(first) => {
                     first.as_path() == std::path::Path::new(archive)
-                        || !expanded.contains(&first.to_string_lossy().into_owned())
+                        || !expanded.contains(first.as_path())
                 }
                 None => true,
             }
@@ -1472,16 +1477,17 @@ where
 /// mask: a bad archive in the mask is reported on stderr but never reaches
 /// the exit code — official `l a*.rar` with a corrupt archive among the
 /// matches lists the good ones and exits 0, and so does `l <corrupt>.rar`
-/// alone ("..x.rar is not RAR archive", measured against 7.23). Every other
-/// error keeps its code: a missing archive is 10, a damaged member's
-/// listing is 3 (both pinned by the suite).
+/// alone ("..x.rar is not RAR archive", measured against 7.23). A mask that
+/// matches nothing is an empty listing and also exits 0 (measured 6.23/7.23);
+/// a *literal* missing archive keeps exit 10. Every other error keeps its
+/// code: a damaged member's listing is 3 (both pinned by the suite).
 pub fn for_each_matched_archive_lenient<F>(spec: &str, mut op: F) -> CliResult<()>
 where
     F: FnMut(&str) -> CliResult<()>,
 {
     let archives = expand_archive_mask(spec);
     if archives.is_empty() {
-        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+        return Ok(());
     }
     for archive in &archives {
         if let Err(e) = op(archive) {

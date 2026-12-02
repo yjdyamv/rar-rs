@@ -258,7 +258,7 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
             })
         }
         Command::VerboseListTechnical(args) => {
-            ops::for_each_matched_archive(&args.archive, |archive| {
+            ops::for_each_matched_archive_lenient(&args.archive, |archive| {
                 let mut args = args.clone();
                 args.archive = archive.to_string();
                 list::cmd_list_technical(
