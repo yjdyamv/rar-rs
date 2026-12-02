@@ -167,6 +167,12 @@ pub(crate) enum Destination {
     },
     /// `-o-`: the destination already exists and must be left untouched.
     Skip(PathBuf),
+    /// The destination name is occupied by a directory, so the member cannot
+    /// be created (`-o+` / `-y` plain-overwrite mode). Official Rar/UnRAR
+    /// print "Cannot create <name>" and keep going with the remaining
+    /// members, ending the run with the create-error code (9) — measured
+    /// against 7.23.
+    CreateRefused(PathBuf),
 }
 
 /// Whether an outcome for `entry` belongs in an [`ExtractionReport`]:
@@ -322,6 +328,7 @@ pub struct ExtractionReport {
     skipped: Vec<PathBuf>,
     refused: Vec<PathBuf>,
     corrected: Vec<String>,
+    create_refused: Vec<PathBuf>,
     failures: Vec<ExtractionFailure>,
 }
 
@@ -400,6 +407,19 @@ impl ExtractionReport {
         self.refused.len()
     }
 
+    /// Destination paths of the members a plain-overwrite run could not
+    /// create because a directory occupies the name (WinRAR prints
+    /// `Cannot create <name>` for each and ends the run with the
+    /// create-error code 9), in archive order.
+    pub fn create_refused(&self) -> &[PathBuf] {
+        &self.create_refused
+    }
+
+    /// Number of members whose destination name was occupied by a directory.
+    pub fn create_refused_count(&self) -> usize {
+        self.create_refused.len()
+    }
+
     /// Stored names whose Windows reserved device name was corrected during
     /// extraction (WinRAR prints `WARNING: Attempting to correct the invalid
     /// file or directory name` for each). Empty on POSIX.
@@ -446,6 +466,10 @@ impl ExtractionReport {
 
     pub(crate) fn record_refused(&mut self, path: PathBuf) {
         self.refused.push(path);
+    }
+
+    pub(crate) fn record_create_refused(&mut self, path: PathBuf) {
+        self.create_refused.push(path);
     }
 
     pub(crate) fn record_corrected(&mut self, name: String) {
@@ -1272,6 +1296,28 @@ pub(crate) fn resolve_dest_path_with(
 
     // `-or` (auto rename): when the destination exists, insert `(N)`
     // before the extension (like WinRAR: a.txt -> a(1).txt).
+    // Before that: a plain-overwrite run (`-o+` / `-y`) whose destination
+    // name is occupied by a *non-empty* directory cannot create the member.
+    // Official Rar/UnRAR report it per member ("Cannot create <name>") and
+    // keep going with the rest, ending the run with the create-error code
+    // (9); aborting there would lose every remaining member to one
+    // collision. An *empty* directory keeps the replace-on-install behavior
+    // (WinRAR swaps it for the file), which is why the emptiness matters.
+    let occupied_by_directory = dest_path.is_dir()
+        && std::fs::read_dir(&dest_path)
+            .map(|mut entries| entries.next().is_some())
+            .unwrap_or(false);
+    if !is_directory_entry(entry)
+        && entry.redirect().is_none()
+        && occupied_by_directory
+        && !options.skip_existing
+        && !options.prompt_overwrite
+        && !options.freshen
+        && !options.update
+        && !options.auto_rename
+    {
+        return Ok(Destination::CreateRefused(dest_path));
+    }
     let mut dest_path = dest_path;
     if options.auto_rename && !is_directory_entry(entry) {
         dest_path = next_free_name(&dest_path);
@@ -1337,6 +1383,12 @@ fn resolve_member_target(
         Destination::Skip(path) => {
             if reports_outcome(entry, &cx.read_ctx().extract_options) {
                 report.record_skipped(path.clone());
+            }
+            return Ok(MemberTarget::Done(path));
+        }
+        Destination::CreateRefused(path) => {
+            if reports_outcome(entry, &cx.read_ctx().extract_options) {
+                report.record_create_refused(path.clone());
             }
             return Ok(MemberTarget::Done(path));
         }

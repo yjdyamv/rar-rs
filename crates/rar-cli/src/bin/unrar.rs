@@ -501,6 +501,7 @@ fn cmd_extract(
             request.dest.display()
         );
         ops::refused_link_exit(&report)?;
+        ops::create_refused_exit(&report)?;
         ops::finish_read(damaged)?;
     }
     Ok(())
@@ -564,6 +565,7 @@ fn cmd_extract_flat(
             request.dest.display()
         );
         ops::refused_link_exit(&report)?;
+        ops::create_refused_exit(&report)?;
         ops::finish_read(damaged)?;
     }
     Ok(())

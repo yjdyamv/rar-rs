@@ -1375,6 +1375,20 @@ pub fn refused_link_exit(report: &ExtractionReport) -> CliResult<()> {
     Ok(())
 }
 
+/// A plain-overwrite run whose destination name was occupied by a directory:
+/// official Rar/UnRAR print `Cannot create <name>` per member, keep going
+/// with the rest, and end the run with the create-error code 9 (measured
+/// against 7.23).
+pub fn create_refused_exit(report: &ExtractionReport) -> CliResult<()> {
+    for path in report.create_refused() {
+        crate::info!("Cannot create {}", display_name(&path.to_string_lossy()));
+    }
+    if report.create_refused_count() > 0 {
+        return Err(CliError::silent(crate::error::EXIT_CREATE));
+    }
+    Ok(())
+}
+
 /// Extract every file member to stdout, concatenated (`-so`), for piping.
 /// Informational messages are suppressed by the caller so the stream stays
 /// clean.

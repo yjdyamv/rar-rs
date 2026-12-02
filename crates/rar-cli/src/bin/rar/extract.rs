@@ -97,6 +97,7 @@ pub(crate) fn cmd_extract(
             }
         }
         ops::refused_link_exit(&report)?;
+        ops::create_refused_exit(&report)?;
         // A damaged header still lets the members extract; the report above
         // already explained why the exit code is 3.
         ops::finish_read(damaged)?;
@@ -213,6 +214,7 @@ pub(crate) fn cmd_extract_flat(
             }
         }
         ops::refused_link_exit(&report)?;
+        ops::create_refused_exit(&report)?;
         // A damaged header still lets the members extract; the report above
         // already explained why the exit code is 3.
         ops::finish_read(damaged)?;

@@ -1093,8 +1093,9 @@ mod extract_type_mismatch {
     //! A member whose destination is taken by the other kind of entry:
     //! WinRAR replaces an *empty* directory with a file and a file with a
     //! directory member once overwrite is allowed, while a non-empty
-    //! directory is a create error. Either way the staged `.name.tmp`
-    //! sibling must not survive the attempt.
+    //! directory refuses its member (official 7.23: "Cannot create <name>",
+    //! the run continues, the CLI ends it with the create-error code 9).
+    //! Either way the staged `.name.tmp` sibling must not survive the attempt.
 
     #[allow(unused_imports)] // the merged modules share the parent's support import
     use super::*;
@@ -1136,7 +1137,7 @@ mod extract_type_mismatch {
     }
 
     #[test]
-    fn a_non_empty_directory_fails_and_leaves_no_temp() {
+    fn a_non_empty_directory_is_refused_and_the_run_continues() {
         let dir = make_temp_dir();
         let archive = dir.path().join("archive.rar");
         archive_with(&archive);
@@ -1145,11 +1146,16 @@ mod extract_type_mismatch {
         std::fs::create_dir_all(out.join("f.txt")).unwrap();
         std::fs::write(out.join("f.txt").join("inner"), b"x").unwrap();
         let mut reader = ArchiveReader::open(&archive).unwrap();
-        assert!(
-            reader.extract_all(&out).is_err(),
-            "a non-empty directory in the way must fail"
-        );
+        // Official 7.23: the member is refused per member ("Cannot create
+        // f.txt" + the create-error code 9 through the CLI) and the run
+        // carries on; nothing is written over the directory.
+        let report = reader.extract_all(&out).unwrap();
+        assert_eq!(report.create_refused_count(), 1);
         assert!(out.join("f.txt").is_dir(), "the directory is left intact");
+        assert_eq!(
+            std::fs::read(out.join("f.txt").join("inner")).unwrap(),
+            b"x"
+        );
         assert!(!staged_temp_left(&out), "no staged temp may survive");
     }
 

@@ -447,6 +447,52 @@ fn cli_archive_path_strips_member_prefix_on_extract() {
     assert!(!dest.join("f1.txt").exists());
 }
 
+/// `-o+` onto a destination name occupied by a directory: official Rar and
+/// UnRAR print "Cannot create <name>", keep extracting the remaining
+/// members, and end the run with the create-error code 9 (measured against
+/// 7.23; the directory and its contents stay untouched). Aborting the run at
+/// the collision used to lose every member behind it.
+#[test]
+fn cli_overwrite_onto_directory_continues_and_exits_9() {
+    let dir = make_temp_dir();
+    std::fs::create_dir_all(dir.path().join("src/d1")).unwrap();
+    std::fs::write(dir.path().join("src/f1.txt"), b"f1").unwrap();
+    std::fs::write(dir.path().join("src/f2.txt"), b"f2").unwrap();
+    std::fs::write(dir.path().join("src/d1/g1.txt"), b"g1").unwrap();
+    let archive = dir.path().join("base.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-m0", "-idq"])
+        .arg(&archive)
+        .arg("src")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    // The collision: a directory occupies the `src/f1.txt` name.
+    let dest = dir.path().join("collision");
+    let collision = dest.join("src/f1.txt");
+    std::fs::create_dir_all(&collision).unwrap();
+    std::fs::write(collision.join("inner.txt"), b"inner").unwrap();
+
+    let out = std::process::Command::new(UNRAR_CLI)
+        .args(["x", "-idq", "-o+"])
+        .arg(&archive)
+        .args(["--dest"])
+        .arg(&dest)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(9), "official create-error code");
+    assert_eq!(
+        std::fs::read(collision.join("inner.txt")).unwrap(),
+        b"inner",
+        "the occupying directory stays untouched"
+    );
+    assert_eq!(std::fs::read(dest.join("src/f2.txt")).unwrap(), b"f2");
+    assert_eq!(std::fs::read(dest.join("src/d1/g1.txt")).unwrap(), b"g1");
+}
+
 /// A corrupt file header is damage to *report*, not a member to drop.
 ///
 /// Official WinRAR keeps a member whose header CRC32 failed as long as the
