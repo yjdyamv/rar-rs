@@ -282,6 +282,81 @@ fn cli_exclude_and_include_masks_fold_case() {
     assert_eq!(cli_names(&archive), ["keep.bin"]);
 }
 
+/// `-n`/`-x` filtering every selected member away is "No files to extract"
+/// (exit 10), exactly like a command-line mask that matched nothing:
+/// official `x -nd1` exits 10 on 7.23 (UnRAR and Rar agree), and so does a
+/// mixed `x -nd1 '*.txt'` where the include mask filters the command-line
+/// masks down to nothing. An explicit `-o-` keeps the empty result a
+/// success (official `x -o- <nomatch>` exits 0).
+#[test]
+fn cli_include_mask_filtering_everything_exits_10() {
+    let dir = make_temp_dir();
+    std::fs::create_dir_all(dir.path().join("src/sub")).unwrap();
+    std::fs::write(dir.path().join("src/f1.txt"), b"f1").unwrap();
+    std::fs::write(dir.path().join("src/sub/f2.txt"), b"f2").unwrap();
+    let archive = dir.path().join("base.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-m0", "-idq"])
+        .arg(&archive)
+        .arg("src")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    // -n matching nothing at all: exit 10.
+    let out = std::process::Command::new(UNRAR_CLI)
+        .args(["x", "-idq", "-nnomatch"])
+        .arg(&archive)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(10));
+
+    // A command-line mask whose matches the -n mask filters away: exit 10.
+    let out = std::process::Command::new(UNRAR_CLI)
+        .args(["x", "-idq", "-nd1"])
+        .arg(&archive)
+        .arg("*.txt")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(10));
+
+    // An explicit -o- keeps the empty result a success (official exits 0).
+    let out = std::process::Command::new(UNRAR_CLI)
+        .args(["x", "-idq", "-o-", "-nnomatch"])
+        .arg(&archive)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+
+    // -n matching something still extracts, and the flat `e` command takes
+    // the same exit path.
+    for cmd in ["x", "e"] {
+        let dest = dir.path().join(format!("out-{cmd}"));
+        std::fs::create_dir_all(&dest).unwrap();
+        let out = std::process::Command::new(UNRAR_CLI)
+            .args([cmd, "-idq"])
+            .arg(&archive)
+            .args(["--dest"])
+            .arg(&dest)
+            .args(["-n*.txt"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{cmd}");
+        // `x` keeps the stored paths; `e` flattens them into the destination.
+        let extracted = if cmd == "x" {
+            dest.join("src/f1.txt")
+        } else {
+            dest.join("f1.txt")
+        };
+        assert!(extracted.exists(), "{cmd}");
+    }
+}
+
 /// A corrupt file header is damage to *report*, not a member to drop.
 ///
 /// Official WinRAR keeps a member whose header CRC32 failed as long as the

@@ -1206,15 +1206,7 @@ pub fn extract(
             })));
         }
     }
-    let report = extract_members(
-        rar,
-        &request.dest,
-        &request.names,
-        &request.include_masks,
-        &request.exclude_masks,
-        options,
-        request.version,
-    )?;
+    let report = extract_members(rar, request, options)?;
     Ok(Some(report))
 }
 
@@ -1247,13 +1239,19 @@ fn split_version_selector(name: &str) -> Option<(&str, u64)> {
 /// treated as a destination directory.
 fn extract_members(
     rar: &mut ArchiveReader,
-    dest: &Path,
-    names: &[String],
-    include_masks: &[String],
-    exclude_masks: &[String],
+    request: &ExtractRequest,
     options: ExtractOptions,
-    version: VersionSelection,
 ) -> CliResult<ExtractionReport> {
+    let (names, include_masks, exclude_masks) = (
+        &request.names[..],
+        &request.include_masks[..],
+        &request.exclude_masks[..],
+    );
+    let (dest, version, explicit_overwrite_never) = (
+        &request.dest,
+        request.version,
+        request.explicit_overwrite_never,
+    );
     let wanted: Vec<EntryId> = if names.is_empty() {
         rar.entries()
             .filter(|entry| version_allowed(entry, version))
@@ -1318,6 +1316,14 @@ fn extract_members(
             ) {
                 kept.push(id);
             }
+        }
+        // Filtering every selected member away is "No files to extract" (10),
+        // exactly like a command-line mask that matched nothing (`x -nd1`
+        // measured against 7.23; UnRAR and Rar agree). An explicit `-o-`
+        // stays a success.
+        if kept.is_empty() && !explicit_overwrite_never {
+            crate::info!("No files to extract");
+            return Err(CliError::silent(crate::error::EXIT_NO_FILES));
         }
         kept
     };
