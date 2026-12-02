@@ -117,7 +117,7 @@ enum Command {
 }
 
 /// Archive path plus an optional destination directory.
-#[derive(Args)]
+#[derive(Clone, Args)]
 struct ExtractArgs {
     #[arg(value_name = "ARCHIVE")]
     archive: String,
@@ -201,7 +201,7 @@ fn size_limits(args: &ExtractArgs) -> Result<ops::ExtractLimits, String> {
 }
 
 /// Archive path.
-#[derive(Args)]
+#[derive(Clone, Args)]
 struct ArchiveArgs {
     #[arg(value_name = "ARCHIVE")]
     archive: String,
@@ -211,7 +211,7 @@ struct ArchiveArgs {
 }
 
 /// Archive path plus the member(s) to print.
-#[derive(Args)]
+#[derive(Clone, Args)]
 struct PrintArgs {
     #[arg(value_name = "ARCHIVE")]
     archive: String,
@@ -330,28 +330,64 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
         .transpose()?;
     let motw = common::mark_web(cli.misc.mark_web.as_deref())?;
     match cli.command {
-        Command::Extract(args) => {
-            cmd_extract(&args, password, ts, max_dict_size, motw, &cli.misc, cli.yes)
-        }
-        Command::ExtractFlat(args) => {
-            cmd_extract_flat(&args, password, ts, max_dict_size, motw, &cli.misc, cli.yes)
-        }
-        Command::List(args) => cmd_list(&args, password, &cli.misc, ops::ServiceListing::default()),
+        Command::Extract(args) => ops::for_each_matched_archive(&args.archive, |archive| {
+            let mut args = args.clone();
+            args.archive = archive.to_string();
+            cmd_extract(
+                &args,
+                password,
+                ts,
+                max_dict_size,
+                motw.clone(),
+                &cli.misc,
+                cli.yes,
+            )
+        }),
+        Command::ExtractFlat(args) => ops::for_each_matched_archive(&args.archive, |archive| {
+            let mut args = args.clone();
+            args.archive = archive.to_string();
+            cmd_extract_flat(
+                &args,
+                password,
+                ts,
+                max_dict_size,
+                motw.clone(),
+                &cli.misc,
+                cli.yes,
+            )
+        }),
+        Command::List(args) => ops::for_each_matched_archive_lenient(&args.archive, |archive| {
+            let mut args = args.clone();
+            args.archive = archive.to_string();
+            cmd_list(&args, password, &cli.misc, ops::ServiceListing::default())
+        }),
         Command::ListBare(args) => {
-            cmd_list_bare(&args, password, &cli.misc, ops::ServiceListing::default())
+            ops::for_each_matched_archive_lenient(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                cmd_list_bare(&args, password, &cli.misc, ops::ServiceListing::default())
+            })
         }
         // UnRAR shows NTFS streams only for `lta`/`vta` (its `lt`/`vt` and the
         // single-line modes stay stream-free, unlike Rar.exe).
-        Command::ListTechnical(args) => cmd_list_technical(
-            &args,
-            password,
-            &cli.misc,
-            ops::ServiceListing {
-                streams: has_a,
-                eof_marker: has_a,
-            },
-        ),
-        Command::VerboseList(args) => {
+        Command::ListTechnical(args) => {
+            ops::for_each_matched_archive_lenient(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                cmd_list_technical(
+                    &args,
+                    password,
+                    &cli.misc,
+                    ops::ServiceListing {
+                        streams: has_a,
+                        eof_marker: has_a,
+                    },
+                )
+            })
+        }
+        Command::VerboseList(args) => ops::for_each_matched_archive(&args.archive, |archive| {
+            let mut args = args.clone();
+            args.archive = archive.to_string();
             let names = listfile::expand(&args.names, cli.misc.list_files.as_deref())
                 .map_err(error::CliError::from)?;
             let rar = ops::open_reader_quick(&args.archive, password)?;
@@ -364,21 +400,39 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
                 ops::ServiceListing::default(),
             );
             ops::finish_read(damaged)
-        }
+        }),
         Command::VerboseListBare(args) => {
-            cmd_list_bare(&args, password, &cli.misc, ops::ServiceListing::default())
+            ops::for_each_matched_archive_lenient(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                cmd_list_bare(&args, password, &cli.misc, ops::ServiceListing::default())
+            })
         }
-        Command::VerboseListTechnical(args) => cmd_list_technical(
-            &args,
-            password,
-            &cli.misc,
-            ops::ServiceListing {
-                streams: has_a,
-                eof_marker: has_a,
-            },
-        ),
-        Command::Test(args) => cmd_test(&args, password, &cli.misc),
-        Command::Print(args) => cmd_print(&args, password, max_dict_size),
+        Command::VerboseListTechnical(args) => {
+            ops::for_each_matched_archive(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                cmd_list_technical(
+                    &args,
+                    password,
+                    &cli.misc,
+                    ops::ServiceListing {
+                        streams: has_a,
+                        eof_marker: has_a,
+                    },
+                )
+            })
+        }
+        Command::Test(args) => ops::for_each_matched_archive(&args.archive, |archive| {
+            let mut args = args.clone();
+            args.archive = archive.to_string();
+            cmd_test(&args, password, &cli.misc)
+        }),
+        Command::Print(args) => ops::for_each_matched_archive(&args.archive, |archive| {
+            let mut args = args.clone();
+            args.archive = archive.to_string();
+            cmd_print(&args, password, max_dict_size)
+        }),
         Command::External(ext) => {
             // A bare archive path is not a command: official UnRAR prints
             // usage and exits 7. Listing used to happen silently and dropped
@@ -423,9 +477,13 @@ fn cmd_list_technical(
     ops::finish_read(damaged)
 }
 
-/// Expand `@listfiles` and resolve the extraction target through the shared
-/// `ops` helper.
-fn resolve_target(
+/// [`ops::extract_names_and_dest`] against one concrete archive: the `-ad`
+/// destination modes derive their per-archive directory from the archive's
+/// own path, so a wildcard expansion must resolve per expanded archive,
+/// never against the literal mask (a `*` in a directory name is invalid on
+/// Windows).
+fn resolve_target_for(
+    archive: &str,
     args: &ExtractArgs,
     misc: &common::MiscSwitches,
 ) -> Result<(Vec<String>, std::path::PathBuf), String> {
@@ -435,7 +493,7 @@ fn resolve_target(
         args.dest.as_deref(),
         args.output_path.as_deref(),
         args.append_dir.as_deref(),
-        &args.archive,
+        archive,
     )
 }
 
@@ -448,42 +506,75 @@ fn cmd_extract(
     misc: &common::MiscSwitches,
     assume_yes: bool,
 ) -> CliResult<()> {
-    let (names, dest) = resolve_target(args, misc)?;
     let limits = size_limits(args)?;
-    let request = ops::ExtractRequest {
-        names,
-        include_masks: misc.include_masks.clone(),
-        exclude_masks: misc.exclude_masks.clone(),
-        dest,
-        flat: args.flat,
-        stdout: args.stdout,
-        threads: args.threads,
-        max_dict_size,
-        max_unpacked_bytes: limits.max_unpacked_bytes,
-        max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
-        mark_web: motw,
-        overwrite: args.overwrite.clone(),
-        explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
-        assume_yes,
-        auto_rename: args.auto_rename,
-        freshen: misc.freshen,
-        update: misc.update_files,
-        keep_broken: args.keep_broken,
-        set_mtime: ts.save_mtime,
-        set_creation_time: ts.save_ctime,
-        set_access_time: ts.save_atime,
-        skip_links: misc.skip_links,
-        allow_unsafe_links: misc.unsafe_links,
-        allow_names: misc.allow_names,
-        quiet_answers_yes: false,
-        version: common::version_selection(misc.version_control.as_deref())?,
-        strip_path_prefix: args.archive_path.clone(),
-    };
-    let mut rar = ops::open_reader(&args.archive, password)?;
+    let archives = ops::expand_archive_mask(&args.archive);
+    if archives.is_empty() {
+        // Official `x nomatch*.rar` finds no archives and exits 10.
+        info!("No files to extract");
+        return Err(error::CliError::silent(error::EXIT_NO_FILES));
+    }
+    let mut first_error: Option<error::CliError> = None;
+    for archive in &archives {
+        let (names, dest) = resolve_target_for(archive, args, misc)?;
+        let request = ops::ExtractRequest {
+            names,
+            include_masks: misc.include_masks.clone(),
+            exclude_masks: misc.exclude_masks.clone(),
+            dest,
+            flat: args.flat,
+            stdout: args.stdout,
+            threads: args.threads,
+            max_dict_size,
+            max_unpacked_bytes: limits.max_unpacked_bytes,
+            max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
+            mark_web: motw.clone(),
+            overwrite: args.overwrite.clone(),
+            explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
+            assume_yes,
+            auto_rename: args.auto_rename,
+            freshen: misc.freshen,
+            update: misc.update_files,
+            keep_broken: args.keep_broken,
+            set_mtime: ts.save_mtime,
+            set_creation_time: ts.save_ctime,
+            set_access_time: ts.save_atime,
+            skip_links: misc.skip_links,
+            allow_unsafe_links: misc.unsafe_links,
+            allow_names: misc.allow_names,
+            quiet_answers_yes: false,
+            version: common::version_selection(misc.version_control.as_deref())?,
+            strip_path_prefix: args.archive_path.clone(),
+        };
+        // Per-archive errors print and the run carries on with the next
+        // archive: official `x a*.rar` with a corrupt member archive reports
+        // `ERROR: Bad archive <name>` + "Total errors: 1" and still extracts
+        // the good ones, ending with the first error's code (measured 13
+        // with a corrupt archive in the mix).
+        let result = extract_one(archive, &request, password, args);
+        if let Err(e) = result {
+            eprintln!("ERROR: {e}");
+            first_error.get_or_insert(error::CliError::silent(e.exit_code()));
+        }
+    }
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// Extract one archive (the per-archive body of a wildcard expansion or the
+/// whole of a plain single-archive run).
+fn extract_one(
+    archive: &str,
+    request: &ops::ExtractRequest,
+    password: Option<&str>,
+    args: &ExtractArgs,
+) -> CliResult<()> {
+    let mut rar = ops::open_reader(archive, password)?;
     let damaged = ops::report_damage(&rar);
-    if let Some(report) = ops::extract(&mut rar, &request)? {
+    if let Some(report) = ops::extract(&mut rar, request)? {
         if args.delete_archive {
-            common::delete_archive_set(&args.archive)?;
+            common::delete_archive_set(archive)?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
             // Every member was skipped. `-o-` is a deliberate choice and
@@ -502,6 +593,7 @@ fn cmd_extract(
         );
         ops::refused_link_exit(&report)?;
         ops::create_refused_exit(&report)?;
+        ops::create_corrected_exit(&report)?;
         ops::finish_read(damaged)?;
     }
     Ok(())
@@ -516,59 +608,54 @@ fn cmd_extract_flat(
     misc: &common::MiscSwitches,
     assume_yes: bool,
 ) -> CliResult<()> {
-    let (names, dest) = resolve_target(args, misc)?;
     let limits = size_limits(args)?;
-    let request = ops::ExtractRequest {
-        names,
-        include_masks: misc.include_masks.clone(),
-        exclude_masks: misc.exclude_masks.clone(),
-        dest,
-        flat: true,
-        stdout: args.stdout,
-        threads: args.threads,
-        max_dict_size,
-        max_unpacked_bytes: limits.max_unpacked_bytes,
-        max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
-        mark_web: motw,
-        overwrite: args.overwrite.clone(),
-        explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
-        assume_yes,
-        auto_rename: args.auto_rename,
-        freshen: misc.freshen,
-        update: misc.update_files,
-        keep_broken: args.keep_broken,
-        set_mtime: ts.save_mtime,
-        set_creation_time: ts.save_ctime,
-        set_access_time: ts.save_atime,
-        skip_links: misc.skip_links,
-        allow_unsafe_links: misc.unsafe_links,
-        allow_names: misc.allow_names,
-        quiet_answers_yes: false,
-        version: common::version_selection(misc.version_control.as_deref())?,
-        strip_path_prefix: args.archive_path.clone(),
-    };
-    let mut rar = ops::open_reader(&args.archive, password)?;
-    let damaged = ops::report_damage(&rar);
-    if let Some(report) = ops::extract(&mut rar, &request)? {
-        if args.delete_archive {
-            common::delete_archive_set(&args.archive)?;
-        }
-        if report.written_count() == 0 && report.skipped_count() > 0 {
-            info!("No files to extract");
-            if !request.explicit_overwrite_never {
-                return Err(error::CliError::silent(error::EXIT_NO_FILES));
-            }
-        }
-        info!(
-            "Extracted {} entries to {}",
-            report.written_count(),
-            request.dest.display()
-        );
-        ops::refused_link_exit(&report)?;
-        ops::create_refused_exit(&report)?;
-        ops::finish_read(damaged)?;
+    let archives = ops::expand_archive_mask(&args.archive);
+    if archives.is_empty() {
+        info!("No files to extract");
+        return Err(error::CliError::silent(error::EXIT_NO_FILES));
     }
-    Ok(())
+    let mut first_error: Option<error::CliError> = None;
+    for archive in &archives {
+        let (names, dest) = resolve_target_for(archive, args, misc)?;
+        let request = ops::ExtractRequest {
+            names,
+            include_masks: misc.include_masks.clone(),
+            exclude_masks: misc.exclude_masks.clone(),
+            dest,
+            flat: true,
+            stdout: args.stdout,
+            threads: args.threads,
+            max_dict_size,
+            max_unpacked_bytes: limits.max_unpacked_bytes,
+            max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
+            mark_web: motw.clone(),
+            overwrite: args.overwrite.clone(),
+            explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
+            assume_yes,
+            auto_rename: args.auto_rename,
+            freshen: misc.freshen,
+            update: misc.update_files,
+            keep_broken: args.keep_broken,
+            set_mtime: ts.save_mtime,
+            set_creation_time: ts.save_ctime,
+            set_access_time: ts.save_atime,
+            skip_links: misc.skip_links,
+            allow_unsafe_links: misc.unsafe_links,
+            allow_names: misc.allow_names,
+            quiet_answers_yes: false,
+            version: common::version_selection(misc.version_control.as_deref())?,
+            strip_path_prefix: args.archive_path.clone(),
+        };
+        let result = extract_one(archive, &request, password, args);
+        if let Err(e) = result {
+            eprintln!("ERROR: {e}");
+            first_error.get_or_insert(error::CliError::silent(e.exit_code()));
+        }
+    }
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 fn cmd_list(

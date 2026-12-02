@@ -32,6 +32,8 @@ pub const EXIT_WRONG_PASSWORD: i32 = 11;
 /// A password is required but none was supplied (WinRAR 7.23 exits 12 here,
 /// distinct from the wrong-password code 11).
 pub const EXIT_PASSWORD_REQUIRED: i32 = 12;
+/// The file is not a RAR archive at all (official 7.23: "Bad archive", 13).
+pub const EXIT_BAD_ARCHIVE: i32 = 13;
 pub const EXIT_DELETE: i32 = 14;
 pub const EXIT_TIMEOUT: i32 = 15;
 pub const EXIT_USER_BREAK: i32 = 255;
@@ -150,11 +152,16 @@ pub fn exit_code_for(code: ErrorCode) -> i32 {
 }
 
 /// Map a failed archive open onto WinRAR's exit codes: a genuinely missing
-/// archive (an I/O `NotFound`) is "no files found" (10); any other failure
-/// keeps its library category. Official 7.23 exits 10 for a missing archive.
+/// archive (an I/O `NotFound`) is "no files found" (10); a file that is not
+/// a RAR archive at all is "Bad archive" (13); any other failure keeps its
+/// library category. Official 7.23 exits 10 for a missing archive and 13 for
+/// a non-archive (`x junk.rar` measured on both counts).
 pub fn open_error(error: RarError) -> CliError {
     if matches!(&error, RarError::Io(e) if e.kind() == std::io::ErrorKind::NotFound) {
         return CliError::with_code(error.to_string(), EXIT_NO_FILES);
+    }
+    if matches!(error, RarError::Format(_)) {
+        return CliError::with_code(error.to_string(), EXIT_BAD_ARCHIVE);
     }
     CliError::from(error)
 }

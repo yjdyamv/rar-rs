@@ -1375,6 +1375,110 @@ pub fn refused_link_exit(report: &ExtractionReport) -> CliResult<()> {
     Ok(())
 }
 
+/// Expand an archive-name mask against the filesystem (official `x a*.rar`
+/// extracts every matching archive). The literal parent directory plus a
+/// filename mask via the shared matcher; results are sorted, files only.
+/// A volume set whose first volume is also in the list is represented by
+/// that first volume alone — official `x set.part*.rar` extracts the set
+/// exactly once (measured against 7.23).
+pub fn expand_archive_mask(archive: &str) -> Vec<String> {
+    if !archive.contains('*') && !archive.contains('?') {
+        return vec![archive.to_string()];
+    }
+    let normalized = archive.replace('\\', "/");
+    let (parent, mask) = match normalized.rfind('/') {
+        Some(index) => (&normalized[..index], &normalized[index + 1..]),
+        None => (".", normalized.as_str()),
+    };
+    let mut matches: Vec<String> = std::fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().map(|t| t.is_file()).unwrap_or(false))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| crate::selector::mask_match(mask, name))
+        .map(|name| {
+            if parent == "." {
+                name
+            } else {
+                format!("{parent}/{name}")
+            }
+        })
+        .collect();
+    matches.sort();
+    let expanded: std::collections::HashSet<String> = matches.iter().cloned().collect();
+    matches
+        .into_iter()
+        .filter(|archive| {
+            let volumes = rar_rs::discover_volumes(std::path::Path::new(archive));
+            match volumes.first() {
+                Some(first) => {
+                    first.as_path() == std::path::Path::new(archive)
+                        || !expanded.contains(&first.to_string_lossy().into_owned())
+                }
+                None => true,
+            }
+        })
+        .collect()
+}
+
+/// Run an archive-taking command once per expansion of an archive-name mask.
+/// Official `x/t/p a*.rar` process every matching archive in one run: the
+/// good ones carry on past a bad one (`ERROR: Bad archive <name>` + "Total
+/// errors: 1" is printed per bad archive) and the run ends with the first
+/// error's code. A mask matching no archive is "No files to extract" (10).
+pub fn for_each_matched_archive<F>(spec: &str, mut op: F) -> CliResult<()>
+where
+    F: FnMut(&str) -> CliResult<()>,
+{
+    let archives = expand_archive_mask(spec);
+    if archives.is_empty() {
+        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+    }
+    let mut first_error: Option<CliError> = None;
+    for archive in &archives {
+        if let Err(e) = op(archive) {
+            if !crate::output::silent() {
+                eprintln!("ERROR: {e}");
+            }
+            first_error.get_or_insert(CliError::silent(e.exit_code()));
+        }
+    }
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// The listing commands (`l`/`lb`/`lt`/`v`/`vb`/`vt`) with an archive-name
+/// mask: a bad archive in the mask is reported on stderr but never reaches
+/// the exit code — official `l a*.rar` with a corrupt archive among the
+/// matches lists the good ones and exits 0, and so does `l <corrupt>.rar`
+/// alone ("..x.rar is not RAR archive", measured against 7.23). Every other
+/// error keeps its code: a missing archive is 10, a damaged member's
+/// listing is 3 (both pinned by the suite).
+pub fn for_each_matched_archive_lenient<F>(spec: &str, mut op: F) -> CliResult<()>
+where
+    F: FnMut(&str) -> CliResult<()>,
+{
+    let archives = expand_archive_mask(spec);
+    if archives.is_empty() {
+        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+    }
+    for archive in &archives {
+        if let Err(e) = op(archive) {
+            if e.exit_code() == crate::error::EXIT_BAD_ARCHIVE {
+                if !crate::output::silent() {
+                    eprintln!("ERROR: {e}");
+                }
+            } else {
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A plain-overwrite run whose destination name was occupied by a directory:
 /// official Rar/UnRAR print `Cannot create <name>` per member, keep going
 /// with the rest, and end the run with the create-error code 9 (measured
@@ -1384,6 +1488,22 @@ pub fn create_refused_exit(report: &ExtractionReport) -> CliResult<()> {
         crate::info!("Cannot create {}", display_name(&path.to_string_lossy()));
     }
     if report.create_refused_count() > 0 {
+        return Err(CliError::silent(crate::error::EXIT_CREATE));
+    }
+    Ok(())
+}
+
+/// Members whose literal name the host rejected (invalid characters like
+/// `*`): official Rar/UnRAR print `Cannot create <name>`, correct every
+/// invalid character to `_`, extract under the corrected name, and end the
+/// run with the create-error code 9 (measured against 7.23). The member
+/// itself was extracted.
+pub fn create_corrected_exit(report: &ExtractionReport) -> CliResult<()> {
+    for name in report.create_corrected() {
+        crate::info!("Cannot create {}", display_name(name));
+        crate::info!("WARNING: Attempting to correct the invalid file or directory name");
+    }
+    if report.create_corrected_count() > 0 {
         return Err(CliError::silent(crate::error::EXIT_CREATE));
     }
     Ok(())

@@ -105,6 +105,16 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   equivalents) accept member names after the archive and process only the
   matches; a filter matching nothing is an error for `t` (exit 10) while the
   listing commands print an empty table and exit 0, like WinRAR.
+- **Archive-name masks**: every archive-taking command (`x`, `e`, `t`, `l`,
+  `lb`, `lt`, `v`, `vb`, `vt`, `p`) accepts a wildcard in the archive name
+  (`unrar x 'a*.rar' out\`) and processes every match in one run. The good
+  archives carry on past a bad one — official prints
+  `ERROR: Bad archive <name>` + `Total errors: 1` per bad archive and ends
+  with the first error's code (13 for a non-archive; measured against 7.23) —
+  while the listing commands report a bad archive on stderr but always exit 0.
+  A mask matching no archive is exit 10. A volume set covered by the mask is
+  extracted once through its first volume (`x set.part*.rar` does not
+  re-extract the set per part).
 - **Extraction destination**: the trailing argument is the destination when it
   ends with a path separator (`rar x arc.rar dest\`); an explicit `--dest` wins.
 - `rar d archive` without members is a successful no-op, like WinRAR.
@@ -323,7 +333,8 @@ CRC failure or a locked archive instead of seeing every failure as exit 1.
 | 9    | Create error        | Extraction could not create a destination: a non-empty directory in the way, a hostile name that cannot be corrected             |
 | 10   | No files found      | Missing archive, a selector that matched nothing, or an extraction that wrote nothing because `-f`/`-u` filtered every destination out. An explicit `-o-` that skips every existing file is a **success** (0), like `Rar.exe x -o-` |
 | 11   | Wrong password      | `ErrorCode::WrongPassword`/`Encrypted` — RAR4 cannot tell a wrong password from a damaged header, so both land here              |
-| 14   | Delete error        | A `-da`/`-df`/`-dr` source deletion failed                                                                                       |
+| 13   | Bad archive         | The file is not a RAR archive at all (the signature does not match): official 7.23 exits 13 for `x junk.rar`, we used to exit 2   |
+| 14   | Delete error        | A `-da`/`-df`/`-dr` source deletion failed                                                                                        |
 | 15   | Timeout exceeded    | `--time-limit` (`-limt<sec>`, `rar` only) expired                                                                                |
 | 255  | User break          | Cooperative cancellation (Ctrl-C, or an API cancel flag)                                                                         |
 

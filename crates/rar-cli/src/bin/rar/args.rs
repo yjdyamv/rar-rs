@@ -138,7 +138,7 @@ pub(crate) enum Command {
 }
 
 /// `-p<password>` plus an archive path.
-#[derive(Args)]
+#[derive(Clone, Args)]
 pub(crate) struct ArchiveArgs {
     #[command(flatten)]
     pub(crate) password: password::PasswordArgs,
@@ -159,7 +159,7 @@ pub(crate) struct CommentWriteArgs {
 }
 
 /// Archive path plus optional member filters (test / list commands).
-#[derive(Args)]
+#[derive(Clone, Args)]
 pub(crate) struct ListArgs {
     #[command(flatten)]
     pub(crate) password: password::PasswordArgs,
@@ -204,7 +204,7 @@ pub(crate) struct RecoveryVolumesArgs {
 }
 
 /// Archive path plus the member(s) to print.
-#[derive(Args)]
+#[derive(Clone, Args)]
 pub(crate) struct PrintArgs {
     #[command(flatten)]
     pub(crate) password: password::PasswordArgs,
@@ -239,7 +239,7 @@ pub(crate) struct FileCommentArgs {
 }
 
 /// Archive path plus an optional destination directory.
-#[derive(Args)]
+#[derive(Clone, Args)]
 pub(crate) struct ExtractArgs {
     #[command(flatten)]
     pub(crate) password: password::PasswordArgs,

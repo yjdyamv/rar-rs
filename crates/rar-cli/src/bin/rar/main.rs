@@ -169,58 +169,108 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
         Command::CommentSet(args) => comment::cmd_comment_set(&args, misc),
         Command::CommentWrite(args) => comment::cmd_comment_write(&args),
         Command::CommentFileSet(args) => comment::cmd_file_comment_set(&args, misc),
-        Command::Print(args) => extract::cmd_print(&args),
-        Command::Extract(args) => extract::cmd_extract(&args, misc, cli.yes),
-        Command::ExtractFlat(args) => extract::cmd_extract_flat(&args, misc, cli.yes),
-        Command::Test(args) => list::cmd_test(&args, misc),
-        Command::VerboseList(args) => list::cmd_verbose_list(
-            &args,
-            misc,
-            ops::ServiceListing {
-                streams: has_a,
-                eof_marker: false,
-            },
-        ),
-        Command::List(args) => list::cmd_list(
-            &args,
-            misc,
-            ops::ServiceListing {
-                streams: has_a,
-                eof_marker: false,
-            },
-        ),
-        Command::ListBare(args) => list::cmd_list_bare(
-            &args,
-            misc,
-            ops::ServiceListing {
-                streams: has_a,
-                eof_marker: false,
-            },
-        ),
-        Command::ListTechnical(args) => list::cmd_list_technical(
-            &args,
-            misc,
-            ops::ServiceListing {
-                streams: true,
-                eof_marker: has_a,
-            },
-        ),
-        Command::VerboseListBare(args) => list::cmd_list_bare(
-            &args,
-            misc,
-            ops::ServiceListing {
-                streams: has_a,
-                eof_marker: false,
-            },
-        ),
-        Command::VerboseListTechnical(args) => list::cmd_list_technical(
-            &args,
-            misc,
-            ops::ServiceListing {
-                streams: true,
-                eof_marker: has_a,
-            },
-        ),
+        Command::Print(args) => ops::for_each_matched_archive(&args.archive, |archive| {
+            let mut args = args.clone();
+            args.archive = archive.to_string();
+            extract::cmd_print(&args)
+        }),
+        Command::Extract(args) => ops::for_each_matched_archive(&args.archive, |archive| {
+            let mut args = args.clone();
+            args.archive = archive.to_string();
+            extract::cmd_extract(&args, misc, cli.yes)
+        }),
+        Command::ExtractFlat(args) => ops::for_each_matched_archive(&args.archive, |archive| {
+            let mut args = args.clone();
+            args.archive = archive.to_string();
+            extract::cmd_extract_flat(&args, misc, cli.yes)
+        }),
+        Command::Test(args) => ops::for_each_matched_archive(&args.archive, |archive| {
+            let mut args = args.clone();
+            args.archive = archive.to_string();
+            list::cmd_test(&args, misc)
+        }),
+        Command::VerboseList(args) => {
+            ops::for_each_matched_archive_lenient(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                list::cmd_verbose_list(
+                    &args,
+                    misc,
+                    ops::ServiceListing {
+                        streams: has_a,
+                        eof_marker: false,
+                    },
+                )
+            })
+        }
+        Command::List(args) => ops::for_each_matched_archive_lenient(&args.archive, |archive| {
+            let mut args = args.clone();
+            args.archive = archive.to_string();
+            list::cmd_list(
+                &args,
+                misc,
+                ops::ServiceListing {
+                    streams: has_a,
+                    eof_marker: false,
+                },
+            )
+        }),
+        Command::ListBare(args) => {
+            ops::for_each_matched_archive_lenient(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                list::cmd_list_bare(
+                    &args,
+                    misc,
+                    ops::ServiceListing {
+                        streams: has_a,
+                        eof_marker: false,
+                    },
+                )
+            })
+        }
+        Command::ListTechnical(args) => {
+            ops::for_each_matched_archive_lenient(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                list::cmd_list_technical(
+                    &args,
+                    misc,
+                    ops::ServiceListing {
+                        streams: true,
+                        eof_marker: has_a,
+                    },
+                )
+            })
+        }
+        Command::VerboseListBare(args) => {
+            ops::for_each_matched_archive_lenient(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                list::cmd_list_bare(
+                    &args,
+                    misc,
+                    ops::ServiceListing {
+                        streams: has_a,
+                        eof_marker: false,
+                    },
+                )
+            })
+        }
+        Command::VerboseListTechnical(args) => {
+            ops::for_each_matched_archive(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                list::cmd_list_technical(
+                    &args,
+                    misc,
+                    ops::ServiceListing {
+                        streams: true,
+                        eof_marker: has_a,
+                    },
+                )
+            })
+        }
         Command::Info(args) => list::cmd_info(&args),
         Command::External(ext) => {
             let name = ext.first().cloned().unwrap_or_default();
