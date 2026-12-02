@@ -912,16 +912,16 @@ pub(crate) fn collect_inputs(
     archive_path: &str,
     store_links: bool,
     skip_links: bool,
-) -> Result<Vec<crate::name_policy::Collected>, String> {
-    let mut collected =
+) -> Result<crate::name_policy::Collection, String> {
+    let mut collection =
         crate::name_policy::collect(policy, files, level, store_links, skip_links, None)
             .map_err(|e| format!("collect: {e}"))?;
     if let Ok(abs_archive) = std::fs::canonicalize(archive_path) {
-        collected.retain(
+        collection.members.retain(
             |item| !matches!(std::fs::canonicalize(&item.path), Ok(path) if path == abs_archive),
         );
     }
-    Ok(collected)
+    Ok(collection)
 }
 
 pub(crate) fn store_type_matches(mask: &str, name: &str) -> bool {

@@ -4,6 +4,14 @@
 //! The CLI collects its arguments through [`collect`] and hands the result
 //! to [`rar_rs::ArchiveWriter::add_batch`]; this module lives with the CLI
 //! because the CLI is its only consumer.
+//!
+//! The wildcard expansion reproduces official 7.23 `Rar.exe a` argument
+//! semantics, measured mask by mask (see the `wildcard_expansion` tests):
+//! masks walk the tree segment by segment, a trailing `/` behaves like an
+//! extra `*` segment, a wildcard segment may also match deeper levels
+//! (walk-crossing) and, under `-r`/`-r0`, the last segment is re-applied
+//! recursively. Directory entries are emitted only through the narrow gates
+//! measured against the official tool.
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +23,7 @@ pub enum CaseKind {
 }
 
 /// Name and filter policy for the `a` command (`-ep`, `-ep1`, `-ap`,
-/// `-ep4`, `-x`, `-n`, `-cl`, `-cu`, `-r-`).
+/// `-ep4`, `-x`, `-n`, `-cl`, `-cu`, `-r`, `-r0`, `-r-`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NamePolicy {
     pub path_prefix: Option<String>,
@@ -32,9 +40,11 @@ pub struct NamePolicy {
     pub full_paths_drive: bool,
     /// Do not recurse into directories (`-r-`).
     pub no_recurse: bool,
-    /// Wildcard expansion matches names without path separators only and
-    /// does not descend into matched directories (`-r0`).
-    pub wildcard_top_only: bool,
+    /// Recurse into every matched directory (`-r`; `-r0` behaves the same
+    /// for the `a` command). Without it a wildcard mask only walks the
+    /// levels its own segments describe; a plain directory argument still
+    /// adds its whole tree (official defaults).
+    pub recurse: bool,
     pub case: Option<CaseKind>,
     pub include_masks: Vec<String>,
     pub exclude_masks: Vec<String>,
@@ -113,6 +123,16 @@ impl NamePolicy {
             None => name,
         }
     }
+
+    fn recursion_mode(&self) -> Mode {
+        if self.no_recurse {
+            Mode::NoRecurse
+        } else if self.recurse {
+            Mode::Recursive
+        } else {
+            Mode::Default
+        }
+    }
 }
 
 /// One collected add target, ready to convert into a [`rar_rs::BatchEntry`].
@@ -122,6 +142,145 @@ pub struct Collected {
     pub name: String,
     pub is_dir: bool,
     pub level: u8,
+}
+
+/// Everything [`collect`] produced: the members plus the plain-path
+/// arguments that named nothing on disk. Official `Rar.exe` prints `Cannot
+/// open <name>` for the latter (also into `-ilog`), creates the archive
+/// anyway and still exits 10 even when other arguments added files.
+#[derive(Debug, Default)]
+pub struct Collection {
+    pub members: Vec<Collected>,
+    pub missing_args: Vec<String>,
+}
+
+impl Collection {
+    fn push(&mut self, member: Collected) {
+        self.members.push(member);
+    }
+}
+
+/// One mask segment: a literal path component or a wildcard pattern.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Seg {
+    Lit(String),
+    Wild(String),
+}
+
+impl Seg {
+    fn is_wild(&self) -> bool {
+        matches!(self, Seg::Wild(_))
+    }
+
+    /// Whether this wildcard segment is exactly `*`.
+    fn is_star(&self) -> bool {
+        matches!(self, Seg::Wild(p) if p == "*")
+    }
+
+    fn pattern(&self) -> &str {
+        match self {
+            Seg::Lit(lit) => lit,
+            Seg::Wild(pat) => pat,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    /// No `-r` switch: masks walk only the levels they describe.
+    Default,
+    /// `-r` / `-r0`: the last segment re-applies recursively.
+    Recursive,
+    /// `-r-`: no descent at all.
+    NoRecurse,
+}
+
+/// Split a mask argument into segments. A trailing separator behaves like an
+/// extra `*` segment (`d1/` ≡ `d1/*`, `d1/*/` ≡ `d1/*/*`, measured against
+/// 7.23); empty middle segments are dropped here (the no-wildcard path keeps
+/// them verbatim via [`arg_to_name`], matching official stored names).
+fn parse_segments(arg: &str) -> Vec<Seg> {
+    let normalized = if cfg!(windows) {
+        std::borrow::Cow::Owned(arg.replace('\\', "/"))
+    } else {
+        std::borrow::Cow::Borrowed(arg)
+    };
+    let mut parts: Vec<&str> = normalized.split('/').filter(|p| !p.is_empty()).collect();
+    if normalized.ends_with('/') {
+        parts.push("*");
+    }
+    parts
+        .into_iter()
+        .map(|part| {
+            if part.contains('*') || part.contains('?') {
+                Seg::Wild(part.to_string())
+            } else {
+                Seg::Lit(part.to_string())
+            }
+        })
+        .collect()
+}
+
+/// Per-component wildcard match: `*` matches any run of characters inside one
+/// component, `?` exactly one; ASCII case is folded on Windows like
+/// [`crate::selector::mask_match`].
+fn component_match(pattern: &str, name: &str) -> bool {
+    fn eq(a: char, b: char) -> bool {
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(&b)
+        } else {
+            a == b
+        }
+    }
+    let p: Vec<char> = pattern.chars().collect();
+    let n: Vec<char> = name.chars().collect();
+    let nlen = n.len();
+    let mut prev = vec![false; nlen + 1];
+    prev[0] = true;
+    for &pc in &p {
+        let mut cur = vec![false; nlen + 1];
+        for j in 0..=nlen {
+            cur[j] = match pc {
+                '*' => prev[j] || (j > 0 && cur[j - 1]),
+                '?' => j > 0 && prev[j - 1],
+                lit => j > 0 && prev[j - 1] && eq(lit, n[j - 1]),
+            };
+        }
+        prev = cur;
+    }
+    prev[nlen]
+}
+
+/// Match a single-segment pattern against a whole relative path, allowing `*`
+/// to cross separators. Used by the `-r` deep pass (`d*` matching `d2\f3.txt`
+/// when the previous segment was a wildcard — measured against 7.23).
+fn cross_match(pattern: &str, rel: &str) -> bool {
+    fn eq(a: char, b: char) -> bool {
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(&b)
+        } else {
+            a == b
+        }
+    }
+    let p: Vec<char> = pattern.chars().collect();
+    let n: Vec<char> = rel.chars().collect();
+    let nlen = n.len();
+    let mut prev = vec![false; nlen + 1];
+    prev[0] = true;
+    for &pc in &p {
+        let mut cur = vec![false; nlen + 1];
+        for j in 0..=nlen {
+            let nc = j.checked_sub(1).and_then(|k| n.get(k)).copied();
+            cur[j] = match pc {
+                '*' => prev[j] || (j > 0 && cur[j - 1]),
+                '?' => j > 0 && prev[j - 1] && nc != Some('/'),
+                '/' => j > 0 && prev[j - 1] && nc == Some('/'),
+                lit => j > 0 && prev[j - 1] && nc.is_some_and(|c| eq(lit, c)),
+            };
+        }
+        prev = cur;
+    }
+    prev[nlen]
 }
 
 /// Normalize a path argument into an archive name: relative paths stay as
@@ -203,26 +362,599 @@ pub fn collect(
     store_links: bool,
     skip_links: bool,
     base: Option<&Path>,
-) -> Result<Vec<Collected>, String> {
-    let mut pending: Vec<Collected> = Vec::new();
+) -> Result<Collection, String> {
+    let mut out = Collection::default();
     // Deduplicate by *source path*, never by stored name: the official tool
     // stores duplicate archive names (`-ep1 a/f.txt b/f.txt` keeps two
     // `f.txt` members), so a name-keyed set would silently drop data.
     let mut added: HashSet<PathBuf> = HashSet::new();
+    let mut ctx = WalkCtx {
+        out: &mut out,
+        added: &mut added,
+        policy,
+        level,
+        store_links,
+        skip_links,
+        mode: policy.recursion_mode(),
+    };
     for arg in args {
-        add_with_policy(
-            &mut pending,
-            arg,
-            level,
-            policy,
-            store_links,
-            skip_links,
-            &mut added,
-            base,
-        )
-        .map_err(|e| format!("add {arg}: {e}"))?;
+        add_argument(&mut ctx, arg, base).map_err(|e| format!("add {arg}: {e}"))?;
     }
-    Ok(pending)
+    Ok(out)
+}
+
+struct WalkCtx<'a> {
+    out: &'a mut Collection,
+    added: &'a mut HashSet<PathBuf>,
+    policy: &'a NamePolicy,
+    level: u8,
+    store_links: bool,
+    skip_links: bool,
+    mode: Mode,
+}
+
+impl WalkCtx<'_> {
+    fn links_active(&self) -> bool {
+        self.store_links || self.skip_links
+    }
+
+    fn push_member(&mut self, path: &Path, rel: &str, is_dir: bool) -> bool {
+        let kept = if is_dir {
+            self.policy.dir_entry_kept(rel)
+        } else {
+            self.policy.file_kept(rel)
+        };
+        if !kept || is_dir && self.policy.basename_only {
+            return false;
+        }
+        if self.added.insert(path.to_path_buf()) {
+            self.out.push(Collected {
+                path: path.to_path_buf(),
+                name: self.policy.stored_name(rel),
+                is_dir,
+                level: self.level,
+            });
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Add one command-line argument: a plain path or a wildcard mask.
+fn add_argument(ctx: &mut WalkCtx<'_>, arg: &str, base: Option<&Path>) -> Result<(), String> {
+    // A trailing separator is a wildcard path even without `*`/`?`:
+    // official `a d1/` stores only `d1`'s own files (`d1/` ≡ `d1/*`).
+    if has_wildcards(arg) || arg.chars().next_back().is_some_and(std::path::is_separator) {
+        return add_wildcard_arg(ctx, arg, base);
+    }
+    // Resolve filesystem access against `base` (tests pass a temp dir) while
+    // the *stored name* keeps coming from `arg`; production passes `None`,
+    // i.e. the process CWD, matching the official relative-argument rules.
+    let path = match base {
+        Some(base) => base.join(arg),
+        None => PathBuf::from(arg),
+    };
+    if !path.exists() {
+        // Official prints `Cannot open <name>` on stderr (and into `-ilog`)
+        // and exits 10 even when other arguments added files (measured
+        // against 7.23).
+        eprintln!("Cannot open {arg}");
+        ctx.out.missing_args.push(arg.to_string());
+        return Ok(());
+    }
+    // With `-ol` / `-ol-` a directory symlink is a leaf: the link collector
+    // stores it as a redirect or drops it, instead of walking the target.
+    let links_active = ctx.links_active();
+    if path.is_file() || (links_active && is_link_like(&path)) {
+        // Relative path names, matching the official `rar a`; `-ep1`
+        // strips the parent directories, `-ep2`/`-ep3` store full paths
+        // (like the official tool).
+        let rel = if ctx.policy.full_paths || ctx.policy.full_paths_drive {
+            full_path_name(arg, ctx.policy.full_paths_drive)
+        } else {
+            arg_to_name(arg)
+        };
+        let name = if ctx.policy.basename_only || ctx.policy.strip_base {
+            let basename = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+            match &ctx.policy.path_prefix {
+                Some(prefix) => format!("{prefix}/{basename}"),
+                None => basename,
+            }
+        } else {
+            ctx.policy.stored_name(&rel)
+        };
+        if ctx.policy.file_kept(&rel) && ctx.added.insert(path.clone()) {
+            ctx.out.push(Collected {
+                path,
+                name,
+                is_dir: false,
+                level: ctx.level,
+            });
+        }
+        return Ok(());
+    }
+    // `-ep1` is ignored for plain directory arguments (the official tool
+    // applies it to wildcard paths only).
+    let rel = if ctx.policy.full_paths || ctx.policy.full_paths_drive {
+        full_path_name(arg, ctx.policy.full_paths_drive)
+    } else {
+        arg_to_name(arg)
+    };
+    if ctx.policy.dir_subtree_skipped(&rel) {
+        return Ok(());
+    }
+    // A `.`/`./` argument names the current directory itself, which has no
+    // stored name: skip its directory entry, only its children are stored.
+    if !rel.is_empty() && ctx.policy.dir_entry_kept(&rel) && ctx.added.insert(path.clone()) {
+        ctx.out.push(Collected {
+            path: path.clone(),
+            name: ctx.policy.stored_name(&rel),
+            is_dir: true,
+            level: ctx.level,
+        });
+    }
+    if ctx.policy.no_recurse {
+        return Ok(());
+    }
+    walk_directory(
+        &mut ctx.out.members,
+        &path,
+        &rel,
+        ctx.level,
+        ctx.policy,
+        ctx.store_links,
+        ctx.skip_links,
+        ctx.added,
+    )
+}
+
+/// Expand a wildcard argument against the filesystem the way official 7.23
+/// does (measured mask by mask; see the `wildcard_expansion` tests).
+fn add_wildcard_arg(
+    ctx: &mut WalkCtx<'_>,
+    pattern: &str,
+    base: Option<&Path>,
+) -> Result<(), String> {
+    let segs = parse_segments(pattern);
+    let wildcount = segs.iter().filter(|s| s.is_wild()).count();
+    // The literal prefix before the first wildcard segment resolves as a
+    // strict path (its components never emit directory entries — official
+    // `a d1/d2/d3` stores only `d1\d2\d3` itself).
+    let prefix_len = segs.iter().position(|s| s.is_wild()).unwrap_or(segs.len());
+    let prefix_text = segs[..prefix_len]
+        .iter()
+        .map(|s| s.pattern())
+        .collect::<Vec<_>>()
+        .join("/");
+    let start_dir = match base {
+        Some(base) if !prefix_text.is_empty() => base.join(&prefix_text),
+        Some(base) => base.to_path_buf(),
+        None if prefix_text.is_empty() => PathBuf::from("."),
+        None => PathBuf::from(&prefix_text),
+    };
+    if !start_dir.is_dir() {
+        // Official reports plain exit 10 for `nosuch/*` (no warning).
+        return Ok(());
+    }
+    let rel_base = if prefix_text.is_empty() {
+        String::new()
+    } else {
+        arg_to_name(&prefix_text)
+    };
+    let mut walk = MaskWalk {
+        ctx,
+        segs: &segs,
+        wildcount,
+        prefix_len,
+    };
+    walk.walk(&start_dir, &rel_base, prefix_len, false, false)
+}
+
+struct MaskWalk<'a, 'b> {
+    ctx: &'a mut WalkCtx<'b>,
+    segs: &'a [Seg],
+    wildcount: usize,
+    /// Segments resolved as the literal path prefix; segment indexes in the
+    /// walk are relative to them.
+    prefix_len: usize,
+}
+
+impl MaskWalk<'_, '_> {
+    /// Whether a directory matched by non-final wildcard segment `i` becomes
+    /// a directory entry: the next segment must be exactly `*`, and either
+    /// this segment is not a bare `*` or the next one is the last segment
+    /// (`*/*` stores `d1` and `ee`; `*/*/*` stores `d1\d2` but not `d1`;
+    /// `d*/d*/` stores `d1\d2` but not `d1`).
+    fn wild_gate(&self, i: usize) -> bool {
+        let Some(next) = self.segs.get(i + 1) else {
+            return false;
+        };
+        next.is_star() && (!self.segs[i].is_star() || i + 1 == self.segs.len() - 1)
+    }
+
+    /// Whether wildcard segment `i` also matches deeper levels (walk
+    /// crossing): the first mask segment, a segment starting with `*`, or one
+    /// whose predecessor is a wildcard (`*/f*` reaches `d1\d2\d3\f4.txt`,
+    /// `d*/z.log` reaches `d1\e1` through the crossing match `d*` ≈ `d1/e1`).
+    fn crosses(&self, i: usize, prev_wild: bool) -> bool {
+        let Seg::Wild(pat) = &self.segs[i] else {
+            return false;
+        };
+        i + self.prefix_len == 0 || pat.starts_with('*') || prev_wild
+    }
+
+    /// Whether segment `i` may match zero components (an empty match): a
+    /// wildcard whose previous mask segment is literal, with another segment
+    /// after it (`d1/*/*/d3` reaches `d1\d2\d3`; under `-r` the last segment
+    /// may also take the empty match, which is how `-r a/*/f*` reaches
+    /// `a\f1.txt` and `-r d1/*/*` reaches `d1\f2.txt`).
+    fn empty_match_allowed(&self, i: usize) -> bool {
+        if !self.segs[i].is_wild() || i + 1 >= self.segs.len() {
+            return false;
+        }
+        let prev_literal = if i == 0 {
+            self.prefix_len > 0
+        } else {
+            !self.segs[i - 1].is_wild()
+        };
+        if !prev_literal {
+            return false;
+        }
+        match self.ctx.mode {
+            Mode::Recursive => true,
+            // Without `-r` the empty match may not be the last step
+            // (`d1/*/*` stores no `d1\f2.txt`).
+            _ => i + 1 < self.segs.len() - 1,
+        }
+    }
+
+    fn walk(
+        &mut self,
+        dir: &Path,
+        rel: &str,
+        i: usize,
+        seen: bool,
+        prev_wild: bool,
+    ) -> Result<(), String> {
+        let Some(seg) = self.segs.get(i) else {
+            return Ok(());
+        };
+        let last = i + 1 == self.segs.len();
+        match seg {
+            Seg::Lit(lit) => {
+                let mut children: Vec<_> = std::fs::read_dir(dir)
+                    .map_err(|e| format!("read dir {}: {e}", dir.display()))?
+                    .filter_map(|e| e.ok())
+                    .collect();
+                children.sort_by_key(|e| e.file_name());
+                for child in children {
+                    let name = child.file_name().to_string_lossy().into_owned();
+                    if name != *lit {
+                        continue;
+                    }
+                    let rel_child = join_rel(rel, &name);
+                    let link_leaf = self.ctx.links_active() && is_link_like(&child.path());
+                    let is_dir = child.path().is_dir() && !link_leaf;
+                    if self.ctx.policy.dir_subtree_skipped(&rel_child) {
+                        continue;
+                    }
+                    if is_dir {
+                        if last {
+                            self.final_dir(seg, &child.path(), &rel_child, seen, prev_wild)?;
+                        } else {
+                            // Official stores intermediate literal directories
+                            // only when the last segment is `*` (`*/d2/*`
+                            // stores `d1\d2`; `*/e1/z.log` stores no `d1\e1`).
+                            if seen && self.segs[self.segs.len() - 1].is_star() {
+                                self.ctx.push_member(&child.path(), &rel_child, true);
+                            }
+                            if self.ctx.mode != Mode::NoRecurse {
+                                self.walk(&child.path(), &rel_child, i + 1, seen, false)?;
+                            }
+                        }
+                    } else if last {
+                        self.ctx.push_member(&child.path(), &rel_child, false);
+                    }
+                }
+            }
+            Seg::Wild(pat) => {
+                if last {
+                    match self.ctx.mode {
+                        // The `-r` deep pass covers direct children too.
+                        Mode::Recursive => {
+                            self.deep_pass(dir, rel, "", pat, seen, prev_wild)?;
+                        }
+                        _ => {
+                            let mut children: Vec<_> = std::fs::read_dir(dir)
+                                .map_err(|e| format!("read dir {}: {e}", dir.display()))?
+                                .filter_map(|e| e.ok())
+                                .collect();
+                            children.sort_by_key(|e| e.file_name());
+                            // Subdirectories to cross into when the previous
+                            // segment was a wildcard: the final wildcard also
+                            // applies to their contents (`*/d*` stores
+                            // `d1\d2\d3` under `d1\d2`, `d?/f*` stores
+                            // `d1\d2\f3.txt` even though `d2` matches neither
+                            // pattern's own level).
+                            let mut crossing: Vec<(std::path::PathBuf, String)> = Vec::new();
+                            for child in children {
+                                let name = child.file_name().to_string_lossy().into_owned();
+                                let rel_child = join_rel(rel, &name);
+                                let link_leaf =
+                                    self.ctx.links_active() && is_link_like(&child.path());
+                                let is_dir = child.path().is_dir() && !link_leaf;
+                                if is_dir && !self.ctx.policy.dir_subtree_skipped(&rel_child) {
+                                    crossing.push((child.path(), rel_child.clone()));
+                                }
+                                if !component_match(pat, &name) {
+                                    continue;
+                                }
+                                if self.ctx.policy.dir_subtree_skipped(&rel_child) {
+                                    continue;
+                                }
+                                if is_dir {
+                                    self.final_dir(
+                                        seg,
+                                        &child.path(),
+                                        &rel_child,
+                                        seen,
+                                        prev_wild,
+                                    )?;
+                                } else {
+                                    self.ctx.push_member(&child.path(), &rel_child, false);
+                                }
+                            }
+                            if self.ctx.mode == Mode::Default && prev_wild {
+                                for (child_path, rel_child) in crossing {
+                                    self.walk(&child_path, &rel_child, i, true, true)?;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let mut children: Vec<_> = std::fs::read_dir(dir)
+                        .map_err(|e| format!("read dir {}: {e}", dir.display()))?
+                        .filter_map(|e| e.ok())
+                        .collect();
+                    children.sort_by_key(|e| e.file_name());
+                    for child in children {
+                        let name = child.file_name().to_string_lossy().into_owned();
+                        if !component_match(pat, &name) {
+                            continue;
+                        }
+                        let rel_child = join_rel(rel, &name);
+                        let link_leaf = self.ctx.links_active() && is_link_like(&child.path());
+                        let is_dir = child.path().is_dir() && !link_leaf;
+                        if self.ctx.policy.dir_subtree_skipped(&rel_child) {
+                            continue;
+                        }
+                        // A file matched by a non-final segment adds nothing.
+                        if !is_dir {
+                            continue;
+                        }
+                        if self.wild_gate(i) {
+                            self.ctx.push_member(&child.path(), &rel_child, true);
+                        }
+                        if self.ctx.mode != Mode::NoRecurse {
+                            self.walk(&child.path(), &rel_child, i + 1, true, true)?;
+                            if self.crosses(i, prev_wild) {
+                                self.cross_descend(dir, rel, i, pat)?;
+                            }
+                        }
+                    }
+                    if self.empty_match_allowed(i) {
+                        self.walk(dir, rel, i + 1, seen, true)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A directory matched by the final segment.
+    fn final_dir(
+        &mut self,
+        seg: &Seg,
+        path: &Path,
+        rel: &str,
+        seen: bool,
+        prev_wild: bool,
+    ) -> Result<(), String> {
+        match seg {
+            Seg::Lit(_) => {
+                let expand = match self.ctx.mode {
+                    // `-r` collapses a seen literal directory to its entry
+                    // (`-r */d2` stores only `d1\d2`).
+                    Mode::Recursive if seen => false,
+                    // Two or more wildcard segments leave a bare entry
+                    // (`*/*/d3` stores `d1\d2\d3` but not its contents).
+                    _ => self.wildcount <= 1,
+                };
+                if expand && self.ctx.push_member(path, rel, true) {
+                    if self.ctx.mode != Mode::NoRecurse {
+                        walk_directory(
+                            &mut self.ctx.out.members,
+                            path,
+                            rel,
+                            self.ctx.level,
+                            self.ctx.policy,
+                            self.ctx.store_links,
+                            self.ctx.skip_links,
+                            self.ctx.added,
+                        )?;
+                    }
+                } else {
+                    self.ctx.push_member(path, rel, true);
+                }
+            }
+            Seg::Wild(pat) => match self.ctx.mode {
+                Mode::NoRecurse => {}
+                Mode::Default => {
+                    if seen {
+                        if seg.is_star() {
+                            if self.ctx.push_member(path, rel, true) {
+                                walk_directory(
+                                    &mut self.ctx.out.members,
+                                    path,
+                                    rel,
+                                    self.ctx.level,
+                                    self.ctx.policy,
+                                    self.ctx.store_links,
+                                    self.ctx.skip_links,
+                                    self.ctx.added,
+                                )?;
+                            }
+                        } else {
+                            self.ctx.push_member(path, rel, true);
+                        }
+                    }
+                }
+                Mode::Recursive => {
+                    if (!seen || (seg.is_star() && prev_wild))
+                        && self.ctx.push_member(path, rel, true)
+                    {
+                        self.reapply(path, rel, pat, false)?;
+                    }
+                }
+            },
+        }
+        Ok(())
+    }
+
+    /// Walk-crossing: a non-final wildcard also matches whole relative paths
+    /// under `dir` (`d*/z.log` matches `d1/e1` and then finds `z.log` inside
+    /// it). A matched directory continues with the remaining segments; files
+    /// add nothing (they cannot extend a mask).
+    fn cross_descend(&mut self, dir: &Path, rel: &str, i: usize, pat: &str) -> Result<(), String> {
+        self.cross_descend_inner(dir, rel, "", i, pat)
+    }
+
+    fn cross_descend_inner(
+        &mut self,
+        dir: &Path,
+        rel: &str,
+        pass_rel: &str,
+        i: usize,
+        pat: &str,
+    ) -> Result<(), String> {
+        let mut children: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("read dir {}: {e}", dir.display()))?
+            .filter_map(|e| e.ok())
+            .collect();
+        children.sort_by_key(|e| e.file_name());
+        for child in children {
+            let name = child.file_name().to_string_lossy().into_owned();
+            let rel_child = join_rel(rel, &name);
+            let pass_child = join_rel(pass_rel, &name);
+            let link_leaf = self.ctx.links_active() && is_link_like(&child.path());
+            let is_dir = child.path().is_dir() && !link_leaf;
+            if self.ctx.policy.dir_subtree_skipped(&rel_child) {
+                continue;
+            }
+            let matched = cross_match(pat, &pass_child);
+            if is_dir {
+                if matched {
+                    if self.wild_gate(i) {
+                        self.ctx.push_member(&child.path(), &rel_child, true);
+                    }
+                    self.walk(&child.path(), &rel_child, i + 1, true, true)?;
+                }
+                self.cross_descend_inner(&child.path(), &rel_child, &pass_child, i, pat)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Re-application of the final segment's pattern inside a matched
+    /// directory, recursively. `-r` re-applies to files and directories
+    /// (`-r d1/*` stores everything under `d1`); without `-r` only the
+    /// directories re-apply (`*/d*` stores `d1\d2\d3` but no files).
+    fn reapply(&mut self, dir: &Path, rel: &str, pat: &str, dirs_only: bool) -> Result<(), String> {
+        let mut children: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("read dir {}: {e}", dir.display()))?
+            .filter_map(|e| e.ok())
+            .collect();
+        children.sort_by_key(|e| e.file_name());
+        for child in children {
+            let name = child.file_name().to_string_lossy().into_owned();
+            if !component_match(pat, &name) {
+                continue;
+            }
+            let rel_child = join_rel(rel, &name);
+            let link_leaf = self.ctx.links_active() && is_link_like(&child.path());
+            let is_dir = child.path().is_dir() && !link_leaf;
+            if self.ctx.policy.dir_subtree_skipped(&rel_child) {
+                continue;
+            }
+            if is_dir {
+                if self.ctx.push_member(&child.path(), &rel_child, true) {
+                    self.reapply(&child.path(), &rel_child, pat, dirs_only)?;
+                }
+            } else if !dirs_only {
+                self.ctx.push_member(&child.path(), &rel_child, false);
+            }
+        }
+        Ok(())
+    }
+
+    /// The `-r` deep pass for the final wildcard segment: the pattern matches
+    /// whole relative paths under `dir` (with separator crossing when the
+    /// pattern starts with `*` or the previous segment was a wildcard).
+    /// Files are added (`-r *.txt` stores every `.txt` at any depth); a
+    /// matched directory re-enters [`MaskWalk::final_dir`]'s rules
+    /// (`-r */d*` stores `d1\d2\f3.txt` but neither `d1\d2` nor `d1\d2\d3`).
+    fn deep_pass(
+        &mut self,
+        dir: &Path,
+        rel: &str,
+        pass_rel: &str,
+        pat: &str,
+        seen: bool,
+        prev_wild: bool,
+    ) -> Result<(), String> {
+        let allow_cross = pat.starts_with('*') || prev_wild;
+        let mut children: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("read dir {}: {e}", dir.display()))?
+            .filter_map(|e| e.ok())
+            .collect();
+        children.sort_by_key(|e| e.file_name());
+        for child in children {
+            let name = child.file_name().to_string_lossy().into_owned();
+            let rel_child = join_rel(rel, &name);
+            let pass_child = join_rel(pass_rel, &name);
+            let link_leaf = self.ctx.links_active() && is_link_like(&child.path());
+            let is_dir = child.path().is_dir() && !link_leaf;
+            if self.ctx.policy.dir_subtree_skipped(&rel_child) {
+                continue;
+            }
+            let matched =
+                component_match(pat, &name) || (allow_cross && cross_match(pat, &pass_child));
+            if is_dir {
+                if matched {
+                    self.final_dir(
+                        &Seg::Wild(pat.to_string()),
+                        &child.path(),
+                        &rel_child,
+                        seen,
+                        prev_wild,
+                    )?;
+                }
+                self.deep_pass(&child.path(), &rel_child, &pass_child, pat, seen, prev_wild)?;
+            } else if matched {
+                self.ctx.push_member(&child.path(), &rel_child, false);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn join_rel(rel: &str, name: &str) -> String {
+    if rel.is_empty() {
+        name.to_string()
+    } else {
+        format!("{rel}/{name}")
+    }
 }
 
 /// Whether `path` is a symbolic link or a Windows reparse point (junction),
@@ -259,204 +991,8 @@ pub fn member_matches(name: &str, include: &[String], exclude: &[String]) -> boo
     included && !excluded
 }
 
-/// Add a file or directory tree honoring the name/filter policy.
-#[allow(clippy::too_many_arguments)]
-fn add_with_policy(
-    pending: &mut Vec<Collected>,
-    arg: &str,
-    level: u8,
-    policy: &NamePolicy,
-    store_links: bool,
-    skip_links: bool,
-    added: &mut HashSet<PathBuf>,
-    base: Option<&Path>,
-) -> Result<(), String> {
-    if has_wildcards(arg) {
-        return add_wildcard_arg(
-            pending,
-            arg,
-            level,
-            policy,
-            store_links,
-            skip_links,
-            added,
-            base,
-        );
-    }
-    // Resolve filesystem access against `base` (tests pass a temp dir) while
-    // the *stored name* keeps coming from `arg`; production passes `None`,
-    // i.e. the process CWD, matching the official relative-argument rules.
-    let path = match base {
-        Some(base) => base.join(arg),
-        None => PathBuf::from(arg),
-    };
-    if !path.exists() {
-        return Err(format!("path not found: {arg}"));
-    }
-    // With `-ol` / `-ol-` a directory symlink is a leaf: the link collector
-    // stores it as a redirect or drops it, instead of walking the target.
-    let links_active = store_links || skip_links;
-    if path.is_file() || (links_active && is_link_like(&path)) {
-        // Relative path names, matching the official `rar a`; `-ep1`
-        // strips the parent directories, `-ep2`/`-ep3` store full paths
-        // (like the official tool).
-        let rel = if policy.full_paths || policy.full_paths_drive {
-            full_path_name(arg, policy.full_paths_drive)
-        } else {
-            arg_to_name(arg)
-        };
-        let name = if policy.basename_only || policy.strip_base {
-            let basename = rel.rsplit('/').next().unwrap_or(&rel).to_string();
-            match &policy.path_prefix {
-                Some(prefix) => format!("{prefix}/{basename}"),
-                None => basename,
-            }
-        } else {
-            policy.stored_name(&rel)
-        };
-        if policy.file_kept(&rel) && added.insert(path.to_path_buf()) {
-            pending.push(Collected {
-                path: path.to_path_buf(),
-                name,
-                is_dir: false,
-                level,
-            });
-        }
-        return Ok(());
-    }
-    // `-ep1` is ignored for plain directory arguments (the official tool
-    // applies it to wildcard paths only).
-    let plain = NamePolicy {
-        path_prefix: policy.path_prefix.clone(),
-        exclude_prefix: policy.exclude_prefix.clone(),
-        basename_only: policy.basename_only,
-        strip_base: false,
-        full_paths: policy.full_paths,
-        full_paths_drive: policy.full_paths_drive,
-        no_recurse: policy.no_recurse,
-        wildcard_top_only: policy.wildcard_top_only,
-        case: policy.case,
-        include_masks: policy.include_masks.clone(),
-        exclude_masks: policy.exclude_masks.clone(),
-    };
-    let rel = if plain.full_paths || plain.full_paths_drive {
-        full_path_name(arg, plain.full_paths_drive)
-    } else {
-        arg_to_name(arg)
-    };
-    if plain.dir_subtree_skipped(&rel) {
-        return Ok(());
-    }
-    // A `.`/`./` argument names the current directory itself, which has no
-    // stored name: skip its directory entry, only its children are stored.
-    if !rel.is_empty() && plain.dir_entry_kept(&rel) && added.insert(path.to_path_buf()) {
-        pending.push(Collected {
-            path: path.to_path_buf(),
-            name: plain.stored_name(&rel),
-            is_dir: true,
-            level,
-        });
-    }
-    if plain.no_recurse {
-        return Ok(());
-    }
-    walk_directory(
-        pending,
-        &path,
-        &rel,
-        level,
-        &plain,
-        store_links,
-        skip_links,
-        added,
-    )
-}
-
-/// Expand a wildcard argument (`sub/*.txt`, like the official `rar`, which
-/// performs its own pattern expansion). `-ep1` drops the pattern's base
-/// directory from the stored names.
-#[allow(clippy::too_many_arguments)]
-fn add_wildcard_arg(
-    pending: &mut Vec<Collected>,
-    pattern: &str,
-    level: u8,
-    policy: &NamePolicy,
-    store_links: bool,
-    skip_links: bool,
-    added: &mut HashSet<PathBuf>,
-    base: Option<&Path>,
-) -> Result<(), String> {
-    let pattern = crate::selector::normalize_mask_separators(pattern);
-    let pattern = pattern.as_ref();
-    let wc = pattern.find(['*', '?']).unwrap();
-    let prefix = &pattern[..wc];
-    let base_dir = match prefix.rfind('/') {
-        Some(i) => &prefix[..i],
-        None => ".",
-    };
-    if base_dir.is_empty() {
-        return Ok(());
-    }
-    let base_path = match base {
-        Some(base) => base.join(base_dir),
-        None => PathBuf::from(base_dir),
-    };
-    if !base_path.is_dir() {
-        return Ok(());
-    }
-    let rel_base = arg_to_name(base_dir);
-    let mut children: Vec<_> = std::fs::read_dir(&base_path)
-        .map_err(|e| format!("read dir {}: {e}", base_path.display()))?
-        .filter_map(|e| e.ok())
-        .collect();
-    children.sort_by_key(|e| e.file_name());
-    for child in children {
-        let rel = if rel_base.is_empty() {
-            child.file_name().to_string_lossy().into_owned()
-        } else {
-            format!("{rel_base}/{}", child.file_name().to_string_lossy())
-        };
-        if !mask_match(pattern, &rel) {
-            continue;
-        }
-        let link_leaf = (store_links || skip_links) && is_link_like(&child.path());
-        if child.path().is_dir() && !link_leaf {
-            if policy.dir_subtree_skipped(&rel) {
-                continue;
-            }
-            if policy.dir_entry_kept(&rel) && added.insert(child.path()) {
-                pending.push(Collected {
-                    path: child.path(),
-                    name: policy.stored_name(&rel),
-                    is_dir: true,
-                    level,
-                });
-            }
-            // -r0: wildcard expansion does not descend into directories.
-            if !policy.no_recurse && !policy.wildcard_top_only {
-                walk_directory(
-                    pending,
-                    &child.path(),
-                    &rel,
-                    level,
-                    policy,
-                    store_links,
-                    skip_links,
-                    added,
-                )?;
-            }
-        } else if policy.file_kept(&rel) && added.insert(child.path()) {
-            pending.push(Collected {
-                path: child.path(),
-                name: policy.stored_name(&rel),
-                is_dir: false,
-                level,
-            });
-        }
-    }
-    Ok(())
-}
-
+/// Add a directory's whole subtree (a plain directory argument or an
+/// officially-expanded directory): every entry and file, in sorted order.
 #[allow(clippy::too_many_arguments)]
 fn walk_directory(
     pending: &mut Vec<Collected>,
@@ -525,6 +1061,413 @@ pub use crate::selector::mask_match;
 mod tests {
     use super::*;
 
+    /// The `/tmp/mtx` probe tree from the official 7.23 measurements:
+    /// files and directories at every level, plus an empty directory.
+    fn mtx_tree(dir: &Path) {
+        for sub in ["d1/d2/d3", "d1/e1", "ee"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        for (name, body) in [
+            ("f1.txt", "a"),
+            ("g.log", "b"),
+            ("d1/f2.txt", "c"),
+            ("d1/d2/f3.txt", "d"),
+            ("d1/d2/d3/f4.txt", "e"),
+            ("d1/e1/z.log", "f"),
+        ] {
+            std::fs::write(dir.join(name), body).unwrap();
+        }
+    }
+
+    fn collect_names(policy: &NamePolicy, args: &[&str], base: &Path) -> Vec<String> {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let collected = collect(policy, &args, 3, false, false, Some(base)).unwrap();
+        let mut names: Vec<String> = collected.members.iter().map(|c| c.name.clone()).collect();
+        names.sort();
+        names
+    }
+
+    fn policy(mode: fn(&mut NamePolicy)) -> NamePolicy {
+        let mut policy = NamePolicy::default();
+        mode(&mut policy);
+        policy
+    }
+
+    fn recurse(p: &mut NamePolicy) {
+        p.recurse = true;
+    }
+
+    fn no_recurse(p: &mut NamePolicy) {
+        p.no_recurse = true;
+    }
+
+    fn sorted(names: &[&str]) -> Vec<String> {
+        let mut v: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn wildcard_expansion_matches_official_default_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        mtx_tree(dir.path());
+        let cases: &[(&str, &[&str])] = &[
+            ("*", &["f1.txt", "g.log"]),
+            ("*.*", &["f1.txt", "g.log"]),
+            ("*.txt", &["f1.txt"]),
+            ("d*", &[]),
+            (
+                "d*/",
+                &[
+                    "d1",
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                    "d1/f2.txt",
+                ],
+            ),
+            (
+                "*/",
+                &[
+                    "d1",
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                    "d1/f2.txt",
+                    "ee",
+                ],
+            ),
+            (
+                "*/*",
+                &[
+                    "d1",
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                    "d1/f2.txt",
+                    "ee",
+                ],
+            ),
+            (
+                "*/*/*",
+                &[
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                ],
+            ),
+            (
+                "d1",
+                &[
+                    "d1",
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                    "d1/f2.txt",
+                ],
+            ),
+            ("d1/", &["d1/f2.txt"]),
+            ("d1/*", &["d1/f2.txt"]),
+            (
+                "d1/*/",
+                &[
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                ],
+            ),
+            (
+                "d1/*/*",
+                &[
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                ],
+            ),
+            ("d1/d*", &[]),
+            (
+                "d1/d*/",
+                &["d1/d2", "d1/d2/d3", "d1/d2/d3/f4.txt", "d1/d2/f3.txt"],
+            ),
+            (
+                "d1/d2",
+                &["d1/d2", "d1/d2/d3", "d1/d2/d3/f4.txt", "d1/d2/f3.txt"],
+            ),
+            ("d1/d2/", &["d1/d2/f3.txt"]),
+            ("d1/d2/*", &["d1/d2/f3.txt"]),
+            ("d1/d2/d*", &[]),
+            ("d1/d2/d3", &["d1/d2/d3", "d1/d2/d3/f4.txt"]),
+            ("d1/e1/*", &["d1/e1/z.log"]),
+            ("d1/e*", &[]),
+            ("d1/f*", &["d1/f2.txt"]),
+            ("d1/?*", &["d1/f2.txt"]),
+            ("d1/*.log", &[]),
+            ("d1/*.txt", &["d1/f2.txt"]),
+            ("d1/*/f3.txt", &["d1/d2/f3.txt"]),
+            ("d1/*/d3", &["d1/d2/d3", "d1/d2/d3/f4.txt"]),
+            ("*/d*", &["d1/d2", "d1/d2/d3"]),
+            ("*/d2*", &["d1/d2"]),
+            (
+                "*/d2",
+                &["d1/d2", "d1/d2/d3", "d1/d2/d3/f4.txt", "d1/d2/f3.txt"],
+            ),
+            (
+                "*/d2/",
+                &["d1/d2", "d1/d2/d3", "d1/d2/d3/f4.txt", "d1/d2/f3.txt"],
+            ),
+            ("*/d3", &["d1/d2/d3", "d1/d2/d3/f4.txt"]),
+            ("*/e*", &["d1/e1"]),
+            ("*/e1", &["d1/e1", "d1/e1/z.log"]),
+            ("*/f*", &["d1/d2/d3/f4.txt", "d1/d2/f3.txt", "d1/f2.txt"]),
+            ("*/z.log", &["d1/e1/z.log"]),
+            ("*/e1/z.log", &["d1/e1/z.log"]),
+            ("*/*/z.log", &["d1/e1/z.log"]),
+            ("*/*/f3.txt", &["d1/d2/f3.txt"]),
+            ("*/d2/f3.txt", &["d1/d2/f3.txt"]),
+            ("*/*/d3", &["d1/d2/d3"]),
+            ("d*/d*", &["d1/d2", "d1/d2/d3"]),
+            ("d*/d2*", &["d1/d2"]),
+            ("d*/f*", &["d1/d2/d3/f4.txt", "d1/d2/f3.txt", "d1/f2.txt"]),
+            ("d*/z.log", &["d1/e1/z.log"]),
+            (
+                "d*/d*/",
+                &["d1/d2", "d1/d2/d3", "d1/d2/d3/f4.txt", "d1/d2/f3.txt"],
+            ),
+            (
+                "?1/*",
+                &[
+                    "d1",
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                    "d1/f2.txt",
+                ],
+            ),
+            ("?1/d*", &["d1/d2", "d1/d2/d3"]),
+            (
+                "d?/*",
+                &[
+                    "d1",
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                    "d1/f2.txt",
+                ],
+            ),
+            ("d?/f*", &["d1/d2/d3/f4.txt", "d1/d2/f3.txt", "d1/f2.txt"]),
+            (
+                "d?/*.txt",
+                &["d1/d2/d3/f4.txt", "d1/d2/f3.txt", "d1/f2.txt"],
+            ),
+            ("ee", &["ee"]),
+            ("ee/*", &[]),
+            ("nosuch", &[]),
+            ("nosuch/*", &[]),
+        ];
+        for (mask, expected) in cases {
+            let names = collect_names(&NamePolicy::default(), &[mask], dir.path());
+            assert_eq!(&names, &sorted(expected), "mask {mask:?}");
+        }
+    }
+
+    #[test]
+    fn wildcard_expansion_matches_official_dash_r() {
+        let dir = tempfile::tempdir().unwrap();
+        mtx_tree(dir.path());
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "-r *",
+                &[
+                    "d1",
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                    "d1/f2.txt",
+                    "ee",
+                    "f1.txt",
+                    "g.log",
+                ],
+            ),
+            (
+                "-r *.txt",
+                &["d1/d2/d3/f4.txt", "d1/d2/f3.txt", "d1/f2.txt", "f1.txt"],
+            ),
+            (
+                "-r d1",
+                &[
+                    "d1",
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                    "d1/f2.txt",
+                ],
+            ),
+            (
+                "-r d1/",
+                &[
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                    "d1/f2.txt",
+                ],
+            ),
+            (
+                "-r d1/*",
+                &[
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                    "d1/f2.txt",
+                ],
+            ),
+            ("-r d1/d*", &["d1/d2", "d1/d2/d3"]),
+            (
+                "-r d1/d2/*",
+                &["d1/d2/d3", "d1/d2/d3/f4.txt", "d1/d2/f3.txt"],
+            ),
+            ("-r */d*", &["d1/d2/d3/f4.txt", "d1/d2/f3.txt"]),
+            ("-r d*", &["d1", "d1/d2", "d1/d2/d3"]),
+            ("-r */f*", &["d1/d2/d3/f4.txt", "d1/d2/f3.txt", "d1/f2.txt"]),
+            (
+                "-r */*",
+                &[
+                    "d1",
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                    "d1/f2.txt",
+                    "ee",
+                ],
+            ),
+            ("-r */d2/*", &["d1/d2", "d1/d2/d3/f4.txt", "d1/d2/f3.txt"]),
+            ("-r d*/d*", &["d1/d2/d3/f4.txt", "d1/d2/f3.txt"]),
+            ("-r ?1/d*", &["d1/d2/d3/f4.txt", "d1/d2/f3.txt"]),
+            ("-r */d2", &["d1/d2"]),
+            ("-r */d3", &["d1/d2/d3"]),
+            ("-r d1/*/d3", &["d1/d2/d3"]),
+            ("-r ee/*", &[]),
+            ("-r d1/e1/*", &["d1/e1/z.log"]),
+            (
+                "-r0 *",
+                &[
+                    "d1",
+                    "d1/d2",
+                    "d1/d2/d3",
+                    "d1/d2/d3/f4.txt",
+                    "d1/d2/f3.txt",
+                    "d1/e1",
+                    "d1/e1/z.log",
+                    "d1/f2.txt",
+                    "ee",
+                    "f1.txt",
+                    "g.log",
+                ],
+            ),
+            ("-r0 */d*", &["d1/d2/d3/f4.txt", "d1/d2/f3.txt"]),
+            ("-r0 d1/d*", &["d1/d2", "d1/d2/d3"]),
+            ("-r0 */d2", &["d1/d2"]),
+        ];
+        for (case, expected) in cases {
+            let (flags, mask) = case.split_once(' ').unwrap();
+            assert!(flags == "-r" || flags == "-r0");
+            // `-r0` recurses exactly like `-r` for the `a` command.
+            let names = collect_names(&policy(recurse), &[mask], dir.path());
+            assert_eq!(&names, &sorted(expected), "{case}");
+        }
+    }
+
+    #[test]
+    fn wildcard_expansion_matches_official_dash_r_dash() {
+        let dir = tempfile::tempdir().unwrap();
+        mtx_tree(dir.path());
+        let cases: &[(&str, &[&str])] = &[
+            ("-r- *", &["f1.txt", "g.log"]),
+            ("-r- d1", &["d1"]),
+            ("-r- d1/", &["d1/f2.txt"]),
+            ("-r- d1/*", &["d1/f2.txt"]),
+            ("-r- */", &["d1", "ee"]),
+            ("-r- d1/d2", &["d1/d2"]),
+            ("-r- */d*", &[]),
+            ("-r- d1/d2/*", &["d1/d2/f3.txt"]),
+        ];
+        for (case, expected) in cases {
+            let (flags, mask) = case.split_once(' ').unwrap();
+            assert_eq!(flags, "-r-");
+            let pol = policy(no_recurse);
+            let names = collect_names(&pol, &[mask], dir.path());
+            assert_eq!(&names, &sorted(expected), "{case}");
+        }
+    }
+
+    #[test]
+    fn missing_plain_argument_warns_and_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        mtx_tree(dir.path());
+        let collected = collect(
+            &NamePolicy::default(),
+            &["f1.txt".to_string(), "nosuch".to_string()],
+            3,
+            false,
+            false,
+            Some(dir.path()),
+        )
+        .unwrap();
+        assert_eq!(collected.missing_args, ["nosuch"]);
+        assert_eq!(collected.members.len(), 1);
+        let collected = collect(
+            &NamePolicy::default(),
+            &["d1".to_string()],
+            3,
+            false,
+            false,
+            Some(dir.path()),
+        )
+        .unwrap();
+        assert!(collected.missing_args.is_empty());
+    }
+
     #[test]
     fn mask_match_star_question_literal() {
         assert!(mask_match("*.txt", "a/b.txt"));
@@ -581,12 +1524,20 @@ mod tests {
             second.to_string_lossy().into_owned(),
         ];
         let collected = collect(&policy, &args, 3, false, false, None).unwrap();
-        assert_eq!(collected.len(), 2, "colliding stored names must both stay");
-        assert!(collected.iter().all(|c| c.name == "f.txt"));
+        assert_eq!(
+            collected.members.len(),
+            2,
+            "colliding stored names must both stay"
+        );
+        assert!(collected.members.iter().all(|c| c.name == "f.txt"));
 
         let twice = vec![args[0].clone(), args[0].clone()];
         let collected = collect(&policy, &twice, 3, false, false, None).unwrap();
-        assert_eq!(collected.len(), 1, "one source added twice stays single");
+        assert_eq!(
+            collected.members.len(),
+            1,
+            "one source added twice stays single"
+        );
     }
 
     #[test]
@@ -606,7 +1557,7 @@ mod tests {
             ..Default::default()
         };
         let collected = collect(&policy, &args, 3, false, false, Some(dir.path())).unwrap();
-        let names: Vec<String> = collected.iter().map(|c| c.name.clone()).collect();
+        let names: Vec<String> = collected.members.iter().map(|c| c.name.clone()).collect();
         assert_eq!(names, ["sub", "sub/f3.txt"], "exclude mask must apply");
 
         let args: Vec<String> = vec!["sub/f3.txt".into()];
@@ -615,7 +1566,10 @@ mod tests {
             ..Default::default()
         };
         let flat = collect(&policy, &args, 3, false, false, Some(dir.path())).unwrap();
-        assert_eq!(flat.len(), 1);
-        assert_eq!(flat[0].name, "f3.txt", "-ep must store the basename");
+        assert_eq!(flat.members.len(), 1);
+        assert_eq!(
+            flat.members[0].name, "f3.txt",
+            "-ep must store the basename"
+        );
     }
 }

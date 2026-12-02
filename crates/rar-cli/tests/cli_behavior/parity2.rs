@@ -170,7 +170,10 @@ fn cli_default_absolute_path_drops_the_drive() {
 }
 
 #[test]
-fn cli_recurse_zero_does_not_descend_wildcards() {
+fn cli_r0_descends_wildcards_like_r() {
+    // Official 7.23: `a -r0 r0src/*` stores `r0src\top.txt`, `r0src\sub` and
+    // `r0src\sub\deep.txt` — for the `a` command `-r0` recurses exactly like
+    // `-r` (measured: `-r0 *` and `-r0 d1/*` match at every depth).
     let dir = make_temp_dir();
     let src = dir.path().join("r0src");
     std::fs::create_dir_all(src.join("sub")).unwrap();
@@ -193,8 +196,8 @@ fn cli_recurse_zero_does_not_descend_wildcards() {
         "-r0 must match top-level files: {names:?}"
     );
     assert!(
-        !names.iter().any(|n| n.contains("deep.txt")),
-        "-r0 must not descend into matched dirs: {names:?}"
+        names.iter().any(|n| n == "r0src/sub/deep.txt"),
+        "-r0 recurses like -r: {names:?}"
     );
 }
 

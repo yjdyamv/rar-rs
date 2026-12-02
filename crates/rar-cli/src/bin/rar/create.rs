@@ -311,7 +311,9 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         full_paths: args.full_paths,
         full_paths_drive: args.full_paths_drive,
         no_recurse: args.no_recurse,
-        wildcard_top_only: args.recurse_zero,
+        // `-r0` recurses exactly like `-r` for the `a` command (measured
+        // against 7.23: `-r0 *` and `-r0 d1/*` match at every depth).
+        recurse: args.recurse || args.recurse_zero,
         case: case.map(|c| match c {
             crate::name_policy::CaseKind::Lower => crate::name_policy::CaseKind::Lower,
             crate::name_policy::CaseKind::Upper => crate::name_policy::CaseKind::Upper,
@@ -319,7 +321,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         include_masks,
         exclude_masks,
     };
-    let mut collected = collect_inputs(
+    let collection = collect_inputs(
         &policy,
         files,
         args.level,
@@ -327,6 +329,8 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         args.store_links,
         misc.skip_links,
     )?;
+    let missing_args = collection.missing_args;
+    let mut collected = collection.members;
     // -ms<list>: files matching one of the listed types (extensions or
     // wildcard masks, semicolon-separated, repeatable) are stored without
     // compression (level 0), like WinRAR.
@@ -475,8 +479,10 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
     }
     // WinRAR aborts with "WARNING: No files" (exit code 10) and leaves the
     // archive untouched when every candidate was filtered out; since the
-    // writer opens lazily, nothing has been created at this point.
+    // writer opens lazily, nothing has been created at this point. The
+    // `Cannot open` warnings still reach `-ilog` (official 7.23 writes them).
     if collected.is_empty() && args.stdin_name.is_none() && redirects.is_empty() {
+        log_missing_args(misc, &missing_args);
         info!("WARNING: No files");
         process::exit(10);
     }
@@ -1131,7 +1137,35 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
             archive: final_first,
         })?;
     }
+    // A plain-path argument that named nothing still exits 10 after the
+    // archive is written: official `a f1.txt nosuch` stores `f1.txt`, warns
+    // `Cannot open nosuch` (also into `-ilog`) and exits 10 (measured
+    // against 7.23).
+    if !missing_args.is_empty() {
+        log_missing_args(misc, &missing_args);
+        process::exit(10);
+    }
     Ok(())
+}
+
+/// Append one `Cannot open <name>` line per missing plain-path argument to
+/// the `-ilog` file (official 7.23 records them there; best-effort).
+fn log_missing_args(misc: &common::MiscSwitches, missing_args: &[String]) {
+    let Some(log) = &misc.log_errors else {
+        return;
+    };
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .and_then(|mut f| {
+            use std::io::Write;
+            let lines: String = missing_args
+                .iter()
+                .map(|arg| format!("Cannot open {arg}\n"))
+                .collect();
+            f.write_all(lines.as_bytes())
+        });
 }
 
 /// Report a failed best-effort time restoration without failing the create:

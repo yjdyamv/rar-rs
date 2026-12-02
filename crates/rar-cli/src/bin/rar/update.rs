@@ -96,7 +96,8 @@ fn cmd_update_freshen(
         &args.archive,
         args.store_links,
         misc.skip_links,
-    )?;
+    )?
+    .members;
     let archive = ops::open_reader(archive_path, password.as_deref())
         .map_err(|error| error.context("open"))?;
     // Official refuses to rewrite an archive whose header checksum failed:
