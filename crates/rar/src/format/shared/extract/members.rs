@@ -173,6 +173,14 @@ pub(crate) enum Destination {
     /// members, ending the run with the create-error code (9) — measured
     /// against 7.23.
     CreateRefused(PathBuf),
+    /// The member's name carries characters the host filesystem rejects
+    /// (`* ? " < > |` on Windows). Official Rar/UnRAR attempt the literal
+    /// name, print "Cannot create <name>", correct every invalid character
+    /// to `_` ("Attempting to correct..." / "Renaming *.txt to _.txt"),
+    /// extract under the corrected name and end the run with the
+    /// create-error code (9) — measured against 7.23. The member IS
+    /// extracted; Unix hosts accept these names and never take this path.
+    CreateCorrected(PathBuf),
 }
 
 /// Whether an outcome for `entry` belongs in an [`ExtractionReport`]:
@@ -329,6 +337,7 @@ pub struct ExtractionReport {
     refused: Vec<PathBuf>,
     corrected: Vec<String>,
     create_refused: Vec<PathBuf>,
+    create_corrected: Vec<String>,
     failures: Vec<ExtractionFailure>,
 }
 
@@ -420,6 +429,20 @@ impl ExtractionReport {
         self.create_refused.len()
     }
 
+    /// Stored names extracted under a corrected name because the literal
+    /// name was rejected by the host (invalid characters like `*` on
+    /// Windows). Official Rar/UnRAR print `Cannot create <name>`, correct
+    /// every invalid character to `_` and end the run with the
+    /// create-error code 9 — the member itself IS extracted.
+    pub fn create_corrected(&self) -> &[String] {
+        &self.create_corrected
+    }
+
+    /// Number of members extracted under an invalid-character correction.
+    pub fn create_corrected_count(&self) -> usize {
+        self.create_corrected.len()
+    }
+
     /// Stored names whose Windows reserved device name was corrected during
     /// extraction (WinRAR prints `WARNING: Attempting to correct the invalid
     /// file or directory name` for each). Empty on POSIX.
@@ -470,6 +493,10 @@ impl ExtractionReport {
 
     pub(crate) fn record_create_refused(&mut self, path: PathBuf) {
         self.create_refused.push(path);
+    }
+
+    pub(crate) fn record_create_corrected(&mut self, name: String) {
+        self.create_corrected.push(name);
     }
 
     pub(crate) fn record_corrected(&mut self, name: String) {
@@ -1176,6 +1203,41 @@ pub(crate) fn strip_prefix_shape(prefix: &str) -> String {
     prefix.replace('\\', "/").trim_matches('/').to_string()
 }
 
+/// The characters Windows file-name components reject outright (the create
+/// fails with `ERROR_INVALID_NAME` even through `\\?\` paths): quote, the
+/// two wildcards, and the angle/pipe trio. The colon is handled by the
+/// safe-path policy's own rule.
+#[cfg(windows)]
+const HOST_INVALID_NAME_CHARS: &[char] = &['*', '?', '"', '<', '>', '|'];
+
+/// The member name with every host-invalid character replaced by `_`
+/// (official 7.23's correction: `*.txt` → `_.txt`, `f?.rar` → `f_.rar`),
+/// or `None` when the name is acceptable as-is. Unix hosts accept every
+/// one of these characters, so this is a no-op there.
+#[cfg(not(windows))]
+fn correct_host_invalid_name(name: &str) -> Option<String> {
+    let _ = name;
+    None
+}
+
+#[cfg(windows)]
+fn correct_host_invalid_name(name: &str) -> Option<String> {
+    if !name.contains(HOST_INVALID_NAME_CHARS) {
+        return None;
+    }
+    Some(
+        name.chars()
+            .map(|c| {
+                if HOST_INVALID_NAME_CHARS.contains(&c) {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect(),
+    )
+}
+
 /// [`resolve_dest_path`] with explicit options, for callers that
 /// resolve members outside the extraction loop.
 pub(crate) fn resolve_dest_path_with(
@@ -1212,6 +1274,14 @@ pub(crate) fn resolve_dest_path_with(
         if let Some(rest) = member_name.strip_prefix(&with_slash) {
             member_name = rest.to_string();
         }
+    }
+    // Members whose name carries characters the host filesystem rejects
+    // (`* ? " < > |` on Windows): official extracts them under a corrected
+    // name with every invalid character replaced by `_` (measured against
+    // 7.23), counting each as a create error. Unix hosts accept these names
+    // verbatim.
+    if let Some(corrected) = correct_host_invalid_name(&member_name) {
+        return Ok(Destination::CreateCorrected(dest_dir.join(corrected)));
     }
     let (dest_path, corrected) = if options.flat_paths {
         if is_directory_entry(entry) {
@@ -1391,6 +1461,14 @@ fn resolve_member_target(
                 report.record_create_refused(path.clone());
             }
             return Ok(MemberTarget::Done(path));
+        }
+        Destination::CreateCorrected(path) => {
+            if reports_outcome(entry, &cx.read_ctx().extract_options) {
+                report.record_create_corrected(entry.name().to_string());
+            }
+            // Fall through: the corrected path is materialized like any
+            // other file destination.
+            path
         }
     };
 

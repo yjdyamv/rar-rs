@@ -493,6 +493,48 @@ fn cli_overwrite_onto_directory_continues_and_exits_9() {
     assert_eq!(std::fs::read(dest.join("src/d1/g1.txt")).unwrap(), b"g1");
 }
 
+/// A member whose name carries characters the host filesystem rejects
+/// (`* ? " < > |` on Windows): official Rar/UnRAR attempt the literal name,
+/// print "Cannot create <name>", correct every invalid character to `_`
+/// ("Renaming *.txt to _.txt"), extract under the corrected name, keep going
+/// with the rest, and end the run with the create-error code 9 ("Total
+/// errors: 3"; measured against 7.23). The run used to die with an I/O
+/// error and nothing extracted.
+#[cfg(windows)]
+#[test]
+fn cli_host_invalid_member_names_are_corrected_and_exit_9() {
+    let dir = make_temp_dir();
+    let archive = dir.path().join("lit.rar");
+    {
+        let mut writer = rar_rs::ArchiveWriter::create(&archive).unwrap();
+        writer
+            .add_bytes("*.txt", b"star", rar_rs::EntryWriteOptions::new())
+            .unwrap();
+        writer
+            .add_bytes("f?.rar", b"fq", rar_rs::EntryWriteOptions::new())
+            .unwrap();
+        writer
+            .add_bytes("plain.txt", b"plain", rar_rs::EntryWriteOptions::new())
+            .unwrap();
+        writer.finish().unwrap();
+    }
+
+    let dest = dir.path().join("out");
+    let run = std::process::Command::new(UNRAR_CLI)
+        .args(["x", "-idq"])
+        .arg(&archive)
+        .args(["--dest"])
+        .arg(&dest)
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(9), "official create-error code");
+    // Every invalid character became `_`; the clean member is untouched.
+    assert_eq!(std::fs::read(dest.join("_.txt")).unwrap(), b"star");
+    assert_eq!(std::fs::read(dest.join("f_.rar")).unwrap(), b"fq");
+    assert_eq!(std::fs::read(dest.join("plain.txt")).unwrap(), b"plain");
+    assert!(!dest.join("*.txt").exists());
+}
+
 /// A corrupt file header is damage to *report*, not a member to drop.
 ///
 /// Official WinRAR keeps a member whose header CRC32 failed as long as the
