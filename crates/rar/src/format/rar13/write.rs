@@ -827,6 +827,7 @@ fn push_rar13_entry(
             ..Default::default()
         },
         chunks,
+        damaged: false,
     });
     Ok(())
 }

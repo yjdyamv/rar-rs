@@ -888,6 +888,7 @@ pub(crate) fn add_redirect_with_time(
     cx.push_entry(ArchiveEntry {
         header: fh,
         chunks: Vec::new(),
+        damaged: false,
     });
     Ok(())
 }
@@ -944,6 +945,7 @@ pub(crate) fn write_rar5_dir_entry(
     cx.push_entry(ArchiveEntry {
         header: fh,
         chunks: Vec::new(),
+        damaged: false,
     });
     Ok(())
 }

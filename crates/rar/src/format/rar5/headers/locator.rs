@@ -246,6 +246,7 @@ mod tests {
                 data_end: raw.data_offset,
                 header_bytes: hdr.clone(),
                 hsize_vint_len,
+                damaged: false,
                 raw,
             };
             let (reader_qo, reader_rr) = main_header_locator_fields(&meta).unwrap();
@@ -280,6 +281,7 @@ mod tests {
             data_end: raw.data_offset,
             header_bytes: hdr,
             hsize_vint_len,
+            damaged: false,
             raw,
         };
         let (qo, rr) = main_header_locator_fields(&meta).unwrap();

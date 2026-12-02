@@ -18,10 +18,50 @@ use crate::format::rar5::{BLOCK_TYPE_FILE_HEADER, BLOCK_TYPE_SERVICE_HEADER};
 use crate::format::shared::entry_ext::RedirectSpec;
 use crate::vint;
 
+/// Read one block header and verify its CRC32.
+///
+/// A block whose header CRC32 does not match is an error, even when its body
+/// is readable: callers that must keep such a block (a salvage scan reporting
+/// damage) use `read_block_tolerant` instead.
 pub fn read_block<R: Read + Seek>(
     reader: &mut R,
     key: Option<&[u8; 32]>,
 ) -> RarResult<Option<BlockMeta>> {
+    match read_block_inner(reader, key)? {
+        Some((meta, None)) => Ok(Some(meta)),
+        Some((meta, Some(computed))) => {
+            Err(RarError::crc(meta.raw.header_crc, computed, "block header"))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Read one block header, preferring structure over checksums: a header whose
+/// CRC32 does not match but whose body still parses comes back with
+/// [`BlockMeta::damaged`] set instead of failing.
+///
+/// This is the salvage path. RAR5 headers are small, self-describing and
+/// contiguous, so a single flipped bit in a file header (`name`, `CRC32`
+/// field, sizes) is far more likely to be corruption than a lost member:
+/// WinRAR reports it (`<name> - the file header is corrupt`, exit 3) and keeps
+/// listing/extracting the members on both sides, and the member's data area
+/// usually still reads back intact. Dropping the block instead would silently
+/// lose the member. A header whose body does not parse is still an error (or,
+/// for the walker, a resync point).
+pub(crate) fn read_block_tolerant<R: Read + Seek>(
+    reader: &mut R,
+    key: Option<&[u8; 32]>,
+) -> RarResult<Option<BlockMeta>> {
+    Ok(read_block_inner(reader, key)?.map(|(meta, _)| meta))
+}
+
+/// The one block reader: returns the parsed block plus the CRC32 that was
+/// computed for it when that differs from the stored one (`None` when they
+/// match), so the strict wrapper can still report a CRC error.
+fn read_block_inner<R: Read + Seek>(
+    reader: &mut R,
+    key: Option<&[u8; 32]>,
+) -> RarResult<Option<(BlockMeta, Option<u32>)>> {
     let block_start = reader.stream_position()?;
     let header = match key {
         Some(key) => match read_encrypted_header(reader, key)? {
@@ -38,11 +78,19 @@ pub fn read_block<R: Read + Seek>(
     hasher.update(&header.vint_bytes);
     hasher.update(&header.body);
     let computed = hasher.finalize();
-    if computed != header.stored_crc {
-        return Err(RarError::crc(header.stored_crc, computed, "block header"));
-    }
+    let mismatch = (computed != header.stored_crc).then_some(computed);
 
-    let (block_type, flags, data_size) = parse_block_fields(&header.body)?;
+    let (block_type, flags, data_size) = match parse_block_fields(&header.body) {
+        Ok(fields) => fields,
+        Err(error) => {
+            // A body that does not parse cannot be salvaged; when the CRC
+            // failed too, that is the more useful diagnosis.
+            return match mismatch {
+                Some(computed) => Err(RarError::crc(header.stored_crc, computed, "block header")),
+                None => Err(error),
+            };
+        }
+    };
     let data_offset = reader.stream_position()?;
     let data_end = data_offset
         .checked_add(data_size)
@@ -55,16 +103,20 @@ pub fn read_block<R: Read + Seek>(
         block_type,
         flags,
     };
-    Ok(Some(BlockMeta {
-        block_type,
-        flags,
-        block_start,
-        data_offset,
-        data_end,
-        header_bytes: header.on_disk,
-        hsize_vint_len: header.vint_bytes.len(),
-        raw,
-    }))
+    Ok(Some((
+        BlockMeta {
+            block_type,
+            flags,
+            block_start,
+            data_offset,
+            data_end,
+            header_bytes: header.on_disk,
+            hsize_vint_len: header.vint_bytes.len(),
+            damaged: mismatch.is_some(),
+            raw,
+        },
+        mismatch,
+    )))
 }
 
 /// Scan forward from `start` for the next structurally valid *plaintext* block
@@ -1374,6 +1426,7 @@ mod tests {
             data_end: 0,
             header_bytes: Vec::new(),
             hsize_vint_len: 1,
+            damaged: false,
             raw: raw_block(header_data),
         };
 

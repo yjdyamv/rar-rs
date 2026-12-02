@@ -426,10 +426,17 @@ impl ArchiveReader {
         Ok(Self { archive })
     }
 
-    /// Crate-internal salvage open (see [`RarArchive::open_salvage`]): scan a
-    /// damaged archive tolerating corrupt block headers. Used by
-    /// `reconstruct_archive_path` when the strict scan fails.
-    pub(crate) fn open_salvage(path: impl AsRef<Path>, password: Option<&str>) -> RarResult<Self> {
+    /// Open a damaged archive, tolerating corrupt plaintext block headers.
+    ///
+    /// The RAR5 scan resyncs past a header whose CRC does not match and keeps
+    /// the members that still parse, which is what WinRAR does for every read
+    /// command: it prints `Corrupt header is found` and lists or extracts the
+    /// members around the damage (exit 3). Legacy containers and
+    /// header-encrypted archives have no tolerant walk and fail exactly like
+    /// [`ArchiveReader::open`]. [`ArchiveReader::salvage_damaged`] reports
+    /// whether the scan actually had to resync, so a caller can decide between
+    /// a warning and a clean result.
+    pub fn open_salvage(path: impl AsRef<Path>, password: Option<&str>) -> RarResult<Self> {
         Ok(Self {
             archive: RarArchive::open_salvage(path, password)?,
         })
@@ -478,11 +485,37 @@ impl ArchiveReader {
         self.archive.read_ctx().legacy.new_numbering
     }
 
-    /// Whether the catalog came from a salvage scan that had to resync past a
-    /// corrupt block (used by `rar r`'s reconstruct fallback to report the
-    /// loss).
-    pub(crate) fn salvage_damaged(&self) -> bool {
+    /// The container family the archive belongs to.
+    ///
+    /// Read commands need this to word their damage report: the RAR5 walk
+    /// prints `Corrupt header is found` before the per-member line, legacy
+    /// containers print only the per-member line. A catalog of damaged
+    /// headers is not a reliable way to tell them apart, so ask the reader.
+    pub fn family(&self) -> crate::detect::ArchiveFamily {
+        self.archive.family
+    }
+
+    /// Whether the catalog came from a salvage scan
+    /// ([`ArchiveReader::open_salvage`]) that had to resync past a corrupt
+    /// block.
+    ///
+    /// A resync skips whatever it could not read, so this is the flag a
+    /// caller checks to warn that part of the archive was unreadable. A
+    /// corrupt *file* header is not the same thing: the walk keeps it as a
+    /// damaged entry (see [`ArchiveEntry::damaged`]) so the member stays
+    /// listable and, when its data survived, readable.
+    pub fn salvage_damaged(&self) -> bool {
         self.archive.read_ctx().salvage_damaged
+    }
+
+    /// Whether any catalogued member came from a header whose checksum
+    /// failed ([`ArchiveEntry::damaged`]).
+    ///
+    /// This is WinRAR's `Corrupt header is found` condition: the members are
+    /// all there, but at least one header had to be trusted anyway, so a read
+    /// command reports the damage and exits 3.
+    pub fn any_damaged(&self) -> bool {
+        self.archive.entries.iter().any(ArchiveEntry::damaged)
     }
 
     /// Whether the archive is solid: the main header carries the

@@ -400,6 +400,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   2.9）可编辑**：以最后一个块的结束为重建插入点，重写时补一条新 ENDARC。
 - **`rar r` 的打捞扫描只覆盖 RAR5 与 RAR4 且仅非
   `-hp`**（加密流的块头无法廉价探测），RAR 1.3/1.4 无打捞。
+- **损坏的明文头是「报告」，不是「丢弃」**：打捞扫描（`ScanStrategy` 之外的 `ArchiveReader::open_salvage`）里，块头 CRC 对不上但**块体仍能解析**时，不许把它当垃圾跳过——官方 7.23 会把这个成员按它残存的元数据列出来、照常解出（数据区完好时逐字节一致）、并以 3 退出，只在 stderr 打 `Corrupt header is found` + `<name> - the file header is corrupt`（同一行无结尾换行；RAR5 才有前一句，RAR4 只有后一句）。实现：RAR5 的 `read_block_tolerant` 让 `BlockMeta::damaged` 随 `ArchiveEntry::damaged` 一路传到 CLI 的 `ops::report_damage`/`finish_read`/`finish_test`/`refuse_damaged`；RAR4 走 `EnvelopePolicy::SALVAGE`（`tolerate_crc`）把 `Rar4Block::damaged` 同样标出来。三条硬规则：① 严格打开（`open`）绝不宽容，失败就是失败，调用方自己决定要不要 fallback 到打捞；② 头部加密（`-hp`）的流永不宽容——那里的 CRC 是唯一的密码校验值；③ `t` 的 `Total errors` 每个损坏头记 2 个错误，`rar a`/`u`/`f` 一律拒绝改伤档（`Corrupt archive - use 'Repair' command`，3）。回归：`crates/rar-cli/tests/cli_behavior/regressions.rs`。
+- **一个校验失败的头不能拿来说明「这档是加密的」**：RAR4 主头被打坏时 `flags` 里的 `MHD_PASSWORD` 位可能只是翻错的一位；若照它切进加密模式，`rar r` 会去要口令而不是重建（`RAR4: header-encrypted archive, a password is required to list it`）。真正的 `-hp` 档根本不会以明文块解析成功，所以只有 `!block.damaged` 时 `MHD_PASSWORD` 才可信。
+- **`reconstruct` 必须丢掉 `damaged()` 成员**：`rar r` 要在新档里重写头，而损坏头的名字/元数据是不可信的（`f2.txt` → `�2.txt`），逐字拷贝会把腐蚀带进新档，解码重存也会写出一个假名字；两条路径都过滤器掉 `entry.damaged()`，把损失体现在 `ReconstructReport` 上。
 - **legacy RR 定位有两版**：容忍版 `scan_protect_tolerant` **仅 repair
   入口**用，编辑路径仍走严格版（坏归档在那里就该报错）。
 - **恢复记录要检测/修复它自己那个不完整尾扇区**（按前缀零填充算

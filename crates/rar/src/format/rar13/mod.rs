@@ -160,6 +160,7 @@ pub(crate) fn parse_volume(
                 is_final: lhd_flags & LHD_SPLIT_AFTER == 0,
                 extra_data: Vec::new(),
             }],
+            damaged: false,
         });
         // A crafted file of minimum-size headers could otherwise expand
         // without bound (RAR4 and RAR5 apply the same ceiling).

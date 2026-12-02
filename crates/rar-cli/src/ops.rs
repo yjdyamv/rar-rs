@@ -87,16 +87,43 @@ fn listing_quiet() -> bool {
     crate::output::QUIET.load(Ordering::Relaxed)
 }
 
-/// Open an archive for reading with a full catalog scan. A bad archive or
-/// wrong password becomes the user-facing error the command runners return,
-/// keeping the library's error category (wrong password, locked, format) for
-/// the exit code.
+/// Open an archive for reading with a full catalog scan, tolerating corrupt
+/// plaintext block headers: the RAR5 scanner resyncs past them and keeps the
+/// members that still parse.
 ///
-/// Like WinRAR, a missing name without an extension is retried with `.rar`
-/// (`rar l exa` reads `exa.rar`); a `.part1.rar` first volume is accepted
-/// the same way. A genuinely missing archive keeps the original error.
+/// WinRAR does this for every read command. Listing a RAR5 archive whose
+/// second file header is corrupt prints `Corrupt header is found`,
+/// `src\f2.txt - the file header is corrupt`, then lists the members on both
+/// sides of the damage and exits 3; `x` extracts the readable members. Our
+/// strict scan instead aborts with `CRC mismatch in block header` and leaves
+/// nothing to list or extract. Header-encrypted archives and legacy
+/// containers keep the strict behavior (their headers cannot be resynced).
+///
+/// A salvage scan that actually had to resync leaves
+/// `salvage_damaged` set, so the command can still report the damage
+/// (exit 3) and has to print the resync notice itself.
 pub fn open_reader(path: impl AsRef<Path>, password: Option<&str>) -> CliResult<ArchiveReader> {
-    open_reader_with_strategy(path, password, ScanStrategy::Full)
+    let path = path.as_ref();
+    match open_reader_with_strategy(path, password, ScanStrategy::Full) {
+        Ok(reader) => Ok(reader),
+        Err(strict) => match open_reader_salvage(path, password) {
+            Ok(reader) => Ok(reader),
+            Err(_) => Err(strict),
+        },
+    }
+}
+
+/// Re-open an archive with the tolerant RAR5 scan (see [`open_reader`]).
+///
+/// Only `rar_rs` can tell whether the salvaged catalog skipped a damaged
+/// block, so the caller decides what the notice and the exit code should be.
+fn open_reader_salvage(
+    path: &Path,
+    password: Option<&str>,
+) -> Result<ArchiveReader, rar_rs::RarError> {
+    let mut reader = ArchiveReader::open_salvage(path, password)?;
+    reader.set_cancel_flag(time_limit_flag());
+    Ok(reader)
 }
 
 /// Open an archive for a *listing* command, preferring the RAR5 quick-open
@@ -113,7 +140,91 @@ pub fn open_reader_quick(
     path: impl AsRef<Path>,
     password: Option<&str>,
 ) -> CliResult<ArchiveReader> {
-    open_reader_with_strategy(path, password, ScanStrategy::QuickOpenComplete)
+    let path = path.as_ref();
+    match open_reader_with_strategy(path, password, ScanStrategy::QuickOpenComplete) {
+        Ok(reader) => Ok(reader),
+        Err(strict) => match open_reader_salvage(path, password) {
+            Ok(reader) => Ok(reader),
+            Err(_) => Err(strict),
+        },
+    }
+}
+
+/// Whether any catalogued member came from a corrupt file header, and print
+/// WinRAR's damage report for it.
+///
+/// The official tool treats a corrupt *file header* as damage to report, not
+/// as a member to drop: it keeps the member (its data is usually intact),
+/// prints the archive-level line `Corrupt header is found` once for RAR5,
+/// then `<name> - the file header is corrupt` for every such member. Legacy
+/// containers have no resync at all, so they print only the per-member
+/// lines; the last line carries no newline, exactly like the official tool,
+/// which expects the next message to continue it.
+///
+/// Returns how many members came from a corrupt header: a read command must
+/// complete normally and then exit 3 ([`finish_read`]), while a command that
+/// would rewrite the archive must refuse (see [`refuse_damaged`]).
+#[must_use]
+pub fn report_damage(rar: &ArchiveReader) -> usize {
+    let family = rar.family();
+    let damaged: Vec<String> = rar
+        .entries()
+        .filter(|entry| entry.damaged())
+        .map(|entry| entry.name().to_string())
+        .collect();
+    if damaged.is_empty() || crate::output::SILENT.load(std::sync::atomic::Ordering::Relaxed) {
+        // `-inul` silences every message, but the exit code still reports
+        // the damage.
+        return damaged.len();
+    }
+    // The report opens a new line first, like the official tool, so the
+    // notice never continues the line the command was writing.
+    eprint!("\n");
+    if family == rar_rs::detect::ArchiveFamily::Rar50Plus {
+        eprintln!("Corrupt header is found");
+    }
+    let last = damaged.len() - 1;
+    for (index, name) in damaged.iter().enumerate() {
+        if index < last {
+            eprintln!("{name} - the file header is corrupt");
+        } else {
+            eprint!("{name} - the file header is corrupt");
+        }
+    }
+    damaged.len()
+}
+
+/// Finish a read command that already printed its results: a damaged catalog
+/// is a warning, so the members are still listed/extracted and only the exit
+/// code says something was wrong.
+pub fn finish_read(damaged: usize) -> CliResult<()> {
+    if damaged == 0 {
+        return Ok(());
+    }
+    Err(CliError::silent(crate::error::EXIT_CRC))
+}
+
+/// Finish `t`: official counts two extra errors per damaged header (the
+/// header is corrupt even though the data verifies).
+pub fn finish_test(damaged: usize) -> CliResult<()> {
+    if damaged == 0 {
+        return Ok(());
+    }
+    println!("Total errors: {}", damaged * 2);
+    Err(CliError::silent(crate::error::EXIT_CRC))
+}
+
+/// Refuse to rewrite a damaged archive, like WinRAR's update and append
+/// commands: the damage report first, then `Corrupt archive - use 'Repair'
+/// command` and `Program aborted` (exit 3). The archive is left untouched.
+#[allow(dead_code)] // `unrar` has no command that rewrites an archive
+pub fn refuse_damaged(rar: &ArchiveReader) -> CliResult<()> {
+    if report_damage(rar) == 0 {
+        return Ok(());
+    }
+    eprintln!("Corrupt archive - use 'Repair' command");
+    crate::info!("Program aborted");
+    Err(CliError::silent(crate::error::EXIT_CRC))
 }
 
 /// [`open_reader`] with an explicit catalog-scan strategy.

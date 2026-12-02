@@ -281,3 +281,172 @@ fn cli_exclude_and_include_masks_fold_case() {
     assert!(status.success());
     assert_eq!(cli_names(&archive), ["keep.bin"]);
 }
+
+/// A corrupt file header is damage to *report*, not a member to drop.
+///
+/// Official WinRAR keeps a member whose header CRC32 failed as long as the
+/// header body still parses: `l`/`lt`/`t`/`x` list, verify and extract it,
+/// print `Corrupt header is found` plus `<name> - the file header is corrupt`
+/// on stderr and exit 3. Our scan used to abort before the listing (list) or
+/// silently drop the member (test/extract), so a damaged archive gave three
+/// different answers.
+#[test]
+fn cli_damaged_header_is_listed_and_reported() {
+    let dir = make_temp_dir();
+    for (name, payload) in [
+        ("f1.txt", &b"first\n"[..]),
+        ("f2.txt", &b"second\n"[..]),
+        ("f3.txt", &b"third\n"[..]),
+    ] {
+        std::fs::write(dir.path().join(name), payload).unwrap();
+    }
+    let archive = dir.path().join("d.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-m0", "-idq"])
+        .arg(&archive)
+        .args(["f1.txt", "f2.txt", "f3.txt"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    // A clean archive stays a success: the report is about damage only.
+    let out = run_rar(dir.path(), &["lt"]).arg(&archive).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+
+    corrupt_file_header_crc(&archive, 1);
+
+    let out = run_rar(dir.path(), &["lt"]).arg(&archive).output().unwrap();
+    assert_eq!(out.status.code(), Some(3), "official exits 3");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("f1.txt") && stdout.contains("f3.txt"),
+        "{stdout}"
+    );
+    // The damaged member keeps the metadata its header still carried.
+    assert!(stdout.contains("Name: f2.txt"), "{stdout}");
+    assert!(stderr.contains("Corrupt header is found"), "{stderr}");
+    assert!(
+        stderr.contains("f2.txt - the file header is corrupt"),
+        "{stderr}"
+    );
+    // The last notice carries no newline: official glues the next message on.
+    assert!(
+        stderr.ends_with("f2.txt - the file header is corrupt"),
+        "{stderr:?}"
+    );
+
+    // `t` verifies the member (its data is intact) but still reports.
+    let out = run_rar(dir.path(), &["t"]).arg(&archive).output().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("3 OK, 0 failed"), "{stdout}");
+    assert!(stdout.contains("Total errors: 2"), "{stdout}");
+
+    // Extraction keeps working and still exits 3.
+    let dest = dir.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let out = run_rar(&dest, &["x"]).arg(&archive).output().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(std::fs::read(dest.join("f2.txt")).unwrap(), b"second\n");
+
+    // A rewrite must refuse, leaving the archive untouched.
+    let before = std::fs::read(&archive).unwrap();
+    let out = run_rar(dir.path(), &["u"])
+        .arg(&archive)
+        .arg("f1.txt")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("Corrupt archive - use 'Repair' command"),
+        "{stderr}"
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Program aborted"));
+    assert_eq!(
+        std::fs::read(&archive).unwrap(),
+        before,
+        "archive rewritten"
+    );
+}
+
+/// The same damage in a RAR4 container: legacy headers have no resync, so the
+/// report is only the per-member line, without the `Corrupt header is found`
+/// banner.
+#[test]
+fn cli_damaged_rar4_header_is_listed_and_reported() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f1.txt"), b"first\n").unwrap();
+    std::fs::write(dir.path().join("f2.txt"), b"second\n").unwrap();
+    let archive = dir.path().join("d4.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-ma4", "-m0", "-idq"])
+        .arg(&archive)
+        .args(["f1.txt", "f2.txt"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    // The RAR4 member name sits in the header payload: flipping it breaks the
+    // 16-bit HEAD_CRC while every size still parses.
+    corrupt_rar4_header_name(&archive, "f2.txt");
+
+    let out = run_rar(dir.path(), &["lt"]).arg(&archive).output().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stdout.contains("f1.txt"), "{stdout}");
+    assert!(stdout.contains("Name: f"), "{stdout}");
+    assert!(!stderr.contains("Corrupt header is found"), "{stderr}");
+    assert!(stderr.contains("- the file header is corrupt"), "{stderr}");
+}
+
+fn run_rar(cwd: &std::path::Path, args: &[&str]) -> std::process::Command {
+    let mut command = std::process::Command::new(RAR_CLI);
+    command.args(args).current_dir(cwd);
+    command
+}
+
+/// Flip the stored CRC32 of the `index`-th (0-based) RAR5 file header.
+fn corrupt_file_header_crc(archive: &std::path::Path, index: usize) {
+    use std::io::{Seek, Write};
+    const BLOCK_TYPE_FILE: u64 = 2;
+    let mut file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(archive)
+        .unwrap();
+    // Walk the clean archive first: once a header CRC is broken the strict
+    // block walk refuses to continue past it. The 8-byte signature is not a
+    // block, so the walk starts after it.
+    file.seek(std::io::SeekFrom::Start(8)).unwrap();
+    let mut headers = Vec::new();
+    while let Some(block) = rar_rs::wire::read_block(&mut file, None).unwrap() {
+        if block.block_type == BLOCK_TYPE_FILE {
+            headers.push((block.block_start, block.raw.header_crc));
+        }
+        file.seek(std::io::SeekFrom::Start(block.data_end)).unwrap();
+    }
+    let (start, crc) = headers[index];
+    file.seek(std::io::SeekFrom::Start(start)).unwrap();
+    file.write_all(&(crc ^ 0xFFFF_FFFF).to_le_bytes()).unwrap();
+    file.flush().unwrap();
+}
+
+/// Flip one byte of the named member's stored name, breaking the RAR4 16-bit
+/// header CRC without changing any size field.
+fn corrupt_rar4_header_name(archive: &std::path::Path, name: &str) {
+    let mut bytes = std::fs::read(archive).unwrap();
+    let needle = name.as_bytes();
+    let at = bytes
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .expect("member name in the RAR4 header");
+    bytes[at] = b'f';
+    if name.as_bytes()[0] == b'f' {
+        bytes[at + 1] = b'9';
+    }
+    std::fs::write(archive, bytes).unwrap();
+}

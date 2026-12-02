@@ -10,7 +10,9 @@ use crate::ops;
 pub(crate) fn cmd_print(args: &PrintArgs) -> CliResult<()> {
     let max_dict_size = dict_cap(args.dict_extract.as_deref())?;
     let mut rar = ops::open_reader(&args.archive, args.password.password.as_deref())?;
-    ops::print_members(&mut rar, &args.files, max_dict_size)
+    let damaged = ops::report_damage(&rar);
+    ops::print_members(&mut rar, &args.files, max_dict_size)?;
+    ops::finish_read(damaged)
 }
 
 /// `-mdx`: extraction dictionary cap; no unit means GiB (WinRAR).
@@ -76,6 +78,7 @@ pub(crate) fn cmd_extract(
         flat: false,
     };
     let mut rar = ops::open_reader(&args.archive, args.password.password.as_deref())?;
+    let damaged = ops::report_damage(&rar);
     if let Some(report) = ops::extract(&mut rar, &request)? {
         write_extract_logs(misc, &rar, args, &request.names)?;
         info!("{}", extract_summary(report.written_count(), &request.dest));
@@ -93,6 +96,9 @@ pub(crate) fn cmd_extract(
             }
         }
         ops::refused_link_exit(&report)?;
+        // A damaged header still lets the members extract; the report above
+        // already explained why the exit code is 3.
+        ops::finish_read(damaged)?;
     }
     Ok(())
 }
@@ -187,6 +193,7 @@ pub(crate) fn cmd_extract_flat(
         version: common::version_selection(misc.version_control.as_deref())?,
     };
     let mut rar = ops::open_reader(&args.archive, args.password.password.as_deref())?;
+    let damaged = ops::report_damage(&rar);
     if let Some(report) = ops::extract(&mut rar, &request)? {
         write_extract_logs(misc, &rar, args, &request.names)?;
         info!("{}", extract_summary(report.written_count(), &request.dest));
@@ -204,6 +211,9 @@ pub(crate) fn cmd_extract_flat(
             }
         }
         ops::refused_link_exit(&report)?;
+        // A damaged header still lets the members extract; the report above
+        // already explained why the exit code is 3.
+        ops::finish_read(damaged)?;
     }
     Ok(())
 }

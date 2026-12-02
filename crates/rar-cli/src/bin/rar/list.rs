@@ -30,10 +30,15 @@ where
     F: FnMut(&rar_rs::ArchiveReader, &str, &[String]) -> CliResult<()>,
 {
     let names = filter_names(args, misc).map_err(error::CliError::from)?;
+    // A listing of a damaged archive still lists every member (official keeps
+    // a member whose header checksum failed) but exits 3 afterwards.
+    let mut damaged = 0;
     if !misc.auto_volumes {
         let rar = ops::open_reader_quick(&args.archive, args.password.password.as_deref())?;
+        damaged += ops::report_damage(&rar);
         list(&rar, &args.archive, &names)?;
-        return write_list_logs(misc, &rar, &args.archive, &names);
+        write_list_logs(misc, &rar, &args.archive, &names)?;
+        return crate::ops::finish_read(damaged);
     }
     let mut volumes = rar_rs::discover_volumes(std::path::Path::new(&args.archive));
     if volumes.is_empty() {
@@ -50,10 +55,11 @@ where
     for path in volumes {
         let name = path.to_string_lossy().into_owned();
         let rar = ops::open_reader_quick(&path, args.password.password.as_deref())?;
+        damaged += ops::report_damage(&rar);
         list(&rar, &name, &names)?;
         write_list_logs(misc, &rar, &name, &names)?;
     }
-    Ok(())
+    crate::ops::finish_read(damaged)
 }
 /// Find a string in member contents (like `rar i<string>`).
 ///
@@ -97,12 +103,12 @@ pub(crate) fn cmd_find(cmd: &str, args: &[String], password: Option<&str>) -> Cl
         return Err("empty search string".into());
     }
     let mut rar = ops::open_reader(archive_path, password).map_err(|e| format!("open: {e}"))?;
+    let damaged = ops::report_damage(&rar);
     let entries: Vec<(rar_rs::EntryId, String)> = rar
         .entries()
         .filter(|e| !e.is_dir())
         .map(|e| (e.id(), e.name().to_string()))
         .collect();
-    let mut found = 0usize;
     for (id, name) in entries {
         let data = match rar.read_entry(id) {
             Ok(d) => d,
@@ -116,7 +122,6 @@ pub(crate) fn cmd_find(cmd: &str, args: &[String], password: Option<&str>) -> Cl
         if !haystack.windows(n.len()).any(|w| w == n.as_slice()) {
             continue;
         }
-        found += 1;
         println!("Found  {archive_path} / {name}");
         for line in String::from_utf8_lossy(&data).split('\n') {
             let (h, n2) = if case_sensitive {
@@ -132,10 +137,7 @@ pub(crate) fn cmd_find(cmd: &str, args: &[String], password: Option<&str>) -> Cl
             }
         }
     }
-    if found == 0 {
-        return Ok(());
-    }
-    Ok(())
+    ops::finish_read(damaged)
 }
 
 /// Verbose list (like `rar v`): adds the packed size, ratio and checksum
@@ -157,10 +159,13 @@ pub(crate) fn cmd_test(args: &ListArgs, misc: &common::MiscSwitches) -> CliResul
     let names = filter_names(args, misc).map_err(error::CliError::from)?;
     let mut rar = ops::open_reader(&args.archive, args.password.password.as_deref())
         .map_err(|e| e.context("open"))?;
+    let damaged = ops::report_damage(&rar);
     let report = ops::verify_members(&mut rar, &names)?;
     info!("{} OK, {} failed", report.passed(), report.failed());
     if report.failed() == 0 {
-        Ok(())
+        // Every member verified, but a header had to be trusted anyway:
+        // official reports 2 extra "errors" per damaged header.
+        crate::ops::finish_test(damaged)
     } else {
         let code = ops::test_failure_exit_code(&rar, &report);
         Err(error::CliError::with_code("test failed", code))
@@ -225,6 +230,7 @@ fn write_list_logs(
 
 pub(crate) fn cmd_info(args: &ArchiveArgs) -> CliResult<()> {
     let rar = ops::open_reader_quick(&args.archive, args.password.password.as_deref())?;
+    let damaged = ops::report_damage(&rar);
 
     let files: Vec<_> = rar.entries().filter(|e| !e.is_dir()).collect();
     let dirs: Vec<_> = rar.entries().filter(|e| e.is_dir()).collect();
@@ -243,7 +249,7 @@ pub(crate) fn cmd_info(args: &ArchiveArgs) -> CliResult<()> {
         );
     }
 
-    Ok(())
+    crate::ops::finish_read(damaged)
 }
 
 /// Split an archive name into its Windows-style base name and the extension

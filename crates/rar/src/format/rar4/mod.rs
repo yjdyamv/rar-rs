@@ -201,12 +201,15 @@ impl Rar4VolumeScan {
         let mut password_bytes: Option<&[u8]> = None;
         loop {
             let block_start = stream.stream_position()?;
-            let block = match read_block(
-                stream,
-                header_encrypted,
-                password_bytes,
-                EnvelopePolicy::SCAN,
-            ) {
+            // A salvage walk keeps a plaintext file header whose CRC failed
+            // but whose fields still parse: that is damage to report, not a
+            // member to drop (official lists it and exits 3).
+            let policy = if salvage {
+                EnvelopePolicy::SALVAGE
+            } else {
+                EnvelopePolicy::SCAN
+            };
+            let block = match read_block(stream, header_encrypted, password_bytes, policy) {
                 Ok(Some(block)) => block,
                 Ok(None) => break,
                 Err(error) => {
@@ -229,7 +232,15 @@ impl Rar4VolumeScan {
                     if block.head_type == MAIN_HEAD {
                         self.saw_main = true;
                     }
-                    if block.head_type == MAIN_HEAD && block.flags & MHD_PASSWORD != 0 {
+                    // A header that failed its own checksum cannot be trusted
+                    // to switch the walk into encrypted mode: flipped bits in
+                    // `flags` are far more likely than a plaintext main header
+                    // that just happens to look encrypted (a real `-hp`
+                    // archive never parses as a plaintext block at all).
+                    if block.head_type == MAIN_HEAD
+                        && block.flags & MHD_PASSWORD != 0
+                        && !block.damaged
+                    {
                         header_encrypted = true;
                         let Some(password) = password else {
                             return Err(RarError::encrypted(
@@ -260,7 +271,11 @@ impl Rar4VolumeScan {
                     let entry = ArchiveEntry {
                         header: fh,
                         chunks: vec![chunk],
+                        damaged: block.damaged,
                     };
+                    if block.damaged {
+                        self.damaged = true;
+                    }
                     if let Some(done) = self
                         .merge
                         .push(entry, split_before, split_after)
@@ -1119,7 +1134,7 @@ mod tests {
             ext_end,
             "the ext-time nibbles locate the comment, not the 0x75 byte"
         );
-        let block = envelope::read_envelope(0, header, u64::from(head_size), true)
+        let block = envelope::read_envelope(0, header, u64::from(head_size), true, false)
             .expect("valid envelope and header CRC");
         let fh = parse_file_header(&block).expect("parse");
         assert_eq!(fh.comment.as_deref(), Some(&b"real comment"[..]));
@@ -1133,7 +1148,7 @@ mod tests {
         // A well-formed 13-byte MAIN header with its CRC corrupted.
         let mut main = crate::format::rar4::write::build_main_header(0).to_vec();
         main[0] ^= 0xff;
-        let err = envelope::read_envelope(0, main, 13, true).unwrap_err();
+        let err = envelope::read_envelope(0, main, 13, true, false).unwrap_err();
         assert!(matches!(err, RarError::Crc { .. }), "got {err}");
 
         // head_size 7 + LONG_BLOCK: the ADD_SIZE field is out of bounds.
@@ -1143,7 +1158,7 @@ mod tests {
         short[3..5].copy_from_slice(&LONG_BLOCK.to_le_bytes());
         short[5..7].copy_from_slice(&7u16.to_le_bytes());
         for verify in [true, false] {
-            let err = envelope::read_envelope(0, short.clone(), 7, verify).unwrap_err();
+            let err = envelope::read_envelope(0, short.clone(), 7, verify, false).unwrap_err();
             assert!(
                 matches!(err, RarError::Format(_)),
                 "verify={verify}: expected a format error, got {err}"
@@ -1171,6 +1186,7 @@ mod tests {
             add_size: 0,
             header,
             raw_header: None,
+            damaged: false,
         };
         let err = parse_file_header(&block).unwrap_err();
         assert!(

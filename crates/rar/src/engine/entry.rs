@@ -18,6 +18,11 @@ use std::path::Path;
 pub struct ArchiveEntry {
     pub(crate) header: FileHeader,
     pub(crate) chunks: Vec<DataChunk>,
+    /// Set when the member was recovered from an archive whose own file
+    /// header failed its CRC: the metadata is what the damaged bytes still
+    /// said, and the member's data may or may not read back. Only a salvage
+    /// scan produces such entries; every other constructor sets `false`.
+    pub(crate) damaged: bool,
 }
 
 /// One entry to add through the batch paths: the facade's
@@ -112,6 +117,16 @@ impl ArchiveEntry {
     /// Whether this entry is a directory.
     pub fn is_dir(&self) -> bool {
         self.header.is_directory
+    }
+
+    /// Whether this member was recovered from a corrupt file header (see
+    /// [`ArchiveReader::open_salvage`](crate::ArchiveReader::open_salvage)).
+    ///
+    /// The metadata reflects what the damaged header still parsed, so it can
+    /// be incomplete (an empty name, or a zero size); the member's data may
+    /// still read back intact.
+    pub fn damaged(&self) -> bool {
+        self.damaged
     }
 
     /// CRC32 of the uncompressed content, if present.

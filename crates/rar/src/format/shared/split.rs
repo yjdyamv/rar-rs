@@ -160,6 +160,7 @@ mod tests {
                 is_final: true,
                 extra_data: Vec::new(),
             }],
+            damaged: false,
         }
     }
 

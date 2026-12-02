@@ -111,6 +111,7 @@ pub(super) fn push_rar4_entry(
             ..Default::default()
         },
         chunks,
+        damaged: false,
     });
 }
 
@@ -721,6 +722,7 @@ pub(crate) fn write_rar4_dir_entry(
             ..Default::default()
         },
         chunks: Vec::new(),
+        damaged: false,
     });
     Ok(())
 }

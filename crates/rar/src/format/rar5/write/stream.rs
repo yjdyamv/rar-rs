@@ -213,6 +213,7 @@ fn write_streamed_payload(
                 is_final: true,
                 extra_data: plan.extra_data.clone(),
             }],
+            damaged: false,
         });
         return Ok(());
     }

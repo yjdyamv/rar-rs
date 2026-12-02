@@ -99,6 +99,9 @@ fn cmd_update_freshen(
     )?;
     let archive = ops::open_reader(archive_path, password.as_deref())
         .map_err(|error| error.context("open"))?;
+    // Official refuses to rewrite an archive whose header checksum failed:
+    // the damage report first, then the "use Repair" advisory (exit 3).
+    ops::refuse_damaged(&archive)?;
     let mut to_delete = Vec::new();
     let mut to_add = Vec::new();
     for item in &collected {

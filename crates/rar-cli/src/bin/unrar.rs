@@ -351,6 +351,7 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
             let names = listfile::expand(&args.names, cli.misc.list_files.as_deref())
                 .map_err(error::CliError::from)?;
             let rar = ops::open_reader_quick(&args.archive, password)?;
+            let damaged = ops::report_damage(&rar);
             ops::list_entries(
                 &rar,
                 &args.archive,
@@ -358,7 +359,7 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
                 true,
                 ops::ServiceListing::default(),
             );
-            Ok(())
+            ops::finish_read(damaged)
         }
         Command::VerboseListBare(args) => {
             cmd_list_bare(&args, password, &cli.misc, ops::ServiceListing::default())
@@ -397,8 +398,9 @@ fn cmd_list_bare(
     let names =
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
     let rar = ops::open_reader_quick(&args.archive, password)?;
+    let damaged = ops::report_damage(&rar);
     ops::list_bare(&rar, &args.archive, &names, service);
-    Ok(())
+    ops::finish_read(damaged)
 }
 
 /// Technical list (`lt` / `vt`): mtime, sizes, ratio, CRC and method per
@@ -412,8 +414,9 @@ fn cmd_list_technical(
     let names =
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
     let rar = ops::open_reader_quick(&args.archive, password)?;
+    let damaged = ops::report_damage(&rar);
     ops::list_technical(&rar, &args.archive, &names, service);
-    Ok(())
+    ops::finish_read(damaged)
 }
 
 /// Expand `@listfiles` and resolve the extraction target through the shared
@@ -472,6 +475,7 @@ fn cmd_extract(
         version: common::version_selection(misc.version_control.as_deref())?,
     };
     let mut rar = ops::open_reader(&args.archive, password)?;
+    let damaged = ops::report_damage(&rar);
     if let Some(report) = ops::extract(&mut rar, &request)? {
         if args.delete_archive {
             common::delete_archive_set(&args.archive)?;
@@ -492,6 +496,7 @@ fn cmd_extract(
             request.dest.display()
         );
         ops::refused_link_exit(&report)?;
+        ops::finish_read(damaged)?;
     }
     Ok(())
 }
@@ -536,6 +541,7 @@ fn cmd_extract_flat(
         version: common::version_selection(misc.version_control.as_deref())?,
     };
     let mut rar = ops::open_reader(&args.archive, password)?;
+    let damaged = ops::report_damage(&rar);
     if let Some(report) = ops::extract(&mut rar, &request)? {
         if args.delete_archive {
             common::delete_archive_set(&args.archive)?;
@@ -552,6 +558,7 @@ fn cmd_extract_flat(
             request.dest.display()
         );
         ops::refused_link_exit(&report)?;
+        ops::finish_read(damaged)?;
     }
     Ok(())
 }
@@ -565,8 +572,9 @@ fn cmd_list(
     let names =
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
     let rar = ops::open_reader_quick(&args.archive, password)?;
+    let damaged = ops::report_damage(&rar);
     ops::list_entries(&rar, &args.archive, &names, false, service);
-    Ok(())
+    ops::finish_read(damaged)
 }
 
 fn cmd_test(
@@ -577,11 +585,12 @@ fn cmd_test(
     let names =
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
     let mut rar = ops::open_reader(&args.archive, password)?;
+    let damaged = ops::report_damage(&rar);
     let report = ops::verify_members(&mut rar, &names)?;
     info!();
     if report.failed() == 0 {
         info!("All {} files OK", report.checked());
-        Ok(())
+        ops::finish_test(damaged)
     } else {
         let code = ops::test_failure_exit_code(&rar, &report);
         Err(error::CliError::with_code(
@@ -601,5 +610,7 @@ fn cmd_print(
     max_dict_size: Option<u64>,
 ) -> CliResult<()> {
     let mut rar = ops::open_reader(&args.archive, password)?;
-    ops::print_members(&mut rar, &args.files, max_dict_size)
+    let damaged = ops::report_damage(&rar);
+    ops::print_members(&mut rar, &args.files, max_dict_size)?;
+    ops::finish_read(damaged)
 }

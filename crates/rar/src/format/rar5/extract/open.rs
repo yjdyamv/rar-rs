@@ -90,7 +90,14 @@ impl CatalogBuilder {
 
         loop {
             let block_start = stream.stream_position()?;
-            let meta = match crate::format::rar5::headers::read_block(stream, encr_key.as_ref()) {
+            // A salvage walk reads headers tolerantly: a header whose CRC32
+            // failed but whose body parses is damage to report, not a member
+            // to drop (WinRAR keeps listing/extracting around it).
+            let meta = match if salvage {
+                crate::format::rar5::headers::read_block_tolerant(stream, encr_key.as_ref())
+            } else {
+                crate::format::rar5::headers::read_block(stream, encr_key.as_ref())
+            } {
                 Ok(Some(meta)) => meta,
                 Ok(None) => return Ok(false),
                 Err(error) => {
@@ -129,6 +136,11 @@ impl CatalogBuilder {
                 BLOCK_TYPE_FILE_HEADER => {
                     check_entry_cap(self.entries.len(), self.max_entries)?;
                     let fh = FileHeader::from_raw(raw, stream_pos)?;
+                    if meta.damaged {
+                        // The header survived resync only because its body
+                        // still parses; report it and keep the member.
+                        self.damaged = true;
+                    }
                     let continues_from = raw.flags & BLOCK_FLAG_DATA_CONTINUES != 0;
                     let continues_to = raw.flags & BLOCK_FLAG_DATA_CONTINUE_TO != 0;
 
@@ -188,11 +200,13 @@ impl CatalogBuilder {
                         self.pending = Some(ArchiveEntry {
                             header: fh,
                             chunks: vec![chunk],
+                            damaged: meta.damaged,
                         });
                     } else {
                         self.entries.push(ArchiveEntry {
                             header: fh,
                             chunks: vec![chunk],
+                            damaged: meta.damaged,
                         });
                         self.last_file_index = Some(self.entries.len() - 1);
                     }
@@ -656,6 +670,7 @@ fn parse_quick_open_payload_capped(
         entries.push(ArchiveEntry {
             header: fh,
             chunks: vec![chunk],
+            damaged: false,
         });
     }
     Ok(entries)

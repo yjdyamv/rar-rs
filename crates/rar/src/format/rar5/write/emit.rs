@@ -152,6 +152,7 @@ pub(crate) fn write_file_entry(
                 ..fh_base
             },
             chunks: vec![chunk],
+            damaged: false,
         });
         return Ok(());
     }
@@ -204,6 +205,7 @@ pub(crate) fn write_file_entry(
                 ..fh_base
             },
             chunks: vec![chunk],
+            damaged: false,
         });
         return Ok(());
     }
@@ -305,6 +307,7 @@ pub(super) fn write_split_member(
                 is_final: true,
                 extra_data: plan.extra_data.clone(),
             }],
+            damaged: false,
         });
         return Ok(());
     }
@@ -510,6 +513,7 @@ pub(super) fn write_split_member(
             ..fh_base
         },
         chunks,
+        damaged: false,
     });
 
     Ok(())

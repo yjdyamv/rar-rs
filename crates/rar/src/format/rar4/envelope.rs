@@ -40,6 +40,11 @@ pub(crate) struct Rar4Block {
     /// for them: identical to `header` for plaintext blocks,
     /// `[8-byte salt][ciphertext]` for `-hp` ones. `None` otherwise.
     pub(crate) raw_header: Option<Vec<u8>>,
+    /// Set when the header's 16-bit `HEAD_CRC` did not match but the header
+    /// still parsed (see [`EnvelopePolicy::tolerate_crc`]). The block stays
+    /// usable so a salvage scan can report the damaged member instead of
+    /// dropping it.
+    pub(crate) damaged: bool,
 }
 
 impl Rar4Block {
@@ -82,6 +87,13 @@ pub(crate) struct EnvelopePolicy {
     /// that fails to parse must be skipped as garbage instead of blamed on the
     /// password. Only the legacy recovery scanner sets this.
     pub(crate) damage_tolerant: bool,
+    /// Keep a plaintext header whose `HEAD_CRC` failed but which still parses,
+    /// marking the block [`Rar4Block::damaged`] instead of erroring out. A
+    /// salvage scan sets this: WinRAR lists and extracts around such a member
+    /// (it prints `<name> - the file header is corrupt` and exits 3) rather
+    /// than losing it. Header-encrypted blocks never take this path — there
+    /// the CRC is the only password check value.
+    pub(crate) tolerate_crc: bool,
 }
 
 impl EnvelopePolicy {
@@ -90,6 +102,7 @@ impl EnvelopePolicy {
         verify_crc: true,
         retain_raw: false,
         damage_tolerant: false,
+        tolerate_crc: false,
     };
     /// A byte-exact rewrite: the open scan already validated the headers, so
     /// the CRC is not re-checked, and the raw bytes are kept.
@@ -97,6 +110,7 @@ impl EnvelopePolicy {
         verify_crc: false,
         retain_raw: true,
         damage_tolerant: false,
+        tolerate_crc: false,
     };
     /// A walk of an archive whose headers a previous pass already validated
     /// and whose raw bytes nobody needs (layout planning, comment lookup):
@@ -105,12 +119,23 @@ impl EnvelopePolicy {
         verify_crc: false,
         retain_raw: false,
         damage_tolerant: false,
+        tolerate_crc: false,
+    };
+    /// A salvage scan: a header whose `HEAD_CRC` failed but which still parses
+    /// is kept (and flagged), so the damaged member can be reported. Only
+    /// plaintext blocks are tolerated this way.
+    pub(crate) const SALVAGE: Self = Self {
+        verify_crc: true,
+        retain_raw: false,
+        damage_tolerant: false,
+        tolerate_crc: true,
     };
     /// A damaged-archive scan: no CRC check, no raw copy.
     pub(crate) const REPAIR: Self = Self {
         verify_crc: false,
         retain_raw: false,
         damage_tolerant: true,
+        tolerate_crc: false,
     };
 }
 
@@ -215,7 +240,13 @@ fn read_plain_block<R: Read + Seek>(
         })?;
         header.extend_from_slice(&rest);
     }
-    let mut block = read_envelope(start, header, u64::from(head_size), policy.verify_crc)?;
+    let mut block = read_envelope(
+        start,
+        header,
+        u64::from(head_size),
+        policy.verify_crc,
+        policy.tolerate_crc,
+    )?;
     if policy.retain_raw {
         block.raw_header = Some(block.header.clone());
     }
@@ -263,7 +294,7 @@ fn read_encrypted_block<R: Read + Seek>(
     {
         return Err(blame_the_password(error));
     }
-    let mut block = match read_envelope(start, header, on_disk_header, false) {
+    let mut block = match read_envelope(start, header, on_disk_header, false, false) {
         Ok(block) => block,
         Err(error) => return Err(blame_the_password(error)),
     };
@@ -356,6 +387,7 @@ pub(crate) fn read_envelope(
     header: Vec<u8>,
     on_disk_prefix: u64,
     verify_crc: bool,
+    tolerate_crc: bool,
 ) -> RarResult<Rar4Block> {
     if header.len() < 7 {
         return Err(RarError::format("RAR4: truncated block header"));
@@ -376,10 +408,17 @@ pub(crate) fn read_envelope(
     // Validate header CRC (16-bit) over bytes[2..head_size], except for
     // MARK (which has no meaningful CRC), AV/SIGN (documented bad), and
     // the 0xFFFF sentinel (RAR 1.5.4-era "no CRC" marker).
+    let mut damaged = false;
     if verify_crc {
         let should_check = !matches!(head_type, MARK_HEAD | 0x76 | 0x79) && head_crc != 0xFFFF;
         if should_check {
-            check_header_crc(&header)?;
+            match check_header_crc(&header) {
+                Ok(()) => {}
+                // A salvage scan keeps the block: the fields ahead are still
+                // what the archive meant, so the member can be reported.
+                Err(_) if tolerate_crc => damaged = true,
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -402,6 +441,7 @@ pub(crate) fn read_envelope(
         add_size,
         header,
         raw_header: None,
+        damaged,
     })
 }
 

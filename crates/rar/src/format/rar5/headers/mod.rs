@@ -31,6 +31,7 @@ pub(crate) use encrypt::{
 };
 pub(crate) use locator::build_main_header;
 pub use parse::read_block;
+pub(crate) use parse::read_block_tolerant;
 pub(crate) use parse::{
     BlockCursor, block_extra_area, locator_quick_open_offset, main_header_locator_fields,
     parse_block_bytes, parse_redirect_record, parse_service_block_name,
@@ -75,6 +76,11 @@ pub struct BlockMeta {
     pub header_bytes: Vec<u8>,
     /// Length of the size vint inside the plaintext header.
     pub hsize_vint_len: usize,
+    /// Set by a salvage scan when the header's CRC32 did not match but the
+    /// header body still parsed (see `read_block_tolerant`). The block stays
+    /// usable so the damaged member can be reported instead of vanishing;
+    /// strict scans never set it.
+    pub damaged: bool,
     pub raw: RawBlock,
 }
 

@@ -120,9 +120,13 @@ pub fn reconstruct_archive_path(
         }
     }
 
+    // A member whose file header failed its checksum is not rebuilt: its name
+    // and metadata are whatever the damaged bytes still said, so copying it
+    // would bake the corruption into the new archive. WinRAR's `rar r` drops
+    // such a member and reports the damage instead.
     let members: Vec<_> = reader
         .entries()
-        .filter(|entry| !entry.is_dir())
+        .filter(|entry| !entry.is_dir() && !entry.damaged())
         .map(|entry| (entry.id(), entry.name().to_string()))
         .collect();
 
@@ -188,9 +192,12 @@ fn rebuild_verbatim(
     // decode-and-store path below would reach.
     let mut report = ReconstructReport::default();
     let mut intact: Vec<String> = Vec::new();
+    // Damaged members are left out for the same reason as the decode-and-store
+    // path: their headers are not trustworthy, and the block walk below cannot
+    // match a corrupted name against the members that decoded.
     let members: Vec<_> = reader
         .entries()
-        .filter(|entry| !entry.is_dir())
+        .filter(|entry| !entry.is_dir() && !entry.damaged())
         .map(|entry| (entry.id(), entry.name().to_string()))
         .collect();
     for (id, name) in members {

@@ -332,6 +332,8 @@ Codes 5 and 6 are part of WinRAR's documented table
 `#![allow(dead_code)]`) but no rar-rs path currently distinguishes them; the
 4/5/6/8 group is the least exercised part of the parity work.
 
+A damaged but readable archive follows the official report: `l`/`lt`/`lb`/`v`/`t`/`x`/`p`/`i` still list, verify and extract every member whose header CRC failed but whose body parsed, print `Corrupt header is found` (RAR5 only) plus `<name> - the file header is corrupt` on stderr, and exit 3; `t` counts two extra errors per damaged header, `-inul` still silences both streams but keeps exit 3. `a`/`u`/`f` refuse to rewrite such an archive (`Corrupt archive - use 'Repair' command`, exit 3) and leave it untouched, and `rar r` rebuilds without the damaged member.
+
 Two deliberate divergences from the official tools, both about `rar r`:
 
 - **The exit code follows the result, not the container.** Dropped members or no

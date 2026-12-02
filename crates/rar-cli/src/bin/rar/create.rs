@@ -727,12 +727,12 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                 staged_path.with_file_name(format!("{stem}.rar"))
             };
             let (original_version, original_solid, headers_encrypted, archive_comment, recovery) = {
-                let mut source_opts = rar_rs::OpenOptions::default();
-                if let Some(pw) = &password {
-                    source_opts = source_opts.password(pw.clone());
-                }
-                let mut source = rar_rs::ArchiveReader::open_with(staged_path, source_opts)
-                    .map_err(|e| CliError::from(e).context("replace"))?;
+                let mut source = ops::open_reader(staged_path, password.as_deref())
+                    .map_err(|e| e.context("replace"))?;
+                // Appending to a damaged archive would rewrite members whose
+                // headers could not be verified: official prints the damage
+                // report, tells the user to run Repair and aborts (exit 3).
+                ops::refuse_damaged(&source)?;
                 let version = source.entries().next().map(|entry| entry.version());
                 let solid = source.is_solid();
                 let headers = source.headers_encrypted();
