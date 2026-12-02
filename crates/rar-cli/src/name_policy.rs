@@ -1478,6 +1478,19 @@ mod tests {
         assert!(mask_match("*", "anything/at/all"));
     }
 
+    /// A Unix filename may literally contain `*`/`?` (`*.rar`, `34*.rar`).
+    /// The glob always covers such a name — the wildcard matches the literal
+    /// character — which is also official UnRAR's behavior on Linux: there
+    /// is no escape that would exclude the literal file from its own
+    /// pattern's match set.
+    #[test]
+    fn mask_match_always_covers_a_literal_wildcard_name() {
+        assert!(mask_match("*.rar", "*.rar"));
+        assert!(mask_match("34*.rar", "34*.rar"));
+        assert!(mask_match("f?.rar", "f?.rar"));
+        assert!(mask_match("*.rar", "34abc.rar"), "and the other matches");
+    }
+
     #[cfg(windows)]
     #[test]
     fn mask_match_folds_case_on_windows() {
