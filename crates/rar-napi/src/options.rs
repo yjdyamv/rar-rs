@@ -288,6 +288,9 @@ impl ExtractArchiveOptions {
       allow_unsafe_links: self.allow_unsafe_links.unwrap_or(false),
       allow_incompatible_names: self.allow_incompatible_names.unwrap_or(false),
       file_version_suffix: self.file_version_suffix.unwrap_or(false),
+      // The `-ap<path>` extraction prefix is a CLI switch; the JS API does
+      // not expose it.
+      strip_path_prefix: None,
       // The default matters: `Abort` rejects the whole call on the first
       // failing member (WinRAR's behaviour), `Collect` resolves and reports
       // each failure in `ExtractionResult.failures`.

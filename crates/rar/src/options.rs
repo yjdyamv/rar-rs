@@ -626,6 +626,14 @@ pub struct ExtractOptions {
     /// it on for `-ver` without a number, where WinRAR extracts every version
     /// keeping the version in the file name.
     pub file_version_suffix: bool,
+    /// Remove this archive-internal path prefix from member names when
+    /// deriving destination paths (WinRAR's `-ap<path>` on extraction: "path
+    /// is removed from file names"). A member that does not carry the prefix
+    /// keeps its full name; one named exactly the prefix is skipped. The
+    /// command-line member masks are matched against the *unstripped* names,
+    /// and with the prefix set official UnRAR/Rar match no command-line mask
+    /// at all — the CLI enforces that part.
+    pub strip_path_prefix: Option<String>,
     /// What a whole-archive extraction does when one member fails to decode,
     /// verify, or install.
     ///
@@ -730,6 +738,7 @@ impl PartialEq for ExtractOptions {
             skip_links,
             allow_unsafe_links,
             file_version_suffix,
+            strip_path_prefix,
             error_policy,
             // Not comparable by design.
             on_progress: _,
@@ -755,6 +764,7 @@ impl PartialEq for ExtractOptions {
             && *skip_links == other.skip_links
             && *allow_unsafe_links == other.allow_unsafe_links
             && *file_version_suffix == other.file_version_suffix
+            && *strip_path_prefix == other.strip_path_prefix
             && *error_policy == other.error_policy
     }
 }
@@ -787,6 +797,7 @@ impl std::fmt::Debug for ExtractOptions {
             .field("skip_links", &self.skip_links)
             .field("allow_unsafe_links", &self.allow_unsafe_links)
             .field("file_version_suffix", &self.file_version_suffix)
+            .field("strip_path_prefix", &self.strip_path_prefix)
             .field("error_policy", &self.error_policy)
             .field(
                 "on_progress",
@@ -824,6 +835,7 @@ impl Default for ExtractOptions {
             skip_links: false,
             allow_unsafe_links: false,
             file_version_suffix: false,
+            strip_path_prefix: None,
             error_policy: ExtractErrorPolicy::Abort,
             on_progress: None,
         }

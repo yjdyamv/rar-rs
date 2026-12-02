@@ -1146,6 +1146,12 @@ fn resolve_dest_path(
     resolve_dest_path_with(cx, entry, dest_dir, &cx.read_ctx().extract_options)
 }
 
+/// Normalize a `-ap<prefix>` value into a slash-separated prefix without
+/// trailing separators, so it can be compared against stored member names.
+pub(crate) fn strip_prefix_shape(prefix: &str) -> String {
+    prefix.replace('\\', "/").trim_matches('/').to_string()
+}
+
 /// [`resolve_dest_path`] with explicit options, for callers that
 /// resolve members outside the extraction loop.
 pub(crate) fn resolve_dest_path_with(
@@ -1162,6 +1168,26 @@ pub(crate) fn resolve_dest_path_with(
         && version > 0
     {
         member_name = format!("{member_name};{version}");
+    }
+    // `-ap<prefix>`: the prefix is removed from member names when extracting
+    // (measured against 7.23: `x -apsrc` stores `src\f1.txt` as `f1.txt`; a
+    // member that does not carry the prefix keeps its full name, and one
+    // named exactly the prefix contributes nothing — the destination root is
+    // already there). Directory members collapse the same way, so an
+    // archive's `src` entry creates no `src` directory in the destination.
+    if let Some(prefix) = options
+        .strip_path_prefix
+        .as_deref()
+        .map(strip_prefix_shape)
+        .filter(|prefix| !prefix.is_empty())
+    {
+        if member_name == prefix {
+            return Ok(Destination::Skip(dest_dir.to_path_buf()));
+        }
+        let with_slash = format!("{prefix}/");
+        if let Some(rest) = member_name.strip_prefix(&with_slash) {
+            member_name = rest.to_string();
+        }
     }
     let (dest_path, corrected) = if options.flat_paths {
         if is_directory_entry(entry) {

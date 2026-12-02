@@ -357,6 +357,96 @@ fn cli_include_mask_filtering_everything_exits_10() {
     }
 }
 
+/// `-ap<path>` on extraction removes the prefix from member names (official
+/// 7.23: `x -apsrc` stores `src\f1.txt` as `f1.txt`; a member that does not
+/// carry the prefix keeps its full name, and one named exactly the prefix
+/// contributes nothing). With the switch present official matches no
+/// command-line mask at all — `x -apsrc <anything>` exits 10, including the
+/// Rar.txt `DOCS\ENG\*.*` example — while the `-n`/`-x` switch masks keep
+/// matching the unstripped names (`x -apsrc -nd1/*` exits 10, `-n*.log`
+/// extracts the logs under their stripped paths).
+#[test]
+fn cli_archive_path_strips_member_prefix_on_extract() {
+    let dir = make_temp_dir();
+    std::fs::create_dir_all(dir.path().join("src/sub")).unwrap();
+    std::fs::write(dir.path().join("src/f1.txt"), b"f1").unwrap();
+    std::fs::write(dir.path().join("src/sub/f2.txt"), b"f2").unwrap();
+    std::fs::write(dir.path().join("src/g.log"), b"log").unwrap();
+    let archive = dir.path().join("base.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-m0", "-idq"])
+        .arg(&archive)
+        .arg("src")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    // -ap<prefix>: the prefix is stripped from every member that carries it.
+    let dest = dir.path().join("out-strip");
+    let out = std::process::Command::new(UNRAR_CLI)
+        .args(["x", "-idq"])
+        .arg(&archive)
+        .args(["-apsrc", "--dest"])
+        .arg(&dest)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(dest.join("f1.txt").exists());
+    assert!(dest.join("sub/f2.txt").exists());
+    assert!(dest.join("g.log").exists());
+    assert!(
+        !dest.join("src").exists(),
+        "no src directory is left behind"
+    );
+
+    // A prefix no member carries: everything keeps its full name.
+    let dest = dir.path().join("out-keep");
+    let out = std::process::Command::new(UNRAR_CLI)
+        .args(["x", "-idq"])
+        .arg(&archive)
+        .args(["-apnosuch", "--dest"])
+        .arg(&dest)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(dest.join("src/f1.txt").exists());
+
+    // With -ap present no command-line mask matches: exit 10.
+    let out = std::process::Command::new(UNRAR_CLI)
+        .args(["x", "-idq", "-apsrc"])
+        .arg(&archive)
+        .arg("*.txt")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(10));
+
+    // The -n/-x switch masks still match the unstripped names.
+    let out = std::process::Command::new(UNRAR_CLI)
+        .args(["x", "-idq", "-apsrc", "-nd1/*"])
+        .arg(&archive)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(10));
+
+    let dest = dir.path().join("out-nlog");
+    let out = std::process::Command::new(UNRAR_CLI)
+        .args(["x", "-idq", "-apsrc", "-n*.log"])
+        .arg(&archive)
+        .args(["--dest"])
+        .arg(&dest)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(dest.join("g.log").exists());
+    assert!(!dest.join("f1.txt").exists());
+}
+
 /// A corrupt file header is damage to *report*, not a member to drop.
 ///
 /// Official WinRAR keeps a member whose header CRC32 failed as long as the

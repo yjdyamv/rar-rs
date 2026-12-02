@@ -314,6 +314,10 @@ pub(crate) struct ExtractArgs {
     /// restores creation times and `-tsa` access times on top of mtime)
     #[arg(long = "ts", value_name = "SPEC", action = clap::ArgAction::Append)]
     pub(crate) ts_specs: Vec<String>,
+    /// Remove PATH from member names when deriving destinations (like
+    /// `-ap<path>`: "path is removed from file names when extracting").
+    #[arg(long = "archive-path", value_name = "PATH")]
+    pub(crate) archive_path: Option<String>,
 }
 
 /// Archive path plus one or more source files.

@@ -76,6 +76,7 @@ pub(crate) fn cmd_extract(
         quiet_answers_yes: true,
         version: common::version_selection(misc.version_control.as_deref())?,
         flat: false,
+        strip_path_prefix: args.archive_path.clone(),
     };
     let mut rar = ops::open_reader(&args.archive, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);
@@ -191,6 +192,7 @@ pub(crate) fn cmd_extract_flat(
         set_access_time: ts.save_atime,
         quiet_answers_yes: true,
         version: common::version_selection(misc.version_control.as_deref())?,
+        strip_path_prefix: args.archive_path.clone(),
     };
     let mut rar = ops::open_reader(&args.archive, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);

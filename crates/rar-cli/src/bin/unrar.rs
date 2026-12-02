@@ -173,6 +173,10 @@ struct ExtractArgs {
     /// stdout (directories are skipped).
     #[arg(long = "stdout")]
     stdout: bool,
+    /// Remove PATH from member names when deriving destinations (like
+    /// `-ap<path>`: "path is removed from file names when extracting").
+    #[arg(long = "archive-path", value_name = "PATH")]
+    archive_path: Option<String>,
     /// Reject any member whose declared uncompressed size exceeds SIZE on
     /// extraction (e.g. `--max-unpacked 2g`). Disk extraction is unbounded
     /// by default, like official UnRAR, so this is the opt-in guard against
@@ -473,6 +477,7 @@ fn cmd_extract(
         allow_names: misc.allow_names,
         quiet_answers_yes: false,
         version: common::version_selection(misc.version_control.as_deref())?,
+        strip_path_prefix: args.archive_path.clone(),
     };
     let mut rar = ops::open_reader(&args.archive, password)?;
     let damaged = ops::report_damage(&rar);
@@ -539,6 +544,7 @@ fn cmd_extract_flat(
         allow_names: misc.allow_names,
         quiet_answers_yes: false,
         version: common::version_selection(misc.version_control.as_deref())?,
+        strip_path_prefix: args.archive_path.clone(),
     };
     let mut rar = ops::open_reader(&args.archive, password)?;
     let damaged = ops::report_damage(&rar);

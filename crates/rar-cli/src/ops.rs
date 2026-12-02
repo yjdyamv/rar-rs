@@ -1115,6 +1115,10 @@ pub struct ExtractRequest {
     pub version: VersionSelection,
     /// `-oni`: keep Windows-hostile member names as written.
     pub allow_names: bool,
+    /// `-ap<path>` on extraction: remove the prefix from member names when
+    /// deriving destination paths (WinRAR: "path is removed from file
+    /// names").
+    pub strip_path_prefix: Option<String>,
 }
 
 impl ExtractRequest {
@@ -1162,6 +1166,7 @@ impl ExtractRequest {
                     .names
                     .iter()
                     .any(|name| split_version_selector(name).is_some()),
+            strip_path_prefix: self.strip_path_prefix.clone(),
             ..Default::default()
         }
     }
@@ -1297,6 +1302,15 @@ fn extract_members(
         }
         wanted
     };
+
+    // `-ap<prefix>`: once the switch is present, official UnRAR and Rar match
+    // NO command-line mask at all — `x -apsrc <anything>` prints "No files to
+    // extract" and exits 10 on 7.23, including the Rar.txt `DOCS\ENG\*.*`
+    // example. The `-n`/`-x` switch masks keep matching the unstripped names.
+    if request.strip_path_prefix.is_some() && !names.is_empty() {
+        crate::info!("No files to extract");
+        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+    }
 
     // `-n` / `-x` and their `@list` forms filter the *selected* members by the
     // path as stored, which is what WinRAR does; before this every mask was
@@ -1490,6 +1504,7 @@ mod tests {
             quiet_answers_yes: false,
             version: VersionSelection::Current,
             allow_names: false,
+            strip_path_prefix: None,
         }
     }
 

@@ -533,7 +533,27 @@ pub(crate) fn extract_redirection(
             }
         }
         REDIR_HARDLINK | REDIR_FILE_COPY => {
-            let target_path = safe_dest_path(cx, dest_dir, &redir.target)?;
+            // The target names an archive member, so it lives in the same
+            // namespace the other members were extracted to: apply the same
+            // `-ap<prefix>` strip the member paths went through.
+            let target_name = cx
+                .read_ctx()
+                .extract_options
+                .strip_path_prefix
+                .as_deref()
+                .map(crate::format::shared::extract::members::strip_prefix_shape)
+                .and_then(|prefix| {
+                    (!prefix.is_empty()).then(|| {
+                        redir
+                            .target
+                            .replace('\\', "/")
+                            .strip_prefix(&format!("{prefix}/"))
+                            .map(str::to_string)
+                            .unwrap_or_else(|| redir.target.replace('\\', "/"))
+                    })
+                })
+                .unwrap_or_else(|| redir.target.clone());
+            let target_path = safe_dest_path(cx, dest_dir, &target_name)?;
             if let Some(parent) = dest_path.parent() {
                 fs::create_dir_all(parent)?;
             }
