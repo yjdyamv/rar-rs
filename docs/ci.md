@@ -156,16 +156,16 @@ on every PR — that is the runner bill this shape exists to avoid.
 
 ## Cost
 
-Rough job counts and runner time per event (Windows runners are slower and share a smaller pool; on a public repository the minutes themselves are free):
+Rough job counts and runner time per event (Windows runners are slower and share a smaller pool; on a public repository the minutes themselves are free). A count is job instances — `build` counts once per matrix entry, `build-matrix` counts once:
 
 | Event                      | Jobs | Notes                                                                                                                                                                  |
 | -------------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| PR                         | 10    | ~2 min faster than a run that also re-ran the corpus against a scalar build; the static gates answer in ~2 min, the single addon build sets the tail                   |
-| push to main               | 7    | no addon work — the pull request already built that tree                                                                                                               |
-| push of a tag              | 21   | dominated by the 9-target build matrix; `release`, then `publish` (usually skipping every crate) and `publish-npm` in parallel                                         |
-| weekly schedule            | 16   | the full matrix + wasi bundle, so the heavy path is proven without publishing; also the advisory DB and "does today's stable build it"                                 |
-| dispatch, no `release_tag` | 18   | the smoke path for workflow changes: builds the matrix against the default branch, publishes nothing                                                                   |
-| dispatch, `release_tag`    | 21   | `release` re-uploads the assets, `publish` proves the OIDC exchange and skips every version already on the index, `publish-npm` does the same against the npm registry |
+| PR                         | 12    | ~2 min faster than a run that also re-ran the corpus against a scalar build; the static gates answer in ~2 min, the single addon build sets the tail                   |
+| push to main               | 9    | no addon work — the pull request already built that tree                                                                                                               |
+| push of a tag              | 23   | dominated by the 9-target build matrix; `release`, then `publish` (usually skipping every crate) and `publish-npm` in parallel                                         |
+| weekly schedule            | 17   | the full matrix + wasi bundle, so the heavy path is proven without publishing; also the advisory DB and "does today's stable build it"                                 |
+| dispatch, no `release_tag` | 20   | the smoke path for workflow changes: builds the matrix against the default branch, publishes nothing                                                                   |
+| dispatch, `release_tag`    | 23   | `release` re-uploads the assets, `publish` proves the OIDC exchange and skips every version already on the index, `publish-npm` does the same against the npm registry |
 
 Caches that keep this down: `Swatinem/rust-cache` with one `linux` key shared by
 `check`/`test` and one `windows` key shared by `check-windows`/`test-windows`

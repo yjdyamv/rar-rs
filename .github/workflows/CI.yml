@@ -974,6 +974,7 @@ jobs:
       - test
       - test-interop
       - test-i686
+      - test-aarch64
       - msrv
       - check-windows
       - test-windows

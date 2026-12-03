@@ -512,7 +512,12 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `RAR4:`/`RAR 1.3:`/`RAR5:`/`RARVM:`），匹配分支仍直接用变体。
 - **CLI「绝不静默丢弃开关」的唯一例外**：官方把已知开关挂在不适用命令上默默忽略，为兼容我们也过滤，但**故意拒绝的
   `-dr`/`-dw`/`-vd` 必须仍走到显式拒绝**，`-p` 的安全豁免不能被丢掉。
-- **没有固定 MSRV**：`edition = "2024"`，CI 跑稳定版全矩阵。
+- **MSRV 是 `1.95`**（根 `Cargo.toml` 的 `rust-version`，三个 crate 都
+  `workspace = true` 继承）：`crates/rar/src/archive/reader.rs` 用了
+  `AtomicU32::try_update`，那是 1.95 稳定的。`msrv` job 用恰好这个工具链跑
+  `--all-features`，别顺手把新语法写进库代码——比它旧的一版工具链会直接拒绝
+  整个 crate。改依赖时留意：图里最大的 `rust_version` 现在来自 `aes 0.9`（1.89），
+  低于我们的地板。
 - **手写 SIMD／预取不由 cargo feature 门控**：能选的只有 `cfg(target_arch)`（决定这段代码编不编进来）和 `is_*_feature_detected!`（决定运行时走不走它），回落路径必须存在且逐字节相同。0.17 里那个 `simd` 特性门控的其实只是 `filters.rs` 里一个 16 字节数组窗口，`wide` 删掉后它成了空开关，于是整个特性退役；真正的 `pshufb` 校验行、`mod neon`、`prefetcht0`／`prfm` 从来只按 `target_arch` 编译。同理，32 位 x86 的 addon 与 CLI 也是发布产物，`ssse3` 的门控必须写成 `any(target_arch = "x86", target_arch = "x86_64")`，否则 win32-ia32 静默拿标量核。NEON 只在 AArch64 是基线，ARMv7 上可选，不能照抄。
 - **别在签名里写 `libc::time_t`**：musl 1.2 把它从 32 位移到 64 位，libc
   crate 于是把**别名**标成 deprecated（`This type is changed to 64-bit in musl
