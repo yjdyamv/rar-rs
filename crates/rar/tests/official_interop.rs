@@ -21,10 +21,32 @@ fn skip_official() {
 fn skip_official_with(reason: &str) {
     assert!(
         std::env::var_os("SA_REQUIRE_OFFICIAL").is_none(),
-        "official rar/unrar interop binaries are required (SA_REQUIRE_OFFICIAL is set): set \
-         SA_OFFICIAL_RAR / SA_OFFICIAL_UNRAR"
+        "official rar/unrar interop binaries are required (SA_REQUIRE_OFFICIAL is set): {reason}"
     );
     eprintln!("SKIPPED ({reason})");
+}
+
+/// The binary named by `var`, when this host can actually execute it.
+///
+/// The variable says where a tool is, not that the host can run it: a Windows
+/// build on a Linux box without wine, an arch mismatch, or a path pointing at a
+/// directory all fail at spawn, and the `.expect` that sat on every call site
+/// turned each of those into a panic that reads like a test failure instead of
+/// the configuration error it is. One probe here makes the whole file skip with
+/// one message; `SA_REQUIRE_OFFICIAL=1` still fails, because there the point of
+/// the run is that the binaries work.
+fn official_tool(var: &str) -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(std::env::var_os(var)?);
+    match std::process::Command::new(&path).arg("-?").output() {
+        Ok(_) => Some(path),
+        Err(e) => {
+            skip_official_with(&format!(
+                "{} ({var}) cannot be executed here: {e}",
+                path.display()
+            ));
+            None
+        }
+    }
 }
 
 /// Official UNRAR (e.g. the rarlab Linux tarball's `unrar`) validates
@@ -35,9 +57,8 @@ fn skip_official_with(reason: &str) {
 /// [`official_unrar_validates_our_feature_archives`].
 #[test]
 fn official_unrar_validates_old_format_writers() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(), // skipped unless the interop script sets it
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     for version in [rar_rs::ArchiveVersion::V15, rar_rs::ArchiveVersion::V20] {
         let dir = make_temp_dir();
@@ -77,9 +98,8 @@ fn official_unrar_validates_old_format_writers() {
 /// decompresses every member and checks its CRC, which is exactly that gate.
 #[test]
 fn official_unrar_validates_solid_legacy_filter_chain() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(), // skipped unless the interop script sets it
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let path = dir.path().join("solid-x86.rar");
@@ -128,9 +148,8 @@ fn official_unrar_validates_solid_legacy_filter_chain() {
 /// keystream over the streamed payload. Official UnRAR has to decode both.
 #[test]
 fn official_unrar_validates_streamed_legacy_large_members() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(), // skipped unless the interop script sets it
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let src = dir.path().join("big15.bin");
@@ -173,9 +192,8 @@ fn official_unrar_validates_streamed_legacy_large_members() {
 /// packed checksum rolled so far. Official UnRAR has to decode the set.
 #[test]
 fn official_unrar_validates_streamed_rar13_large_member() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(), // skipped unless the interop script sets it
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let src = dir.path().join("big13.bin");
@@ -256,9 +274,8 @@ fn official_unrar_validates_streamed_rar13_large_member() {
 /// UnRAR has to accept the set and reassemble the member.
 #[test]
 fn official_unrar_validates_header_encrypted_volumes_with_wide_headers() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(), // skipped unless the interop script sets it
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let content: Vec<u8> = (0..1_500_000u32).map(|i| (i % 251) as u8).collect();
@@ -321,9 +338,8 @@ fn official_unrar_validates_header_encrypted_volumes_with_wide_headers() {
 /// reassemble the member byte-identically.
 #[test]
 fn official_unrar_validates_quick_open_volumes() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(), // skipped unless the interop script sets it
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let content: Vec<u8> = (0..900_000u32).map(|i| (i % 251) as u8).collect();
@@ -384,9 +400,8 @@ fn official_unrar_validates_quick_open_volumes() {
 /// shared model and extract the members byte-identically.
 #[test]
 fn official_unrar_validates_solid_ppmd_chain() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(), // skipped unless the interop script sets it
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     const VOCAB: [&str; 16] = [
@@ -454,11 +469,10 @@ fn official_unrar_validates_solid_ppmd_chain() {
 #[test]
 #[allow(clippy::type_complexity)]
 fn official_unrar_validates_our_feature_archives() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(), // skipped unless the interop script sets it
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
-    let rar = std::env::var_os("SA_OFFICIAL_RAR");
+    let rar = official_tool("SA_OFFICIAL_RAR");
     let dir = make_temp_dir();
     let a = b"official interop solid content ".repeat(3000);
     let b = b"different solid member content ".repeat(2500);
@@ -667,13 +681,11 @@ fn official_unrar_validates_our_feature_archives() {
 /// directions must interoperate.
 #[test]
 fn official_unrar_validates_above_hundred_percent_recovery() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
-    let rar = match std::env::var_os("SA_OFFICIAL_RAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(rar) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let payload: Vec<u8> = (0..2 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
@@ -765,9 +777,8 @@ fn official_unrar_validates_above_hundred_percent_recovery() {
 /// BLAKE2sp, header encryption, recovery records).
 #[test]
 fn our_unrar_reads_official_archives() {
-    let rar = match std::env::var_os("SA_OFFICIAL_RAR") {
-        Some(p) => p,
-        None => return skip_official(), // skipped unless the interop script sets it
+    let Some(rar) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let src = dir.path().join("src");
@@ -825,11 +836,10 @@ fn our_unrar_reads_official_archives() {
 /// reads archives modified by the official `rar d`.
 #[test]
 fn official_unrar_validates_deleted_archives() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
-    let rar_bin = std::env::var_os("SA_OFFICIAL_RAR");
+    let rar_bin = official_tool("SA_OFFICIAL_RAR");
     let dir = make_temp_dir();
     let a = compressible(11, 60_000);
     let b = compressible(12, 60_000);
@@ -1024,11 +1034,10 @@ fn official_unrar_validates_deleted_archives() {
 /// official tools validate every result.
 #[test]
 fn official_tools_validate_modified_archives() {
-    let rar_bin = match std::env::var_os("SA_OFFICIAL_RAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(rar_bin) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
     };
-    let unrar = std::env::var_os("SA_OFFICIAL_UNRAR").unwrap_or(rar_bin.clone());
+    let unrar = official_tool("SA_OFFICIAL_UNRAR").unwrap_or(rar_bin.clone());
     let dir = make_temp_dir();
     let src = dir.path().join("src");
     std::fs::create_dir_all(&src).unwrap();
@@ -1127,9 +1136,8 @@ fn official_tools_validate_modified_archives() {
 /// must read archives renamed by the official tool.
 #[test]
 fn official_rename_cross_validation() {
-    let rar_bin = match std::env::var_os("SA_OFFICIAL_RAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(rar_bin) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let src = dir.path().join("src");
@@ -1192,7 +1200,7 @@ fn official_rename_cross_validation() {
         .unwrap()
         .id();
     rar.rename_entries(&[(a_id, "w.bin".to_string())]).unwrap();
-    let unrar = std::env::var_os("SA_OFFICIAL_UNRAR").unwrap_or(rar_bin.clone());
+    let unrar = official_tool("SA_OFFICIAL_UNRAR").unwrap_or(rar_bin.clone());
     let status = std::process::Command::new(&unrar)
         .arg("t")
         .arg(&path2)
@@ -1216,11 +1224,10 @@ fn official_rename_cross_validation() {
 /// our repair/rebuild reads official archives.
 #[test]
 fn official_repair_and_rebuild_cross_validation() {
-    let rar_bin = match std::env::var_os("SA_OFFICIAL_RAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(rar_bin) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
     };
-    let unrar = std::env::var_os("SA_OFFICIAL_UNRAR").unwrap_or(rar_bin.clone());
+    let unrar = official_tool("SA_OFFICIAL_UNRAR").unwrap_or(rar_bin.clone());
     let dir = make_temp_dir();
     let src = dir.path().join("src");
     std::fs::create_dir_all(&src).unwrap();
@@ -1292,11 +1299,10 @@ fn official_repair_and_rebuild_cross_validation() {
 /// SFX output (env-gated).
 #[test]
 fn official_sfx_cross_validation() {
-    let rar_bin = match std::env::var_os("SA_OFFICIAL_RAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(rar_bin) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
     };
-    let unrar = std::env::var_os("SA_OFFICIAL_UNRAR").unwrap_or(rar_bin.clone());
+    let unrar = official_tool("SA_OFFICIAL_UNRAR").unwrap_or(rar_bin.clone());
     let dir = make_temp_dir();
     let src = dir.path().join("src");
     std::fs::create_dir_all(&src).unwrap();
@@ -1399,9 +1405,8 @@ fn official_sfx_cross_validation() {
 #[test]
 #[cfg(unix)]
 fn official_redirection_cross_validation() {
-    let rar_bin = match std::env::var_os("SA_OFFICIAL_RAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(rar_bin) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let src = dir.path().join("src");
@@ -1443,7 +1448,7 @@ fn official_redirection_cross_validation() {
         ar.add_redirect("lnk.txt", 1, "target.txt").unwrap();
         ar.finish().unwrap();
     }
-    let unrar = std::env::var_os("SA_OFFICIAL_UNRAR").unwrap_or(rar_bin.clone());
+    let unrar = official_tool("SA_OFFICIAL_UNRAR").unwrap_or(rar_bin.clone());
     let status = std::process::Command::new(&unrar)
         .arg("t")
         .arg(&ours)
@@ -1473,11 +1478,10 @@ fn official_redirection_cross_validation() {
 /// our FILE_TIME output must be readable by the official unrar (env-gated).
 #[test]
 fn official_time_and_owner_cross_validation() {
-    let rar_bin = match std::env::var_os("SA_OFFICIAL_RAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(rar_bin) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
     };
-    let unrar = std::env::var_os("SA_OFFICIAL_UNRAR").unwrap_or(rar_bin.clone());
+    let unrar = official_tool("SA_OFFICIAL_UNRAR").unwrap_or(rar_bin.clone());
     let dir = make_temp_dir();
     let src = dir.path().join("ns.bin");
     std::fs::write(&src, b"ns").unwrap();
@@ -1550,9 +1554,8 @@ fn official_time_and_owner_cross_validation() {
 /// record, and a locked archive. 6.23's UnRAR validates every case.
 #[test]
 fn official_unrar_validates_rar4_header_edits() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(), // skipped unless the interop script sets it
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let path = dir.path().join("rar4-edit.rar");
@@ -1640,13 +1643,11 @@ fn official_unrar_validates_rar4_header_edits() {
 /// Unicode -> ASCII) and an archive built by 6.23's Rar.exe itself.
 #[test]
 fn official_unrar_validates_rar4_renames() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
-    let rar_bin = match std::env::var_os("SA_OFFICIAL_RAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(rar_bin) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
 
@@ -1751,9 +1752,8 @@ fn official_unrar_validates_rar4_renames() {
 /// Unicode and compressed members.
 #[test]
 fn official_unrar_validates_rar4_add_bytes() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let path = dir.path().join("bytes4.rar");
@@ -1806,9 +1806,8 @@ fn official_unrar_validates_rar4_add_bytes() {
 /// which every codepage agrees on.
 #[test]
 fn official_tools_validate_rar4_comments() {
-    let rar_bin = match std::env::var_os("SA_OFFICIAL_RAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(rar_bin) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let path = dir.path().join("cmt4.rar");
@@ -1889,13 +1888,11 @@ fn official_tools_validate_rar4_comments() {
 /// (both a rar-rs-built and a 6.23-built archive).
 #[test]
 fn official_unrar_validates_rar4_deletes() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
-    let rar_bin = match std::env::var_os("SA_OFFICIAL_RAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(rar_bin) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let f1 = dir.path().join("keep.bin");
@@ -1992,9 +1989,8 @@ fn official_unrar_validates_rar4_deletes() {
 /// repairs through the rebuilt recovery record.
 #[test]
 fn official_unrar_validates_rar4_appends() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let path = dir.path().join("app4.rar");
@@ -2066,9 +2062,8 @@ fn official_unrar_validates_rar4_appends() {
 /// readable.
 #[test]
 fn official_unrar_validates_header_encrypted_lock() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let path = dir.path().join("hp-lock.rar");
@@ -2117,9 +2112,8 @@ fn official_unrar_validates_header_encrypted_lock() {
 /// (member deletion re-encodes the whole chain).
 #[test]
 fn official_unrar_validates_rar4_solid_repack() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let path = dir.path().join("solid-repack.rar");
@@ -2183,9 +2177,8 @@ fn official_unrar_validates_rar4_solid_repack() {
 /// (members added to a solid chain are re-encoded into a fresh chain).
 #[test]
 fn official_unrar_validates_rar4_solid_append() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let path = dir.path().join("solid-app.rar");
@@ -2271,9 +2264,8 @@ fn official_unrar_validates_rar4_hp_directory_headers() {
         let file = reader.unique_entry("sub/a.txt").unwrap();
         assert_eq!(reader.read_entry(file).unwrap(), payload);
     }
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let status = std::process::Command::new(&unrar)
         .arg("t")
@@ -2303,9 +2295,8 @@ fn varied_bytes(n: usize, line: &[u8]) -> Vec<u8> {
 /// record (official `rar` refuses volume sets with "Cannot modify volume").
 #[test]
 fn official_unrar_validates_rar4_multivolume_recovery_change() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let base = dir.path().join("mv-rr.rar");
@@ -2372,9 +2363,8 @@ fn official_unrar_validates_rar4_multivolume_recovery_change() {
 /// and every member, old and new, must extract byte for byte.
 #[test]
 fn official_unrar_validates_rar4_multivolume_append() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let base = dir.path().join("mv-append.rar");
@@ -2453,9 +2443,8 @@ fn official_unrar_validates_rar4_multivolume_append() {
 /// byte-identical.
 #[test]
 fn official_unrar_validates_rar4_multivolume_delete() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let base = dir.path().join("mv.rar");
@@ -2530,13 +2519,11 @@ fn official_unrar_validates_rar4_multivolume_delete() {
 /// writer cannot create.
 #[test]
 fn official_unrar_validates_rar5_multivolume_append() {
-    let rar = match std::env::var_os("SA_OFFICIAL_RAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(rar) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
     };
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let base = dir.path().join("r5mv.rar");
@@ -2623,9 +2610,8 @@ fn official_unrar_validates_rar5_multivolume_append() {
 /// UnRAR must decode them and return the same bytes.
 #[test]
 fn official_unrar_validates_rar5_solid_filters() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let path = dir.path().join("solid-filters.rar");
@@ -2716,9 +2702,8 @@ fn rgb_gradient(size: usize) -> Vec<u8> {
 /// which is exactly that gate; our own reader then has to agree.
 #[test]
 fn official_unrar_validates_rar5_multi_window_large_member() {
-    let unrar = match std::env::var_os("SA_OFFICIAL_UNRAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let payload = e8_dense(80 * 1024 * 1024);
@@ -2762,9 +2747,8 @@ fn official_unrar_validates_rar5_multi_window_large_member() {
 /// at this size, never on archives our own writer produced.
 #[test]
 fn our_unrar_reads_official_multi_window_large_member() {
-    let rar = match std::env::var_os("SA_OFFICIAL_RAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(rar) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let payload = e8_dense(80 * 1024 * 1024);
@@ -2797,9 +2781,8 @@ fn our_unrar_reads_official_multi_window_large_member() {
 /// the official writer produced.
 #[test]
 fn official_rar_flag_edges_round_trip() {
-    let rar = match std::env::var_os("SA_OFFICIAL_RAR") {
-        Some(p) => p,
-        None => return skip_official(),
+    let Some(rar) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
     };
     let dir = make_temp_dir();
     let text = b"flag edge payload ".repeat(20_000);

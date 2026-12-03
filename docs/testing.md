@@ -196,7 +196,10 @@ SA_OFFICIAL_UNRAR='C:\path\to\rar-rs\.cache\winrar\7-23\UnRAR.exe' \
 ```
 
 A missing tool prints `SKIPPED` and the suite passes, and so does a tool that
-exists but cannot do its job here: the 2.90 build reads the leading `/` of a
+cannot be executed or do its job here — the `SA_OFFICIAL_*` suites probe the
+binary once (`official_tool`) and the WinRAR cache helpers do the same
+(`winrar_tool`), so a Windows build on a host without wine skips instead of
+panicking at the first spawn: the 2.90 build reads the leading `/` of a
 POSIX path as a switch (exit 7), and `-os` produces no NTFS stream where the
 filesystem has none. Those print `warning:` with the tool's own message and the
 test returns early — the archive under test is not implicated. `SA_REQUIRE_WINRAR=1`

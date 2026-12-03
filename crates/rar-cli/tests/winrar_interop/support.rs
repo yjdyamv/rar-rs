@@ -10,14 +10,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Emit the shared skip marker — or fail when `SA_REQUIRE_WINRAR` demands
-/// the suite. Used both when no WinRAR directory exists at all and when the
-/// expected console tool is missing from the configured directory.
-fn skip_winrar() -> Option<PathBuf> {
+/// the suite. Used both when no WinRAR directory exists at all, when the
+/// expected console tool is missing from the configured directory, and when
+/// the file is there but this host cannot execute it.
+fn skip_winrar(reason: &str) -> Option<PathBuf> {
     assert!(
         std::env::var_os("SA_REQUIRE_WINRAR").is_none(),
-        "WinRAR is required (SA_REQUIRE_WINRAR is set): set SA_WINRAR_DIR"
+        "WinRAR is required (SA_REQUIRE_WINRAR is set): {reason}"
     );
-    eprintln!("SKIPPED (WinRAR not found; set SA_WINRAR_DIR)");
+    eprintln!("SKIPPED ({reason})");
     None
 }
 
@@ -41,19 +42,27 @@ pub(crate) fn winrar_dir() -> Option<PathBuf> {
             }
         }
     }
-    skip_winrar()
+    skip_winrar("WinRAR not found; set SA_WINRAR_DIR")
 }
 
 /// Resolve one console tool in [`winrar_dir`]: a missing executable is a
 /// skip as well, so a stale `SA_WINRAR_DIR` cannot silently disable the
 /// suite while `SA_REQUIRE_WINRAR` demands it.
+///
+/// `exists()` is not enough: a Windows build on a Linux host without wine, or
+/// an arch mismatch, passes it and then fails at the first spawn, which reads
+/// like a test failure instead of the configuration error it is. The probe
+/// here turns that into the same skip marker.
 fn winrar_tool(exe: &str) -> Option<PathBuf> {
     let dir = winrar_dir()?;
     let bin = dir.join(exe);
-    if bin.exists() {
-        return Some(bin);
+    if !bin.exists() {
+        return skip_winrar(&format!("{} not found; set SA_WINRAR_DIR", bin.display()));
     }
-    skip_winrar()
+    match Command::new(&bin).arg("-?").output() {
+        Ok(_) => Some(bin),
+        Err(e) => skip_winrar(&format!("{} cannot be executed here: {e}", bin.display())),
+    }
 }
 
 pub(crate) fn rar_bin() -> Option<PathBuf> {
@@ -76,7 +85,7 @@ pub(crate) fn rar4_623_bin() -> Option<PathBuf> {
     .map(|dir| Path::new(env!("CARGO_MANIFEST_DIR")).join(dir).join(exe))
     .find(|bin| bin.exists());
     if found.is_none() {
-        eprintln!("SKIPPED (WinRAR 6.23 cache not found)");
+        return skip_winrar("WinRAR 6.23 cache not found (needed for RAR4 write/repair)");
     }
     found
 }
