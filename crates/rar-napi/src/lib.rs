@@ -48,9 +48,18 @@ pub struct CreateArchiveOptions {
   /// Compression level 0..=5 (default 3).
   pub level: Option<f64>,
   /// Optional AES-256 password (file-level encryption).
+  ///
+  /// The string is copied into a self-wiping buffer when the task starts, so
+  /// the Rust-side copy is zeroized when the task finishes. A JS string
+  /// cannot be erased (immutable, garbage-collected).
   pub password: Option<String>,
   /// Also encrypt the archive structure (file names). Requires `password`.
   pub encrypt_headers: Option<bool>,
+  /// KDF strength exponent for every encryption record (`2^strength`
+  /// chained HMAC-SHA256 iterations). WinRAR writes 15 and exposes no
+  /// switch; raising it slows offline guessing and costs the same per
+  /// open. Range 0..=24.
+  pub kdf_strength: Option<f64>,
   /// Add a WinRAR-compatible inline recovery record protecting this percent
   /// (0-100) of the archive. With `volume_size`, every data volume carries
   /// its own record protecting that volume (WinRAR's `-rr` with `-v`), and
@@ -145,7 +154,9 @@ pub struct AppendArchiveOptions {
   /// Compression level 0..=5 (default 3).
   pub level: Option<f64>,
   /// Password of the existing archive (needed when its content is
-  /// encrypted so the solid chain can be extended).
+  /// encrypted so the solid chain can be extended). Copied into a
+  /// self-wiping buffer for the duration of the task; see
+  /// [`CreateArchiveOptions::password`].
   pub password: Option<String>,
   /// Dictionary size for the added members (like `-md`; see
   /// [`CreateArchiveOptions::dict_size`]).
@@ -206,7 +217,8 @@ pub struct RenameEntry {
 pub struct ExtractArchiveOptions {
   /// Destination directory (created when missing).
   pub dest_path: String,
-  /// Password for encrypted archives.
+  /// Password for encrypted archives. Copied into a self-wiping buffer for
+  /// the duration of the task; see [`CreateArchiveOptions::password`].
   pub password: Option<String>,
   /// Extract members flat (basename only, no directory tree).
   pub flat: Option<bool>,

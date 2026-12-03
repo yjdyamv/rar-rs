@@ -362,7 +362,8 @@ test('rejects invalid JS numeric options with InvalidArg', async () => {
       ['level', 6],
       ['level', 1.5],
       ['level', Number.NaN],
-      ['threads', 65],
+      ['threads', -1],
+      ['threads', 1.5],
       ['threads', Number.POSITIVE_INFINITY],
       ['recoveryPercent', -1],
       ['recoveryPercent', 101],
@@ -744,6 +745,37 @@ test('appendEntries keeps existing members and listEntries/deleteEntries work', 
       assert.equal(error.rarCode, 'io')
       return true
     })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('createArchive kdfStrength is honoured and bounded', async () => {
+  const dir = tempDir()
+  try {
+    const out = join(dir, 'kdf.rar')
+    await createArchive({
+      outPath: out,
+      entries: [{ kind: 'bytes', name: 'a.bin', data: Buffer.from('kdf-strength') }],
+      password: 'kdf-pw',
+      encryptHeaders: true,
+      kdfStrength: 20,
+    })
+    const { extractArchive } = await import('../rar-rs.js')
+    const dest = join(dir, 'out')
+    await extractArchive(out, { destPath: dest, password: 'kdf-pw' })
+    assert.equal(readFileSync(join(dest, 'a.bin')).toString(), 'kdf-strength')
+
+    // 24 is the format ceiling, 25 is not representable in the record.
+    await assert.rejects(
+      createArchive({
+        outPath: join(dir, 'too-strong.rar'),
+        entries: [{ kind: 'bytes', name: 'a.bin', data: Buffer.from([1]) }],
+        password: 'kdf-pw',
+        kdfStrength: 25,
+      }),
+      (error) => error.code === 'InvalidArg',
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -1718,8 +1750,13 @@ test('extractArchive enforces the size limits and threads option', async () => {
     assert.equal(readFileSync(join(dir, 'unbounded', 'big.bin')).length, payload.length)
     await extractArchive(out, { destPath: join(dir, 'threads'), threads: 2 })
     assert.equal(readFileSync(join(dir, 'threads', 'big.bin')).length, payload.length)
+    // Any positive count is legal — the worker pool clamps to the host
+    // (library contract since the `-mt`/`--threads` fix), so only a
+    // non-integer or a negative count is an argument error.
+    await extractArchive(out, { destPath: join(dir, 'many-threads'), threads: 65 })
+    assert.equal(readFileSync(join(dir, 'many-threads', 'big.bin')).length, payload.length)
     await assert.rejects(
-      extractArchive(out, { destPath: join(dir, 'bad-threads'), threads: 65 }),
+      extractArchive(out, { destPath: join(dir, 'bad-threads'), threads: 1.5 }),
       (error) => error.code === 'InvalidArg',
     )
   } finally {

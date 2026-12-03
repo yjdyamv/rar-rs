@@ -62,9 +62,19 @@ impl CreateArchiveOptions {
     )
   }
 
-  pub(crate) fn to_writer_options(&self) -> Result<rar_rs::WriterOptions> {
+  /// Build the library writer options. The password is passed in separately
+  /// because the task takes it out of this struct at construction, so the
+  /// buffer it lives in is wiped when the task ends.
+  pub(crate) fn to_writer_options(
+    &self,
+    password: Option<&rar_rs::Password>,
+  ) -> Result<rar_rs::WriterOptions> {
+    // WinRAR documents `-rr`/`-rv` as a 0-100 percentage. The library writes
+    // the stored byte verbatim (its own contract is deliberately lenient),
+    // so the binding is where a JS caller's 101 becomes an argument error
+    // instead of an archive the official tools misread.
     let recovery_percent =
-      checked_optional_js_integer(self.recovery_percent, "recoveryPercent", 0, 255)?
+      checked_optional_js_integer(self.recovery_percent, "recoveryPercent", 0, 100)?
         .filter(|&value| value != 0)
         .map(|value| value as u8);
     let recovery_sectors =
@@ -83,7 +93,7 @@ impl CreateArchiveOptions {
       self.recovery_volumes_percent,
       "recoveryVolumesPercent",
       0,
-      255,
+      100,
     )?
     .filter(|&value| value != 0)
     .map(|value| value as u8);
@@ -94,7 +104,13 @@ impl CreateArchiveOptions {
       JS_MAX_SAFE_INTEGER as u64,
     )?;
     let threads = checked_optional_js_usize(self.threads, "threads")?;
-    let password = self.password.as_deref().filter(|p| !p.is_empty());
+    let kdf_strength = checked_optional_js_integer(
+      self.kdf_strength,
+      "kdfStrength",
+      0,
+      rar_rs::MAX_KDF_STRENGTH as u64,
+    )?
+    .map(|value| value as u8);
     let format = self.format.as_deref().unwrap_or("rar5");
     let compression = match format {
       "rar5" => None,
@@ -162,8 +178,13 @@ impl CreateArchiveOptions {
       .time_precision_seconds(self.time_precision_seconds.unwrap_or(false))
       .save_owner(self.save_owner.unwrap_or(false))
       .save_streams(self.save_streams.unwrap_or(false));
-    let opts = if let Some(pw) = password {
-      opts.password(pw.to_string())
+    let opts = if let Some(pw) = password.filter(|pw| !pw.is_empty()) {
+      opts.password(pw)
+    } else {
+      opts
+    };
+    let opts = if let Some(strength) = kdf_strength {
+      opts.kdf_strength(strength)
     } else {
       opts
     };

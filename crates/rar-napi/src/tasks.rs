@@ -51,6 +51,9 @@ struct PlannedEntry {
 
 pub struct CreateArchiveTask {
   opts: CreateArchiveOptions,
+  /// Taken out of `opts` at construction so the task holds the password in a
+  /// buffer that is wiped when it finishes, not in the JS-facing struct.
+  password: Option<rar_rs::Password>,
   progress: Option<ThreadsafeFunction<ProgressData, ()>>,
   /// Send-safe cancellation flag wired to the JS AbortSignal in the
   /// factory function (the signal itself is `!Send` and cannot live in
@@ -391,7 +394,7 @@ impl Task for CreateArchiveTask {
       // The typed writer stages everything and commits only in `finish()`:
       // a failed or cancelled add aborts the transaction and leaves nothing
       // at the output path.
-      let writer_opts = self.opts.to_writer_options()?;
+      let writer_opts = self.opts.to_writer_options(self.password.as_ref())?;
       let mut writer =
         rar_rs::ArchiveWriter::create_with(out, writer_opts).map_err(to_napi_error)?;
       writer
@@ -553,6 +556,8 @@ impl Task for RebuildVolumesTask {
 
 pub struct AppendArchiveTask {
   opts: AppendArchiveOptions,
+  /// Taken out of `opts` at construction, like [`CreateArchiveTask::password`].
+  password: Option<rar_rs::Password>,
   progress: Option<ThreadsafeFunction<ProgressData, ()>>,
   cancel: Option<Arc<AtomicBool>>,
 }
@@ -581,8 +586,8 @@ impl Task for AppendArchiveTask {
       let redirected = planned_redirects(&planned);
       let batch = write_entries(&planned, level)?;
       let mut append_opts = rar_rs::AppendOptions::new();
-      if let Some(pw) = self.opts.password.as_deref().filter(|pw| !pw.is_empty()) {
-        append_opts = append_opts.password(pw.to_string());
+      if let Some(pw) = self.password.as_deref().filter(|pw| !pw.is_empty()) {
+        append_opts = append_opts.password(pw);
       }
       if let Some(spec) = self.opts.dict_size.as_deref() {
         append_opts = append_opts.dictionary_size(dictionary_from_parsed(parse_dict_size(spec)?)?);
@@ -632,9 +637,12 @@ pub fn append_entries(
   on_progress: Option<ThreadsafeFunction<ProgressData, ()>>,
   signal: Option<AbortSignal>,
 ) -> AsyncTask<AppendArchiveTask> {
+  let mut opts = opts;
+  let password = opts.password.take().map(rar_rs::Password::from);
   AsyncTask::with_optional_signal(
     AppendArchiveTask {
       opts,
+      password,
       progress: on_progress,
       cancel: abort_flag(signal.as_ref()),
     },
@@ -664,7 +672,7 @@ pub fn delete_entries(
     DeleteEntriesTask {
       archive_path,
       names,
-      password,
+      password: password.map(rar_rs::Password::from),
       progress: on_progress,
       cancel: abort_flag(signal.as_ref()),
     },
@@ -675,7 +683,7 @@ pub fn delete_entries(
 pub struct DeleteEntriesTask {
   archive_path: String,
   names: Vec<String>,
-  password: Option<String>,
+  password: Option<rar_rs::Password>,
   progress: Option<ThreadsafeFunction<ProgressData, ()>>,
   cancel: Option<Arc<AtomicBool>>,
 }
@@ -741,13 +749,13 @@ impl Task for DeleteEntriesTask {
 pub fn test_archive(archive_path: String, password: Option<String>) -> AsyncTask<TestArchiveTask> {
   AsyncTask::new(TestArchiveTask {
     archive_path,
-    password,
+    password: password.map(rar_rs::Password::from),
   })
 }
 
 pub struct TestArchiveTask {
   archive_path: String,
-  password: Option<String>,
+  password: Option<rar_rs::Password>,
 }
 
 #[napi]
@@ -777,13 +785,13 @@ impl Task for TestArchiveTask {
 pub fn list_entries(archive_path: String, password: Option<String>) -> AsyncTask<ListEntriesTask> {
   AsyncTask::new(ListEntriesTask {
     archive_path,
-    password,
+    password: password.map(rar_rs::Password::from),
   })
 }
 
 pub struct ListEntriesTask {
   archive_path: String,
-  password: Option<String>,
+  password: Option<rar_rs::Password>,
 }
 
 #[napi]
@@ -819,9 +827,12 @@ pub fn create_archive(
   on_progress: Option<ThreadsafeFunction<ProgressData, ()>>,
   signal: Option<AbortSignal>,
 ) -> AsyncTask<CreateArchiveTask> {
+  let mut opts = opts;
+  let password = opts.password.take().map(rar_rs::Password::from);
   AsyncTask::with_optional_signal(
     CreateArchiveTask {
       opts,
+      password,
       progress: on_progress,
       cancel: abort_flag(signal.as_ref()),
     },
@@ -837,7 +848,7 @@ pub fn list_entries_detailed(
 ) -> AsyncTask<ListEntriesDetailedTask> {
   AsyncTask::new(ListEntriesDetailedTask {
     archive_path,
-    password,
+    password: password.map(rar_rs::Password::from),
     quick: false,
   })
 }
@@ -852,14 +863,14 @@ pub fn list_entries_quick(
 ) -> AsyncTask<ListEntriesDetailedTask> {
   AsyncTask::new(ListEntriesDetailedTask {
     archive_path,
-    password,
+    password: password.map(rar_rs::Password::from),
     quick: true,
   })
 }
 
 pub struct ListEntriesDetailedTask {
   archive_path: String,
-  password: Option<String>,
+  password: Option<rar_rs::Password>,
   quick: bool,
 }
 
@@ -935,7 +946,7 @@ pub fn rename_entries(
     RenameEntriesTask {
       archive_path,
       renames,
-      password,
+      password: password.map(rar_rs::Password::from),
       cancel: abort_flag(signal.as_ref()),
     },
     signal,
@@ -945,7 +956,7 @@ pub fn rename_entries(
 pub struct RenameEntriesTask {
   archive_path: String,
   renames: Vec<RenameEntry>,
-  password: Option<String>,
+  password: Option<rar_rs::Password>,
   cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -994,14 +1005,14 @@ pub fn set_comment(
   AsyncTask::new(SetCommentTask {
     archive_path,
     comment,
-    password,
+    password: password.map(rar_rs::Password::from),
   })
 }
 
 pub struct SetCommentTask {
   archive_path: String,
   comment: Option<String>,
-  password: Option<String>,
+  password: Option<rar_rs::Password>,
 }
 
 #[napi]
@@ -1037,7 +1048,7 @@ pub fn set_member_comment(
     archive_path,
     member,
     comment,
-    password,
+    password: password.map(rar_rs::Password::from),
   })
 }
 
@@ -1045,7 +1056,7 @@ pub struct SetMemberCommentTask {
   archive_path: String,
   member: String,
   comment: Option<String>,
-  password: Option<String>,
+  password: Option<rar_rs::Password>,
 }
 
 #[napi]
@@ -1080,14 +1091,14 @@ pub fn set_recovery(
   AsyncTask::new(SetRecoveryTask {
     archive_path,
     percent,
-    password,
+    password: password.map(rar_rs::Password::from),
   })
 }
 
 pub struct SetRecoveryTask {
   archive_path: String,
   percent: f64,
-  password: Option<String>,
+  password: Option<rar_rs::Password>,
 }
 
 #[napi]
@@ -1115,13 +1126,13 @@ impl Task for SetRecoveryTask {
 pub fn lock_archive(archive_path: String, password: Option<String>) -> AsyncTask<LockArchiveTask> {
   AsyncTask::new(LockArchiveTask {
     archive_path,
-    password,
+    password: password.map(rar_rs::Password::from),
   })
 }
 
 pub struct LockArchiveTask {
   archive_path: String,
-  password: Option<String>,
+  password: Option<rar_rs::Password>,
 }
 
 #[napi]
@@ -1261,7 +1272,7 @@ pub fn extract_member(
       archive_path,
       name,
       dest_dir,
-      password,
+      password: password.map(rar_rs::Password::from),
       cancel: abort_flag(signal.as_ref()),
     },
     signal,
@@ -1272,7 +1283,7 @@ pub struct ExtractMemberTask {
   archive_path: String,
   name: String,
   dest_dir: String,
-  password: Option<String>,
+  password: Option<rar_rs::Password>,
   cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -1328,14 +1339,14 @@ pub fn read_member(
   AsyncTask::new(ReadMemberTask {
     archive_path,
     name,
-    password,
+    password: password.map(rar_rs::Password::from),
   })
 }
 
 pub struct ReadMemberTask {
   archive_path: String,
   name: String,
-  password: Option<String>,
+  password: Option<rar_rs::Password>,
 }
 
 #[napi]

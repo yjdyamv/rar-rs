@@ -174,6 +174,20 @@ either lands or fails); use `extractArchive` when you need progress.
 `comment`, `solid`. Sizes and times are JS numbers (bytes / Unix seconds);
 optional fields are `undefined` when the header does not record them.
 
+## Passwords
+
+Every entry point takes `password` as a plain JS string. The binding copies it
+into a self-wiping buffer (`rar_rs::Password`) at the async boundary and zeroes
+that copy when the task finishes, so the Rust-side lifetime is as short as
+possible. A JavaScript string itself cannot be erased — strings are immutable
+and garbage-collected — and neither can a value that reached the process
+through `ps`; treat the JS-side copy as out of reach and keep it out of logs
+and heap snapshots.
+
+Use `encryptHeaders: true` to also hide member names (that is `-hp` in the
+CLI, not a stronger cipher), and `kdfStrength: 15..=24` on create to raise the
+offline-guessing cost above WinRAR's default of 15.
+
 ## Platforms
 
 Native targets: `x86_64`/`i686`/`aarch64` Windows (MSVC), `x86_64`/`aarch64`
