@@ -195,8 +195,13 @@ SA_OFFICIAL_UNRAR='C:\path\to\rar-rs\.cache\winrar\7-23\UnRAR.exe' \
   cargo test -p rar-rs --test official_interop
 ```
 
-A missing tool prints `SKIPPED` and the suite passes; `SA_REQUIRE_WINRAR=1` /
-`SA_REQUIRE_OFFICIAL=1` turn that into a hard failure. **Pointing
+A missing tool prints `SKIPPED` and the suite passes, and so does a tool that
+exists but cannot do its job here: the 2.90 build reads the leading `/` of a
+POSIX path as a switch (exit 7), and `-os` produces no NTFS stream where the
+filesystem has none. Those print `warning:` with the tool's own message and the
+test returns early — the archive under test is not implicated. `SA_REQUIRE_WINRAR=1`
+/ `SA_REQUIRE_OFFICIAL=1` turn every one of those into a hard failure, which is
+why the Windows jobs set them: that is the host where the tools run natively. **Pointing
 `SA_OFFICIAL_UNRAR` at 6.23 fails `v70::*` and
 `om_mark_of_the_web_matches_winrar`** — 6.23 predates RAR7 and its MOTW differs.
 That is a version difference, not a regression (confirmed on `1fbfaba`).

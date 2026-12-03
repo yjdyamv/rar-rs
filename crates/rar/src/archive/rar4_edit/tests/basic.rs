@@ -519,9 +519,11 @@ fn writes_a_legacy_main_header_comment() {
         assert_eq!(archive.entries.len(), 1);
         drop(archive);
 
-        if let Some(verdict) = crate::test_winrar::unrar_test("2-90", &path) {
-            verdict.unwrap_or_else(|e| panic!("{version:?}: UnRAR 2.90 rejected: {e}"));
-        }
+        crate::test_winrar::require_unrar_accepts(
+            "2-90",
+            &path,
+            &format!("the pre-3.0 main-header comment written for {version:?}"),
+        );
     }
 }
 

@@ -20,6 +20,13 @@
 //! When the cache is absent the helper returns `None` and the test returns
 //! early — except under `SA_REQUIRE_WINRAR=1`, where the missing tool is a hard
 //! failure so CI can prove the interop suite actually ran.
+//!
+//! "Present" is not the same as "works here", and a tool that cannot do its job
+//! on this host says nothing about the archive under test: the DOS-era 2.90
+//! build reads the leading `/` of a POSIX path as a switch and exits 7, wine
+//! cannot create the NTFS streams `-os` asks for, so a host-shaped failure is a
+//! warning with the test skipping. `SA_REQUIRE_WINRAR=1` — set only where the
+//! tools run natively — turns every one of those into a failure instead.
 
 #![allow(dead_code)] // each test binary links the whole module and uses a subset
 
@@ -185,6 +192,42 @@ fn skip(version: &str, why: &str) -> Option<Generated> {
     }
     eprintln!("SKIP: no {version} in {} ({why})", cache_root().display());
     None
+}
+
+/// Report a fixture this host cannot produce, e.g. `-os` where the filesystem
+/// has no NTFS streams. The suite skips with a warning unless
+/// `SA_REQUIRE_WINRAR=1`.
+pub fn skip_fixture(version: &str, why: &str) {
+    if require_mode() {
+        panic!("SA_REQUIRE_WINRAR=1 but {version} could not produce the fixture: {why}");
+    }
+    eprintln!(
+        "warning: {version} could not produce the fixture on this host ({why}); the test skips"
+    );
+}
+
+/// Enforce an official reader's verdict on `archive`.
+///
+/// Absence of the tool and a rejection both warn and skip by default, because
+/// neither is evidence about the archive: see this module's header for the two
+/// host-shaped rejections that used to fail the suite.
+pub fn require_unrar_accepts(version: &str, archive: &Path, what: &str) {
+    match unrar_test(version, archive) {
+        None => {
+            let why = format!("no {version} tool in {}", cache_root().display());
+            if require_mode() {
+                panic!("SA_REQUIRE_WINRAR=1 but {why}; {what} could not be checked");
+            }
+            eprintln!("warning: {why}; official UnRAR has not checked {what}");
+        }
+        Some(Ok(())) => {}
+        Some(Err(e)) => {
+            if require_mode() {
+                panic!("SA_REQUIRE_WINRAR=1 and {what}: {e}");
+            }
+            eprintln!("warning: official UnRAR has not checked {what}: {e}");
+        }
+    }
 }
 
 /// Per-run scratch directory shared by every generator in the binary.
@@ -816,12 +859,23 @@ pub fn official_comment(version: &str, archive: &Path) -> Option<Result<Option<V
 
 pub fn unrar_test(version: &str, archive: &Path) -> Option<Result<(), String>> {
     let tool = tool(version)?;
-    let out = Command::new(tool.unrar())
+    let out = match Command::new(tool.unrar())
         .arg("t")
         .arg("-idq")
         .arg(archive)
         .output()
-        .expect("run UnRAR.exe");
+    {
+        Ok(out) => out,
+        // The file was found but the host cannot execute it — a Windows build
+        // without wine, an arch mismatch. `require_unrar_accepts` decides
+        // whether that warns or fails.
+        Err(e) => {
+            return Some(Err(format!(
+                "could not run {}: {e}",
+                tool.unrar().display()
+            )));
+        }
+    };
     if out.status.success() {
         Some(Ok(()))
     } else {

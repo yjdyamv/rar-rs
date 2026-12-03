@@ -26,8 +26,9 @@ job 能证明什么）与 [`docs/testing.md`](docs/testing.md)（测试分层）
   `bash scripts/ci/test-release-scripts.sh`。actionlint/shellcheck 不在 PATH 时
   `ci-lint.sh` 打印 `SKIP:` ——**那不算通过**。
 - 本地 `cargo test` 缺 WinRAR
-  时，依赖官方工具的语料套件**静默跳过**，`test result: ok`
-  不代表跑过。要硬失败设 `SA_REQUIRE_WINRAR=1`。CI 的 `test` job 先下载
+  时，依赖官方工具的语料套件打 `warning:` 后跳过（工具在场但本机跑不动——DOS 版
+  2.90 把 POSIX 路径开头的 `/` 当开关、wine 造不出 NTFS 流——同样只警告），
+  `test result: ok` 不代表跑过。要硬失败设 `SA_REQUIRE_WINRAR=1`。CI 的 `test` job 先下载
   WinRAR，所以那里是真跑。
 
 ## 不能只改一处的东西

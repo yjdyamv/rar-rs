@@ -1635,9 +1635,7 @@ fn check_recovery_volumes(
         .first()
         .expect("our set has a first volume")
         .clone();
-    if let Some(verdict) = generate::unrar_test(generate::TOOL_RAR50, &first) {
-        verdict.unwrap_or_else(|error| panic!("official UnRAR rejected our set: {error}"));
-    }
+    generate::require_unrar_accepts(generate::TOOL_RAR50, &first, "our volume set");
 }
 
 #[test]
@@ -1966,10 +1964,11 @@ fn rar5_size_fields_follow_the_official_reservation_tiers() {
             generate::payload(member),
             "{label}: sets reassemble"
         );
-        let verdict = generate::unrar_test(generate::TOOL_RAR50, &first);
-        if let Some(verdict) = verdict {
-            verdict.unwrap_or_else(|e| panic!("{label}: official unrar rejects our set: {e}"));
-        }
+        generate::require_unrar_accepts(
+            generate::TOOL_RAR50,
+            &first,
+            &format!("{label}: our rebuilt set"),
+        );
     }
 }
 
@@ -2050,10 +2049,7 @@ fn edits_rebuild_the_quick_open_record() {
         ["text.txt", "code.exe", "data.bin"]
     );
     // The rebuilt catalog is what official UnRAR sees too.
-    if let Some(verdict) = generate::unrar_test(generate::TOOL_RAR50, &archive) {
-        verdict
-            .unwrap_or_else(|error| panic!("official UnRAR rejected the edited archive: {error}"));
-    }
+    generate::require_unrar_accepts(generate::TOOL_RAR50, &archive, "the edited archive");
 }
 
 /// An archive without a quick-open record must not grow one through an edit:

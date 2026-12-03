@@ -91,9 +91,7 @@ fn genuine_rar155_beta_archive_decodes() {
     }
 
     for version in ["2-90", "7-23"] {
-        if let Some(verdict) = generate::unrar_test(version, &path) {
-            verdict.unwrap_or_else(|e| panic!("UnRAR {version} rejected the 1995 archive: {e}"));
-        }
+        generate::require_unrar_accepts(version, &path, "the 1995 archive");
     }
 }
 

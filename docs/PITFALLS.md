@@ -556,8 +556,12 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `crate::test_winrar`，同一个 `#[path]` 文件）。铁律：**7.23 不能写 `-ma4`**
   （RAR4 写入上限 6.23）、`cf` 文件注释在 5.00 起被删（上限 4.20）、`rv3` 到
   RAR5 消失（4.20 是最后一个现代布局）、没有任何官方版本能写 v14/v15/v26/v36/v70
-  （用我们自己的 writer 或改 `unp_ver` 字节）。缺工具时打 `SKIP:` 并跳过，
-  `SA_REQUIRE_WINRAR=1` 把跳过变失败——**声称跑过生成套件就带上它**。
+  （用我们自己的 writer 或改 `unp_ver` 字节）。缺工具时打 `SKIP:` 并跳过，工具在场却干不了这活时打 `warning:` 后跳过
+  （2.90 把 POSIX 绝对路径开头的 `/` 当开关、wine 里 `-os` 写不出 NTFS 流——都
+  是宿主形状的问题，与被测归档无关，判成失败会把 Linux/qemu 上的整套跑红），
+  `SA_REQUIRE_WINRAR=1` 把这两种跳过都变回失败——**声称跑过生成套件就带上它**。
+  判定统一走 `crates/rar/tests/support/generate.rs` 的 `require_unrar_accepts`
+  与 `skip_fixture`，别在测试里自己 `unwrap_or_else(|e| panic!(…))`。
   另一个坑：`-z<file>` / `cw` 读注释文件用的是**控制台 ANSI 代码页**（本机
   cp936）， 拿 UTF-8 文件喂它就会被当成 GBK 存成另一个字符串（UnRAR
   回显反而看着正常—— GBK 往返）。要测 UTF-16 注释就把注释文件写成 **UTF-16LE +

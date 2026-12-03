@@ -49,16 +49,24 @@ mod rar4_edit_embedded_comment {
         .find(|bin| bin.exists())
     }
 
-    /// `unrar t` result: exit code and the merged stdout+stderr text.
-    fn unrar_test(unrar: &Path, archive: &Path) -> (i32, String) {
-        let output = Command::new(unrar)
-            .arg("t")
-            .arg(archive)
-            .output()
-            .expect("spawn official unrar");
+    /// `unrar t` result: exit code and the merged stdout+stderr text. `None`
+    /// when the host cannot execute the binary at all — a Windows build without
+    /// wine or an arch mismatch says nothing about the archive, so the caller
+    /// warns and skips instead of failing.
+    fn unrar_test(unrar: &Path, archive: &Path) -> Option<(i32, String)> {
+        let output = match Command::new(unrar).arg("t").arg(archive).output() {
+            Ok(output) => output,
+            Err(e) => {
+                eprintln!(
+                    "warning: cannot run {} ({e}); the official check skips",
+                    unrar.display()
+                );
+                return None;
+            }
+        };
         let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
         combined.push_str(&String::from_utf8_lossy(&output.stderr));
-        (output.status.code().unwrap_or(-1), combined)
+        Some((output.status.code().unwrap_or(-1), combined))
     }
 
     /// Standard (IEEE, reflected) CRC-32, used to hand-build the 7-byte
@@ -105,7 +113,9 @@ mod rar4_edit_embedded_comment {
         let baseline = dir.path().join("baseline.rar");
         std::fs::write(&baseline, &bytes).unwrap();
 
-        let (baseline_exit, baseline_out) = unrar_test(&unrar, &baseline);
+        let Some((baseline_exit, baseline_out)) = unrar_test(&unrar, &baseline) else {
+            return;
+        };
         assert!(
             baseline_out.contains("a.txt") && baseline_out.contains("b.txt"),
             "precondition: unrar must see both members:\n{baseline_out}"
@@ -135,7 +145,9 @@ mod rar4_edit_embedded_comment {
             );
         }
 
-        let (edited_exit, edited_out) = unrar_test(&unrar, &edited);
+        let Some((edited_exit, edited_out)) = unrar_test(&unrar, &edited) else {
+            return;
+        };
         eprintln!("unrar baseline exit={baseline_exit}:\n{baseline_out}");
         eprintln!("unrar edited exit={edited_exit}:\n{edited_out}");
         assert!(
