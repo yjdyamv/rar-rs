@@ -75,10 +75,18 @@ pub fn local_civil_now() -> (i64, u32, u32, u32, u32, u32) {
     {
         let secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as libc::time_t)
+            .map(|d| d.as_secs())
             .unwrap_or(0);
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        unsafe { libc::localtime_r(&secs, &mut tm) };
+        // `libc::time_t` is a *deprecated alias* on musl >= 1.2 (it moved from
+        // 32 to 64 bits) but `localtime_r`'s parameter type is not, and naming
+        // the alias is what triggers the warning. `as _` casts to whatever the
+        // signature declares — `i64` on musl and on every 64-bit glibc, `i32`
+        // on 32-bit glibc — so the conversion stays right on all three without
+        // touching the deprecated name. Clamping keeps a bogus pre-1970 clock
+        // from wrapping the cast.
+        let secs = secs.min(i64::MAX as u64);
+        unsafe { libc::localtime_r(&(secs as _), &mut tm) };
         (
             i64::from(tm.tm_year) + 1900,
             (tm.tm_mon + 1) as u32,

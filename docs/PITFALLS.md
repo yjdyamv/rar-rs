@@ -514,6 +514,13 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `-dr`/`-dw`/`-vd` 必须仍走到显式拒绝**，`-p` 的安全豁免不能被丢掉。
 - **没有固定 MSRV**：`edition = "2024"`，CI 跑稳定版全矩阵。
 - **手写 SIMD／预取不由 cargo feature 门控**：能选的只有 `cfg(target_arch)`（决定这段代码编不编进来）和 `is_*_feature_detected!`（决定运行时走不走它），回落路径必须存在且逐字节相同。0.17 里那个 `simd` 特性门控的其实只是 `filters.rs` 里一个 16 字节数组窗口，`wide` 删掉后它成了空开关，于是整个特性退役；真正的 `pshufb` 校验行、`mod neon`、`prefetcht0`／`prfm` 从来只按 `target_arch` 编译。同理，32 位 x86 的 addon 与 CLI 也是发布产物，`ssse3` 的门控必须写成 `any(target_arch = "x86", target_arch = "x86_64")`，否则 win32-ia32 静默拿标量核。NEON 只在 AArch64 是基线，ARMv7 上可选，不能照抄。
+- **别在签名里写 `libc::time_t`**：musl 1.2 把它从 32 位移到 64 位，libc
+  crate 于是把**别名**标成 deprecated（`This type is changed to 64-bit in musl
+  1.2.0`，#1848），只有 musl 目标才会报警——glibc 的 `check
+  job` 看不到，日志里那行就是 `crates/rar/src/time.rs` 的
+  `d.as_secs() as libc::time_t`。要的是**参数类型**不是别名，写成
+  `libc::localtime_r(&(secs as _), &mut tm)`：`as _` 从签名推出 `i64`（musl、
+  64 位 glibc）或 `i32`（32 位 glibc），三种都对。
 - **CI 里装工具要按上游包名，别装 meta 包**：`ubuntu-latest` 已经是 26.04，
 `qemu-user-static` 在那儿变成**虚包**（只由 `qemu-user-binfmt`/`-hwe` 提供），
 原来由它装的 `qemu-*-static` 二进制一并消失，于是 `apt-get install -y
