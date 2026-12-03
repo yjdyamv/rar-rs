@@ -111,6 +111,16 @@ else
   not_ok 'notes: writes OUT_FILE and stays quiet'
 fi
 
+# A tag in the OUT_FILE slot is refused, and nothing is written: this is how a
+# stray `v0.18.0` body once landed in the repository root.
+expect_failure 'notes: refuses a tag in the OUT_FILE slot'   bash "$here/release-notes.sh" v0.1.0 v0.2.0
+if [ ! -e v0.2.0 ]; then
+  ok 'notes: refused tag wrote no file'
+else
+  not_ok 'notes: refused tag left a file behind'
+  rm -f v0.2.0
+fi
+
 # ---------------------------------------------------------------------------
 # collect-release-assets.sh
 # ---------------------------------------------------------------------------

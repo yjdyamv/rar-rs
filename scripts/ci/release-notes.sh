@@ -19,6 +19,12 @@ set -euo pipefail
 
 tag=${1:?usage: release-notes.sh TAG [OUT_FILE]}
 out=${2:-}
+# A tag typed into the OUT_FILE slot is a mistyped invocation, not a request to
+# drop a file named like a version into the working directory.
+if [[ $out =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$ ]]; then
+  echo "release-notes.sh: OUT_FILE looks like a tag ($out); pass the tag first, or a path" >&2
+  exit 2
+fi
 
 # The previous **release** tag, not merely the newest tag: `--merged` keeps a
 # re-release of an old tag from diffing against a newer one (which would yield
