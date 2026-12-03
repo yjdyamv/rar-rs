@@ -8,6 +8,11 @@
 # listed: a release page that lists 200 bullets is worse than one that points at
 # the changelog for them.
 #
+# A subject carrying `!` before the colon (`refactor(codec)!: retire the simd
+# feature`) is a breaking change, whatever its type prefix: those are listed
+# first, under their own heading, because they are the part a reader has to act
+# on before upgrading. They are not repeated in the other sections.
+#
 # A script rather than an inline step so the grouping, the previous-tag lookup
 # and the no-previous-tag fallback are covered by
 # `scripts/ci/test-release-scripts.sh` on every push.
@@ -52,14 +57,24 @@ fi
 
 mapfile -t subjects < <(git log --no-merges --format='%s' "$range")
 
-features=() fixes=() other=()
+# The patterns live in variables: bash parses a `[[ =~ ]]` operand itself, so an
+# unescaped `(` there starts a subshell and the script dies with "unexpected
+# token `)`".
+re_breaking='^[a-z]+(\([^)]*\))?!:'
+re_feature='^(feat|perf)(\(|:|$)'
+re_fix='^fix(\(|:|$)'
+re_skipped='^(docs|style|chore|test)(\(|:|$)'
+
+features=() fixes=() other=() breaking=()
 skipped=0
 for subject in "${subjects[@]}"; do
-  if [[ $subject =~ ^(feat|perf)(\(|:|$) ]]; then
+  if [[ $subject =~ $re_breaking ]]; then
+    breaking+=("- $subject")
+  elif [[ $subject =~ $re_feature ]]; then
     features+=("- $subject")
-  elif [[ $subject =~ ^fix(\(|:|$) ]]; then
+  elif [[ $subject =~ $re_fix ]]; then
     fixes+=("- $subject")
-  elif [[ $subject =~ ^(docs|style|chore|test)(\(|:|$) ]]; then
+  elif [[ $subject =~ $re_skipped ]]; then
     skipped=$((skipped + 1))
   else
     other+=("- $subject")
@@ -81,6 +96,7 @@ print_section() {
 emit() {
   echo "## What's Changed"
   echo
+  print_section 'Breaking changes' "${breaking[@]}"
   print_section 'Features' "${features[@]}"
   print_section 'Fixes' "${fixes[@]}"
   print_section 'Other changes' "${other[@]}"

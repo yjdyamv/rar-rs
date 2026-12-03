@@ -113,12 +113,47 @@ fi
 
 # A tag in the OUT_FILE slot is refused, and nothing is written: this is how a
 # stray `v0.18.0` body once landed in the repository root.
-expect_failure 'notes: refuses a tag in the OUT_FILE slot'   bash "$here/release-notes.sh" v0.1.0 v0.2.0
+expect_failure 'notes: refuses a tag in the OUT_FILE slot' bash "$here/release-notes.sh" v0.1.0 v0.2.0
 if [ ! -e v0.2.0 ]; then
   ok 'notes: refused tag wrote no file'
 else
   not_ok 'notes: refused tag left a file behind'
   rm -f v0.2.0
+fi
+
+# A `type(scope)!:` subject is a breaking change: it gets its own heading, which
+# is printed first, and is not repeated under Features/Fixes/Other. This is the
+# section a reader acts on before upgrading, so it cannot hide in "Other".
+mkdir -p "$tmp/brk" && cd "$tmp/brk"
+git init -q
+commit 'feat(core): first thing'
+g tag v1.0.0
+commit 'refactor(codec)!: retire the simd feature'
+commit 'fix(reader)!: change the return type'
+commit 'feat: an ordinary feature'
+commit 'chore!: drop a dev-only knob'
+commit 'unmatched work'
+g tag v1.1.0
+notes=$(GITHUB_REPOSITORY=example/rar-rs bash "$here/release-notes.sh" v1.1.0)
+check 'notes: breaking section' '### Breaking changes' "$notes"
+check 'notes: breaking refactor listed' '- refactor(codec)!: retire the simd feature' "$notes"
+check 'notes: breaking fix listed' '- fix(reader)!: change the return type' "$notes"
+check 'notes: breaking chore is not just counted' '- chore!: drop a dev-only knob' "$notes"
+check 'notes: ordinary feature still in Features' '- feat: an ordinary feature' "$notes"
+if [ "$(grep -m1 '^###' <<<"$notes")" = '### Breaking changes' ]; then
+  ok 'notes: breaking section comes first'
+else
+  not_ok 'notes: breaking section comes first'
+fi
+if [ "$(grep -cF -- '- refactor(codec)!: retire the simd feature' <<<"$notes")" = 1 ]; then
+  ok 'notes: breaking entry is listed once'
+else
+  not_ok 'notes: breaking entry is listed once'
+fi
+if awk '/^### Other changes/ { other = 1 } other && /^- unmatched work$/ { found = 1 } END { exit !found }' <<<"$notes"; then
+  ok 'notes: unmatched subject still lands in Other'
+else
+  not_ok 'notes: unmatched subject still lands in Other'
 fi
 
 # ---------------------------------------------------------------------------
