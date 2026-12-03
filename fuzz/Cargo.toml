@@ -16,7 +16,7 @@ description = "Fuzz targets for the rar-rs library — libFuzzer-compatible, run
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 
 [dependencies]
-rar-rs = { path = "../crates/rar", features = ["parallel", "simd"] }
+rar-rs = { path = "../crates/rar", features = ["parallel"] }
 tempfile = "3"
 libfuzzer-sys = { version = "0.4", optional = true }
 

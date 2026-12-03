@@ -31,8 +31,8 @@ the job graph itself — every job, what it may prove and what it costs — is
 
 - **`--all-features`, one run rather than a `default`/feature pair.** `crates/rar`
   declares `default = []` and no test is `cfg(not(feature = ...))`: under `default`
-  the feature-gated code (`extract_all_parallel`, `encode_chunked_mt`, the simd
-  paths) was only ever _compiled_ by the clippy matrix and never executed — which
+  the feature-gated code (`extract_all_parallel`, `encode_chunked_mt`) was only
+  ever _compiled_ by the clippy matrix and never executed — which
   is how a dead progress tracker and a `Collect` policy that silently behaved like
   `Abort` reached main.
 - **The hermetic CLI targets are named explicitly.** `--bins` covers only the unit

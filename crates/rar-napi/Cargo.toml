@@ -17,7 +17,7 @@ crate-type = ["cdylib"]
 [dependencies]
 napi = "3"
 napi-derive = "3"
-rar-rs = { workspace = true, features = ["parallel", "simd"] }
+rar-rs = { workspace = true, features = ["parallel"] }
 
 [build-dependencies]
 napi-build = "2"

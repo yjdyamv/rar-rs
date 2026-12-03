@@ -138,7 +138,7 @@ if want 10; then
   # The workspace build unifies features across crates, which hides targets
   # that use a gated API without declaring `required-features` for it. The
   # all-features combination is that build, so it is not repeated here.
-  for features in "" parallel simd; do
+  for features in "" parallel; do
     echo "--- features='$features'"
     run cargo clippy -p rar-rs --no-default-features --features "$features" \
       --all-targets --locked -- -D warnings

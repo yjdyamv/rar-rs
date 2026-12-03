@@ -85,9 +85,8 @@ fn delta_decode(data: &[u8], channels: u8) -> Vec<u8> {
     if channels < 1 {
         return data.to_vec();
     }
-    #[cfg(feature = "simd")]
     if channels == 1 {
-        return delta_decode_simd_ch1(data);
+        return delta_decode_ch1(data);
     }
     let n = data.len();
     let ch = channels as usize;
@@ -110,9 +109,8 @@ pub(crate) fn delta_encode(data: &[u8], channels: u8) -> Vec<u8> {
     if channels < 1 {
         return data.to_vec();
     }
-    #[cfg(feature = "simd")]
     if channels == 1 {
-        return delta_encode_simd_ch1(data);
+        return delta_encode_ch1(data);
     }
     let n = data.len();
     let ch = channels as usize;
@@ -132,10 +130,13 @@ pub(crate) fn delta_encode(data: &[u8], channels: u8) -> Vec<u8> {
     result
 }
 
-/// SIMD single-channel delta encode (16 lanes at a time, scalar tail).
-/// Output is byte-identical to the scalar loop: `out[i] = prev - x[i]`.
-#[cfg(feature = "simd")]
-fn delta_encode_simd_ch1(data: &[u8]) -> Vec<u8> {
+/// Single-channel delta encode, one 16-byte window at a time (scalar tail).
+///
+/// Plain array code, not intrinsics: the win is that only the window's first
+/// byte depends on `prev`, so the 16 subtractions do not serialise on the carry
+/// chain the per-byte loop has to walk. Output is byte-identical to the scalar
+/// loop: `out[i] = prev - x[i]`.
+fn delta_encode_ch1(data: &[u8]) -> Vec<u8> {
     let n = data.len();
     let mut result = vec![0u8; n];
     let mut prev = 0u8;
@@ -158,10 +159,13 @@ fn delta_encode_simd_ch1(data: &[u8]) -> Vec<u8> {
     result
 }
 
-/// SIMD single-channel delta decode using wrapping prefix sums:
+/// Single-channel delta decode using wrapping prefix sums:
 /// `out[j] = prev - (x[0] + ... + x[j])`, 16 lanes at a time.
-#[cfg(feature = "simd")]
-fn delta_decode_simd_ch1(data: &[u8]) -> Vec<u8> {
+///
+/// The prefix sum is a Hillis–Steele ladder over one window, which is what lets
+/// the 16 outputs be computed without walking the byte chain; byte-identical to
+/// the scalar loop.
+fn delta_decode_ch1(data: &[u8]) -> Vec<u8> {
     let n = data.len();
     let mut result = vec![0u8; n];
     let mut prev = 0u8;
@@ -748,7 +752,7 @@ mod x86_tests {
     }
 }
 
-#[cfg(all(test, feature = "simd"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -788,7 +792,7 @@ mod tests {
     }
 
     #[test]
-    fn simd_delta_matches_scalar_for_all_channels() {
+    fn delta_matches_scalar_for_all_channels() {
         let mut state = 0x9E3779B97F4A7C15u64;
         let mut data = vec![0u8; 4099];
         for byte in data.iter_mut() {

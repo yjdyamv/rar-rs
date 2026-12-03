@@ -33,7 +33,6 @@ windows-sys = { workspace = true }
 [features]
 default = []
 parallel = ["dep:rayon"]
-simd = []
 
 [dev-dependencies]
 tempfile = "3"

@@ -333,13 +333,13 @@ jobs:
         # interop, no JS/WASI binding suite (the earlier flake source) — closes
         # that gap without making a red run ambiguous.
         #
-        # `parallel`/`simd` are the library's only features and no test is
+        # `parallel` is the library's only feature and no test is
         # `cfg(not(feature = ...))`, so `--all-features` executes everything the
         # split default/feature pair only compiled: before this ran once with
-        # `default = []`, `extract_all_parallel`, `encode_chunked_mt` and the
-        # simd paths were never *run*, which is how a dead progress tracker and a
-        # `Collect` policy that silently behaved like `Abort` reached main. The
-        # ungated build is still compiled, by the clippy matrix in `check`.
+        # `default = []`, `extract_all_parallel` and `encode_chunked_mt` were
+        # never *run*, which is how a dead progress tracker and a `Collect`
+        # policy that silently behaved like `Abort` reached main. The ungated
+        # build is still compiled, by the clippy matrix in `check`.
         #
         # The CLI targets are the two binaries' unit tests, `cli_behavior` (the
         # WinRAR switch contract, hermetic: temp dirs plus the

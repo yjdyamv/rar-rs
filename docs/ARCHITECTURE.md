@@ -22,7 +22,7 @@
 | `crates/rar/tests/` | 集成测试；归档现场生成（`support/generate.rs`），`data/` 放原始载荷         |
 
 三个 crate 都不依赖外部 RAR/UNRAR 二进制；库 crate 只用纯 Rust 基础依赖（CRC /
-AES / HMAC / SHA / rand / zeroize，`parallel` / `simd` 可选）。
+AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 
 **版本号一致（发布不变式）。** 必须相等的五处：三个 crate 的
 `[package]
