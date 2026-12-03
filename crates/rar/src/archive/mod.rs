@@ -46,6 +46,7 @@ use crate::format::rar5::{
     BLOCK_TYPE_SERVICE_HEADER,
 };
 use crate::fs::atomic::{copy_prefix, create_temp, install_durable};
+use crate::options::Password;
 use crate::vint;
 use crate::write_progress::ProgressTracker;
 
@@ -112,7 +113,7 @@ pub struct RarArchive {
     /// `ARCHIVE_FLAG_SOLID`.
     pub(crate) archive_solid: bool,
     /// Password for encrypted archives.
-    pub(crate) password: Option<String>,
+    pub(crate) password: Option<Password>,
     /// Encrypt archive headers (file names/structure hidden) — RAR5
     /// archive-level encryption header + AES-256-CBC per-block headers.
     pub(crate) header_encryption: bool,
@@ -175,7 +176,7 @@ impl RarArchive {
     /// Build a default `RarArchive` shell for a given mode and password.
     /// Every field is at its zero/default; the caller must call the
     /// appropriate open/prepare method afterward.
-    fn new_for_mode(path: PathBuf, mode: Mode, password: Option<String>) -> Self {
+    fn new_for_mode(path: PathBuf, mode: Mode, password: Option<Password>) -> Self {
         let (read, write) = match mode {
             Mode::Read => (Some(Box::new(ReadState::default())), None),
             Mode::Write => (None, Some(WriteState::default())),
@@ -372,7 +373,7 @@ impl RarArchive {
         let mut archive = Self::new_for_mode(
             path.as_ref().to_path_buf(),
             Mode::Read,
-            Some(password.to_string()),
+            Some(Password::from(password)),
         );
         crate::format::shared::extract::open::open_read(&mut archive)?;
         Ok(archive)
@@ -396,7 +397,7 @@ impl RarArchive {
         let mut archive = Self::new_for_mode(
             path.as_ref().to_path_buf(),
             Mode::Read,
-            password.map(str::to_owned),
+            password.map(Password::from),
         );
         archive.read_ctx_mut().extract_options.max_kdf_strength = max_kdf_strength;
         match strategy {
@@ -421,7 +422,7 @@ impl RarArchive {
         let mut archive = Self::new_for_mode(
             path.as_ref().to_path_buf(),
             Mode::Read,
-            password.map(str::to_owned),
+            password.map(Password::from),
         );
         crate::format::shared::extract::open::open_read_salvage(&mut archive)?;
         Ok(archive)
@@ -432,7 +433,7 @@ impl RarArchive {
     /// [`ArchiveWriter::create_with`].
     #[cfg(test)]
     pub fn set_password(&mut self, password: &str) {
-        self.password = Some(password.to_string());
+        self.password = Some(Password::from(password));
         // A cached header key belongs to the previous password; the next
         // header operation must derive from the new one.
         self.archive_keys = None;
@@ -510,7 +511,7 @@ impl RarArchive {
         let pw = if password.is_empty() {
             None
         } else {
-            Some(password.to_string())
+            Some(Password::from(password))
         };
         let mut archive = Self::new_for_mode(path.as_ref().to_path_buf(), Mode::Append, pw);
         archive.write_ctx_mut().append_volume_size = volume_size;

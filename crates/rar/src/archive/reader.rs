@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::{ArchiveEntry, ExtractionReport, RarArchive};
 use crate::error::{RarError, RarResult};
-use crate::options::ExtractOptions;
+use crate::options::{ExtractOptions, Password};
 
 static NEXT_CATALOG_TOKEN: AtomicU64 = AtomicU64::new(1);
 
@@ -74,7 +74,7 @@ pub enum ScanStrategy {
 /// literals. Configure values through the builder methods.
 #[derive(Clone, Default)]
 pub struct OpenOptions {
-    password: Option<String>,
+    password: Option<Password>,
     scan_strategy: ScanStrategy,
     max_kdf_strength: Option<u8>,
 }
@@ -87,7 +87,7 @@ impl OpenOptions {
 
     /// Supply the password used to decrypt archive headers or member data.
     #[must_use]
-    pub fn password(mut self, password: impl Into<String>) -> Self {
+    pub fn password(mut self, password: impl Into<Password>) -> Self {
         self.password = Some(password.into());
         self
     }
@@ -124,7 +124,7 @@ impl OpenOptions {
 impl fmt::Debug for OpenOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OpenOptions")
-            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("password", &self.password)
             .field("scan_strategy", &self.scan_strategy)
             .field("max_kdf_strength", &self.max_kdf_strength)
             .finish()

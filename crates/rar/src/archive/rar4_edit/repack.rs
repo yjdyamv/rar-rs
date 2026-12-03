@@ -223,7 +223,7 @@ pub(crate) fn repack_solid_archive(
                 crate::options::CreateOptions {
                     compression: target_version,
                     solid: true,
-                    password: password.clone(),
+                    password: password.as_deref().map(crate::options::Password::from),
                     encrypt_headers: hp,
                     ..Default::default()
                 },
@@ -505,7 +505,7 @@ pub(crate) fn repack_multivolume_archive(
                 crate::options::CreateOptions {
                     compression: target_version,
                     solid,
-                    password: password.clone(),
+                    password: password.as_deref().map(crate::options::Password::from),
                     encrypt_headers: hp,
                     volume_size: Some(volume_size),
                     old_numbering,

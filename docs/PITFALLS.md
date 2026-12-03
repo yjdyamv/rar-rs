@@ -832,6 +832,16 @@ candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64
   `RarError { code, rarCode }`。契约由
   `error::tests::every_library_category_keeps_its_code_and_status` 与 JS
   `every rejection is a RarError carrying a stable rarCode` 钉住。
+- **密码只有一个类型：`Password`（自擦、不可 `Display`）**： `CreateOptions::password`、
+  `OpenOptions::password`、`WriterOptions::password`、`AppendOptions::password` 与
+  `RarArchive::password` 都是 `Option<Password>`（定义在 `options.rs`，根部
+  `pub use options::Password`）。内部是 `Zeroizing<String>`——`Clone` 也擦、`Drop`
+  也擦；`Debug` 打印 `<redacted>`，**故意不实现 `Display`**；`Deref<Target = str>`
+  只为让 `options.password.as_deref()` 这类既有调用点继续编译，真要正文走
+  `expose()`（好 grep）。`PartialEq` 用 `crypto::constant_time_eq`。**新增字段或新入口时别再退回
+  `String`**：那等于把「随手 clone 一份、`{:?}` 打进日志、drop 后堆里还留着」重新引进来。
+  argv（`-p<值>`）、调用方自己的 `String`、绑定侧 JS 堆里的副本都在本类型之外，
+  文档不许承诺擦掉它们。
 - **无标记的错误按 status 判类，不许一律当 internal**：绑定自己做的标量校验
   （`level`/`threads`/`volumeSize`/条目的 `kind`·`path`·`data`）抛的是裸
   `InvalidArg`，那是调用方**能修**的参数错 → `invalid_option`；只有 `internal`

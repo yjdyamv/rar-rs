@@ -117,8 +117,8 @@ pub use features::{Feature, FeatureSet};
 pub use fs::atomic::{StagedCopy, StagedVolumeSet, is_staging_name};
 pub use options::{
     DictionarySize, ExtractErrorPolicy, ExtractOptions, ExtractionCallback, ExtractionProgress,
-    FilterMode, FilterOptions, MarkOfTheWeb, OverwriteChoice, OverwritePrompt, SolidReset,
-    parse_dict_bytes, parse_dict_size, parse_dict_size_rar4,
+    FilterMode, FilterOptions, MarkOfTheWeb, OverwriteChoice, OverwritePrompt, Password,
+    SolidReset, parse_dict_bytes, parse_dict_size, parse_dict_size_rar4,
 };
 pub use parallel::{set_compression_threads, set_extraction_threads};
 pub use recovery::rev50::{build_recovery_volumes_for_set, plan_recovery_volume_count};

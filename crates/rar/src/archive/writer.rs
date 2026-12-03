@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use super::{BatchEntry, RarArchive};
 use crate::error::{RarError, RarResult};
-use crate::options::{CreateOptions, DictionarySize, FilterOptions, SolidReset};
+use crate::options::{CreateOptions, DictionarySize, FilterOptions, Password, SolidReset};
 use crate::version::ArchiveVersion;
 
 /// A validated archive-member compression level in the range `0..=5`.
@@ -113,7 +113,7 @@ pub struct WriterOptions {
     pub(super) quick_open_auto: bool,
     pub(super) estimated_size: Option<u64>,
     pub(super) blake2: bool,
-    password: Option<String>,
+    password: Option<Password>,
     pub(super) encrypt_headers: bool,
     /// RAR5 KDF strength exponent for member/header encryption records.
     kdf_strength: u8,
@@ -255,7 +255,7 @@ impl WriterOptions {
 
     /// Set the password used for member and optional header encryption.
     #[must_use]
-    pub fn password(mut self, password: impl Into<String>) -> Self {
+    pub fn password(mut self, password: impl Into<Password>) -> Self {
         self.password = Some(password.into());
         self
     }
@@ -542,7 +542,7 @@ impl fmt::Debug for WriterOptions {
             .field("quick_open", &self.quick_open)
             .field("quick_open_auto", &self.quick_open_auto)
             .field("blake2", &self.blake2)
-            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("password", &self.password)
             .field("encrypt_headers", &self.encrypt_headers)
             .field("kdf_strength", &self.kdf_strength)
             .field("recovery_percent", &self.recovery_percent)
@@ -565,7 +565,7 @@ impl fmt::Debug for WriterOptions {
 /// Options used by [`ArchiveWriter::append_with`].
 #[derive(Clone, Default)]
 pub struct AppendOptions {
-    password: Option<String>,
+    password: Option<Password>,
     dictionary_size: Option<DictionarySize>,
     thread_count: Option<ThreadCount>,
     volume_size: Option<u64>,
@@ -579,7 +579,7 @@ impl AppendOptions {
 
     /// Set the password used to open and append encrypted archives.
     #[must_use]
-    pub fn password(mut self, password: impl Into<String>) -> Self {
+    pub fn password(mut self, password: impl Into<Password>) -> Self {
         self.password = Some(password.into());
         self
     }
@@ -620,7 +620,7 @@ impl AppendOptions {
 impl fmt::Debug for AppendOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AppendOptions")
-            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("password", &self.password)
             .field("dictionary_size", &self.dictionary_size)
             .field("thread_count", &self.thread_count)
             .field("volume_size", &self.volume_size)
@@ -1001,6 +1001,18 @@ mod tests {
     use super::WriterOptions;
     use crate::options::{DEFAULT_RAR7_DICTIONARY_BYTES, DictionarySize};
     use crate::version::ArchiveVersion;
+
+    #[test]
+    fn debug_redacts_the_password_and_keeps_it_usable() {
+        let options = WriterOptions::new().password("hunter2");
+        let rendered = format!("{options:?}");
+        assert!(!rendered.contains("hunter2"), "{rendered}");
+        assert!(rendered.contains("<redacted>"), "{rendered}");
+        assert_eq!(
+            options.into_legacy().unwrap().password.as_deref(),
+            Some("hunter2")
+        );
+    }
 
     #[test]
     fn v70_compression_forces_byte_sized_default_dictionary() {

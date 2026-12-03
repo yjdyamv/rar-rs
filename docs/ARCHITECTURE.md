@@ -211,7 +211,8 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
   故宁可保留这条同级边；`options` 反过来只向 `crypto` 取 KDF 强度上下限
   （`ENCR_PBKDF2_ITER_LOG` 作默认、`MAX_KDF_COUNT_LOG` 作校验上限），因为
   校验用的界必须与派生时真正执行的界是同一条常量，在 `options` 里重抄一个 24
-  就会漂移。两条同级边都记在 `docs/dependency-matrix.txt`。
+  就会漂移；同一个 `Password` 值的等值比较也用 `crypto::constant_time_eq`，
+  而不是另写一份逐字节比较。两条同级边都记在 `docs/dependency-matrix.txt`。
 
 以上每条都由 `tests/architecture_boundaries.rs` 在源码行级别钉住。
 
