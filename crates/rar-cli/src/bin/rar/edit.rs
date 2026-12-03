@@ -447,7 +447,13 @@ pub(crate) fn cmd_move(
         .map_err(|e| CliError::from(e).context("close"))?;
     for file in files {
         let path = std::path::Path::new(file);
-        if path.is_dir() {
+        // `symlink_metadata`, not `is_dir()`: the latter follows the link, so a
+        // symbolic link to a directory would turn `m`/`mf` into a recursive
+        // delete, and `remove_dir_all` on a link path is an error that the
+        // swallowed result turned into "nothing was removed". A link is
+        // removed as the link itself, which is what was archived.
+        let is_dir = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+        if is_dir {
             if files_only {
                 remove_files_leaving_dirs(path);
             } else {
@@ -465,7 +471,10 @@ pub(crate) fn cmd_move(
 /// descendants for a directory. Feeds the locator-width estimate when `m`
 /// creates the archive (WinRAR bases that width on the input total).
 fn source_size(path: &std::path::Path) -> u64 {
-    match std::fs::metadata(path) {
+    // `symlink_metadata` keeps a symbolic link (and, crucially, a link loop)
+    // out of the recursion: following links here would recurse until the stack
+    // dies, and the number is only a width estimate anyway.
+    match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => meta.len(),
         Ok(meta) if meta.is_dir() => std::fs::read_dir(path)
             .map(|entries| {
@@ -488,7 +497,11 @@ fn remove_files_leaving_dirs(dir: &std::path::Path) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        // `DirEntry::file_type` reports the link's own type, so a symbolic link
+        // to a directory is unlinked here instead of being walked into: `mf`
+        // only ever removes files that were archived from inside `dir`.
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if is_dir {
             remove_files_leaving_dirs(&path);
         } else {
             let _ = std::fs::remove_file(&path);

@@ -1658,6 +1658,56 @@ fn cli_mf_moves_files_and_keeps_directories() {
     assert_eq!(cli_names(&archive), ["f1.txt", "sub", "sub/f2.txt"]);
 }
 
+/// `m` / `mf` clean up with `symlink_metadata`, never `is_dir()`: a symbolic
+/// link to a directory is unlinked as a link, and the target tree is never
+/// walked — following it would delete files outside the archived tree.
+#[cfg(unix)]
+#[test]
+fn cli_move_does_not_follow_symlinked_directories() {
+    let dir = make_temp_dir();
+    // The link target lives outside the archived tree and outside the archive.
+    std::fs::create_dir_all(dir.path().join("outside")).unwrap();
+    std::fs::write(dir.path().join("outside").join("keep.txt"), b"keep").unwrap();
+    std::fs::create_dir_all(dir.path().join("tree")).unwrap();
+    std::fs::write(dir.path().join("tree").join("f.txt"), b"tree").unwrap();
+    std::os::unix::fs::symlink("../outside", dir.path().join("tree").join("link")).unwrap();
+
+    // `mf` archives the tree, removes the files and leaves the directories;
+    // the link inside is removed as a link, never entered.
+    let archive = dir.path().join("mf-link.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["mf", "-idq"])
+        .arg(&archive)
+        .arg("tree")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "rar mf must succeed");
+    assert!(
+        !dir.path().join("tree").join("link").exists(),
+        "the link itself is what gets removed"
+    );
+    assert!(
+        dir.path().join("outside").join("keep.txt").exists(),
+        "mf must not delete through the link"
+    );
+
+    // `m` on a link argument unlinks the link; `remove_dir_all` would fail on
+    // the link path (ENOTDIR) and, with the result swallowed, leave it behind.
+    std::os::unix::fs::symlink("outside", dir.path().join("linkdir")).unwrap();
+    let archive = dir.path().join("m-link.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["m", "-idq"])
+        .arg(&archive)
+        .arg("linkdir")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "rar m must succeed");
+    assert!(!dir.path().join("linkdir").exists(), "the link is removed");
+    assert!(dir.path().join("outside").join("keep.txt").exists());
+}
+
 /// `lta` / `vta` are accepted aliases of `lt` / `vt`.
 #[test]
 fn cli_lta_vta_aliases_accepted() {
