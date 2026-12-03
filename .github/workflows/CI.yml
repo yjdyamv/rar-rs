@@ -519,6 +519,52 @@ jobs:
           RUSTFLAGS: -C linker=rust-lld
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER: qemu-aarch64
         run: cargo test -p rar-rs --lib --all-features --locked --target aarch64-unknown-linux-musl
+  # The binding ships as an addon for nine platforms, but nothing exercised it:
+  # the native jobs stop at `cargo test -p rar-rs-napi` (no node runtime), and
+  # the `wasi-path-map` test in `test` is pure JS that never loads a `.node`.
+  # So `__test__/index.test.mjs` could rot red for weeks — a stale
+  # `threads: 65` expectation and a `recoveryPercent: 101` the library
+  # deliberately accepts were both failing when this job was added.
+  test-napi:
+    name: Tests (node binding)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: crates/rar-napi/package-lock.json
+      - name: Install rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        # Host target only; the release-profile trees in `build` and the wasi
+        # bundle are separate artifacts, so they keep their own keys.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-napi
+      - name: Install npm dependencies
+        working-directory: crates/rar-napi
+        run: npm ci
+      - name: Build the addon (debug)
+        # `build:debug` skips the release LTO pass — the suite asserts
+        # behaviour, not throughput — and writes `binding.js`/`binding.d.ts`
+        # next to the `.node`. Those are generated files and stay out of git.
+        working-directory: crates/rar-napi
+        run: npm run build:debug
+      - name: Type-check the published declarations
+        # `tsconfig.json` compiles `__test__/types.test-d.ts` against
+        # `rar-rs.d.ts`, which re-exports the generated `binding.d.ts`: the one
+        # seam a JS consumer sees, and nothing else type-checks it.
+        working-directory: crates/rar-napi
+        run: npx tsc --noEmit -p tsconfig.json
+      - name: Run the JS suite
+        working-directory: crates/rar-napi
+        # Every `__test__` file, so this job owns them all; the wasi path map
+        # also runs in `test`, which costs nothing.
+        run: node --test __test__/*.test.mjs
   # The floor declared in Cargo.toml (`rust-version`), compiled by that exact
   # toolchain. Without this job `rust-version` is a comment: `check`/`test` run
   # whatever `stable` is today, so a change that quietly requires a newer
@@ -975,6 +1021,7 @@ jobs:
       - test-interop
       - test-i686
       - test-aarch64
+      - test-napi
       - msrv
       - check-windows
       - test-windows
