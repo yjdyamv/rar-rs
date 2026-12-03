@@ -454,22 +454,44 @@ pub struct MatchFinder<'a> {
 const HASH_BITS: usize = 20;
 const HASH_SIZE: usize = 1 << HASH_BITS;
 
+/// Hint that the cache line holding `addr` will be read soon.
+///
+/// `prfm` is AArch64's `prefetcht0`: the same "into L1, for a read" hint. Both
+/// forms are pure hints — they never fault and never change memory — so the
+/// only requirement is that the address is computable.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline]
+fn prefetch_line(addr: *const u8) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: `_mm_prefetch` has no memory-safety requirements.
+    unsafe {
+        std::arch::x86_64::_mm_prefetch(addr.cast(), std::arch::x86_64::_MM_HINT_T0);
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: `prfm` neither faults nor writes.
+    unsafe {
+        // `core::arch::aarch64::_prefetch` is still unstable
+        // (`stdarch_aarch64_prefetch`, rust-lang/rust#117217), so the hint is
+        // issued directly.
+        std::arch::asm!(
+            "prfm pldl1keep, [{addr}]",
+            addr = in(reg) addr,
+            options(nostack, readonly, preserves_flags)
+        );
+    }
+}
+
 /// Hint the cache for the byte the chain walk is about to compare.
 #[inline]
 fn prefetch(data: *const u8, offset: usize) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     {
-        // SAFETY: `_mm_prefetch` has no memory-safety requirements; reading a
-        // byte through the pointer only needs it to be derived from a live
-        // slice, which the caller guarantees, and a prefetch never faults.
-        unsafe {
-            std::arch::x86_64::_mm_prefetch(
-                data.add(offset).cast(),
-                std::arch::x86_64::_MM_HINT_T0,
-            );
-        }
+        // SAFETY: reading a byte through the pointer only needs it to be
+        // derived from a live slice, which the caller guarantees, and a
+        // prefetch never faults.
+        unsafe { prefetch_line(data.add(offset)) };
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         let _ = (data, offset);
     }
@@ -1115,7 +1137,7 @@ impl TreeMatchFinder {
     /// stale link the descent's own guard consumes without reading.
     #[inline]
     fn prefetch_children(&self, input: &[u8], pos: usize, len: usize, less: u32, greater: u32) {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
             let son = self.son.as_ptr();
             let bytes = input.as_ptr();
@@ -1132,22 +1154,16 @@ impl TreeMatchFinder {
                 // index into the ring and the array holds two slots per
                 // ring position. `current + len < input.len()` because
                 // `current < pos` and the descent's own `bound` keeps
-                // `pos + len` inside the slice. `_mm_prefetch` never faults
-                // and never dereferences, so the only requirement is a
+                // `pos + len` inside the slice. A prefetch never faults and
+                // never dereferences, so the only requirement is a
                 // computable address inside one allocation.
                 unsafe {
-                    std::arch::x86_64::_mm_prefetch(
-                        son.add(pair).cast::<std::os::raw::c_char>(),
-                        std::arch::x86_64::_MM_HINT_T0,
-                    );
-                    std::arch::x86_64::_mm_prefetch(
-                        bytes.add(current + len).cast::<std::os::raw::c_char>(),
-                        std::arch::x86_64::_MM_HINT_T0,
-                    );
+                    prefetch_line(son.add(pair).cast());
+                    prefetch_line(bytes.add(current + len));
                 }
             }
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
             let _ = (input, pos, len, less, greater);
         }
@@ -1259,29 +1275,24 @@ impl TreeMatchFinder {
     }
 
     /// Warm the head slot for `pos` (address known ahead of time) so the
-    /// early [`Self::seed_for`] read hits. No-op off x86-64; a prefetch is
-    /// also harmless on this position's own future insert (the line comes
-    /// back into L1 either way).
+    /// early [`Self::seed_for`] read hits. No-op off x86-64 and AArch64; a
+    /// prefetch is also harmless on this position's own future insert (the line
+    /// comes back into L1 either way).
     pub(crate) fn prefetch_head_for(&self, input: &[u8], pos: usize) {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
             let hash = self.hash4(input, pos);
             // SAFETY: the pointer is `head`'s base offset by `hash`.
             // `hash4` shifts the product right by `head_shift`, so
             // `hash < 1 << (32 - head_shift) == head.len()` and the address
-            // stays inside the allocation. `prefetcht0` only warms the cache
+            // stays inside the allocation. A prefetch only warms the cache
             // — it never faults and never dereferences — so a stale `head`
             // entry is harmless. The caller's `pos + 3 < input.len()` guard
             // is what makes `hash4`'s own 4-byte read sound; that is a
             // separate bound from the one this pointer needs.
-            unsafe {
-                std::arch::x86_64::_mm_prefetch(
-                    self.head.as_ptr().add(hash).cast::<std::os::raw::c_char>(),
-                    std::arch::x86_64::_MM_HINT_T0,
-                );
-            }
+            unsafe { prefetch_line(self.head.as_ptr().add(hash).cast()) };
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
             let _ = (input, pos);
         }
@@ -1291,9 +1302,10 @@ impl TreeMatchFinder {
     /// positions ago by [`Self::prefetch_head_for`]) and warm the node's child
     /// pair plus the input byte its first compare needs. On its own this read
     /// would be the miss; after the first stage it is a hit, and the two loads
-    /// it points at are the ones that actually stall. No-op off x86-64.
+    /// it points at are the ones that actually stall. No-op off x86-64 and
+    /// AArch64.
     pub(crate) fn prefetch_node_for(&self, input: &[u8], pos: usize) {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
             if pos + Self::MIN_MATCH > input.len() {
                 return;
@@ -1309,19 +1321,13 @@ impl TreeMatchFinder {
             // SAFETY: `pair` and `pair + 1` are inside `son` (same bound
             // `prefetch_children` relies on), and `current + MIN_MATCH` is
             // inside `input` because `current < pos` and
-            // `pos + MIN_MATCH <= input.len()`. `prefetcht0` never faults.
+            // `pos + MIN_MATCH <= input.len()`. A prefetch never faults.
             unsafe {
-                std::arch::x86_64::_mm_prefetch(
-                    son.add(pair).cast::<std::os::raw::c_char>(),
-                    std::arch::x86_64::_MM_HINT_T0,
-                );
-                std::arch::x86_64::_mm_prefetch(
-                    bytes.add(current).cast::<std::os::raw::c_char>(),
-                    std::arch::x86_64::_MM_HINT_T0,
-                );
+                prefetch_line(son.add(pair).cast());
+                prefetch_line(bytes.add(current));
             }
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
             let _ = (input, pos);
         }

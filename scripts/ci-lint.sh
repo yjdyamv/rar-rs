@@ -22,10 +22,10 @@
 #
 # Covered: actionlint over the workflow files, shellcheck over them and the
 # shell scripts, the release payload's fixture test, fmt (workspace + fuzz), the
-# three guards below, the wasm-target `cargo check`, clippy (workspace, then the
-# rar-rs feature combinations), the fuzz `cargo check`s, rustdoc, the dependency
-# gate (cargo deny) and the hermetic JS path-mapping test — plus the same test
-# targets `test` runs.
+# three guards below, the wasm- and aarch64-target `cargo check`s, clippy
+# (workspace, then the rar-rs feature combinations), the fuzz `cargo check`s,
+# rustdoc, the dependency gate (cargo deny) and the hermetic JS path-mapping
+# test — plus the same test targets `test` runs.
 #
 # Not covered: the Windows-only `check-windows`/`test-windows` jobs (run them on Windows), the
 # 32-bit `test-i686` job (needs an `i686-unknown-linux-gnu` toolchain plus
@@ -38,8 +38,9 @@
 #   --no-tests   run only the static checks (fast; skips the Rust test suites)
 #
 # Expects: cargo with the rustfmt + clippy components and the
-# `wasm32-wasip1-threads` target (`rustup component add clippy rustfmt`;
-# `rustup target add wasm32-wasip1-threads`). `node` and `cargo-deny` are
+# `wasm32-wasip1-threads` and `aarch64-unknown-linux-gnu` targets (`rustup
+# component add clippy rustfmt`; `rustup target add wasm32-wasip1-threads
+# aarch64-unknown-linux-gnu`). `node` and `cargo-deny` are
 # optional — their steps skip with a notice when absent.
 set -uo pipefail
 
@@ -129,6 +130,14 @@ run bash scripts/ci/check-crate-licenses.sh
 step "cargo check (rar-rs, wasm target, -D warnings)"
 RUSTFLAGS="-D warnings" run cargo check -p rar-rs --all-features \
   --target wasm32-wasip1-threads --locked
+
+step "cargo check (rar-rs, aarch64 target, -D warnings)"
+# The NEON kernels and the `prfm` prefetch exist only under
+# `cfg(target_arch = "aarch64")`, which no host build sees; the release matrix
+# compiles them without denying warnings. `check` needs std for the target but
+# no cross linker.
+RUSTFLAGS="-D warnings" run cargo check -p rar-rs --all-features \
+  --target aarch64-unknown-linux-gnu --locked
 
 step "clippy (workspace, all features and targets, -D warnings)"
 run cargo clippy --workspace --all-features --all-targets --locked -- -D warnings

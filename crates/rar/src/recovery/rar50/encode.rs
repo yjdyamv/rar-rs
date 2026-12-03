@@ -256,34 +256,38 @@ fn xor_row_scalar(buf: &[u8], parity: &mut [u8], low: &[u16; 256], high: &[u16; 
     }
 }
 
+/// One coefficient's multiply as eight 16-entry nibble tables: `mul` splits a
+/// 16-bit symbol into four nibbles and multiplication is linear over XOR, so
+/// the product is the XOR of the four tables' entries. Each table is stored as
+/// exactly sixteen bytes because both `pshufb` and NEON's `tbl` index a 16-byte
+/// register, and both select zero for an index above fifteen — the property
+/// that lets the two kernels share this layout and the same gather masks.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+struct RowTables {
+    low: [[u8; 16]; 4],
+    high: [[u8; 16]; 4],
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+impl RowTables {
+    fn new(gf: &Gf16, col: u16) -> Self {
+        let mut low = [[0u8; 16]; 4];
+        let mut high = [[0u8; 16]; 4];
+        for (k, (low, high)) in low.iter_mut().zip(high.iter_mut()).enumerate() {
+            for v in 0..16usize {
+                let product = gf.mul(col, (v as u16) << (4 * k as u16));
+                low[v] = product as u8;
+                high[v] = (product >> 8) as u8;
+            }
+        }
+        Self { low, high }
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 mod ssse3 {
-    use super::Gf16;
+    use super::RowTables;
     use std::arch::x86_64::*;
-
-    /// One coefficient's multiply as eight 16-entry nibble tables: `mul` splits a
-    /// 16-bit symbol into four nibbles and multiplication is linear over XOR, so
-    /// the product is the XOR of the four tables' entries. Each table is stored
-    /// as exactly sixteen bytes because `pshufb` reads the register that way.
-    pub(super) struct RowTables {
-        low: [[u8; 16]; 4],
-        high: [[u8; 16]; 4],
-    }
-
-    impl RowTables {
-        pub(super) fn new(gf: &Gf16, col: u16) -> Self {
-            let mut low = [[0u8; 16]; 4];
-            let mut high = [[0u8; 16]; 4];
-            for (k, (low, high)) in low.iter_mut().zip(high.iter_mut()).enumerate() {
-                for v in 0..16usize {
-                    let product = gf.mul(col, (v as u16) << (4 * k as u16));
-                    low[v] = product as u8;
-                    high[v] = (product >> 8) as u8;
-                }
-            }
-            Self { low, high }
-        }
-    }
 
     pub(super) fn available() -> bool {
         std::arch::is_x86_feature_detected!("ssse3")
@@ -332,6 +336,74 @@ mod ssse3 {
                 let product = _mm_unpacklo_epi8(lo, hi);
                 let prior = _mm_loadu_si128(dst.as_ptr().cast());
                 _mm_storeu_si128(dst.as_mut_ptr().cast(), _mm_xor_si128(prior, product));
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod neon {
+    use super::RowTables;
+    use std::arch::aarch64::*;
+
+    /// NEON is part of the AArch64 baseline — unlike 32-bit ARM, where it is a
+    /// target feature a core may lack — so there is nothing to detect. This
+    /// stays a function anyway so the call site reads like the x86-64 one.
+    pub(super) fn available() -> bool {
+        true
+    }
+
+    /// XOR `col * symbol` for eight symbols (sixteen bytes) per iteration.
+    ///
+    /// The ssse3 kernel's operations map one-for-one: `tbl` is `pshufb` (and
+    /// likewise selects zero for an index above fifteen), `shr` on `u8` lanes is
+    /// the `srli_epi16`+mask pair, and `zip1` is `punpcklbw`. The low and high
+    /// result bytes therefore accumulate separately and are interleaved back
+    /// into symbol order at the end, exactly as on x86-64.
+    ///
+    /// # Safety
+    /// `parity` must be at least as long as `buf`, and calls must be limited to
+    /// whole sixteen-byte chunks of both slices.
+    #[target_feature(enable = "neon")]
+    pub(super) unsafe fn apply(buf: &[u8], parity: &mut [u8], tables: &RowTables) {
+        // Indices 0..=15 pick a table byte; 0xff is out of range and `tbl`
+        // yields zero for it, which is where `pshufb`'s high-bit mask would be.
+        const EVEN: [u8; 16] = [
+            0, 2, 4, 6, 8, 10, 12, 14, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        ];
+        const ODD: [u8; 16] = [
+            1, 3, 5, 7, 9, 11, 13, 15, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        ];
+        // SAFETY: neon is enabled for this function; the loads and stores stay
+        // inside `buf`/`parity` because both come from the same
+        // `chunks_exact(16)` ranges.
+        unsafe {
+            let even = vld1q_u8(EVEN.as_ptr());
+            let odd = vld1q_u8(ODD.as_ptr());
+            let nibble = vdupq_n_u8(0x0f);
+            let low: [uint8x16_t; 4] = std::array::from_fn(|k| vld1q_u8(tables.low[k].as_ptr()));
+            let high: [uint8x16_t; 4] = std::array::from_fn(|k| vld1q_u8(tables.high[k].as_ptr()));
+            let (blocks, _) = buf.as_chunks::<16>();
+            let (outs, _) = parity.as_chunks_mut::<16>();
+            for (src, dst) in blocks.iter().zip(outs.iter_mut()) {
+                let symbols = vld1q_u8(src.as_ptr());
+                let lo_bytes = vqtbl1q_u8(symbols, even);
+                let hi_bytes = vqtbl1q_u8(symbols, odd);
+                let n0 = vandq_u8(lo_bytes, nibble);
+                let n1 = vandq_u8(vshrq_n_u8(lo_bytes, 4), nibble);
+                let n2 = vandq_u8(hi_bytes, nibble);
+                let n3 = vandq_u8(vshrq_n_u8(hi_bytes, 4), nibble);
+                let lo = veorq_u8(
+                    veorq_u8(vqtbl1q_u8(low[0], n0), vqtbl1q_u8(low[1], n1)),
+                    veorq_u8(vqtbl1q_u8(low[2], n2), vqtbl1q_u8(low[3], n3)),
+                );
+                let hi = veorq_u8(
+                    veorq_u8(vqtbl1q_u8(high[0], n0), vqtbl1q_u8(high[1], n1)),
+                    veorq_u8(vqtbl1q_u8(high[2], n2), vqtbl1q_u8(high[3], n3)),
+                );
+                let product = vzip1q_u8(lo, hi);
+                let prior = vld1q_u8(dst.as_ptr());
+                vst1q_u8(dst.as_mut_ptr(), veorq_u8(prior, product));
             }
         }
     }
@@ -427,12 +499,27 @@ pub(crate) fn build_structural_inline_recovery_data_streaming<R: Read>(
                 // Eight symbols per `pshufb` iteration; the shard's tail, and any
                 // CPU without ssse3, go through the scalar form.
                 if ssse3::available() {
-                    let tables = ssse3::RowTables::new(gf, col);
+                    let tables = RowTables::new(gf, col);
                     let whole = buf.len() & !15;
                     // SAFETY: ssse3 is present (just checked) and `whole` keeps
                     // both slices on their 16-byte grid, so `apply`'s loads and
                     // stores stay in bounds.
                     unsafe { ssse3::apply(&buf[..whole], &mut parity[..whole], &tables) };
+                    let (low, high) = mul_tables(gf, col);
+                    xor_row_scalar(&buf[whole..], &mut parity[whole..], &low, &high);
+                    return;
+                }
+            }
+            #[cfg(target_arch = "aarch64")]
+            {
+                // Eight symbols per `tbl` iteration; the shard's tail goes
+                // through the scalar form. No feature check: NEON is baseline.
+                if neon::available() {
+                    let tables = RowTables::new(gf, col);
+                    let whole = buf.len() & !15;
+                    // SAFETY: `whole` keeps both slices on their 16-byte grid,
+                    // so `apply`'s loads and stores stay in bounds.
+                    unsafe { neon::apply(&buf[..whole], &mut parity[..whole], &tables) };
                     let (low, high) = mul_tables(gf, col);
                     xor_row_scalar(&buf[whole..], &mut parity[whole..], &low, &high);
                     return;
@@ -471,4 +558,50 @@ pub(crate) fn build_structural_inline_recovery_data_streaming<R: Read>(
         });
     }
     Ok(out)
+}
+
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod tests {
+    use super::{RowTables, mul_tables, shared_gf16, xor_row_scalar};
+
+    /// A parity row is `low[lo] ^ high[hi]` over one coefficient, so the vector
+    /// kernel and the scalar table loop are two spellings of one function. The
+    /// vector path takes only whole sixteen-byte chunks and the caller hands the
+    /// tail to the scalar loop; the lengths below sweep both the chunk run and
+    /// the boundary where it ends.
+    #[test]
+    fn vector_row_matches_scalar() {
+        let gf = shared_gf16();
+        let buf: Vec<u8> = (0..40u32).map(|i| (i * 37 % 251) as u8).collect();
+        for col in [0u16, 1, 2, 0x0100, 0x1234, 0xffff] {
+            let (low, high) = mul_tables(gf, col);
+            for len in [0usize, 2, 16, 30, 32, 40] {
+                let mut expected = vec![0u8; len];
+                xor_row_scalar(&buf[..len], &mut expected, &low, &high);
+
+                let mut got = vec![0u8; len];
+                let whole = len & !15;
+                let tables = RowTables::new(gf, col);
+                #[cfg(target_arch = "x86_64")]
+                {
+                    if super::ssse3::available() {
+                        // SAFETY: `whole` is a multiple of sixteen and covers
+                        // both slices; ssse3 was just checked.
+                        unsafe { super::ssse3::apply(&buf[..whole], &mut got[..whole], &tables) };
+                    } else {
+                        xor_row_scalar(&buf[..whole], &mut got[..whole], &low, &high);
+                    }
+                }
+                #[cfg(target_arch = "aarch64")]
+                // SAFETY: `whole` is a multiple of sixteen and covers both
+                // slices; NEON is baseline on AArch64.
+                unsafe {
+                    super::neon::apply(&buf[..whole], &mut got[..whole], &tables);
+                }
+                xor_row_scalar(&buf[whole..len], &mut got[whole..len], &low, &high);
+
+                assert_eq!(got, expected, "col {col:#06x}, len {len}");
+            }
+        }
+    }
 }

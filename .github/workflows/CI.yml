@@ -163,7 +163,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-          targets: wasm32-wasip1-threads
+          targets: wasm32-wasip1-threads, aarch64-unknown-linux-gnu
       - name: Cache cargo
         # `check` compiles the workspace several times (clippy with all features
         # and targets, four isolated feature combinations, two fuzz builds).
@@ -225,6 +225,14 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo check -p rar-rs --all-features --target wasm32-wasip1-threads --locked
+      - name: Cargo check (rar-rs, aarch64 target, -D warnings)
+        # Same argument as the wasm check: the only builds that see the
+        # `cfg(target_arch = "aarch64")` NEON kernel and `prfm` prefetch are the
+        # release matrix's addon rows (no `-D warnings`) and a user's M-series
+        # machine. `cargo check` needs that target's std but no cross linker.
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check -p rar-rs --all-features --target aarch64-unknown-linux-gnu --locked
       - name: Cargo check (fuzz workspace)
         # The fuzz crate must build both ways: without `fuzzing` the targets
         # fall back to their standalone `main` (the stable mode fuzz/README.md
