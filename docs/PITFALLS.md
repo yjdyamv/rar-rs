@@ -513,12 +513,13 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **CLI「绝不静默丢弃开关」的唯一例外**：官方把已知开关挂在不适用命令上默默忽略，为兼容我们也过滤，但**故意拒绝的
   `-dr`/`-dw`/`-vd` 必须仍走到显式拒绝**，`-p` 的安全豁免不能被丢掉。
 - **没有固定 MSRV**：`edition = "2024"`，CI 跑稳定版全矩阵。
+- **手写 SIMD／预取不由 cargo feature 门控**：能选的只有 `cfg(target_arch)`（决定这段代码编不编进来）和 `is_*_feature_detected!`（决定运行时走不走它），回落路径必须存在且逐字节相同。0.17 里那个 `simd` 特性门控的其实只是 `filters.rs` 里一个 16 字节数组窗口，`wide` 删掉后它成了空开关，于是整个特性退役；真正的 `pshufb` 校验行、`mod neon`、`prefetcht0`／`prfm` 从来只按 `target_arch` 编译。同理，32 位 x86 的 addon 与 CLI 也是发布产物，`ssse3` 的门控必须写成 `any(target_arch = "x86", target_arch = "x86_64")`，否则 win32-ia32 静默拿标量核。NEON 只在 AArch64 是基线，ARMv7 上可选，不能照抄。
 - **Windows 上绑定 crate 必须用 MSVC 目标**：`napi-build` 在 windows+gnu
   下要求一个没有发行版会带的 `libnode.dll`。
 - **版本号五处一致**（发布不变式）：三个 crate 的 `[package] version`、
   `crates/rar-napi/package.json`、根 `Cargo.toml` 的 workspace 依赖版本；发布
   tag `vX.Y.Z` 由 Release job 校验。改版本号要同步刷新 `Cargo.lock` 与
-  `fuzz/Cargo.lock`。
+  `fuzz/Cargo.lock`。同理，**改任何依赖都要用 `--locked` 验一遍**：`fuzz/` 不在 workspace 里、有自己的锁，删掉 `wide` 后 workspace 锁刷新了、`fuzz/Cargo.lock` 还钉着 `wide`/`safe_arch`/`bytemuck`，CI 的 `cargo check --manifest-path fuzz/Cargo.toml --locked` 当场报 `cannot update the lock file … because --locked was passed`；而不带 `--locked` 的本地检查会**静默重写**那把锁——本地绿、CI 红，正是这么发生的。
 - **测试不在主 CI 里跑**：CI 的确定性 smoke 只跑库 `--all-features` 与 CLI
   `--bins --test cli_behavior --test volume_bare_name`；**生成套件例外**——两个
   job 都先 `python3 scripts/fetch_winrar.py` 拉官方工具再跑它们（Windows 带

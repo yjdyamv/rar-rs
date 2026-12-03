@@ -25,6 +25,7 @@ flowchart TD
     test["test — behaviour gate<br/>unit + CLI + napi lib · JS path map<br/>· zig installer<br/>(scalar corpus on schedule/tag)"]
     interop["test-interop — official rar/unrar interop<br/>(fetched Linux builds, SA_REQUIRE_OFFICIAL)"]
     test32["test-i686 — the 32-bit word size<br/>test's three cargo suites on i686<br/>(the target_pointer_width=32 tests)"]
+    testa64["test-aarch64 — the NEON kernel<br/>rar-rs lib suite under qemu-aarch64<br/>(prfm + mod neon actually executed)"]
     msrv["msrv — declared floor<br/>rust-version from Cargo.toml"]
   end
 
@@ -45,11 +46,11 @@ flowchart TD
 
   pubnpm["publish-npm — one npm package<br/>every platform binary in one tarball<br/>· version already up skipped"]
 
-  pr --> check & test & interop & test32 & msrv & checkwin & testwin & interopwin
-  main --> check & test & interop & test32 & msrv & checkwin & testwin & interopwin
-  cron --> check & test & interop & test32 & msrv
-  tag --> check & test & interop & test32 & msrv & checkwin & testwin & interopwin
-  disp --> check & test & interop & test32 & msrv & checkwin & testwin & interopwin
+  pr --> check & test & interop & test32 & testa64 & msrv & checkwin & testwin & interopwin
+  main --> check & test & interop & test32 & testa64 & msrv & checkwin & testwin & interopwin
+  cron --> check & test & interop & test32 & testa64 & msrv
+  tag --> check & test & interop & test32 & testa64 & msrv & checkwin & testwin & interopwin
+  disp --> check & test & interop & test32 & testa64 & msrv & checkwin & testwin & interopwin
   pr --> sel & wasm
   cron --> sel & wasm
   tag --> sel & wasm
@@ -62,6 +63,7 @@ flowchart TD
   test --> rel
   interop --> rel
   test32 --> rel
+  testa64 --> rel
   msrv --> rel
   checkwin --> rel
   testwin --> rel
@@ -75,7 +77,7 @@ flowchart TD
 Two properties of the shape are worth reading off the diagram:
 
 - **Nothing is upstream of
-  `check`/`test`/`test-interop`/`test-i686`/`msrv`/`check-windows`/`test-windows`/`test-interop-windows`/`build-matrix`.
+  `check`/`test`/`test-interop`/`test-i686`/`test-aarch64`/`msrv`/`check-windows`/`test-windows`/`test-interop-windows`/`build-matrix`.
   They start together on every trigger, so a PR gets its answer in the time of
   the slowest job instead of the sum. The price is that a formatting mistake also
   burns the test minutes; paid on purpose — a red `check` names the problem, and
@@ -95,6 +97,7 @@ Two properties of the shape are worth reading off the diagram:
 | `check`             | The tree compiles, is formatted, is lint-clean, its manifest invariants hold, its dependencies are legal, its docs build.                                                                                                                                                                                  | Runs no test suite: a red `check` and a red `test` mean different things, and the log you open first should be the right one.                                                                                                                                                                               |
 | `test`              | Behaviour: library unit tests, the CLI suites, the binding's Rust tests, the JS path-mapping test, the zig installer's failure modes — plus the 10 generated legacy-corpus targets, which the first step already runs under `--all-features`; the second, scalar-build run of them is `schedule`/tag only. The `official_interop` target still compiles here but self-skips (no `SA_OFFICIAL_*`); its real run is `test-interop`. | Same reason, mirrored. It also installs no clippy/rustfmt and no wasm target — `-D warnings` on the test profile would report a warning that `check` already fails on.                                                                                                                                      |
 | `test-i686`         | `test`'s three commands — `rar-rs --all-features`, the rar-cli hermetic targets, the binding's lib tests — on `i686-unknown-linux-gnu`, where the `#[cfg(target_pointer_width = "32")]` regression tests (rar29's VM block-start overflow, rar4's `LONG_BLOCK` narrowing, the rar5 dictionary caps, the decoder's dictionary test) finally execute at all. The CLI SFX suites build their console stub for that same triple (a `build.rs` exports cargo's `TARGET`, which a nested `cargo build` does not inherit), so the stub is 32-bit and runnable here too. No WinRAR fetch, so the corpus suites self-skip here. | A 32-bit word size is a second axis, not a second platform: every pointer-width bug in this tree was `usize == u32` arithmetic that the x86_64 suites cannot see, and a release build wraps it silently instead of panicking. Linux/glibc rather than Windows x86 because that is the target the Debian i386 port (where the reports came from) actually runs. |
+| `test-aarch64`      | The rar-rs lib suite (`--all-features`) for `aarch64-unknown-linux-musl`, built with `rust-lld` and executed under `qemu-aarch64`. This is the only job that runs the hand-written AArch64 code: `mod neon` in `recovery/rar50/encode.rs` and the `prfm` hints in the match finder. No WinRAR fetched, so the corpus suites self-skip as in `test`. | The NEON kernel's contract is that it writes the same bytes as `xor_row_scalar` — a property of the machine code, which `cargo check` cannot observe. On AArch64 the fallback does not exist to cover a mistake (NEON is baseline, so `available()` is `true`), which makes execution the only evidence. What it does *not* prove: nothing about silicon — timing and cache behaviour under qemu are meaningless — so it gates correctness, not speed. |
 | `msrv`              | The `rust-version` in `Cargo.toml` compiles, using exactly that toolchain with `--all-features`.                                                                                                                                                                                                           | `check`/`test` run whatever `stable` is today, so without this job `rust-version` is a comment. Kept separate so the failure reads "the floor broke", not "the tree broke".                                                                                                                                 |
 | `check-windows`     | Everything under `#[cfg(windows)]` compiles and is clippy-clean (`cargo clippy --workspace --all-features --all-targets -- -D warnings`). | Split from the tests for the same reason Linux splits `check`/`test`: a red run names the failure kind. The old single job saved "runner cost", but this repository is public and Actions minutes are free — the split only costs a second checkout/toolchain/cache restore (time, not money). |
 | `test-windows`      | The `#[cfg(windows)]` code that only *running* exercises: the CLI switch contract, the unit tests, the binding's `error.rs`/`guard.rs` tests; on tags and dispatches, also the generated corpus. | Same split as `check-windows`. The interop suites it used to carry are `test-interop-windows`; only the heavier corpus stays release-shaped, so this stays a plain unit/CLI run. |
@@ -157,17 +160,18 @@ Rough job counts and runner time per event (Windows runners are slower and share
 
 | Event                      | Jobs | Notes                                                                                                                                                                  |
 | -------------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| PR                         | 9    | ~2 min faster than a run that also re-ran the corpus against a scalar build; the static gates answer in ~2 min, the single addon build sets the tail                   |
-| push to main               | 6    | no addon work — the pull request already built that tree                                                                                                               |
-| push of a tag              | 20   | dominated by the 9-target build matrix; `release`, then `publish` (usually skipping every crate) and `publish-npm` in parallel                                         |
-| weekly schedule            | 15   | the full matrix + wasi bundle, so the heavy path is proven without publishing; also the advisory DB and "does today's stable build it"                                 |
-| dispatch, no `release_tag` | 17   | the smoke path for workflow changes: builds the matrix against the default branch, publishes nothing                                                                   |
-| dispatch, `release_tag`    | 20   | `release` re-uploads the assets, `publish` proves the OIDC exchange and skips every version already on the index, `publish-npm` does the same against the npm registry |
+| PR                         | 10    | ~2 min faster than a run that also re-ran the corpus against a scalar build; the static gates answer in ~2 min, the single addon build sets the tail                   |
+| push to main               | 7    | no addon work — the pull request already built that tree                                                                                                               |
+| push of a tag              | 21   | dominated by the 9-target build matrix; `release`, then `publish` (usually skipping every crate) and `publish-npm` in parallel                                         |
+| weekly schedule            | 16   | the full matrix + wasi bundle, so the heavy path is proven without publishing; also the advisory DB and "does today's stable build it"                                 |
+| dispatch, no `release_tag` | 18   | the smoke path for workflow changes: builds the matrix against the default branch, publishes nothing                                                                   |
+| dispatch, `release_tag`    | 21   | `release` re-uploads the assets, `publish` proves the OIDC exchange and skips every version already on the index, `publish-npm` does the same against the npm registry |
 
 Caches that keep this down: `Swatinem/rust-cache` with one `linux` key shared by
 `check`/`test` and one `windows` key shared by `check-windows`/`test-windows`
 (same toolchain and lock in each pair, so one dependency cache serves both), a
 separate `linux-i686` key (`test-i686` builds a different target triple), a
+separate `linux-aarch64-musl` key for the same reason, a
 separate `msrv` key (different toolchain), a per-target `cargo` key for the
 build matrix, and the zig/cargo-zigbuild and WinRAR-download caches.
 

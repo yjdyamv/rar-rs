@@ -475,6 +475,45 @@ jobs:
       - name: Cargo test (rar-rs-napi lib, i686)
         # `test`'s third command: the binding's public error contract at 32 bits.
         run: cargo test -p rar-rs-napi --lib --locked --target i686-unknown-linux-gnu
+  # The only job that *executes* AArch64 code. `check` compiles for
+  # aarch64-unknown-linux-gnu, which proves the NEON kernel's types and
+  # intrinsics resolve and nothing about the bytes it writes: the kernel's
+  # contract is `apply()` ≡ `xor_row_scalar`, and that is a property of the
+  # machine code. qemu-aarch64 runs it here on every trigger.
+  test-aarch64:
+    name: Tests (linux, aarch64, qemu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install qemu-user
+        # `qemu-aarch64-static` is the runner cargo executes the test binaries
+        # through. The image happens to ship it; installing it makes that a
+        # declared dependency instead of an accident that a future image bump
+        # can remove.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static
+      - name: Install rust toolchain (stable + aarch64 musl target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - name: Cache cargo
+        # Own key: a different target triple is a different artifact tree, and
+        # sharing with `linux` would let the two evict each other.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-aarch64-musl
+      - name: Cargo test (rar-rs lib, aarch64 under qemu)
+        # musl + `rust-lld` links without a cross toolchain (the same trick the
+        # musl rows of the build matrix use), and the runner variable is what
+        # makes `cargo test` invoke qemu instead of parsing `--no-run` output.
+        # No WinRAR fetched, so the corpus suites self-skip, exactly as they do
+        # in `test`; the NEON kernel and the recovery suites are hermetic.
+        env:
+          RUSTFLAGS: -C linker=rust-lld
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER: qemu-aarch64-static
+        run: cargo test -p rar-rs --lib --all-features --locked --target aarch64-unknown-linux-musl
   # The floor declared in Cargo.toml (`rust-version`), compiled by that exact
   # toolchain. Without this job `rust-version` is a comment: `check`/`test` run
   # whatever `stable` is today, so a change that quietly requires a newer
