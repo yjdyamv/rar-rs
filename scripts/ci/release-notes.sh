@@ -24,10 +24,17 @@ set -euo pipefail
 
 tag=${1:?usage: release-notes.sh TAG [OUT_FILE]}
 out=${2:-}
-# A tag typed into the OUT_FILE slot is a mistyped invocation, not a request to
-# drop a file named like a version into the working directory.
+# A tag or a commit typed into the OUT_FILE slot is a mistyped invocation, not a
+# request to drop a file named like a version or a hash into the working
+# directory. Both have happened: a stray `v0.18.0` body and, when the tag was
+# passed as a raw hash, a stray `374fc8b5`, each one commit away from being
+# committed by `git add -A`.
 if [[ $out =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$ ]]; then
   echo "release-notes.sh: OUT_FILE looks like a tag ($out); pass the tag first, or a path" >&2
+  exit 2
+fi
+if [[ $out =~ ^[0-9a-f]{7,40}$ ]]; then
+  echo "release-notes.sh: OUT_FILE looks like a commit ($out); pass the revision first, or a path" >&2
   exit 2
 fi
 

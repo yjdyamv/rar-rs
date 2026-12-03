@@ -121,6 +121,17 @@ else
   rm -f v0.2.0
 fi
 
+# A raw commit hash in the same slot is the same mistake one step removed: the
+# tag passed first, the revision second, and a notes body lands in a file named
+# after the hash.
+expect_failure 'notes: refuses a commit in the OUT_FILE slot' bash "$here/release-notes.sh" v0.1.0 0123abc
+if [ ! -e 0123abc ]; then
+  ok 'notes: refused commit wrote no file'
+else
+  not_ok 'notes: refused commit left a file behind'
+  rm -f 0123abc
+fi
+
 # A `type(scope)!:` subject is a breaking change: it gets its own heading, which
 # is printed first, and is not repeated under Features/Fixes/Other. This is the
 # section a reader acts on before upgrading, so it cannot hide in "Other".
