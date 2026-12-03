@@ -61,3 +61,7 @@ the three trees, and an entirely undocumented public surface (the items were
   checks the `wire` model structs' serialization helpers.
 - The feature matrix in CI shrinks from eight combinations to four (`""`,
   `parallel`, `simd`, `parallel,simd`).
+  *(Amended 2026-12: `simd` was retired as well — its only consumer, `wide`, is
+  gone and the hand-written kernels are selected by `cfg(target_arch)`, not by
+  a feature — so the matrix is three runs: the workspace build plus `""` and
+  `parallel`.)*

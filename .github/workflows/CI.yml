@@ -166,7 +166,7 @@ jobs:
           targets: wasm32-wasip1-threads, aarch64-unknown-linux-gnu
       - name: Cache cargo
         # `check` compiles the workspace several times (clippy with all features
-        # and targets, four isolated feature combinations, two fuzz builds).
+        # and targets, two isolated feature combinations, two fuzz builds).
         # Without a restored target/ every push pays the full cold build. The
         # cache key includes the rustc version, so a toolchain bump invalidates
         # it instead of mixing artifacts.

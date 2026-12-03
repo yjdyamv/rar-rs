@@ -21,7 +21,7 @@ flowchart TD
   end
 
   subgraph linux[Linux, every trigger]
-    check["check — static gate<br/>actionlint · shellcheck · fmt ·<br/>guards · wasm + aarch64 checks · clippy ×4 · deny<br/>(+ rustdoc on heavy runs)"]
+    check["check — static gate<br/>actionlint · shellcheck · fmt ·<br/>guards · wasm + aarch64 checks · clippy ×3 · deny<br/>(+ rustdoc on heavy runs)"]
     test["test — behaviour gate<br/>unit + CLI + napi lib · JS path map<br/>· zig installer<br/>(scalar corpus on schedule/tag)"]
     interop["test-interop — official rar/unrar interop<br/>(fetched Linux builds, SA_REQUIRE_OFFICIAL)"]
     test32["test-i686 — the 32-bit word size<br/>test's three cargo suites on i686<br/>(the target_pointer_width=32 tests)"]
