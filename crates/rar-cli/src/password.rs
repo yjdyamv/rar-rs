@@ -2,7 +2,7 @@
 //!
 //! WinRAR: "If you omit a password in command line, you will be prompted with
 //! \"Enter password\" message. You can also use file redirection or pipe to
-//! specify a password if <pwd> parameter is missing." (Rar.txt, `-p[pwd]`), and
+//! specify a password if `<pwd>` parameter is missing." (Rar.txt, `-p[pwd]`), and
 //! "-p- Do not query password". So a bare `-p` is a *prompt*, not an error:
 //! [`resolve_bare_password`] turns it into the same `--password=<value>` token
 //! an explicit `-p<value>` produces, asking on the console (echo off) when
@@ -39,7 +39,7 @@ const PROMPT: &str = "Enter password: ";
 ///   archive name — as the password); bare `--password` with nothing after it,
 ///   or with another switch after it, is the same case;
 /// - a bare `-hp` when no password switch is present: Rar.txt documents it as
-///   "-hp[p] … similar to -p[pwd]", and WinRAR prompts for the password the
+///   `"-hp[p] … similar to -p[pwd]"`, and WinRAR prompts for the password the
 ///   header encryption needs.
 ///
 /// `-p-` becomes an empty value and is left alone, and `-p<value>` /

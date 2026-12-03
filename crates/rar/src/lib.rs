@@ -104,7 +104,7 @@ pub use archive::{
 // the benchmark examples (`mtbench`, `mtwin`, `ratiocheck`, …).
 /// Highest RAR5 key-derivation strength the format allows (`2^24` chained
 /// HMAC-SHA256 iterations), and therefore the largest value
-/// [`CreateOptions::kdf_strength`] accepts; also the default of
+/// `CreateOptions::kdf_strength` accepts; also the default of
 /// [`ExtractOptions::max_kdf_strength`].
 pub use crate::crypto::MAX_KDF_COUNT_LOG as MAX_KDF_STRENGTH;
 pub use codec::lzss_huff::{EncodeOptions, decode, decode_standalone, encode, encode_chunked};

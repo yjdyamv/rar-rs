@@ -26,7 +26,7 @@ use crate::crypto::{ENCR_PBKDF2_ITER_LOG, MAX_KDF_COUNT_LOG};
 /// caller's own buffer is the caller's to wipe. What this type guarantees is
 /// the copy *this crate* holds.
 ///
-/// Equality is constant-time (see [`crate::crypto`]), so comparing options
+/// Equality is constant-time (`crypto::constant_time_eq`), so comparing options
 /// does not leak where two passwords first differ.
 ///
 /// There is no `Default`: an empty password is `None` everywhere in this
@@ -105,7 +105,7 @@ impl From<&Password> for Password {
 }
 
 /// The RAR5 key-derivation strength WinRAR writes (`2^15` chained HMAC-SHA256
-/// iterations): the default for [`CreateOptions::kdf_strength`] and for
+/// iterations): the default for `CreateOptions::kdf_strength` and for
 /// [`WriterOptions::kdf_strength`](crate::WriterOptions::kdf_strength).
 ///
 /// WinRAR exposes no switch to change it, so a different value trades
