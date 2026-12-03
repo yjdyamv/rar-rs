@@ -740,80 +740,62 @@ fn cli_clear_password_and_no_comment_switches() {
     let dir = make_temp_dir();
     std::fs::write(dir.path().join("f.txt"), b"x").unwrap();
 
-    // Bare -p must not silently create an unencrypted archive when secure
-    // no-echo prompting is unavailable.
+    // Bare -p asks for the password, like the official tools: redirected stdin
+    // supplies one line (`rar -p texts.rar *.txt < psw.txt`), and the archive
+    // it creates is encrypted with exactly that line.
     let bare_archive = dir.path().join("bare-p.rar");
+    let pw = dir.path().join("pw.txt");
+    std::fs::write(
+        &pw,
+        b"pipedpw
+",
+    )
+    .unwrap();
     let out = std::process::Command::new(RAR_CLI)
         .args(["a", "-p", "-idq"])
         .arg(&bare_archive)
         .arg("f.txt")
         .current_dir(dir.path())
+        .stdin(std::fs::File::open(&pw).unwrap())
         .output()
         .unwrap();
-    assert!(!out.status.success());
-    assert!(!bare_archive.exists());
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("secure no-echo password prompt"),
-        "unexpected bare -p error: {}",
+        out.status.success(),
+        "bare -p must take the password from stdin: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    // File data is encrypted (headers are not, that is what -hp adds), so the
+    // archive opens but the member cannot be read without the password.
+    let mut plain = rar_rs::ArchiveReader::open(&bare_archive).unwrap();
+    let plain_id = plain.unique_entry("f.txt").unwrap();
+    assert!(
+        plain.read_entry(plain_id).is_err(),
+        "the prompted password must actually encrypt the member data"
+    );
+    let mut rar = rar_rs::ArchiveReader::open_with(
+        &bare_archive,
+        rar_rs::OpenOptions::new().password("pipedpw"),
+    )
+    .unwrap();
+    let f_id = rar.unique_entry("f.txt").unwrap();
+    assert_eq!(rar.read_entry(f_id).unwrap(), b"x");
 
-    // unrar rejects the same unsafe prompt form before attempting to open.
+    // unrar reads the same prompt before it opens anything.
     let out = std::process::Command::new(UNRAR_CLI)
         .args(["t", "-p"])
         .arg("missing.rar")
+        .current_dir(dir.path())
+        .stdin(std::fs::File::open(&pw).unwrap())
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("secure no-echo password prompt"));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("Enter password: "),
+        "unrar must ask before opening: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
 
     // A separated long-option value is a real password, not a bare prompt.
-    let long_password_archive = dir.path().join("long-password.rar");
-    let status = std::process::Command::new(RAR_CLI)
-        .args(["a", "--password", "secret", "-idq"])
-        .arg(&long_password_archive)
-        .arg("f.txt")
-        .current_dir(dir.path())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let mut rar = rar_rs::ArchiveReader::open_with(
-        &long_password_archive,
-        rar_rs::OpenOptions::new().password("secret"),
-    )
-    .unwrap();
-    let f_id = rar.unique_entry("f.txt").unwrap();
-    assert_eq!(rar.read_entry(f_id).unwrap(), b"x");
-
-    // The attached WinRAR form remains supported.
-    let attached_password_archive = dir.path().join("attached-password.rar");
-    let status = std::process::Command::new(RAR_CLI)
-        .args(["a", "-psecret", "-idq"])
-        .arg(&attached_password_archive)
-        .arg("f.txt")
-        .current_dir(dir.path())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let mut rar = rar_rs::ArchiveReader::open_with(
-        &attached_password_archive,
-        rar_rs::OpenOptions::new().password("secret"),
-    )
-    .unwrap();
-    let f_id = rar.unique_entry("f.txt").unwrap();
-    assert_eq!(rar.read_entry(f_id).unwrap(), b"x");
-
-    // A long password option with no following value is still rejected.
-    let out = std::process::Command::new(RAR_CLI)
-        .args(["a", "-idq"])
-        .arg(dir.path().join("bare-long.rar"))
-        .arg("f.txt")
-        .arg("--password")
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("secure no-echo password prompt"));
 
     // -p- creates an unencrypted archive (readable without a password).
     let archive = dir.path().join("pm.rar");

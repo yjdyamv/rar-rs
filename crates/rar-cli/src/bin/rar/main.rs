@@ -19,6 +19,8 @@ mod ops;
 mod output;
 #[path = "../../password.rs"]
 mod password;
+#[path = "../../secret.rs"]
+mod secret;
 #[path = "../../selector.rs"]
 mod selector;
 #[path = "../../time.rs"]
@@ -72,10 +74,13 @@ fn main() {
     // commands (`i<string>`, `rv<N>`) get the same treatment.
     let cli_args = common::switches_after_command(cli_args, &surface);
     let cli_args = common::switches_after_external_command(cli_args);
-    let args = common::merge_default_switches(defaults, cli_args, &value_options);
-    if let Err(e) = password::reject_bare_password(&args) {
+    let mut args = common::merge_default_switches(defaults, cli_args, &value_options);
+    // A bare `-p` is WinRAR's password prompt (console, no echo) and also
+    // accepts a piped line; resolve it into `--password=<value>` before clap.
+    if let Err(e) = password::resolve_bare_password(&mut args) {
+        eprintln!();
         eprintln!("rar: {e}");
-        process::exit(error::EXIT_BAD_COMMAND);
+        process::exit(error::EXIT_USER_BREAK);
     }
     // `rar -iver` prints the version and exits (no subcommand needed).
     if args.iter().any(|a| a == "--version-info") {

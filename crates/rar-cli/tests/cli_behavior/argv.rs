@@ -190,6 +190,161 @@ fn cli_switches_before_command_apply() {
     assert!(status.success(), "unrar -psecret l must succeed");
 }
 
+/// Run the `rar` binary and capture its output.
+fn run(args: &[&str], cwd: &std::path::Path) -> std::process::Output {
+    std::process::Command::new(RAR_CLI)
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap()
+}
+
+/// Run `program` with `stdin` piped in and its output captured.
+fn run_with_stdin(
+    cwd: &std::path::Path,
+    program: &str,
+    args: &[&str],
+    stdin: &[u8],
+) -> std::process::Output {
+    use std::io::Write;
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// A bare `-p` asks for the password instead of failing, and — like the
+/// official tools — also takes it from redirected stdin: Rar.txt's
+/// `rar -p texts.rar *.txt < psw.txt` sets the file's contents as the password.
+#[test]
+fn cli_bare_password_is_prompted_and_read_from_stdin() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f.txt"), b"payload").unwrap();
+    let run_with_stdin = |program: &str, args: &[&str], stdin: &[u8]| {
+        run_with_stdin(dir.path(), program, args, stdin)
+    };
+
+    // Create with a piped password; the trailing newline is not part of it.
+    let out = run_with_stdin(
+        RAR_CLI,
+        &["a", "-m0", "-p", "-idq", "p.rar", "f.txt"],
+        b"piped
+",
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut archive = rar_rs::ArchiveReader::open_with(
+        dir.path().join("p.rar"),
+        rar_rs::OpenOptions::new().password("piped"),
+    )
+    .expect("the prompted password must decrypt the archive");
+    let id = archive.unique_entry("f.txt").unwrap();
+    assert_eq!(archive.read_entry(id).unwrap(), b"payload");
+
+    // Extract with the same piped password, under WinRAR's prompt text.
+    let out = run_with_stdin(
+        UNRAR_CLI,
+        &["x", "-p", "-idq", "--dest", "out", "p.rar"],
+        b"piped
+",
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("out").join("f.txt")).unwrap(),
+        b"payload"
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("Enter password: "),
+        "the prompt must use the official wording, got: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    // A wrong entry is a wrong password (exit 11), not a syntax error.
+    let out = run_with_stdin(
+        UNRAR_CLI,
+        &["x", "-p", "--dest", "wrong", "p.rar"],
+        b"nope
+",
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(11),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Closed stdin aborts (255, WinRAR's user break) rather than encrypting or
+    // decrypting with an empty password.
+    let out = run_with_stdin(UNRAR_CLI, &["x", "-p", "-idq", "p.rar"], b"");
+    assert_eq!(
+        out.status.code(),
+        Some(255),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no password was entered"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A bare `-hp` asks for the password its header encryption needs (Rar.txt:
+/// "-hp[p] … similar to -p[pwd]"), and the prompted value encrypts headers too.
+#[test]
+fn cli_bare_header_encryption_prompts_for_a_password() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f.txt"), b"secret payload").unwrap();
+
+    let out = run_with_stdin(
+        dir.path(),
+        RAR_CLI,
+        &["a", "-m0", "-hp", "-idq", "hp.rar", "f.txt"],
+        b"hppw
+",
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Headers are encrypted, so a listing without the password cannot even
+    // see the file names (that is what -hp buys over -p).
+    let out = run(&["l", "-idq", "hp.rar"], dir.path());
+    assert!(
+        !out.status.success(),
+        "an -hp archive must not list without a password: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    // `-idq` would suppress the table itself, so list without it here.
+    let out = run(&["l", "-phppw", "hp.rar"], dir.path());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("f.txt"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
 /// Repeated switches are tolerated with last-wins semantics, like WinRAR.
 #[test]
 fn cli_repeated_switches_last_wins() {

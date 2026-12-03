@@ -1,6 +1,15 @@
-//! Shared `-p<password>` argument and prompt-safety validation.
+//! Shared `-p<password>` argument and its prompt form.
+//!
+//! WinRAR: "If you omit a password in command line, you will be prompted with
+//! \"Enter password\" message. You can also use file redirection or pipe to
+//! specify a password if <pwd> parameter is missing." (Rar.txt, `-p[pwd]`), and
+//! "-p- Do not query password". So a bare `-p` is a *prompt*, not an error:
+//! [`resolve_bare_password`] turns it into the same `--password=<value>` token
+//! an explicit `-p<value>` produces, asking on the console (echo off) when
+//! stdin is a terminal and reading the piped line otherwise.
 
 use clap::Args;
+use zeroize::Zeroizing;
 
 /// Common `-p<password>` argument shared by every command.
 #[derive(Args, Clone)]
@@ -17,32 +26,166 @@ pub struct PasswordArgs {
     pub password: Option<String>,
 }
 
-/// Reject password switches that are syntactically missing a value. Bare
-/// short `-p` is normalized to the private `--password-prompt` marker so it
-/// cannot be confused with `--password secret`. `-p-` normalizes to an empty
-/// explicit value and is intentionally accepted.
-pub fn reject_bare_password(args: &[String]) -> Result<(), String> {
-    let missing_value = args.iter().enumerate().any(|(index, arg)| {
-        arg == "--password-prompt"
-            || (arg == "--password" && args.get(index + 1).is_none_or(|next| next.starts_with('-')))
-    });
-    if missing_value {
-        Err("bare -p requires a secure no-echo password prompt, which is not supported; use -p<PASSWORD>, --password PASSWORD, or -p- to disable password use".into())
-    } else {
-        Ok(())
+/// Prompt text, matching the official tools ("Enter password: ").
+const PROMPT: &str = "Enter password: ";
+
+/// Resolve every password the command line left to the console.
+///
+/// Two forms ask for one:
+///
+/// - a value-less `-p` / `--password`. `common::normalize_switch` maps a bare
+///   `-p` to the private `--password-prompt` marker (clap has no such option,
+///   and `num_args = 1` would otherwise treat the next argument — usually the
+///   archive name — as the password); bare `--password` with nothing after it,
+///   or with another switch after it, is the same case;
+/// - a bare `-hp` when no password switch is present: Rar.txt documents it as
+///   "-hp[p] … similar to -p[pwd]", and WinRAR prompts for the password the
+///   header encryption needs.
+///
+/// `-p-` becomes an empty value and is left alone, and `-p<value>` /
+/// `--password <value>` never reach the prompt.
+pub fn resolve_bare_password(args: &mut Vec<String>) -> Result<(), String> {
+    resolve_bare_password_with(args, || crate::secret::read_password(PROMPT))
+}
+
+fn resolve_bare_password_with(
+    args: &mut Vec<String>,
+    read: impl FnOnce() -> Option<Zeroizing<String>>,
+) -> Result<(), String> {
+    let bare: Vec<usize> = args
+        .iter()
+        .enumerate()
+        .filter(|(index, arg)| {
+            arg.as_str() == "--password-prompt"
+                || (arg.as_str() == "--password"
+                    && args.get(index + 1).is_none_or(|next| next.starts_with('-')))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    // `-hp` needs a password too; without a `-p` (or `-hp<pwd>`, which clap
+    // turns into a value) the official tool asks for it here.
+    let has_password_switch = args.iter().any(|arg| arg.starts_with("--password"));
+    let header_encryption_needs_one =
+        !has_password_switch && args.iter().any(|arg| arg == "--header-encrypt");
+    if bare.is_empty() && !header_encryption_needs_one {
+        return Ok(());
     }
+    let Some(password) = read() else {
+        return Err("no password was entered".into());
+    };
+    for index in bare {
+        // One prompt for repeated switches: WinRAR asks once and uses that
+        // password for the command. The `=` form keeps a password that starts
+        // with `-` from being parsed as a switch.
+        args[index] = format!("--password={}", password.as_str());
+    }
+    if header_encryption_needs_one {
+        args.push(format!("--password={}", password.as_str()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::reject_bare_password;
+    use super::{PROMPT, resolve_bare_password_with};
+    use zeroize::Zeroizing;
+
+    fn resolve(args: &mut Vec<String>, password: Option<&str>) -> Result<(), String> {
+        resolve_bare_password_with(args, || password.map(|pw| Zeroizing::new(pw.to_string())))
+    }
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
 
     #[test]
-    fn bare_password_is_distinct_from_explicit_values_and_disable() {
-        assert!(reject_bare_password(&["--password-prompt".into()]).is_err());
-        assert!(reject_bare_password(&["--password".into()]).is_err());
-        assert!(reject_bare_password(&["--password".into(), "secret".into()]).is_ok());
-        assert!(reject_bare_password(&["--password=".into()]).is_ok());
-        assert!(reject_bare_password(&["--password=secret".into()]).is_ok());
+    fn bare_short_flag_becomes_the_prompted_value() {
+        let mut given = args(&["a", "texts.rar", "*.txt", "--password-prompt"]);
+        assert!(resolve(&mut given, Some("secret")).is_ok());
+        assert_eq!(
+            given,
+            args(&["a", "texts.rar", "*.txt", "--password=secret"])
+        );
+    }
+
+    #[test]
+    fn bare_long_flag_without_a_value_is_also_a_prompt() {
+        let mut given = args(&["x", "texts.rar", "--password"]);
+        assert!(resolve(&mut given, Some("secret")).is_ok());
+        assert_eq!(given, args(&["x", "texts.rar", "--password=secret"]));
+
+        // A following switch means the value is missing, as with `-p -y`.
+        let mut given = args(&["x", "texts.rar", "--password", "-y"]);
+        assert!(resolve(&mut given, Some("secret")).is_ok());
+        assert_eq!(given, args(&["x", "texts.rar", "--password=secret", "-y"]));
+    }
+
+    #[test]
+    fn bare_header_encryption_asks_for_the_password_it_needs() {
+        // `-hp` reaches this point as `normalize_switch` spelled it.
+        let mut given = args(&["a", "--header-encrypt", "secret.rar", "report.txt"]);
+        assert!(resolve(&mut given, Some("pw")).is_ok());
+        assert_eq!(
+            given,
+            args(&[
+                "a",
+                "--header-encrypt",
+                "secret.rar",
+                "report.txt",
+                "--password=pw"
+            ])
+        );
+
+        // An explicit password switch (including the disable form) means the
+        // command line already decided; nothing is asked.
+        for given in [
+            args(&["a", "--header-encrypt", "--password-prompt", "secret.rar"]),
+            args(&["a", "--header-encrypt", "--password=", "secret.rar"]),
+            args(&["a", "--header-encrypt=pw2", "secret.rar"]),
+        ] {
+            let mut untouched = given.clone();
+            assert!(resolve(&mut untouched, Some("pw")).is_ok());
+            if given.iter().any(|arg| arg == "--password-prompt") {
+                continue; // the bare `-p` is answered, `-hp` is not re-asked
+            }
+            assert_eq!(untouched, given);
+        }
+    }
+
+    #[test]
+    fn explicit_values_and_the_disable_form_are_untouched() {
+        for given in [
+            args(&["x", "texts.rar", "--password=secret"]),
+            args(&["x", "texts.rar", "--password", "secret"]),
+            args(&["x", "texts.rar", "--password="]),
+        ] {
+            let mut untouched = given.clone();
+            assert!(resolve(&mut untouched, Some("other")).is_ok());
+            assert_eq!(untouched, given);
+        }
+    }
+
+    #[test]
+    fn repeated_prompts_share_one_entry() {
+        let mut given = args(&["x", "--password-prompt", "texts.rar", "--password"]);
+        assert!(resolve(&mut given, Some("secret")).is_ok());
+        assert_eq!(
+            given,
+            args(&["x", "--password=secret", "texts.rar", "--password=secret"])
+        );
+    }
+
+    #[test]
+    fn a_closed_console_aborts_instead_of_using_an_empty_password() {
+        let mut given = args(&["x", "texts.rar", "--password-prompt"]);
+        let error = resolve(&mut given, None).expect_err("closed stdin must abort");
+        assert!(error.contains("no password"), "{error}");
+        // The token is left as it came in, so nothing downstream sees a value.
+        assert_eq!(given, args(&["x", "texts.rar", "--password-prompt"]));
+    }
+
+    #[test]
+    fn the_prompt_matches_the_official_wording() {
+        assert_eq!(PROMPT, "Enter password: ");
     }
 }

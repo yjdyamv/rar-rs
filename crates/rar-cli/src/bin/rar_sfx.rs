@@ -23,6 +23,8 @@ use rar_rs::{ArchiveReader, ErrorCode, ExtractOptions, OpenOptions, OverwriteCho
 
 #[path = "../error.rs"]
 mod error;
+#[path = "../secret.rs"]
+mod secret;
 
 /// The action to take, mirroring WinRAR's SFX commands.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -332,62 +334,10 @@ fn overwrite_prompt() -> Arc<rar_rs::OverwritePrompt> {
 /// Prompt for a password, reading it without echo. `None` means stdin was
 /// closed (the caller aborts).
 fn prompt_password(name: &str) -> Option<String> {
-    print!("Enter password (will not be echoed) for {name}: ");
-    let _ = io::stdout().flush();
-    let mut line = String::new();
-    let read = read_secret(&mut line).ok()?;
-    let _ = io::stdout().write_all(b"\n");
-    if read == 0 {
-        return None;
-    }
-    Some(line.trim_end_matches(['\r', '\n']).to_string())
-}
-
-#[cfg(unix)]
-fn read_secret(line: &mut String) -> io::Result<usize> {
-    use std::os::unix::io::AsRawFd;
-
-    let fd = io::stdin().as_raw_fd();
-    // SAFETY: `fd` is stdin's valid descriptor and `termios` is plain data.
-    let mut term: libc::termios = unsafe { std::mem::zeroed() };
-    let is_tty = unsafe { libc::isatty(fd) } == 1;
-    let restore = if is_tty && unsafe { libc::tcgetattr(fd, &mut term) } == 0 {
-        let saved = term;
-        let mut hidden = term;
-        hidden.c_lflag &= !libc::ECHO;
-        // SAFETY: `hidden` is a valid termios for this terminal.
-        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &hidden) };
-        Some(saved)
-    } else {
-        None
-    };
-    let read = io::stdin().read_line(line);
-    if let Some(saved) = restore {
-        // SAFETY: restore the mode captured above.
-        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &saved) };
-    }
-    read
-}
-
-#[cfg(windows)]
-fn read_secret(line: &mut String) -> io::Result<usize> {
-    use windows_sys::Win32::System::Console::{
-        ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
-    };
-
-    // SAFETY: console-mode calls on stdin; a non-console stdin simply fails
-    // `GetConsoleMode`, and the password is then read with echo as usual.
-    let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
-    let mut mode = 0u32;
-    let has_mode = unsafe { GetConsoleMode(handle, &mut mode) } != 0;
-    if has_mode {
-        unsafe { SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) };
-    }
-    let read = io::stdin().read_line(line);
-    if has_mode {
-        unsafe { SetConsoleMode(handle, mode) };
-    }
-    read
+    // The shared reader owns the echo-off plumbing (and the 127-character
+    // limit); the stub keeps its own wording, which names the archive.
+    secret::read_password(&format!("Enter password (will not be echoed) for {name}: "))
+        .map(|password| password.to_string())
 }
 
 fn aborted() -> u8 {

@@ -523,6 +523,16 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **CLI 错误类别不得被字符串化吞掉**：transaction 闭包、`open_editor`、
   `apply_version_edits`、comment/recovery/move 路径用 `CliResult` +
   `CliError::context(..)`，否则 `u -pwrong` 会从 11 退化成 fatal 2。
+- **裸 `-p` 要在 clap 之前就解析成值**：`common::normalize_switch` 把裸 `-p`
+  （以及后面没有值的 `--password`）变成 clap 不认识的 `--password-prompt`
+  标记——`num_args = 1` 会把它后面的档名当密码。`password::resolve_bare_password`
+  在 `error::parse_args` 之前把该标记（还有「没有任何密码开关时的裸 `-hp`」，
+  官方 `-hp[p]`）替换成 `--password=<值>`，所以 `--password-prompt` 必须留在
+  `common::switches_after_command` 的放行集里，否则会被当未知选项丢掉。
+  读密码统一走 `secret::read_password`：只在 stdin 真是终端时关回声，
+  管道/重定向就按一行读（官方 `rar -p texts.rar *.txt < psw.txt` 的形态），
+  127 字符按**字符**截断，EOF 等于用户中断（退出 255），绝不能退化成空密码。
+  `rar-sfx` 复用同一个读取器，只是保留自己带档名的提示语。
 - **选项结构可加性契约**：`ExtractOptions` 字段是
   `pub`，新加字段会打断穷举字面量的调用方——**用 `..Default::default()` 构造**；
   只有两个有意逐字段列出的映射点（CLI `ExtractRequest::options`、绑定
