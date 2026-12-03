@@ -1652,6 +1652,79 @@ fn buffered_read_enforces_the_dictionary_cap() {
     assert_eq!(reader.read_entry(id).unwrap(), payload);
 }
 
+/// `WriterOptions::kdf_strength` reaches the member's ENCR record, and
+/// `ExtractOptions::max_kdf_strength` refuses an archive above the caller's
+/// ceiling instead of deriving keys at 2^strength iterations.
+#[test]
+fn kdf_strength_is_written_and_can_be_capped_on_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kdf.rar");
+    let payload = vec![0x5Au8; 4096];
+    {
+        let mut rar = rar_rs::ArchiveWriter::create_with(
+            &path,
+            rar_rs::WriterOptions::default()
+                .password("pw")
+                .kdf_strength(20),
+        )
+        .unwrap();
+        rar.add_bytes("m.bin", &payload, opts(0)).unwrap();
+        rar.finish().unwrap();
+    }
+    // The strength is a stored header field, so the default cap (the format
+    // maximum) reads it back.
+    let mut rar =
+        ArchiveReader::open_with(&path, rar_rs::OpenOptions::new().password("pw")).unwrap();
+    assert_eq!(
+        rar.read_entry(rar.unique_entry("m.bin").unwrap()).unwrap(),
+        payload
+    );
+
+    // A lower ceiling rejects the member before the KDF runs: `2^20`
+    // iterations take seconds, and the error names the declared strength.
+    let mut rar =
+        ArchiveReader::open_with(&path, rar_rs::OpenOptions::new().password("pw")).unwrap();
+    let capped = rar_rs::ExtractOptions {
+        max_kdf_strength: 18,
+        ..Default::default()
+    };
+    let id = rar.unique_entry("m.bin").unwrap();
+    let error = rar.read_entry_with_options(id, capped).unwrap_err();
+    let text = error.to_string();
+    assert!(
+        matches!(error, rar_rs::RarError::LimitExceeded { .. }),
+        "expected a limit error, got {error:?}"
+    );
+    assert!(text.contains("strength 20"), "{text}");
+
+    // Header-level strength is capped the same way: opening must fail rather
+    // than derive the archive keys at the archive's own strength.
+    let hidden = dir.path().join("kdf-hp.rar");
+    {
+        let mut rar = rar_rs::ArchiveWriter::create_with(
+            &hidden,
+            rar_rs::WriterOptions::default()
+                .password("pw")
+                .encrypt_headers(true)
+                .kdf_strength(20),
+        )
+        .unwrap();
+        rar.add_bytes("m.bin", &payload, opts(0)).unwrap();
+        rar.finish().unwrap();
+    }
+    let error = rar_rs::ArchiveReader::open_with(
+        &hidden,
+        rar_rs::OpenOptions::new()
+            .password("pw")
+            .max_kdf_strength(18),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, rar_rs::RarError::LimitExceeded { .. }),
+        "expected a limit error, got {error:?}"
+    );
+}
+
 /// A truncated `.rev` (interrupted copy, partial download) must fail the
 /// rebuild with an error, not panic on an out-of-range slice.
 #[test]

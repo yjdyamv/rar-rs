@@ -156,6 +156,9 @@ pub(crate) trait StreamOps {
 pub(crate) trait HeaderCryptoOps {
     /// The archive password, when one was supplied.
     fn password(&self) -> Option<&str>;
+    /// RAR5 KDF strength exponent (`2^strength` iterations) every encryption
+    /// record this archive writes uses.
+    fn kdf_strength(&self) -> u8;
     /// Whether archive headers are encrypted (`-hp`).
     fn header_encryption(&self) -> bool;
     /// Parsed archive-level encryption parameters, when headers are encrypted.

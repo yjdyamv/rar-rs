@@ -769,8 +769,12 @@ pub(super) fn add_file_streaming(
     if packed_size >= file_size {
         // Compression is a net loss: fall back to streaming STORE.
         crate::format::shared::write_ops::reset_solid_chain(cx);
-        let (header_crc, extra_data, stored_hash, encr) =
-            super::emit::payload_extra_and_crc(cx.password(), plain_crc, plain_blake);
+        let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
+            cx.password(),
+            cx.kdf_strength(),
+            plain_crc,
+            plain_blake,
+        );
         let mut plan = MemberPlan {
             name: name.to_string(),
             unpacked_size: file_size,
@@ -791,8 +795,12 @@ pub(super) fn add_file_streaming(
         return Ok(());
     }
 
-    let (header_crc, extra_data, stored_hash, encr) =
-        super::emit::payload_extra_and_crc(cx.password(), plain_crc, plain_blake);
+    let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
+        cx.password(),
+        cx.kdf_strength(),
+        plain_crc,
+        plain_blake,
+    );
     let mut plan = MemberPlan {
         name: name.to_string(),
         unpacked_size: file_size,
@@ -909,7 +917,7 @@ pub(crate) fn write_stream_record(
             // encrypted after compression, like every other member.
             let session = crypto::MemberEncryption::generate_with_flags(
                 password,
-                crate::crypto::ENCR_PBKDF2_ITER_LOG,
+                cx.kdf_strength(),
                 crate::crypto::ENCR_FLAG_CHECKSUM,
             );
             let mut extra = session.extra_bytes();

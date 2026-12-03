@@ -3,7 +3,6 @@
 //! paths.
 
 use crate::crypto;
-use crate::crypto::ENCR_PBKDF2_ITER_LOG;
 use crate::engine::ArchiveEntry;
 use crate::engine::Engine;
 use crate::engine::MemberPlan;
@@ -527,6 +526,7 @@ pub(super) fn write_split_member(
 #[allow(clippy::type_complexity)]
 pub(crate) fn payload_extra_and_crc(
     password: Option<&str>,
+    kdf_strength: u8,
     plain_crc: u32,
     plain_blake: Option<[u8; 32]>,
 ) -> (
@@ -536,7 +536,7 @@ pub(crate) fn payload_extra_and_crc(
     Option<crypto::MemberEncryption>,
 ) {
     if let Some(password) = password {
-        let session = crypto::MemberEncryption::generate(password, ENCR_PBKDF2_ITER_LOG);
+        let session = crypto::MemberEncryption::generate(password, kdf_strength);
         let header_crc = session.mac_crc32(plain_crc);
         let stored_hash = plain_blake.map(|h| session.mac_hash32(h));
         let mut extra = session.extra_bytes();

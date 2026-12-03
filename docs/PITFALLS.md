@@ -403,7 +403,27 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   把它封顶在 `MAX_KDF_COUNT_LOG = 24`（`crypto/rar50.rs`，头加密与成员加密两处解析
   都查），超过直接 `Err`——否则恶意档写 255 能触发天量迭代拖死进程。写侧默认
   2¹⁵；WinRAR 控制台没有抬升迭代的开关，没有已知实现产出 >24 的档，所以正常归档
-  不会撞到它。要打开手工造的超限档需显式放宽（当前不提供开关）。
+  不会撞到它。读写两侧现在各有一个旋钮：写侧 `CreateOptions::kdf_strength`
+  （`WriterOptions::kdf_strength`，默认 15，`0..=24`，超过在 `validate_combinations`
+  就拒），读侧 `ExtractOptions::max_kdf_strength`（默认 24＝格式上限，只能往小调，
+  用于批量处理不信任归档）。读侧的三个入口都要查，漏一个就等于没封顶：成员 ENCR
+  记录（`payload::read_packed`）、"STM" 服务记录（`read_streams_with`）、
+  归档级 ENCR 头（`headers::derive_header_key` 走 `CatalogBuilder`，因为那一处是
+  在扫描期就派生密钥，`ExtractOptions` 还没机会生效；`ArchiveReader::open_with` 因此
+  经 `RarArchive::open_capped` 在扫描前把上限装进 `read_ctx`）。
+
+- **随机数只有一处来源，且不用于文件名**：盐与 IV 全部来自 `rand::fill`
+  （`ThreadRng`，ChaCha12，OS 播种，`rand 0.10` 文档明确它是密码学安全的），共 6 处：
+  `crypto/rar50.rs`（成员 salt+IV）、`archive/engine.rs` 与 `archive/create.rs`、
+  `archive/mod.rs`（头加密 IV）、`format/rar4/write/encode.rs`、`format/rar4/comment.rs`
+  （RAR29/注释 8 字节盐）。两个容易改错的地方：暂存文件名是**计数器 + `create_new`**
+  （`.name.N.tmp`，O_EXCL），可预测是有意的——预置同名文件/链接只会让调用失败并进位，
+  换成随机名反而不利于崩溃后找回；恢复记录的 8 字节 nonce 也是**故意确定**的
+  （`crc64` of 首个 parity 分片，`recovery/rar50/encode.rs` 两处），官方用
+  `CryptGenRandom` 但 repair 会忽略该字段，写随机值只会让 `-rr` 输出不可复现。
+  另外 `ThreadRng` 文档说明"fork 后不会自动重播种"：本库不在 `fork` 后继续用同一个
+  `ThreadRng`（没有 fork 的服务端用法），若将来引入必须显式 `reseed`。
+  历史档的 `rar15/20/30` 加密按格式就是弱算法，只能读，不能用来写新档。
 
 ## 恢复与编辑
 

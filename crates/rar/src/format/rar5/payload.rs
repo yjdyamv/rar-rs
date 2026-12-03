@@ -72,6 +72,15 @@ fn size_to_usize(size: u64, name: &str, what: &str) -> RarResult<usize> {
     })
 }
 
+/// Ceilings applied while reading one member's packed payload: the packed byte
+/// budget (`ExtractOptions::max_packed_bytes`) and the RAR5 key-derivation
+/// strength ceiling (`ExtractOptions::max_kdf_strength`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PayloadLimits {
+    pub(crate) max_packed: u64,
+    pub(crate) max_kdf_strength: u8,
+}
+
 /// Read a member's full packed payload from the reader with per-chunk CRC
 /// verification, decrypting when the header carries an encryption extra
 /// record (keys derived once, reused for integrity verification).
@@ -81,9 +90,13 @@ pub(crate) fn read_packed<R: ChunkReader + ?Sized>(
     chunks: &[DataChunk],
     name: &str,
     password: Option<&str>,
-    max_packed: u64,
+    limits: PayloadLimits,
     cancel: impl Fn() -> RarResult<()>,
 ) -> RarResult<DecryptedPayload> {
+    let PayloadLimits {
+        max_packed,
+        max_kdf_strength,
+    } = limits;
     let mut total_packed = 0u64;
     for c in chunks {
         total_packed = total_packed.checked_add(c.packed_size).ok_or_else(|| {
@@ -141,6 +154,22 @@ pub(crate) fn read_packed<R: ChunkReader + ?Sized>(
     } else {
         None
     };
+    // The KDF strength is a plain header byte and each step doubles the
+    // iteration count, so an untrusted archive can ask for 2^24 chained
+    // HMAC-SHA256 passes (~seconds of CPU) per password attempt. Refuse it
+    // before deriving anything; the caller's cap defaults to the format
+    // maximum, so ordinary archives are unaffected.
+    if let Some(ref p) = params
+        && p.strength > max_kdf_strength
+    {
+        return Err(RarError::limit_exceeded(
+            u64::from(max_kdf_strength),
+            format!(
+                "{name}: key derivation strength {} exceeds the extraction cap",
+                p.strength
+            ),
+        ));
+    }
     let keys = if let Some(ref p) = params {
         let password = password
             .ok_or_else(|| RarError::encrypted(format!("{name}: encrypted, no password set")))?;

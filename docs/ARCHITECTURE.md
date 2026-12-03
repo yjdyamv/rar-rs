@@ -208,7 +208,10 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
 - 同一层内允许同级边：`codec` 只向 `options` 取过滤器策略，即
   `FilterOptions`/`FilterMode` 这对 `-mcd`/`-mce` 的 auto/disabled/forced 三态与
   delta 声道。这三态是 CLI 语义的一部分，在 `codec` 里再抄一份枚举就会漂移，
-  故宁可保留这条同级边（见 `docs/dependency-matrix.txt`）。
+  故宁可保留这条同级边；`options` 反过来只向 `crypto` 取 KDF 强度上下限
+  （`ENCR_PBKDF2_ITER_LOG` 作默认、`MAX_KDF_COUNT_LOG` 作校验上限），因为
+  校验用的界必须与派生时真正执行的界是同一条常量，在 `options` 里重抄一个 24
+  就会漂移。两条同级边都记在 `docs/dependency-matrix.txt`。
 
 以上每条都由 `tests/architecture_boundaries.rs` 在源码行级别钉住。
 

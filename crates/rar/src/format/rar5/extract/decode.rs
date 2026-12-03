@@ -109,6 +109,7 @@ pub(crate) fn read_streams_with<R: crate::format::rar5::payload::ChunkReader + ?
     password: Option<&str>,
     limit: u64,
     max_dict_size: Option<u64>,
+    max_kdf_strength: u8,
 ) -> RarResult<Vec<(String, Vec<u8>, bool)>> {
     let mut out = Vec::with_capacity(records.len());
     for s in records {
@@ -149,6 +150,21 @@ pub(crate) fn read_streams_with<R: crate::format::rar5::payload::ChunkReader + ?
                 format!(
                     "NTFS stream {:?} dictionary size {dict_bytes} bytes exceeds the extraction cap (use -mdx to raise it)",
                     s.name
+                ),
+            ));
+        }
+        // Same KDF-strength ceiling as a member's ENCR record: the stream's
+        // own record carries a header-declared strength, and deriving keys at
+        // 2^24 iterations would stall the extraction before any bytes are
+        // read.
+        if let Some(params) = s.params.as_ref()
+            && params.strength > max_kdf_strength
+        {
+            return Err(RarError::limit_exceeded(
+                u64::from(max_kdf_strength),
+                format!(
+                    "NTFS stream {:?} key derivation strength {} exceeds the extraction cap",
+                    s.name, params.strength
                 ),
             ));
         }
@@ -198,7 +214,7 @@ pub(crate) fn read_member_streams(
 ) -> RarResult<Vec<(String, Vec<u8>)>> {
     // Gather everything owned first: the reader below borrows the engine
     // mutably, so the options and the record list must not come from it.
-    let (records, limit, max_dict_size, password) = {
+    let (records, limit, max_dict_size, max_kdf_strength, password) = {
         let p = cx.parts();
         let options = &p.read_ctx().extract_options;
         let records: Vec<crate::engine::StreamRecord> = p
@@ -212,6 +228,7 @@ pub(crate) fn read_member_streams(
             records,
             options.metadata_limit(),
             options.max_dict_size,
+            options.max_kdf_strength,
             p.password.map(str::to_owned),
         )
     };
@@ -226,6 +243,7 @@ pub(crate) fn read_member_streams(
         password.as_deref(),
         limit,
         max_dict_size,
+        max_kdf_strength,
     )?;
     Ok(streams
         .into_iter()
@@ -240,6 +258,7 @@ pub(crate) fn read_member_streams(
 pub(crate) fn read_packed_data(cx: &mut dyn Engine, idx: usize) -> RarResult<DecryptedPayload> {
     let max_packed = crate::format::shared::extract::max_packed_bytes(cx);
     let p = cx.parts();
+    let max_kdf_strength = p.read_ctx().extract_options.max_kdf_strength;
     let entry = &p.entries[idx];
     let hdr = &entry.header;
     let mut reader = crate::format::rar5::payload::StreamReader {
@@ -252,7 +271,10 @@ pub(crate) fn read_packed_data(cx: &mut dyn Engine, idx: usize) -> RarResult<Dec
         &entry.chunks,
         &hdr.name,
         p.password,
-        max_packed,
+        crate::format::rar5::payload::PayloadLimits {
+            max_packed,
+            max_kdf_strength,
+        },
         || {
             if p.cancel
                 .is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))

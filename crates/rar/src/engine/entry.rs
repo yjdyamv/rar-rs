@@ -76,6 +76,9 @@ pub(crate) struct PreparedEntry {
 #[cfg(feature = "parallel")]
 pub(crate) struct BatchPrepareCtx<'a> {
     pub(crate) password: Option<&'a str>,
+    /// RAR5 KDF strength for the per-member encryption records this batch
+    /// writes (salted from the archive's `CreateOptions`).
+    pub(crate) kdf_strength: u8,
     pub(crate) blake2: bool,
     pub(crate) dict_size_log: Option<u8>,
     pub(crate) dict_size_bytes: Option<u64>,

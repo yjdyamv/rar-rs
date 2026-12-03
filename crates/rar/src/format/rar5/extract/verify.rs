@@ -35,6 +35,19 @@ pub(crate) fn archive_block_key(cx: &dyn Engine) -> RarResult<Option<[u8; 32]>> 
     let Some(password) = cx.password() else {
         return Ok(None);
     };
+    // A scan of a header-encrypted archive derives each volume's key here
+    // without passing through `handle_archive_encrypt_header`, so the strength
+    // ceiling is enforced a second time rather than relying on that call.
+    let cap = cx.read_ctx().extract_options.max_kdf_strength;
+    if encr.strength > cap {
+        return Err(RarError::limit_exceeded(
+            u64::from(cap),
+            format!(
+                "archive header key derivation strength {} exceeds the extraction cap",
+                encr.strength
+            ),
+        ));
+    }
     encr.get_key(password).map(Some)
 }
 

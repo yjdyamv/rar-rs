@@ -23,7 +23,7 @@ format             -> codec, crc32, crypto, detect, engine, error, fs, model, op
 fs                 -> error
 io_util            -> (none)
 model              -> (none)
-options            -> error, version
+options            -> crypto, error, version
 parallel           -> (none)
 platform           -> (none)
 recovery           -> crc32, detect, error, format, fs, io_util, vint, write_progress
@@ -33,3 +33,4 @@ version            -> (none)
 vint               -> (none)
 wire               -> crypto, format, recovery, vint
 write_progress     -> (none)
+(crate root)       -> crypto

@@ -146,6 +146,7 @@ fn prepare_batch_wave(
 
     let ctx = BatchPrepareCtx {
         password: cx.password(),
+        kdf_strength: cx.kdf_strength(),
         blake2: cx.write_ctx().meta.blake2,
         dict_size_log: cx.write_ctx().compression.dict_size_log,
         dict_size_bytes: cx.write_ctx().compression.dict_size_bytes,
@@ -576,7 +577,7 @@ fn prepared_from_payload(
     payload: Vec<u8>,
 ) -> RarResult<PreparedEntry> {
     let (header_crc, extra_data, stored_hash, encr) =
-        super::emit::payload_extra_and_crc(ctx.password, plain_crc, plain_blake);
+        super::emit::payload_extra_and_crc(ctx.password, ctx.kdf_strength, plain_crc, plain_blake);
     let mut plan = MemberPlan {
         name: name.to_string(),
         unpacked_size: data_len as u64,

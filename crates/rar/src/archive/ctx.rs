@@ -112,6 +112,10 @@ impl HeaderCryptoOps for RarArchive {
         self.password.as_deref()
     }
 
+    fn kdf_strength(&self) -> u8 {
+        self.kdf_strength
+    }
+
     fn header_encryption(&self) -> bool {
         self.header_encryption
     }

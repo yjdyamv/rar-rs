@@ -124,6 +124,7 @@ impl RarArchive {
         }
         let limit = self.read_ctx().extract_options.metadata_limit();
         let max_dict_size = self.read_ctx().extract_options.max_dict_size;
+        let max_kdf_strength = self.read_ctx().extract_options.max_kdf_strength;
         let password = self.password.clone();
         let streams = crate::format::rar5::extract::read_streams_with(
             &records,
@@ -131,6 +132,7 @@ impl RarArchive {
             password.as_deref(),
             limit,
             max_dict_size,
+            max_kdf_strength,
         )?;
         for (name, data, was_encrypted) in streams {
             let password = if was_encrypted {

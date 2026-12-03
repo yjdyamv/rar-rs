@@ -76,6 +76,7 @@ pub enum ScanStrategy {
 pub struct OpenOptions {
     password: Option<String>,
     scan_strategy: ScanStrategy,
+    max_kdf_strength: Option<u8>,
 }
 
 impl OpenOptions {
@@ -104,6 +105,20 @@ impl OpenOptions {
         self.scan_strategy = strategy;
         self
     }
+
+    /// Refuse an archive whose key-derivation strength exceeds `max` (see
+    /// [`ExtractOptions::max_kdf_strength`](crate::options::ExtractOptions::max_kdf_strength)).
+    ///
+    /// Unset keeps the format maximum, so ordinary archives are unaffected.
+    /// Lower it before opening archives from an untrusted source: the
+    /// strength is a plain header byte, and at 24 the derivation is roughly
+    /// 16M chained HMAC-SHA256 passes — seconds of CPU that would otherwise be
+    /// spent before the caller can look at the archive.
+    #[must_use]
+    pub fn max_kdf_strength(mut self, max: u8) -> Self {
+        self.max_kdf_strength = Some(max);
+        self
+    }
 }
 
 impl fmt::Debug for OpenOptions {
@@ -111,6 +126,7 @@ impl fmt::Debug for OpenOptions {
         f.debug_struct("OpenOptions")
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .field("scan_strategy", &self.scan_strategy)
+            .field("max_kdf_strength", &self.max_kdf_strength)
             .finish()
     }
 }
@@ -410,19 +426,14 @@ impl ArchiveReader {
         let OpenOptions {
             password,
             scan_strategy,
+            max_kdf_strength,
         } = options;
-        let archive = match (scan_strategy, password.as_deref()) {
-            (ScanStrategy::Full, None) => RarArchive::open(path)?,
-            (ScanStrategy::Full, Some(password)) => RarArchive::open_with_password(path, password)?,
-            (ScanStrategy::PreferQuickOpen, None) => RarArchive::open_quick(path)?,
-            (ScanStrategy::PreferQuickOpen, Some(password)) => {
-                RarArchive::open_quick_with_password(path, password)?
-            }
-            (ScanStrategy::QuickOpenComplete, None) => RarArchive::open_quick_complete(path)?,
-            (ScanStrategy::QuickOpenComplete, Some(password)) => {
-                RarArchive::open_quick_complete_with_password(path, password)?
-            }
-        };
+        let archive = RarArchive::open_capped(
+            path,
+            password.as_deref(),
+            scan_strategy,
+            max_kdf_strength.unwrap_or(crate::MAX_KDF_STRENGTH),
+        )?;
         Ok(Self { archive })
     }
 

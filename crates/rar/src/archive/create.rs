@@ -11,7 +11,6 @@ use super::{
     volume_path_rar4,
 };
 use crate::crypto;
-use crate::crypto::ENCR_PBKDF2_ITER_LOG;
 use crate::detect::RAR5_SIGNATURE;
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::headers::EndOfArchiveHeader;
@@ -141,7 +140,7 @@ impl RarArchive {
                 .as_ref()
                 .ok_or_else(|| RarError::encrypted("header encryption requires a password"))?;
             let (encr, keys) =
-                crypto::EncryptionParams::generate_with_keys(password, ENCR_PBKDF2_ITER_LOG);
+                crypto::EncryptionParams::generate_with_keys(password, self.kdf_strength);
             self.archive_encr = Some(encr);
             self.archive_keys = Some(keys);
         }

@@ -23,8 +23,8 @@ pub(crate) use rar50::constant_time_eq;
 // reachable as `crypto::rar50::*` for the encryption code itself.
 pub use rar50::{
     Aes256CbcStream, DerivedKeys, ENCR_FLAG_CHECKSUM, ENCR_IV_SIZE, ENCR_PBKDF2_ITER_LOG,
-    EncryptionParams, decrypt_data, derive_keys, encrypt_data, parse_encryption_extra,
-    zero_padded_len,
+    EncryptionParams, MAX_KDF_COUNT_LOG, decrypt_data, derive_keys, encrypt_data,
+    parse_encryption_extra, zero_padded_len,
 };
 
 /// The longest password any RAR key derivation sees.

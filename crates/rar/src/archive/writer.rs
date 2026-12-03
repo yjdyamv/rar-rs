@@ -115,6 +115,8 @@ pub struct WriterOptions {
     pub(super) blake2: bool,
     password: Option<String>,
     pub(super) encrypt_headers: bool,
+    /// RAR5 KDF strength exponent for member/header encryption records.
+    kdf_strength: u8,
     pub(super) recovery_percent: Option<u8>,
     pub(super) recovery_sectors: Option<u32>,
     pub(super) recovery_volumes_percent: Option<u8>,
@@ -146,6 +148,7 @@ impl Default for WriterOptions {
             blake2: false,
             password: None,
             encrypt_headers: false,
+            kdf_strength: crate::options::DEFAULT_KDF_STRENGTH,
             recovery_percent: None,
             recovery_sectors: None,
             recovery_volumes_percent: None,
@@ -268,6 +271,22 @@ impl WriterOptions {
     #[must_use]
     pub fn encrypt_headers(mut self, enabled: bool) -> Self {
         self.encrypt_headers = enabled;
+        self
+    }
+
+    /// Set the RAR5 key-derivation strength: the KDF runs `2^strength`
+    /// chained HMAC-SHA256 iterations per password guess, so every step doubles
+    /// both the cost of a brute-force attack and the cost of opening the
+    /// archive. Range `0..=24`; out-of-range values are rejected at
+    /// validation.
+    ///
+    /// WinRAR writes 15 (32768 iterations) and offers no switch for it, which
+    /// stays the default. The strength is a stored field, so a higher value
+    /// stays readable by every RAR5 reader — WinRAR included. Only the RAR5
+    /// container has the field; the legacy writers ignore it.
+    #[must_use]
+    pub fn kdf_strength(mut self, strength: u8) -> Self {
+        self.kdf_strength = strength;
         self
     }
 
@@ -437,6 +456,7 @@ impl WriterOptions {
             quick_open: self.quick_open || self.quick_open_auto,
             encrypt_headers: self.encrypt_headers,
             password: self.password.as_deref(),
+            kdf_strength: self.kdf_strength,
             recovery_percent: self.recovery_percent,
             recovery_sectors: self.recovery_sectors,
             recovery_volumes_percent: self.recovery_volumes_percent,
@@ -490,6 +510,7 @@ impl WriterOptions {
             blake2: self.blake2,
             password: self.password,
             encrypt_headers: self.encrypt_headers,
+            kdf_strength: self.kdf_strength,
             recovery_percent: self.recovery_percent,
             recovery_sectors: self.recovery_sectors,
             recovery_volumes_percent: self.recovery_volumes_percent,
@@ -523,6 +544,7 @@ impl fmt::Debug for WriterOptions {
             .field("blake2", &self.blake2)
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .field("encrypt_headers", &self.encrypt_headers)
+            .field("kdf_strength", &self.kdf_strength)
             .field("recovery_percent", &self.recovery_percent)
             .field("recovery_volumes_percent", &self.recovery_volumes_percent)
             .field("recovery_volume_count", &self.recovery_volume_count)

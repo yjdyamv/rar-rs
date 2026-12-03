@@ -53,6 +53,20 @@ impl RarArchive {
         let password = self.password.as_ref().ok_or_else(|| {
             RarError::encrypted("archive has encrypted headers; provide a password")
         })?;
+        // Every header below this one is decrypted with keys derived from this
+        // record, so the strength ceiling has to be enforced here: `2^24`
+        // chained HMAC-SHA256 passes are several seconds of CPU per attempt,
+        // and this record is plaintext even in an otherwise opaque archive.
+        let cap = self.read_ctx().extract_options.max_kdf_strength;
+        if params.strength > cap {
+            return Err(RarError::limit_exceeded(
+                u64::from(cap),
+                format!(
+                    "archive header key derivation strength {} exceeds the extraction cap",
+                    params.strength
+                ),
+            ));
+        }
         let keys = params
             .derive_and_verify(password)?
             .ok_or(RarError::WrongPassword)?;

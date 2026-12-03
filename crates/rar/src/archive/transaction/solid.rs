@@ -187,6 +187,7 @@ impl SolidChainState {
         let (header_crc, mut extra_data, stored_hash, encr) =
             crate::format::rar5::write::emit::payload_extra_and_crc(
                 password,
+                archive.kdf_strength,
                 plain_crc,
                 plain_blake,
             );
@@ -256,7 +257,10 @@ impl RarArchive {
             &entry.chunks,
             &hdr.name,
             self.password.as_deref(),
-            crate::format::shared::extract::max_packed_bytes(self),
+            crate::format::rar5::payload::PayloadLimits {
+                max_packed: crate::format::shared::extract::max_packed_bytes(self),
+                max_kdf_strength: crate::crypto::MAX_KDF_COUNT_LOG,
+            },
             || Ok(()),
         )
     }

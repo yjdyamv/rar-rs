@@ -428,8 +428,12 @@ pub(crate) fn add_file_rar5(
             cx.write_ctx().meta.blake2,
             cx.cancel_flag(),
         )?;
-        let (header_crc, extra_data, stored_hash, encr) =
-            super::emit::payload_extra_and_crc(cx.password(), plain_crc, plain_blake);
+        let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
+            cx.password(),
+            cx.kdf_strength(),
+            plain_crc,
+            plain_blake,
+        );
         let mut plan = MemberPlan {
             name: name.clone(),
             unpacked_size: file_size,
@@ -568,8 +572,12 @@ pub(crate) fn add_file_rar5(
         if !solid_mode {
             crate::format::shared::write_ops::reset_solid_chain(cx);
         }
-        let (header_crc, extra_data, stored_hash, encr) =
-            super::emit::payload_extra_and_crc(cx.password(), plain_crc, plain_blake);
+        let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
+            cx.password(),
+            cx.kdf_strength(),
+            plain_crc,
+            plain_blake,
+        );
         let mut plan = MemberPlan {
             name: name.clone(),
             unpacked_size: file_size,
@@ -666,8 +674,12 @@ pub(crate) fn add_file_rar5(
     if packed.len() as u64 >= file_size && !chain_compresses {
         // Compression is a net loss: fall back to streaming STORE.
         crate::format::shared::write_ops::reset_solid_chain(cx);
-        let (header_crc, extra_data, stored_hash, encr) =
-            super::emit::payload_extra_and_crc(cx.password(), plain_crc, plain_blake);
+        let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
+            cx.password(),
+            cx.kdf_strength(),
+            plain_crc,
+            plain_blake,
+        );
         let mut plan = MemberPlan {
             name: name.clone(),
             unpacked_size: file_size,
@@ -688,8 +700,12 @@ pub(crate) fn add_file_rar5(
         return Ok(());
     }
 
-    let (header_crc, extra_data, stored_hash, encr) =
-        super::emit::payload_extra_and_crc(cx.password(), plain_crc, plain_blake);
+    let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
+        cx.password(),
+        cx.kdf_strength(),
+        plain_crc,
+        plain_blake,
+    );
     let mut plan = MemberPlan {
         name: name.clone(),
         unpacked_size: file_size,
@@ -976,8 +992,12 @@ pub(crate) fn add_bytes_rar5(
     cx.report_progress(0, data.len() as u64);
     if method == COMP_METHOD_STORE || sample_is_incompressible(data, method) {
         crate::format::shared::write_ops::reset_solid_chain(cx);
-        let (header_crc, extra_data, stored_hash, encr) =
-            super::emit::payload_extra_and_crc(cx.password(), plain_crc, plain_blake);
+        let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
+            cx.password(),
+            cx.kdf_strength(),
+            plain_crc,
+            plain_blake,
+        );
         let packed_data = super::emit::encrypt_payload_with(encr.as_ref(), data);
         let mut plan = MemberPlan {
             name: name.clone(),
@@ -1045,8 +1065,12 @@ pub(crate) fn add_bytes_rar5(
         )?;
         if packed.len() >= data.len() {
             crate::format::shared::write_ops::reset_solid_chain(cx);
-            let (header_crc, extra_data, stored_hash, encr) =
-                super::emit::payload_extra_and_crc(cx.password(), plain_crc, plain_blake);
+            let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
+                cx.password(),
+                cx.kdf_strength(),
+                plain_crc,
+                plain_blake,
+            );
             let packed_data = super::emit::encrypt_payload_with(encr.as_ref(), data);
             let mut plan = MemberPlan {
                 name: name.clone(),
@@ -1064,8 +1088,12 @@ pub(crate) fn add_bytes_rar5(
             plan.push_extra(time_extra.as_deref(), None);
             super::emit::write_file_entry(cx, &plan, &packed_data)?;
         } else {
-            let (header_crc, extra_data, stored_hash, encr) =
-                super::emit::payload_extra_and_crc(cx.password(), plain_crc, plain_blake);
+            let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
+                cx.password(),
+                cx.kdf_strength(),
+                plain_crc,
+                plain_blake,
+            );
             let packed_data = super::emit::encrypt_payload_with(encr.as_ref(), &packed);
             let mut plan = MemberPlan {
                 name: name.clone(),

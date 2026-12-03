@@ -34,6 +34,9 @@ struct CatalogBuilder {
     archive_solid: bool,
     max_entries: usize,
     max_chunks: usize,
+    /// Key-derivation strength ceiling for the archive-level encryption record
+    /// (see `ExtractOptions::max_kdf_strength`).
+    max_kdf_strength: u8,
     /// Set when a salvage scan had to resync past a corrupt block.
     damaged: bool,
     /// Set once a main archive header has been seen. A stream that never
@@ -44,7 +47,7 @@ struct CatalogBuilder {
 }
 
 impl CatalogBuilder {
-    fn new(max_entries: usize, max_chunks: usize) -> Self {
+    fn new(max_entries: usize, max_chunks: usize, max_kdf_strength: u8) -> Self {
         Self {
             entries: Vec::new(),
             streams: Vec::new(),
@@ -53,6 +56,7 @@ impl CatalogBuilder {
             archive_solid: false,
             max_entries,
             max_chunks,
+            max_kdf_strength,
             damaged: false,
             saw_main: false,
         }
@@ -233,7 +237,9 @@ impl CatalogBuilder {
                 }
                 BLOCK_TYPE_ENCRYPT_HEADER => {
                     encr_key = Some(crate::format::rar5::headers::derive_header_key(
-                        raw, password,
+                        raw,
+                        password,
+                        self.max_kdf_strength,
                     )?);
                 }
                 _ => {}
@@ -518,7 +524,8 @@ fn rebuild_catalog_capped(
     max_chunks: usize,
     salvage: bool,
 ) -> RarResult<()> {
-    let mut builder = CatalogBuilder::new(max_entries, max_chunks);
+    let kdf_cap = cx.read_ctx().extract_options.max_kdf_strength;
+    let mut builder = CatalogBuilder::new(max_entries, max_chunks, kdf_cap);
     let mut saw_end_block = false;
 
     if cx.volume_paths().len() > 1 {

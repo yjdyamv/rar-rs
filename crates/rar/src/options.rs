@@ -1,5 +1,16 @@
 //! Public option structs for archive creation and extraction.
 
+use crate::crypto::{ENCR_PBKDF2_ITER_LOG, MAX_KDF_COUNT_LOG};
+
+/// The RAR5 key-derivation strength WinRAR writes (`2^15` chained HMAC-SHA256
+/// iterations): the default for [`CreateOptions::kdf_strength`] and for
+/// [`WriterOptions::kdf_strength`](crate::WriterOptions::kdf_strength).
+///
+/// WinRAR exposes no switch to change it, so a different value trades
+/// compatibility-neutral cost (every RAR5 reader honours the stored field) for
+/// resistance to offline password guessing. The format ceiling is
+/// [`MAX_KDF_STRENGTH`](crate::MAX_KDF_STRENGTH).
+pub const DEFAULT_KDF_STRENGTH: u8 = ENCR_PBKDF2_ITER_LOG;
 use crate::error::{RarError, RarResult};
 use crate::version::ArchiveVersion;
 
@@ -206,6 +217,19 @@ pub(crate) struct CreateOptions {
     /// `password`; in multi-volume archives each volume carries the required
     /// encryption setup.
     pub encrypt_headers: bool,
+    /// Key-derivation strength for RAR5 encryption: the KDF runs
+    /// `2^strength` chained HMAC-SHA256 iterations per password guess, so
+    /// each step doubles the cost of a brute-force attack (and of opening
+    /// the archive). Range `0..=24`.
+    ///
+    /// The default is [`crate::crypto::ENCR_PBKDF2_ITER_LOG`] (15, i.e. 32768
+    /// iterations) — what WinRAR writes, and it exposes no switch to change
+    /// it. Raising it produces an archive every RAR5 reader accepts, because
+    /// the strength is a stored field; readers refuse anything above 24 so a
+    /// crafted archive cannot pin a CPU (see
+    /// [`ExtractOptions::max_kdf_strength`]). Ignored by the legacy
+    /// containers, which have no such field.
+    pub kdf_strength: u8,
     /// Add an inline recovery record protecting this percent (0-100) of the
     /// archive (WinRAR `-rr<N>%`). Combined with `volume_size`, every data
     /// volume carries its own record protecting that volume (WinRAR `-rr`
@@ -301,6 +325,7 @@ impl CreateOptions {
             quick_open: self.quick_open || self.quick_open_auto,
             encrypt_headers: self.encrypt_headers,
             password: self.password.as_deref(),
+            kdf_strength: self.kdf_strength,
             recovery_percent: self.recovery_percent,
             recovery_sectors: self.recovery_sectors,
             recovery_volumes_percent: self.recovery_volumes_percent,
@@ -405,6 +430,7 @@ pub(crate) struct CombinationRules<'a> {
     pub quick_open: bool,
     pub encrypt_headers: bool,
     pub password: Option<&'a str>,
+    pub kdf_strength: u8,
     pub recovery_percent: Option<u8>,
     pub recovery_sectors: Option<u32>,
     pub recovery_volumes_percent: Option<u8>,
@@ -413,6 +439,12 @@ pub(crate) struct CombinationRules<'a> {
 }
 
 pub(crate) fn validate_combinations(rules: CombinationRules<'_>) -> RarResult<()> {
+    if rules.kdf_strength > MAX_KDF_COUNT_LOG {
+        return Err(RarError::invalid_option(format!(
+            "kdf strength {} exceeds maximum {MAX_KDF_COUNT_LOG}",
+            rules.kdf_strength
+        )));
+    }
     if rules.quick_open && rules.encrypt_headers {
         return Err(RarError::invalid_option(
             "quick-open cannot be combined with header encryption",
@@ -467,6 +499,7 @@ impl Default for CreateOptions {
             blake2: false,
             password: None,
             encrypt_headers: false,
+            kdf_strength: DEFAULT_KDF_STRENGTH,
             recovery_percent: None,
             recovery_sectors: None,
             recovery_volumes_percent: None,
@@ -596,6 +629,18 @@ pub struct ExtractOptions {
     /// refuses archives whose dictionary exceeds 4 GiB (RAR7) unless
     /// `-mdx<size>` raises the cap.
     pub max_dict_size: Option<u64>,
+    /// Maximum RAR5 key-derivation strength accepted from an archive: the KDF
+    /// runs `2^strength` chained HMAC-SHA256 iterations, and the strength is
+    /// just a header byte, so an archive can ask for up to 24 (16M
+    /// iterations, several seconds of CPU per password attempt). WinRAR's own
+    /// default is 15.
+    ///
+    /// The default here is the format maximum (24), so ordinary archives are
+    /// untouched. Lower it when reading untrusted archives in bulk: a member
+    /// or header encrypted at a higher strength is then rejected with a clear
+    /// error instead of burning that CPU. Raising it above 24 has no effect —
+    /// the format does not allow more.
+    pub max_kdf_strength: u8,
     /// Ceiling on the *declared* size of a service payload that has to be
     /// buffered whole to be interpreted: the archive comment (`CMT`) and NTFS
     /// alternate data streams (`STM`).
@@ -734,6 +779,7 @@ impl PartialEq for ExtractOptions {
             set_creation_time,
             set_access_time,
             max_dict_size,
+            max_kdf_strength,
             max_metadata_bytes,
             skip_links,
             allow_unsafe_links,
@@ -760,6 +806,7 @@ impl PartialEq for ExtractOptions {
             && *set_creation_time == other.set_creation_time
             && *set_access_time == other.set_access_time
             && *max_dict_size == other.max_dict_size
+            && *max_kdf_strength == other.max_kdf_strength
             && *max_metadata_bytes == other.max_metadata_bytes
             && *skip_links == other.skip_links
             && *allow_unsafe_links == other.allow_unsafe_links
@@ -793,6 +840,7 @@ impl std::fmt::Debug for ExtractOptions {
             .field("set_creation_time", &self.set_creation_time)
             .field("set_access_time", &self.set_access_time)
             .field("max_dict_size", &self.max_dict_size)
+            .field("max_kdf_strength", &self.max_kdf_strength)
             .field("max_metadata_bytes", &self.max_metadata_bytes)
             .field("skip_links", &self.skip_links)
             .field("allow_unsafe_links", &self.allow_unsafe_links)
@@ -831,6 +879,7 @@ impl Default for ExtractOptions {
             set_creation_time: false,
             set_access_time: false,
             max_dict_size: Some(Self::DEFAULT_MAX_DICT_SIZE),
+            max_kdf_strength: MAX_KDF_COUNT_LOG,
             max_metadata_bytes: Some(Self::DEFAULT_MAX_METADATA_BYTES),
             skip_links: false,
             allow_unsafe_links: false,

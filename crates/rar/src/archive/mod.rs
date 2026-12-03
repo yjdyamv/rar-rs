@@ -116,6 +116,10 @@ pub struct RarArchive {
     /// Encrypt archive headers (file names/structure hidden) — RAR5
     /// archive-level encryption header + AES-256-CBC per-block headers.
     pub(crate) header_encryption: bool,
+    /// RAR5 KDF strength exponent (`2^strength` iterations) for every
+    /// encryption record this archive writes. Defaults to WinRAR's 15 and is
+    /// only meaningful for the RAR5 container.
+    pub(crate) kdf_strength: u8,
     /// Archive-level encryption parameters when header encryption is on.
     pub(crate) archive_encr: Option<crypto::EncryptionParams>,
     /// The header-encryption AES key, derived once and reused for every
@@ -191,6 +195,7 @@ impl RarArchive {
             stream: None,
             password,
             header_encryption: false,
+            kdf_strength: crate::options::DEFAULT_KDF_STRENGTH,
             archive_encr: None,
             archive_keys: None,
             recovery_percent: None,
@@ -286,7 +291,7 @@ impl RarArchive {
             .ok_or_else(|| RarError::encrypted("header encryption requires a password"))?;
         Ok(Some(crypto::MemberEncryption::generate_with_flags(
             password,
-            crate::crypto::ENCR_PBKDF2_ITER_LOG,
+            self.kdf_strength,
             crate::crypto::ENCR_FLAG_CHECKSUM,
         )))
     }
@@ -362,32 +367,6 @@ impl RarArchive {
         Ok(archive)
     }
 
-    /// Open an existing RAR5 archive for reading without a full block
-    /// scan, using the quick-open record when present.
-    ///
-    /// The record is not the whole member list. WinRAR's auto mode caches a
-    /// file header only when the member's packed data run exceeds 4 KiB, so
-    /// directories, zero-byte members and small files are missing from it —
-    /// and an archive whose members are all small carries no record at all.
-    /// Use this opener when the caller knows the member it wants (the cached
-    /// header is what it needs); for a listing use [`Self::open_quick_complete`],
-    /// which finishes with a header-only scan so the catalog matches
-    /// [`Self::open`]. Extraction is safe either way: it rebuilds the catalog
-    /// before writing anything (`ensure_full_catalog`).
-    pub fn open_quick(path: impl AsRef<Path>) -> RarResult<Self> {
-        let mut archive = Self::new_for_mode(path.as_ref().to_path_buf(), Mode::Read, None);
-        crate::format::shared::extract::open::open_read_quick(&mut archive)?;
-        Ok(archive)
-    }
-
-    /// [`Self::open_quick`] followed by a header-only scan when the record
-    /// could be partial, so the catalog always lists every member.
-    pub fn open_quick_complete(path: impl AsRef<Path>) -> RarResult<Self> {
-        let mut archive = Self::new_for_mode(path.as_ref().to_path_buf(), Mode::Read, None);
-        crate::format::shared::extract::open::open_read_complete(&mut archive)?;
-        Ok(archive)
-    }
-
     /// Open an existing RAR archive with a password for encrypted content.
     pub fn open_with_password(path: impl AsRef<Path>, password: &str) -> RarResult<Self> {
         let mut archive = Self::new_for_mode(
@@ -399,29 +378,38 @@ impl RarArchive {
         Ok(archive)
     }
 
-    /// Password variant of [`Self::open_quick`] (falls back to the full
-    /// scan for header-encrypted archives, which never carry a QO record).
-    pub fn open_quick_with_password(path: impl AsRef<Path>, password: &str) -> RarResult<Self> {
-        let mut archive = Self::new_for_mode(
-            path.as_ref().to_path_buf(),
-            Mode::Read,
-            Some(password.to_string()),
-        );
-        crate::format::shared::extract::open::open_read_quick(&mut archive)?;
-        Ok(archive)
-    }
-
-    /// Password variant of [`Self::open_quick_complete`].
-    pub fn open_quick_complete_with_password(
+    /// Open for reading with a key-derivation strength ceiling that is in
+    /// place *before* the first header is decrypted.
+    ///
+    /// A header-encrypted archive carries its archive-encryption record in the
+    /// clear, and that record's strength field drives `2^strength` chained
+    /// HMAC-SHA256 passes the moment the scan reaches it. `ExtractOptions` is
+    /// only consulted when a member payload is read, so the ceiling has to be
+    /// installed on the archive shell first — this is the single opener the
+    /// [`ArchiveReader`](crate::ArchiveReader) facade uses.
+    pub(crate) fn open_capped(
         path: impl AsRef<Path>,
-        password: &str,
+        password: Option<&str>,
+        strategy: crate::archive::reader::ScanStrategy,
+        max_kdf_strength: u8,
     ) -> RarResult<Self> {
         let mut archive = Self::new_for_mode(
             path.as_ref().to_path_buf(),
             Mode::Read,
-            Some(password.to_string()),
+            password.map(str::to_owned),
         );
-        crate::format::shared::extract::open::open_read_complete(&mut archive)?;
+        archive.read_ctx_mut().extract_options.max_kdf_strength = max_kdf_strength;
+        match strategy {
+            crate::archive::reader::ScanStrategy::Full => {
+                crate::format::shared::extract::open::open_read(&mut archive)?
+            }
+            crate::archive::reader::ScanStrategy::PreferQuickOpen => {
+                crate::format::shared::extract::open::open_read_quick(&mut archive)?
+            }
+            crate::archive::reader::ScanStrategy::QuickOpenComplete => {
+                crate::format::shared::extract::open::open_read_complete(&mut archive)?
+            }
+        }
         Ok(archive)
     }
 
@@ -951,6 +939,7 @@ impl RarArchive {
             stream: None,
             password: opts.password,
             header_encryption: opts.encrypt_headers,
+            kdf_strength: opts.kdf_strength,
             archive_encr: None,
             archive_keys: None,
             recovery_percent: opts.recovery_percent,

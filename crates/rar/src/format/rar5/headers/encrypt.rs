@@ -99,10 +99,24 @@ pub(crate) fn parse_archive_encrypt_header(raw: &RawBlock) -> RarResult<Encrypti
 pub(crate) fn derive_header_key(
     raw: &RawBlock,
     password: Option<&str>,
+    max_kdf_strength: u8,
 ) -> RarResult<[u8; ENCR_KEY_SIZE]> {
     let password = password
         .ok_or_else(|| RarError::encrypted("archive has encrypted headers; provide a password"))?;
     let params = parse_archive_encrypt_header(raw)?;
+    // This record is plaintext even in an opaque archive, and its strength
+    // field drives `2^strength` chained HMAC-SHA256 passes right here: refuse
+    // anything above the caller's ceiling before deriving (the caller's
+    // default is the format maximum, so ordinary archives are unaffected).
+    if params.strength > max_kdf_strength {
+        return Err(RarError::limit_exceeded(
+            u64::from(max_kdf_strength),
+            format!(
+                "archive header key derivation strength {} exceeds the extraction cap",
+                params.strength
+            ),
+        ));
+    }
     let keys = params
         .derive_and_verify(password)?
         .ok_or(RarError::WrongPassword)?;
