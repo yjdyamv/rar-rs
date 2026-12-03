@@ -16,8 +16,7 @@ resolver = "3"
 edition = "2024"
 # The minimum toolchain is 1.95, not the 1.85 `edition = "2024"` alone implies:
 # `AtomicU32::try_update` (crates/rar/src/archive/reader.rs) stabilized in
-# 1.95, and the dependency graph needs 1.89 on its own (aes 0.9, wide 1.7,
-# safe_arch 1.2). The `msrv` CI job compiles with exactly this version, so a
+# 1.95, and the dependency graph needs 1.89 on its own (aes 0.9). The `msrv` CI job compiles with exactly this version, so a
 # change that raises the floor without saying so fails the run instead of
 # surprising a consumer.
 rust-version = "1.95"
@@ -39,7 +38,6 @@ rand = "0.10"
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
 zeroize = { version = "1.9", features = ["alloc", "derive"] }
 rayon = "1.12"
-wide = "1"
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_System_IO", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Console", "Win32_Globalization"] }
 libc = "0.2"
 # `version` is required for `cargo package`/`publish` of the dependents

@@ -20,7 +20,6 @@ sha1 = { workspace = true }
 rand = { workspace = true }
 zeroize = { workspace = true }
 rayon = { workspace = true, optional = true }
-wide = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -34,7 +33,7 @@ windows-sys = { workspace = true }
 [features]
 default = []
 parallel = ["dep:rayon"]
-simd = ["dep:wide"]
+simd = []
 
 [dev-dependencies]
 tempfile = "3"

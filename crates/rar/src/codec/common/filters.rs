@@ -136,16 +136,12 @@ pub(crate) fn delta_encode(data: &[u8], channels: u8) -> Vec<u8> {
 /// Output is byte-identical to the scalar loop: `out[i] = prev - x[i]`.
 #[cfg(feature = "simd")]
 fn delta_encode_simd_ch1(data: &[u8]) -> Vec<u8> {
-    use wide::u8x16;
-
     let n = data.len();
     let mut result = vec![0u8; n];
     let mut prev = 0u8;
     let mut i = 0usize;
     while i + 16 <= n {
-        let arr: [u8; 16] = data[i..i + 16].try_into().expect("16-byte window");
-        let x = u8x16::from(arr);
-        let xa = x.to_array();
+        let xa: [u8; 16] = data[i..i + 16].try_into().expect("16-byte window");
         let mut out = [0u8; 16];
         out[0] = prev.wrapping_sub(xa[0]);
         for j in 1..16 {
@@ -166,8 +162,6 @@ fn delta_encode_simd_ch1(data: &[u8]) -> Vec<u8> {
 /// `out[j] = prev - (x[0] + ... + x[j])`, 16 lanes at a time.
 #[cfg(feature = "simd")]
 fn delta_decode_simd_ch1(data: &[u8]) -> Vec<u8> {
-    use wide::u8x16;
-
     let n = data.len();
     let mut result = vec![0u8; n];
     let mut prev = 0u8;
@@ -181,8 +175,10 @@ fn delta_decode_simd_ch1(data: &[u8]) -> Vec<u8> {
             }
             step *= 2;
         }
-        let out = u8x16::splat(prev) - u8x16::from(prefix);
-        let out_arr = out.to_array();
+        let mut out_arr = [0u8; 16];
+        for (j, out) in out_arr.iter_mut().enumerate() {
+            *out = prev.wrapping_sub(prefix[j]);
+        }
         prev = out_arr[15];
         result[i..i + 16].copy_from_slice(&out_arr);
         i += 16;
