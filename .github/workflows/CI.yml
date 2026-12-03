@@ -487,13 +487,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install qemu-user
-        # `qemu-aarch64-static` is the runner cargo executes the test binaries
-        # through. The image happens to ship it; installing it makes that a
-        # declared dependency instead of an accident that a future image bump
-        # can remove.
+        # `qemu-aarch64` is the runner cargo executes the test binaries
+        # through. Install the package under its own name, not the
+        # `qemu-user-static` meta-package: on the 26.04 image that name is a
+        # virtual package provided only by `qemu-user-binfmt`/`-hwe`, and the
+        # `qemu-*-static` binaries it used to install are gone, so asking for
+        # it fails the job with "no installation candidate" before a single
+        # test runs. `/usr/bin/qemu-aarch64` is upstream's own name, has been
+        # in `qemu-user` for every release, and needs no static variant here:
+        # the musl test binaries are themselves static.
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-user-static
+          sudo apt-get install -y qemu-user
       - name: Install rust toolchain (stable + aarch64 musl target)
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -512,7 +517,7 @@ jobs:
         # in `test`; the NEON kernel and the recovery suites are hermetic.
         env:
           RUSTFLAGS: -C linker=rust-lld
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER: qemu-aarch64-static
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER: qemu-aarch64
         run: cargo test -p rar-rs --lib --all-features --locked --target aarch64-unknown-linux-musl
   # The floor declared in Cargo.toml (`rust-version`), compiled by that exact
   # toolchain. Without this job `rust-version` is a comment: `check`/`test` run
