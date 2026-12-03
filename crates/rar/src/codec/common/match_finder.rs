@@ -459,9 +459,14 @@ const HASH_SIZE: usize = 1 << HASH_BITS;
 /// `prfm` is AArch64's `prefetcht0`: the same "into L1, for a read" hint. Both
 /// forms are pure hints — they never fault and never change memory — so the
 /// only requirement is that the address is computable.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline]
 fn prefetch_line(addr: *const u8) {
+    #[cfg(target_arch = "x86")]
+    // SAFETY: `_mm_prefetch` has no memory-safety requirements.
+    unsafe {
+        std::arch::x86::_mm_prefetch(addr.cast(), std::arch::x86::_MM_HINT_T0);
+    }
     #[cfg(target_arch = "x86_64")]
     // SAFETY: `_mm_prefetch` has no memory-safety requirements.
     unsafe {
@@ -484,14 +489,14 @@ fn prefetch_line(addr: *const u8) {
 /// Hint the cache for the byte the chain walk is about to compare.
 #[inline]
 fn prefetch(data: *const u8, offset: usize) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     {
         // SAFETY: reading a byte through the pointer only needs it to be
         // derived from a live slice, which the caller guarantees, and a
         // prefetch never faults.
         unsafe { prefetch_line(data.add(offset)) };
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
     {
         let _ = (data, offset);
     }
@@ -1137,7 +1142,7 @@ impl TreeMatchFinder {
     /// stale link the descent's own guard consumes without reading.
     #[inline]
     fn prefetch_children(&self, input: &[u8], pos: usize, len: usize, less: u32, greater: u32) {
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
         {
             let son = self.son.as_ptr();
             let bytes = input.as_ptr();
@@ -1163,7 +1168,7 @@ impl TreeMatchFinder {
                 }
             }
         }
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
         {
             let _ = (input, pos, len, less, greater);
         }
@@ -1279,7 +1284,7 @@ impl TreeMatchFinder {
     /// prefetch is also harmless on this position's own future insert (the line
     /// comes back into L1 either way).
     pub(crate) fn prefetch_head_for(&self, input: &[u8], pos: usize) {
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
         {
             let hash = self.hash4(input, pos);
             // SAFETY: the pointer is `head`'s base offset by `hash`.
@@ -1292,7 +1297,7 @@ impl TreeMatchFinder {
             // separate bound from the one this pointer needs.
             unsafe { prefetch_line(self.head.as_ptr().add(hash).cast()) };
         }
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
         {
             let _ = (input, pos);
         }
@@ -1305,7 +1310,7 @@ impl TreeMatchFinder {
     /// it points at are the ones that actually stall. No-op off x86-64 and
     /// AArch64.
     pub(crate) fn prefetch_node_for(&self, input: &[u8], pos: usize) {
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
         {
             if pos + Self::MIN_MATCH > input.len() {
                 return;
@@ -1327,7 +1332,7 @@ impl TreeMatchFinder {
                 prefetch_line(bytes.add(current));
             }
         }
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
         {
             let _ = (input, pos);
         }

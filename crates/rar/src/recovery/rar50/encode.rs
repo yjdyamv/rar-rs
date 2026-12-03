@@ -262,13 +262,13 @@ fn xor_row_scalar(buf: &[u8], parity: &mut [u8], low: &[u16; 256], high: &[u16; 
 /// exactly sixteen bytes because both `pshufb` and NEON's `tbl` index a 16-byte
 /// register, and both select zero for an index above fifteen — the property
 /// that lets the two kernels share this layout and the same gather masks.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 struct RowTables {
     low: [[u8; 16]; 4],
     high: [[u8; 16]; 4],
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 impl RowTables {
     fn new(gf: &Gf16, col: u16) -> Self {
         let mut low = [[0u8; 16]; 4];
@@ -284,9 +284,12 @@ impl RowTables {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod ssse3 {
     use super::RowTables;
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::*;
+    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
     pub(super) fn available() -> bool {
@@ -494,7 +497,7 @@ pub(crate) fn build_structural_inline_recovery_data_streaming<R: Read>(
         // does not depend on the schedule.
         let apply = |j: usize, parity: &mut [u8]| {
             let col = matrix[j][s];
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             {
                 // Eight symbols per `pshufb` iteration; the shard's tail, and any
                 // CPU without ssse3, go through the scalar form.
@@ -560,7 +563,10 @@ pub(crate) fn build_structural_inline_recovery_data_streaming<R: Read>(
     Ok(out)
 }
 
-#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    test,
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod tests {
     use super::{RowTables, mul_tables, shared_gf16, xor_row_scalar};
 
@@ -582,7 +588,7 @@ mod tests {
                 let mut got = vec![0u8; len];
                 let whole = len & !15;
                 let tables = RowTables::new(gf, col);
-                #[cfg(target_arch = "x86_64")]
+                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
                 {
                     if super::ssse3::available() {
                         // SAFETY: `whole` is a multiple of sixteen and covers
