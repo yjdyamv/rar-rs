@@ -1240,3 +1240,5 @@ candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64
   362–386 vs 基线同批次 374–460）。代价 DP 会用"短而近"换"长而远"，
   砍掉远候选等于砍掉它的选择空间。要照搬官方行为，得连解析形态一起换（见 ADR
   0012 的两段式），不能只搬退出条件。
+- **定位器位置以主头块起点为锚，不是 `签名 + 8`**：RAR5 主头的 locator 里 QO/RR 偏移相对「主头块起始位置」记数。头加密时 `ENCR` 块夹在签名与主头之间，按 `签名 + 8` 写会整整少掉这段长度（150 KB 的 `-hp` 归档差 38 B）。症状不是读不出来——顺序扫描兜底让 `x` 正常——而是 WinRAR 的 `r` 顺着 locator 找不到 RR，报 `Checksum error in the encrypted file` 后仍靠扫描修出文件却以 12 退出。读写两侧都要以主头块起点为基准。
+- **加密成员的 ENCR 记录只带口令校验位（flags = 0x01）**：WinRAR 自己写的成员头存的是明文 CRC/哈希。把校验位设成 `0x03`（再叠 `0x02` 的 hash-MAC 位）并用 KDF 哈希键去 MAC 存储的 CRC，会让**所有** `-p`/`-hp` 归档在 WinRAR 侧解压时报 `Checksum error in the encrypted file`，而我们自己的读取路径完全正常——自测发现不了。MAC 位只能显式要求（`generate_with_flags`）时用。
