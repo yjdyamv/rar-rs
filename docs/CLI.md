@@ -108,9 +108,11 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
 - **Archive-name masks**: every archive-taking command (`x`, `e`, `t`, `l`,
   `lb`, `lt`, `v`, `vb`, `vt`, `p`) accepts a wildcard in the archive name
   (`unrar x 'a*.rar' out\`) and processes every match in one run. The good
-  archives carry on past a bad one — official prints
-  `ERROR: Bad archive <name>` + `Total errors: 1` per bad archive and ends
-  with the first error's code (13 for a non-archive; measured against 7.23) —
+  archives carry on past a bad one — official prints `ERROR: Bad archive
+  <name>` on stderr and, when the mask produced more than one name, ends the
+  stdout report with `Total errors: <n>` (or `No files to extract` when none of
+  them opened) and with the first error's code (13 for a non-archive; measured
+  against 7.23) —
   while the listing commands report a bad archive on stderr but always exit 0.
   A mask matching no archive exits 10 for `x`/`e`/`t`/`p`; the listing commands
   treat it as an empty listing and exit 0 (6.23/7.23). A volume set covered by
@@ -204,7 +206,9 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   (`-ola` disables the link safety checks). A link whose target escapes the
   destination is refused **on its own**: the rest of the archive still extracts
   and the run prints `Skipping the potentially unsafe <name> link` and exits
-  **1**, like WinRAR. Ordinary `-o-` skips still exit 0. With `-ol` a directory
+  **1**, like WinRAR. `-o-` skips do not fail the run, but when *every*
+  selected member is skipped the run says `No files to extract` and exits
+  **10**, like Rar.exe 6.23/7.23 and UnRAR.exe 7.23. With `-ol` a directory
   symlink or junction is stored as a redirect instead of walking its target —
   Windows writes a Windows symlink (2) or junction (3) like WinRAR. Hard links:
   hard-link groups store the first path and redirect the rest, and every
@@ -316,8 +320,8 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   (`Y`es / `N`o / `A`ll / `R`ename / `Q`uit), like WinRAR; a non-interactive run
   (piped stdin, CI) keeps WinRAR's non-interactive outcome and skips. `-o+`
   overwrites, `-o-` skips and `-or` auto-renames — none of them prompt. `-o-`
-  prints one `Skipping <path>` line per skipped member, which Rar.exe 6.23
-  does not
+  prints one `Skipping <path>` line per skipped member, which neither Rar.exe
+  6.23 nor 7.23 prints
 - `-ierr` / `-ilog` / `-iver`, `-cfg-`, `-sc<charset>`
 - `--max-unpacked <size>` / `--max-total-unpacked <size>` — bound how much a
   disk extraction may write: the first rejects any member whose _declared_
@@ -411,11 +415,11 @@ CRC failure or a locked archive instead of seeing every failure as exit 1.
 | 3    | CRC / hash mismatch | A member that fails CRC32 or BLAKE2sp verification; also `rar r` when members were dropped or nothing was produced               |
 | 4    | Archive locked      | A write attempt on a `-k`-locked archive                                                                                         |
 | 5    | Write error         | Reserved by the WinRAR table; no current path distinguishes it (see the note below)                                              |
-| 6    | Open error          | Reserved by the WinRAR table; no current path distinguishes it                                                                   |
+| 6    | Open error          | `d` on a missing archive (`Program aborted` in 6.23)                                                                             |
 | 7    | Bad command line    | Unknown command, unknown switch, a switch missing its value                                                                      |
 | 8    | Not enough memory   | `ErrorCode::LimitExceeded` (an enforced size/catalog/chunk cap)                                                                  |
 | 9    | Create error        | Extraction could not create a destination: a non-empty directory in the way, a hostile name that cannot be corrected             |
-| 10   | No files found      | Missing archive, a selector that matched nothing, or an extraction that wrote nothing because `-f`/`-u` filtered every destination out. An explicit `-o-` that skips every existing file is a **success** (0), like `Rar.exe x -o-` |
+| 10   | No files found      | Missing archive, a selector that matched nothing, or an extraction that wrote nothing because `-f`/`-u` filtered every destination out, or `-o-` skipped every existing file (`Rar.exe`/`UnRAR.exe` 6.23 and 7.23 all exit 10) |
 | 11   | Wrong password      | `ErrorCode::WrongPassword`/`Encrypted` — RAR4 cannot tell a wrong password from a damaged header, so both land here              |
 | 13   | Bad archive         | The file is not a RAR archive at all (the signature does not match): official 7.23 exits 13 for `x junk.rar`, we used to exit 2   |
 | 14   | Delete error        | A `-da`/`-df`/`-dr` source deletion failed                                                                                        |
@@ -424,8 +428,8 @@ CRC failure or a locked archive instead of seeing every failure as exit 1.
 
 Codes 5 and 6 are part of WinRAR's documented table
 ([`error.rs`](../crates/rar-cli/src/error.rs) keeps them for reference, with
-`#![allow(dead_code)]`) but no rar-rs path currently distinguishes them; the
-4/5/6/8 group is the least exercised part of the parity work.
+`#![allow(dead_code)]`) but only `d` uses 6 today; the
+5/8 paths remain the least exercised part of the parity work.
 
 A damaged but readable archive follows the official report: `l`/`lt`/`lb`/`v`/`t`/`x`/`p` still list, verify and extract every member whose header CRC failed but whose body parsed, print `Corrupt header is found` (RAR5 only) plus `<name> - the file header is corrupt` on stderr, and exit 3; `t` counts two extra errors per damaged header, `-inul` still silences both streams but keeps exit 3. `a`/`u`/`f` refuse to rewrite such an archive (`Corrupt archive - use 'Repair' command`, exit 3) and leave it untouched, and `rar r` rebuilds without the damaged member.
 

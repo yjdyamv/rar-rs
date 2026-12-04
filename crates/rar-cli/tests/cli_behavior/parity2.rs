@@ -1548,8 +1548,8 @@ fn cli_bare_list_prints_split_member_on_every_volume() {
 /// Exit-code parity for the two ways a run can write nothing: an explicit
 /// `-o-` (deliberate, so it stays a success) and `-f`/`-u` narrowing the set
 /// down to nothing (`No files to extract`, exit 10). Measured on 6.23:
-/// `Rar.exe x -o-` and `UnRAR.exe x -o-` both exit 0, `Rar.exe x -f` and
-/// `Rar.exe x -u` exit 10.
+/// `Rar.exe 6.23/7.23 x -o-` and `UnRAR.exe x -o-` exit 10 once every
+/// selected member is skipped, and so do `x -f`/`x -u`.
 #[test]
 fn cli_all_skipped_exit_codes_match_the_official_tools() {
     let dir = make_temp_dir();
@@ -1571,10 +1571,10 @@ fn cli_all_skipped_exit_codes_match_the_official_tools() {
     // run: `older` leaves everything in place under -f/-u, `newer` makes the
     // destinations skip themselves.
     for (mode, flags, expected) in [
-        ("older", vec!["-o-", "-idq"], 0),
+        ("older", vec!["-o-", "-idq"], 10),
         ("older", vec!["-f", "-idq"], 0),
         ("older", vec!["-u", "-idq"], 0),
-        ("newer", vec!["-o-", "-idq"], 0),
+        ("newer", vec!["-o-", "-idq"], 10),
         ("newer", vec!["-f", "-idq"], 10),
         ("newer", vec!["-u", "-idq"], 10),
     ] {

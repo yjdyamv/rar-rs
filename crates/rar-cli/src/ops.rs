@@ -108,9 +108,21 @@ pub fn open_reader(path: impl AsRef<Path>, password: Option<&str>) -> CliResult<
         Ok(reader) => Ok(reader),
         Err(strict) => match open_reader_salvage(path, password) {
             Ok(reader) => Ok(reader),
-            Err(_) => Err(strict),
+            Err(_) => Err(bad_archive_error(path, strict)),
         },
     }
+}
+
+/// Format failures read `Bad archive <name>` like WinRAR; everything else
+/// keeps the library's message and its own exit code.
+fn bad_archive_error(path: &Path, error: crate::error::CliError) -> crate::error::CliError {
+    if error.exit_code() == crate::error::EXIT_BAD_ARCHIVE {
+        return crate::error::CliError::with_code(
+            format!("Bad archive {}", path.display()),
+            crate::error::EXIT_BAD_ARCHIVE,
+        );
+    }
+    error
 }
 
 /// Re-open an archive with the tolerant RAR5 scan (see [`open_reader`]).
@@ -881,6 +893,9 @@ pub fn list_technical(
             println!("{:>12}: {host}", "Host OS");
         }
         println!("{:>12}: {}", "Compression", compression_cell(&entry));
+        if let Some(version) = entry.file_version().filter(|version| *version > 0) {
+            println!("{:>12}: {version}", "File version");
+        }
         if entry.comp_solid() && !entry.version().is_rar13() {
             // WinRAR marks chain continuations, with a trailing space after
             // the value.
@@ -1607,6 +1622,9 @@ pub fn expand_archive_mask(archive: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether the current command expands to more than one archive.
+pub static MULTI_ARCHIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Run an archive-taking command once per expansion of an archive-name mask.
 /// Official `x/t/p a*.rar` process every matching archive in one run: the
 /// good ones carry on past a bad one (`ERROR: Bad archive <name>` + "Total
@@ -1617,10 +1635,17 @@ where
     F: FnMut(&str) -> CliResult<()>,
 {
     let archives = expand_archive_mask(spec);
+    let masked = archives.len() > 1 || spec.contains(['*', '?']);
+    MULTI_ARCHIVE.store(masked, std::sync::atomic::Ordering::Relaxed);
+    if masked {
+        crate::progress::banner();
+    }
     if archives.is_empty() {
         return Err(CliError::silent(crate::error::EXIT_NO_FILES));
     }
     let mut first_error: Option<CliError> = None;
+    let mut errors = 0usize;
+    let mut any_opened = false;
     // A later archive whose members all exist (the default skip-existing) or
     // whose members the -f/-u masks filtered away reports "no files" — in a
     // multi-archive run that is not fatal: official carries on with the
@@ -1629,7 +1654,10 @@ where
     let mut any_extracted = false;
     for archive in &archives {
         match op(archive) {
-            Ok(()) => any_extracted = true,
+            Ok(()) => {
+                any_extracted = true;
+                any_opened = true;
+            }
             Err(e) if e.exit_code() == crate::error::EXIT_NO_FILES => {
                 // The all-skipped variant carries an empty message and was
                 // already reported ("No files to extract") by the op; a
@@ -1642,8 +1670,22 @@ where
                 if !e.message().is_empty() && !crate::output::silent() {
                     eprintln!("ERROR: {e}");
                 }
+                if e.exit_code() == crate::error::EXIT_BAD_ARCHIVE
+                    && e.message().starts_with("Bad archive ")
+                {
+                    errors += 1;
+                } else {
+                    any_opened = true;
+                }
                 first_error.get_or_insert(CliError::silent(e.exit_code()));
             }
+        }
+    }
+    if masked && errors > 0 {
+        if any_opened {
+            crate::info!("Total errors: {errors}");
+        } else {
+            crate::info!("No files to extract");
         }
     }
     match first_error {

@@ -77,6 +77,12 @@ impl CliError {
     /// `extract a.bin: <mismatch>`.
     #[must_use]
     pub fn context(mut self, context: impl AsRef<str>) -> Self {
+        // WinRAR prints a bad container as just `ERROR: Bad archive <name>`;
+        // the opener already formatted it, so a command-level "open:" prefix
+        // would only diverge from the official wording.
+        if self.exit_code == EXIT_BAD_ARCHIVE && self.message.starts_with("Bad archive ") {
+            return self;
+        }
         self.message = format!("{}: {}", context.as_ref(), self.message);
         self
     }

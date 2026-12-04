@@ -326,6 +326,13 @@ pub(crate) fn enabled() -> bool {
 }
 
 /// Print the banner and the operation line (`Creating archive x.rar`).
+/// Print the banner ahead of any per-archive output, like the official
+/// tool does even when the first archive turns out to be unreadable.
+pub(crate) fn banner() {
+    let mut guard = lock_state();
+    guard.banner();
+}
+
 pub(crate) fn begin(label: &'static str, operation: &str) {
     let mut guard = lock_state();
     if !guard.cfg.enabled {

@@ -124,14 +124,11 @@ pub(crate) fn cmd_extract(
             common::delete_archive_set(&args.archive)?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
-            // Every selected member was left untouched. `-o-` is a deliberate
-            // choice, so it stays a success (official `Rar.exe x -o-` and
-            // `UnRAR.exe x -o-` both exit 0); `-f`/`-u` narrowing the set down
-            // to nothing is "No files to extract" (10), like the official
-            // tools.
-            if !request.explicit_overwrite_never {
-                return Err(error::CliError::silent(error::EXIT_NO_FILES));
-            }
+            // Every selected member was left untouched: official `Rar.exe
+            // 6.23/7.23 x -o-` and `UnRAR.exe x -o-` both report "No files to
+            // extract" and exit 10, whether the skip came from `-o-` or from
+            // `-f`/`-u` narrowing the set down to nothing.
+            return Err(error::CliError::silent(error::EXIT_NO_FILES));
         }
         ops::refused_link_exit(&report)?;
         ops::create_refused_exit(&report)?;
@@ -280,14 +277,11 @@ pub(crate) fn cmd_extract_flat(
             common::delete_archive_set(&args.archive)?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
-            // Every selected member was left untouched. `-o-` is a deliberate
-            // choice, so it stays a success (official `Rar.exe x -o-` and
-            // `UnRAR.exe x -o-` both exit 0); `-f`/`-u` narrowing the set down
-            // to nothing is "No files to extract" (10), like the official
-            // tools.
-            if !request.explicit_overwrite_never {
-                return Err(error::CliError::silent(error::EXIT_NO_FILES));
-            }
+            // Every selected member was left untouched: official `Rar.exe
+            // 6.23/7.23 x -o-` and `UnRAR.exe x -o-` both report "No files to
+            // extract" and exit 10, whether the skip came from `-o-` or from
+            // `-f`/`-u` narrowing the set down to nothing.
+            return Err(error::CliError::silent(error::EXIT_NO_FILES));
         }
         ops::refused_link_exit(&report)?;
         ops::create_refused_exit(&report)?;

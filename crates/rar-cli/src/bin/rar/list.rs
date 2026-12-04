@@ -253,8 +253,10 @@ pub(crate) fn cmd_test(args: &ListArgs, misc: &common::MiscSwitches) -> CliResul
         crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?,
     )?;
     guard.disarm();
-    crate::progress::finish("All OK", report.failed() == 0);
-    info!("{} OK, {} failed", report.passed(), report.failed());
+    if !ops::MULTI_ARCHIVE.load(std::sync::atomic::Ordering::Relaxed) {
+        crate::progress::finish("All OK", report.failed() == 0);
+        info!("{} OK, {} failed", report.passed(), report.failed());
+    }
     if report.failed() == 0 {
         // Every member verified, but a header had to be trusted anyway:
         // official reports 2 extra "errors" per damaged header.
