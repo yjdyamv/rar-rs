@@ -3653,26 +3653,33 @@ fn ch_rr_on_an_sfx_set_keeps_the_stub_and_the_data() {
             .args([
                 "a", "-idq", "-ma5", "-m0", "-sfx", "-v100k", "q.rar", "d.bin"
             ])
+            // The debug ELF is tens of MiB and its DWARF contains byte
+            // sequences the SFX scan mistakes for the payload signature, so
+            // use the same release stub the other SFX tests do.
+            .env("RAR_SFX_STUB", sfx_stub())
             .status()
             .unwrap()
             .success()
     );
-    let stub = dir.path().join("q.part1.exe");
+    let stub = dir.path().join(format!("q.part1.{}", sfx_ext()));
     let before = std::fs::read(&stub).unwrap();
+    let payload = rar_rs::sfx_offset_of(&before).expect("the SFX payload offset");
     assert!(
         std::process::Command::new(crate::support::RAR_CLI)
             .current_dir(dir.path())
-            .args(["ch", "-rr5%", "q.part1.exe"])
+            .args(["ch", "-rr5%"])
+            .arg(&stub)
             .status()
             .unwrap()
             .success()
     );
     let after = std::fs::read(&stub).unwrap();
     assert!(after.len() > before.len());
-    assert_eq!(&after[..2], b"MZ", "stub kept");
+    assert_eq!(&after[..payload], &before[..payload], "stub kept");
     let listing = std::process::Command::new(crate::support::RAR_CLI)
         .current_dir(dir.path())
-        .args(["lt", "q.part1.exe"])
+        .args(["lt"])
+        .arg(&stub)
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&listing.stdout);
@@ -3681,7 +3688,9 @@ fn ch_rr_on_an_sfx_set_keeps_the_stub_and_the_data() {
     assert!(
         std::process::Command::new(crate::support::RAR_CLI)
             .current_dir(dir.path())
-            .args(["x", "-idq", "-y", "q.part1.exe", "out/"])
+            .args(["x", "-idq", "-y"])
+            .arg(&stub)
+            .arg("out/")
             .status()
             .unwrap()
             .success()

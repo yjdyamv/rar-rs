@@ -1950,8 +1950,9 @@ fn cli_skip_links_does_not_report_skipped_links() {
         "an all-skipped extraction exits 10, like WinRAR"
     );
     let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("No files to extract"), "{text}");
     assert!(
-        text.contains("Skipping") && !text.contains("lnk.txt"),
+        !text.contains("Skipping") && !text.contains("lnk.txt"),
         "-ol- links must stay out of the skip report: {text}"
     );
 }

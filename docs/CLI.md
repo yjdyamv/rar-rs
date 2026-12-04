@@ -275,9 +275,10 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   interactive overwrite prompt (bypassed with `-y`/`-o+`, or `-o-` to skip,
   `-or` to rename). It exits 11 on a wrong password and 12 when a prompt is
   closed, like WinRAR. Run on its own (no archive appended yet), the module
-  prints that usage summary and exits 0 instead of scanning its own PE image
-  and failing with a bogus header CRC. A created SFX is marked executable on
-  Unix.
+  prints that usage summary and exits 0 instead of scanning its own executable
+  image (PE, ELF, or Mach-O) and failing with a bogus header CRC; an appended
+  payload with no readable header is still a real error (exit 3). A created SFX
+  is marked executable on Unix.
 - `-z<file>` / `-c-` — comment file / no comment (`-z` is accepted and ignored
   outside the create and comment commands)
 
