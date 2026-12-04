@@ -1747,3 +1747,61 @@ fn mes_skips_encrypted_members_on_extract_and_test() {
     assert!(out.status.success(), "{out:?}");
     assert!(dir.path().join("out3/p.txt").is_file());
 }
+
+/// `ch` with no switches copies the archive; `-tl` stamps it with the newest
+/// member time, `-tk` keeps the old stamp, `-z`/`-rr` edit parameters.
+#[test]
+fn ch_copies_and_edits_archive_parameters() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"data").unwrap();
+    let member_secs = 1_500_000_000u64;
+    let member_time = UNIX_EPOCH + Duration::from_secs(member_secs);
+    set_mtime(&dir.path().join("a.txt"), Duration::from_secs(member_secs));
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["a", "-y", "-idq", "ch.rar", "a.txt"]);
+    assert!(out.status.success(), "{out:?}");
+
+    let archive = dir.path().join("ch.rar");
+    let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    set_mtime(&archive, Duration::from_secs(1_600_000_000));
+    let out = run(&["ch", "-tk", "ch.rar"]);
+    assert!(out.status.success(), "{out:?}");
+    let kept = std::fs::metadata(&archive).unwrap().modified().unwrap();
+    assert_eq!(kept, old);
+
+    let out = run(&["ch", "-tl", "ch.rar"]);
+    assert!(out.status.success(), "{out:?}");
+    let latest = std::fs::metadata(&archive).unwrap().modified().unwrap();
+    assert_eq!(latest, member_time);
+
+    let out = run(&["ch", "ch.rar"]);
+    assert!(out.status.success(), "{out:?}");
+    let copied = std::fs::metadata(&archive).unwrap().modified().unwrap();
+    assert!(
+        copied > latest,
+        "plain ch refreshes the file time: {copied:?}"
+    );
+
+    std::fs::write(dir.path().join("c.txt"), b"edited comment\n").unwrap();
+    let out = run(&["ch", "-idq", "-zc.txt", "ch.rar"]);
+    assert!(out.status.success(), "{out:?}");
+    let written = run(&["cw", "ch.rar"]);
+    assert!(written.status.success(), "{written:?}");
+    assert_eq!(written.stdout, b"edited comment\n", "{written:?}");
+
+    let out = run(&["ch", "-idq", "-rr5%", "ch.rar"]);
+    assert!(out.status.success(), "{out:?}");
+    let mut rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+    assert!(
+        rar.recovery_record().unwrap().is_some(),
+        "ch -rr5% must add an inline record"
+    );
+}

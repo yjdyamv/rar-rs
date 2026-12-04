@@ -188,6 +188,33 @@ pub(crate) struct ChangeArgs {
     /// Convert stored names to uppercase (-cu)
     #[arg(long = "uppercase")]
     pub(crate) uppercase: bool,
+    /// Keep the archive's original modification time, or set it to the given
+    /// date (like `-tk[<date>]`)
+    #[arg(
+        long = "keep-time",
+        value_name = "DATE",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = ""
+    )]
+    pub(crate) keep_time: Option<String>,
+    /// Set the archive modification time to its newest member (`-tl`)
+    #[arg(long = "set-latest-time")]
+    pub(crate) set_latest_time: bool,
+    /// Recovery record percentage (like `-rr<N>%`)
+    #[arg(
+        long = "recovery-percent",
+        value_name = "N",
+        value_parser = clap::value_parser!(u8)
+    )]
+    pub(crate) recovery_percent: Option<u8>,
+    /// Recovery record parity sectors (like `-rr<N>`, legacy RAR4)
+    #[arg(
+        long = "recovery-sectors",
+        value_name = "N",
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub(crate) recovery_sectors: Option<u32>,
 }
 
 /// `rar rv` parameters: the first volume of the set plus an optional

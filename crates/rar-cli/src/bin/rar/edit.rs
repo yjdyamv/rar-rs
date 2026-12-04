@@ -511,50 +511,142 @@ fn remove_files_leaving_dirs(dir: &std::path::Path) {
 
 /// Change archive parameters (like `rar ch`): member name case conversion
 /// with `-cl` / `-cu`.
-pub(crate) fn cmd_change(args: &ChangeArgs) -> CliResult<()> {
+pub(crate) fn cmd_change(args: &ChangeArgs, misc: &common::MiscSwitches) -> CliResult<()> {
+    use std::io::Read;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let archive_path = std::path::Path::new(&args.archive);
+    let original_mtime = std::fs::metadata(archive_path)
+        .and_then(|meta| meta.modified())
+        .ok();
+    let mut editor = open_editor(&args.archive, args.password.password.as_deref())?;
+    let rar5 = editor.is_rar5();
+    // `-tl` uses the newest member time. RAR 1.5–4.x stores DOS local civil
+    // time, which the catalog keeps as civil seconds; RAR5 already stores a
+    // Unix timestamp.
+    let newest = editor
+        .entries()
+        .map(|entry| {
+            let secs = if rar5 {
+                u64::from(entry.mtime())
+            } else {
+                u64::from(rar_rs::time::local_civil_to_epoch(entry.mtime()))
+            };
+            UNIX_EPOCH
+                + Duration::from_secs(secs)
+                + Duration::from_nanos(u64::from(entry.mtime_ns().unwrap_or(0)))
+        })
+        .max();
+
     let kind = match (args.lowercase, args.uppercase) {
-        (true, false) => crate::name_policy::CaseKind::Lower,
-        (false, true) => crate::name_policy::CaseKind::Upper,
+        (true, false) => Some(crate::name_policy::CaseKind::Lower),
+        (false, true) => Some(crate::name_policy::CaseKind::Upper),
+        (false, false) => None,
         _ => return Err("usage: rar ch [-cl | -cu] <archive.rar>".into()),
     };
-    let mut editor = match &args.password.password {
-        Some(pw) if !pw.is_empty() => rar_rs::ArchiveEditor::open_with_password(&args.archive, pw)
-            .map_err(|e| CliError::from(e).context("open"))?,
-        _ => rar_rs::ArchiveEditor::open(&args.archive)
-            .map_err(|e| CliError::from(e).context("open"))?,
-    };
-    editor.set_cancel_flag(crate::ops::time_limit_flag());
-    let names: Vec<String> = editor
-        .entries()
-        .map(|entry| entry.name().to_string())
-        .collect();
-    let mut pairs = Vec::new();
-    for name in names {
-        let converted = match kind {
-            crate::name_policy::CaseKind::Lower => name.to_lowercase(),
-            crate::name_policy::CaseKind::Upper => name.to_uppercase(),
-        };
-        if converted != name {
-            pairs.push((name, converted));
+    let mut plan = rar_rs::EditPlan::new();
+    if let Some(kind) = kind {
+        for name in editor
+            .entries()
+            .map(|entry| entry.name().to_string())
+            .collect::<Vec<_>>()
+        {
+            let converted = match kind {
+                crate::name_policy::CaseKind::Lower => name.to_lowercase(),
+                crate::name_policy::CaseKind::Upper => name.to_uppercase(),
+            };
+            if converted != name {
+                let id = editor
+                    .unique_entry(&name)
+                    .map_err(|e| CliError::from(e).context("ch"))?;
+                plan = plan.rename(id, converted);
+            }
         }
     }
-    if pairs.is_empty() {
-        info!("{archive}: no names to convert", archive = args.archive);
-        return Ok(());
+    // `-z[file]`: a bare `-z` reads the comment from stdin, like `rar c`.
+    if let Some(file) = misc.comment_file.as_deref() {
+        let mut comment = Vec::new();
+        if file.is_empty() {
+            std::io::stdin()
+                .read_to_end(&mut comment)
+                .map_err(|e| format!("stdin: {e}"))?;
+        } else {
+            std::fs::File::open(file)
+                .and_then(|mut handle| handle.read_to_end(&mut comment))
+                .map_err(|e| format!("read comment file {file}: {e}"))?;
+        }
+        plan = plan.set_comment(comment);
     }
-    let pairs_ref: Vec<(&str, &str)> = pairs
-        .iter()
-        .map(|(a, b)| (a.as_str(), b.as_str()))
-        .collect();
-    let plan =
-        editor_rename_plan(&editor, &pairs_ref).map_err(|e| CliError::from(e).context("ch"))?;
-    let renamed = editor
-        .apply(plan)
-        .map_err(|e| CliError::from(e).context("ch"))?
-        .renamed();
-    info!(
-        "Converted {renamed} name(s) in {archive}",
-        archive = args.archive
-    );
+    if let Some(percent) = args.recovery_percent {
+        plan = plan.set_recovery(percent);
+    }
+    if let Some(sectors) = args.recovery_sectors {
+        // Like `rr`: a bare `-rr<N>` is a parity-sector count for legacy
+        // RAR4 records, while a percent-sized RAR5 record reads the same
+        // number as that percent.
+        plan = if rar5 {
+            let percent = u8::try_from(sectors)
+                .ok()
+                .filter(|value| *value <= 100)
+                .ok_or_else(|| format!("invalid recovery percent: -rr{sectors}"))?;
+            plan.set_recovery(percent)
+        } else {
+            plan.set_recovery_sectors(sectors)
+        };
+    }
+    let report = if plan.is_empty() {
+        // WinRAR's `ch` without modification switches copies the archive
+        // data; the editor's rewrite path rejects an empty plan, so copy the
+        // bytes (and let the timestamp handling below apply).
+        drop(editor);
+        let name = archive_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "archive".to_string());
+        let staged = archive_path.with_file_name(format!(".{name}.ch.tmp"));
+        std::fs::copy(archive_path, &staged)
+            .map_err(|e| format!("copy {archive}: {e}", archive = args.archive))?;
+        std::fs::rename(&staged, archive_path).map_err(|e| {
+            let _ = std::fs::remove_file(&staged);
+            format!("replace {archive}: {e}", archive = args.archive)
+        })?;
+        rar_rs::EditReport::default()
+    } else {
+        editor
+            .apply(plan)
+            .map_err(|e| CliError::from(e).context("ch"))?
+    };
+
+    // A plain `ch` still rewrites the archive (WinRAR copies the data), so
+    // the file time moves to now unless `-tk`/`-tl` says otherwise.
+    if args.set_latest_time {
+        if let Some(time) = newest {
+            crate::time::set_file_mtime(archive_path, time)
+                .map_err(|e| format!("set archive time: {e}"))?;
+        }
+    } else if let Some(spec) = args.keep_time.as_deref() {
+        let time = if spec.is_empty() {
+            original_mtime
+        } else {
+            Some(crate::time::parse_tk_date(spec)?)
+        };
+        if let Some(time) = time {
+            crate::time::set_file_mtime(archive_path, time)
+                .map_err(|e| format!("set archive time: {e}"))?;
+        }
+    } else {
+        // A plain `ch` (or one with only `-cl`/`-cu`) rewrites the archive,
+        // so WinRAR leaves it with the current time; copying preserved the
+        // source stamp, so set it explicitly.
+        crate::time::set_file_mtime(archive_path, std::time::SystemTime::now())
+            .map_err(|e| format!("set archive time: {e}"))?;
+    }
+    if report.renamed() > 0 {
+        info!(
+            "Converted {renamed} name(s) in {archive}",
+            renamed = report.renamed(),
+            archive = args.archive
+        );
+    }
     Ok(())
 }

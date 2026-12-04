@@ -173,7 +173,7 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
         Command::MoveFiles(args) => edit::cmd_move(&args, misc, true),
         Command::Delete(args) => edit::cmd_delete(&args, misc),
         Command::Rename(args) => edit::cmd_rename(&args),
-        Command::Change(args) => edit::cmd_change(&args),
+        Command::Change(args) => edit::cmd_change(&args, misc),
         Command::Lock(args) => recovery::cmd_lock(&args),
         Command::Recovery(args) => recovery::cmd_rr(&args),
         Command::RecoveryVolumes(args) => recovery::cmd_recovery_volumes(&args),
