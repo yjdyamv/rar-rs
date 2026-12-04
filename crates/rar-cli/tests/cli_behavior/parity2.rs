@@ -2773,7 +2773,11 @@ fn printed_missing_volume_reports_once_and_exits_6() {
             .status()
             .unwrap();
         assert!(status.success(), "create {name}: {status:?}");
-        std::fs::remove_file(dir.path().join(name.replace("s1", "s1.part2").replace("s2", "s2.part2"))).unwrap();
+        std::fs::remove_file(
+            dir.path()
+                .join(name.replace("s1", "s1.part2").replace("s2", "s2.part2")),
+        )
+        .unwrap();
     }
 
     let masked = std::process::Command::new(RAR_CLI)
@@ -2783,8 +2787,16 @@ fn printed_missing_volume_reports_once_and_exits_6() {
         .unwrap();
     assert_eq!(masked.status.code(), Some(6), "{masked:?}");
     let stderr = String::from_utf8_lossy(&masked.stderr);
-    assert_eq!(stderr.matches("\r\n\r\n").count(), 0, "one blank line only: {stderr:?}");
-    assert_eq!(stderr.matches("Cannot find volume").count(), 2, "{stderr:?}");
+    assert_eq!(
+        stderr.matches("\r\n\r\n").count(),
+        0,
+        "one blank line only: {stderr:?}"
+    );
+    assert_eq!(
+        stderr.matches("Cannot find volume").count(),
+        2,
+        "{stderr:?}"
+    );
 
     let printed = std::process::Command::new(RAR_CLI)
         .current_dir(dir.path())

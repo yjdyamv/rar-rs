@@ -120,6 +120,7 @@ pub(crate) fn read_packed<R: ChunkReader + ?Sized>(
         RarError::limit_exceeded(max_packed, format!("{name}: cannot allocate packed data"))
     })?;
 
+    let mut short: Option<(usize, usize)> = None;
     for chunk in chunks {
         cancel()?;
         let chunk_start = packed.len();
@@ -128,6 +129,14 @@ pub(crate) fn read_packed<R: ChunkReader + ?Sized>(
             chunk.data_offset,
             chunk.packed_size,
         )?);
+        let read = (packed.len() - chunk_start) as u64;
+        if read != chunk.packed_size {
+            // The volume file ended before this chunk did: stop before the
+            // per-chunk CRC check, which would otherwise describe the cut as
+            // a checksum failure of the previous volume.
+            short = Some((packed.len(), chunk_start + chunk.packed_size as usize));
+            break;
+        }
         if !chunk.is_final
             && let Some(expected_crc) = chunk.crc32_val
         {
@@ -146,11 +155,13 @@ pub(crate) fn read_packed<R: ChunkReader + ?Sized>(
     // truncated or replaced volume file). `take(len).read_to_end` stops short
     // silently, so report the truncation here instead of letting a downstream
     // decode or checksum failure describe it.
-    let truncated = (packed.len() != packed_len).then_some((packed.len(), packed_len));
-    if truncated.is_some() && !allow_truncated {
+    let truncated =
+        short.or_else(|| (packed.len() != packed_len).then_some((packed.len(), packed_len)));
+    if let Some((got, want)) = truncated
+        && !allow_truncated
+    {
         return Err(RarError::format(format!(
-            "{name}: packed payload is truncated (read {} of {packed_len} bytes)",
-            packed.len()
+            "{name}: packed payload is truncated (read {got} of {want} bytes)"
         )));
     }
 

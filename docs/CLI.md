@@ -442,10 +442,10 @@ the CRC check is reported as `<name> - checksum error` on stderr (plus
 `Total errors: <n>` on stdout and exit 3, and `-idq` keeps the stderr half. An
 extraction whose volume set is missing a part prints `Cannot find volume
 <path>`, extracts nothing and exits 6. A volume cut short *inside* a RAR5 member is reported as the member's
-checksum error (exit 3) like WinRAR, but the official tool additionally
-prints `Unexpected end of archive` and `Truncated at the service block:
-quick open information`; the zero-filled read hides the cut from our
-decoder, so those two lines are missing. Likewise `p` on a missing volume prints the
+checksum error plus `Unexpected end of archive` (exit 3) like WinRAR. Only
+the extra `Truncated at the service block: quick open information` line is
+missing: our reader notices the short data area but not the truncated
+quick-open service block. Likewise `p` on a missing volume prints the
 same `Cannot find volume` + member diagnostics and exits 6, but emits no
 payload prefix: the strict catalog is empty, so the readable part of the
 member in volume 1 is not streamed. `-kb` installs a CRC-failed member in
