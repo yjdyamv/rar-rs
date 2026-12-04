@@ -126,8 +126,12 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
 - `u` on a missing archive creates it (like `a`); `f` prints
   `Creating archive …` + `WARNING: No files` and exits 10 without writing,
   as Rar.exe 6.23 does.
-- Invalid `-md`/`-ta` values are rejected with exit 2; Rar.exe 6.23 silently
-  falls back to the defaults (a deliberate strictness difference).
+- Invalid switch values are rejected where Rar.exe 6.23 silently falls back
+  to a default: `-mdabc` and `-ta2020-13-40` still create an archive there,
+  `-v0`/`-v5`/`-vabc` become a single-volume archive, and `-e+Q` (unknown
+  attribute letter) becomes an empty mask that matches nothing. We exit 2/7
+  with a message instead. `-tk<date>` is a 7.23 feature (6.23 ignores the
+  date and only honours bare `-tk`).
 
 ### Compression & format
 
