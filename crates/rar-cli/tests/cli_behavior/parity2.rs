@@ -1695,3 +1695,55 @@ fn inline_tokens_and_stdin_masks() {
     let out = run(&["a", "-y", "-idq", "-tsm1c1p", "ts.rar", "keep.txt"]);
     assert!(out.status.success(), "{out:?}");
 }
+
+/// `-mes` skips encrypted members instead of failing. A mixed archive cannot
+/// be produced through the CLI (the password is archive-wide), so this checks
+/// the two observable ends: all-encrypted is "No files to extract" (10), and
+/// an unencrypted archive is untouched.
+#[test]
+fn mes_skips_encrypted_members_on_extract_and_test() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("e.txt"), b"encrypted").unwrap();
+    std::fs::write(dir.path().join("p.txt"), b"plain").unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["a", "-y", "-idq", "-psecret", "enc.rar", "e.txt"]);
+    assert!(out.status.success(), "{out:?}");
+    let out = run(&["a", "-y", "-idq", "plain.rar", "p.txt"]);
+    assert!(out.status.success(), "{out:?}");
+
+    let out = run(&["x", "-mes", "-y", "enc.rar", "out/"]);
+    assert_eq!(out.status.code(), Some(10), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("No files to extract"),
+        "{out:?}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("encrypted"),
+        "{out:?}"
+    );
+
+    let out = run(&["t", "-mes", "-y", "enc.rar"]);
+    assert_eq!(out.status.code(), Some(10), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("No files to extract"),
+        "{out:?}"
+    );
+
+    // Without `-mes` the missing password stays fatal (exit 12).
+    let out = run(&["x", "-y", "enc.rar", "out2/"]);
+    assert_eq!(out.status.code(), Some(12), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("encrypted"),
+        "{out:?}"
+    );
+
+    let out = run(&["x", "-mes", "-y", "plain.rar", "out3/"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(dir.path().join("out3/p.txt").is_file());
+}

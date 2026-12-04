@@ -162,7 +162,7 @@ pub(crate) fn cmd_test(args: &ListArgs, misc: &common::MiscSwitches) -> CliResul
     let damaged = ops::report_damage(&rar);
     crate::progress::begin("Testing", &format!("Testing archive {}", args.archive));
     let guard = crate::progress::FinishGuard::new("All OK");
-    let report = ops::verify_members(&mut rar, &names)?;
+    let report = ops::verify_members(&mut rar, &names, misc.skip_encrypted)?;
     guard.disarm();
     crate::progress::finish("All OK", report.failed() == 0);
     info!("{} OK, {} failed", report.passed(), report.failed());

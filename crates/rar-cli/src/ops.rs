@@ -938,9 +938,25 @@ pub fn extract_names_and_dest(
 pub fn verify_members(
     rar: &mut ArchiveReader,
     names: &[String],
+    skip_encrypted: bool,
 ) -> CliResult<rar_rs::VerificationReport> {
     let mut options = verify_options();
     if names.is_empty() {
+        if skip_encrypted {
+            let ids: Vec<EntryId> = rar
+                .entries()
+                .filter(|entry| !entry.is_encrypted())
+                .map(|entry| entry.id())
+                .collect();
+            if ids.is_empty() {
+                crate::info!("No files to extract");
+                return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+            }
+            install_progress(rar, Some(&ids), &mut options);
+            return rar
+                .verify_ids_with_options(&ids, options)
+                .map_err(|e| CliError::from(e).context("test"));
+        }
         install_progress(rar, None, &mut options);
         return rar
             .verify_with_options(options)
@@ -961,6 +977,23 @@ pub fn verify_members(
             crate::error::EXIT_NO_FILES,
         ));
     }
+    let ids: Vec<EntryId> = if skip_encrypted {
+        let kept: Vec<EntryId> = ids
+            .into_iter()
+            .filter(|id| {
+                rar.entries()
+                    .find(|entry| entry.id() == *id)
+                    .is_none_or(|entry| !entry.is_encrypted())
+            })
+            .collect();
+        if kept.is_empty() {
+            crate::info!("No files to extract");
+            return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+        }
+        kept
+    } else {
+        ids
+    };
     install_progress(rar, Some(&ids), &mut options);
     rar.verify_ids_with_options(&ids, options)
         .map_err(|e| CliError::from(e).context("test"))
@@ -1098,6 +1131,8 @@ pub struct ExtractRequest {
     pub include_masks: Vec<String>,
     /// `-x<mask>` / `-x@<list>` masks: drop members matching one.
     pub exclude_masks: Vec<String>,
+    /// Skip encrypted members instead of stopping at them (`-mes`).
+    pub skip_encrypted: bool,
     /// Destination directory (unused by the stdout mode).
     pub dest: PathBuf,
     /// Flat extraction (basename only, like `e`).
@@ -1377,6 +1412,27 @@ fn extract_members(
             return Err(CliError::silent(crate::error::EXIT_NO_FILES));
         }
         kept
+    };
+
+    // `-mes`: encrypted members are skipped, not fatal. The filter runs after
+    // name/mask selection so an all-encrypted selection is "No files to
+    // extract" (10), like official Rar on both `x` and `t`.
+    let wanted: Vec<EntryId> = if request.skip_encrypted {
+        let kept: Vec<EntryId> = wanted
+            .into_iter()
+            .filter(|id| {
+                rar.entries()
+                    .find(|entry| entry.id() == *id)
+                    .is_none_or(|entry| !entry.is_encrypted())
+            })
+            .collect();
+        if kept.is_empty() {
+            crate::info!("No files to extract");
+            return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+        }
+        kept
+    } else {
+        wanted
     };
 
     install_progress(rar, Some(&wanted), &mut options);
@@ -1677,6 +1733,7 @@ mod tests {
             names: Vec::new(),
             include_masks: Vec::new(),
             exclude_masks: Vec::new(),
+            skip_encrypted: false,
             dest: std::path::PathBuf::new(),
             flat: false,
             stdout: false,

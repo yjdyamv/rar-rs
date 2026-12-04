@@ -53,6 +53,7 @@ pub(crate) fn cmd_extract(
         names,
         include_masks: masks_with_files(&misc.include_masks, &misc.include_list_files)?,
         exclude_masks: masks_with_files(&misc.exclude_masks, &misc.exclude_list_files)?,
+        skip_encrypted: misc.skip_encrypted,
         dest,
         stdout: args.stdout,
         threads: args.threads,
@@ -187,10 +188,12 @@ pub(crate) fn cmd_extract_flat(
     let (names, dest) = resolve_target(args, misc)?;
     let include_masks = masks_with_files(&misc.include_masks, &misc.include_list_files)?;
     let exclude_masks = masks_with_files(&misc.exclude_masks, &misc.exclude_list_files)?;
+    let skip_encrypted = misc.skip_encrypted;
     let request = ops::ExtractRequest {
         names,
         include_masks,
         exclude_masks,
+        skip_encrypted,
         dest,
         flat: true,
         stdout: args.stdout,

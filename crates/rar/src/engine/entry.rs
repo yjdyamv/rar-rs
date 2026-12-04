@@ -122,6 +122,23 @@ impl ArchiveEntry {
         self.header.is_directory
     }
 
+    /// Whether this member's packed payload is encrypted.
+    ///
+    /// RAR 1.5–4.x flags encrypted members with `FHD_PASSWORD` (0x0004) and
+    /// RAR 3+ also stores a per-file salt; RAR5 marks them with a per-file
+    /// encryption record in the extra area instead. Header-encrypted archives
+    /// (`-hp`) encrypt every header, but a member can still be unencrypted,
+    /// so this asks about the payload only.
+    pub fn is_encrypted(&self) -> bool {
+        if self.header.format_version == 4 {
+            return self.header.flags & 0x0004 != 0;
+        }
+        crate::crypto::parse_encryption_extra(&self.header.extra_data)
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
     /// Whether this member was recovered from a corrupt file header (see
     /// [`ArchiveReader::open_salvage`](crate::ArchiveReader::open_salvage)).
     ///

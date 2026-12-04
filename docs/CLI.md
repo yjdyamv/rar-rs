@@ -278,7 +278,11 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   decompression bomb from filling the disk. It applies to the files `x`/`e`
   write; `-so` creates no files and is not bounded. A per-member cap larger than
   the total cap is a usage error.
-- `-me<par>` (including the undocumented `-mes`) — accepted as a no-op
+- `-me<par>` — accepted as a no-op (only WinRAR's `s` parameter exists, and
+  it is the separate `-mes` switch). `-mes` skips encrypted members on
+  `x`/`e`/`t` instead of failing: members that need a missing password are
+  passed over, an all-encrypted selection is `No files to extract` (exit 10),
+  and unencrypted members extract/test normally.
 - `-log[AFPU]*[=name]` — rar only (UnRAR rejects it, like the official binary):
   writes archive names (`A`), processed member names (`F`), appending with `P`
   and UTF-16LE output with `U` to a log file (default `rarinfo.log`)

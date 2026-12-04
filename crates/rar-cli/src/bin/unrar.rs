@@ -526,6 +526,7 @@ fn cmd_extract(
         names,
         include_masks: misc.include_masks.clone(),
         exclude_masks: misc.exclude_masks.clone(),
+        skip_encrypted: misc.skip_encrypted,
         dest,
         flat: args.flat,
         stdout: args.stdout,
@@ -608,6 +609,7 @@ fn cmd_extract_flat(
         names,
         include_masks: misc.include_masks.clone(),
         exclude_masks: misc.exclude_masks.clone(),
+        skip_encrypted: misc.skip_encrypted,
         dest,
         flat: true,
         stdout: args.stdout,
@@ -659,7 +661,7 @@ fn cmd_test(
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
     let mut rar = ops::open_reader(&args.archive, password)?;
     let damaged = ops::report_damage(&rar);
-    let report = ops::verify_members(&mut rar, &names)?;
+    let report = ops::verify_members(&mut rar, &names, misc.skip_encrypted)?;
     info!();
     if report.failed() == 0 {
         info!("All {} files OK", report.checked());

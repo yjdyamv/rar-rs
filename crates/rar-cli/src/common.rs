@@ -547,6 +547,9 @@ pub struct MiscSwitches {
     )]
     #[allow(dead_code)]
     pub exclude_attrs: Option<String>,
+    /// Skip encrypted members instead of stopping (`-mes`)
+    #[arg(global = true, long = "skip-encrypted")]
+    pub skip_encrypted: bool,
     /// Save NTFS streams (`-os`; Windows-only)
     #[arg(global = true, long = "save-streams")]
     pub save_streams: bool,
@@ -856,6 +859,9 @@ const PREFIX_SWITCHES: &[(&str, &str)] = &[
     ("-mt", "--threads="),
     ("-ms", "--store-types="),
     ("-mc", "--mc="),
+    // `-mes` is the only supported `-me` parameter and is its own switch;
+    // it must be matched before the `-me` prefix form.
+    ("-mes", "--skip-encrypted"),
     ("-me", "--me="),
     ("-ma", "--archive-format="),
     ("-md", "--dict-size="),
