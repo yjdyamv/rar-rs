@@ -205,9 +205,10 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   `Original name:` / `Original time:` (with a ninth-digit nanosecond field;
   `l` shows minutes). `ch -amr` renames the file back to the saved name and
   restores its times; an archive without a record makes it a silent no-op.
-  Deviations: volume sets are not refreshed per part, `-amr` reports an
-  existing target instead of prompting `Overwrite ?`, and the `ch` rewrite
-  repacks the members (WinRAR copies the compressed data).
+  Each volume of a set stores its own name (`x.part2.rar`) and its own write
+  time, during creation and during an append that rebuilds the set; `-amr`
+  reports an existing target instead of prompting `Overwrite ?`, and the
+  `ch` rewrite repacks the members (WinRAR copies the compressed data).
 - `-vp` — pause before each next volume while creating a multi-volume set:
   on a console the CLI prints `Press Enter to continue...` and waits for a
   line; a piped stdin (and `-idq`) keeps going like WinRAR's own

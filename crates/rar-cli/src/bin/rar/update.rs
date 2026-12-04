@@ -344,6 +344,7 @@ fn cmd_update_freshen(
                 if let Some(size) = dictionary {
                     append_opts = append_opts.dictionary_size(size);
                 }
+                append_opts = append_opts.save_archive_metadata(misc.saves_archive_metadata());
                 crate::ops::append_writer(staged_path, append_opts).map_err(|error| {
                     CliError::from(error).context("open staged archive for append")
                 })?

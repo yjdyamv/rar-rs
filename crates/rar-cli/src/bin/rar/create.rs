@@ -846,6 +846,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                 if let Some(size) = requested_volume_size {
                     append_opts = append_opts.volume_size(size);
                 }
+                append_opts = append_opts.save_archive_metadata(misc.saves_archive_metadata());
                 let writer = crate::ops::append_writer(staged_path, append_opts)
                     .map_err(|e| CliError::from(e).context("open"))?;
                 (write_members(writer)?, false)

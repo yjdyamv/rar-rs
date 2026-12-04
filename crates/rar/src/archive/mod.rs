@@ -459,6 +459,8 @@ impl RarArchive {
     /// prefix is copied over) and moved to the archive path only when
     /// [`Self::close`] succeeds, so a failed or interrupted append never
     /// truncates or corrupts the original archive.
+    #[allow(dead_code)] // thin crate-local wrappers; appends go through
+    // `open_append_options`.
     pub fn open_append(path: impl AsRef<Path>) -> RarResult<Self> {
         Self::open_append_with_password(path, "")
     }
@@ -494,6 +496,7 @@ impl RarArchive {
 
     /// Open an existing archive for appending, with a password for
     /// encrypted content.
+    #[allow(dead_code)]
     pub fn open_append_with_password(path: impl AsRef<Path>, password: &str) -> RarResult<Self> {
         Self::open_append_rewrite(path, password, None)
     }
@@ -503,10 +506,23 @@ impl RarArchive {
     /// existing archive, which the official tools refuse). `None` keeps the
     /// archive's own shape: a single file appends in place, a set is rebuilt at
     /// its existing volume size.
+    #[allow(dead_code)]
     pub(crate) fn open_append_rewrite(
         path: impl AsRef<Path>,
         password: &str,
         volume_size: Option<u64>,
+    ) -> RarResult<Self> {
+        Self::open_append_options(path, password, volume_size, false)
+    }
+
+    /// Like [`Self::open_append_rewrite`], also carrying the `-ams` flag into
+    /// the write context before the append prepares its staged rewrite (a
+    /// volume set is rebuilt inside `prepare_append`).
+    pub(crate) fn open_append_options(
+        path: impl AsRef<Path>,
+        password: &str,
+        volume_size: Option<u64>,
+        save_archive_metadata: bool,
     ) -> RarResult<Self> {
         if volume_size == Some(0) {
             return Err(RarError::invalid_option(
@@ -519,6 +535,7 @@ impl RarArchive {
             Some(Password::from(password))
         };
         let mut archive = Self::new_for_mode(path.as_ref().to_path_buf(), Mode::Append, pw);
+        archive.write_ctx_mut().meta.save_archive_metadata = save_archive_metadata;
         archive.write_ctx_mut().append_volume_size = volume_size;
         if let Err(error) = crate::format::shared::extract::open::open_read(&mut archive)
             .and_then(|()| archive.prepare_append())
@@ -1076,6 +1093,7 @@ impl RarArchive {
         self.progress_member = 0;
     }
 
+    /// Save (\(-ams\)) or drop the archive metadata record while appending.
     /// Install the `-vp` hook: called with the 1-based number of the next
     /// volume right before a multi-volume write starts it.
     pub(crate) fn set_volume_start_callback(

@@ -2338,3 +2338,83 @@ fn pause_volumes_prompts_only_on_a_console_between_volumes() {
         volumes - 1
     );
 }
+
+#[test]
+fn archive_metadata_follows_each_volume_of_a_set() {
+    let dir = make_temp_dir();
+    let data: Vec<u8> = (0..40_000u32).map(|i| (i * 37) as u8).collect();
+    std::fs::write(dir.path().join("big.bin"), &data).unwrap();
+    std::fs::write(dir.path().join("extra.txt"), b"extra").unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    let names = |part: &str| {
+        let out = run(&["lt", part]);
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    let out = run(&[
+        "a", "-idq", "-y", "-ams", "-m0", "-v8k", "set.rar", "big.bin",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let mut volumes: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("set.part") && name.ends_with(".rar"))
+        .collect();
+    volumes.sort();
+    assert!(volumes.len() >= 2, "{volumes:?}");
+    for (index, volume) in volumes.iter().enumerate() {
+        let expected = if index == 0 {
+            "Original name: set.rar".to_string()
+        } else {
+            format!("Original name: {volume}")
+        };
+        let text = names(volume);
+        assert!(text.contains(&expected), "{volume}: {text}");
+    }
+
+    // An append that rebuilds the set keeps every volume's own record.
+    let out = run(&[
+        "a",
+        "-idq",
+        "-y",
+        "-ams",
+        "-m0",
+        "-v8k",
+        "set.rar",
+        "extra.txt",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let mut volumes: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("set.part") && name.ends_with(".rar"))
+        .collect();
+    volumes.sort();
+    for (index, volume) in volumes.iter().enumerate() {
+        let text = names(volume);
+        let expected = if index == 0 {
+            "Original name: set.rar".to_string()
+        } else {
+            format!("Original name: {volume}")
+        };
+        assert!(text.contains(&expected), "{volume}: {text}");
+    }
+
+    // Without `-ams` the append drops every volume's record.
+    let out = run(&["a", "-idq", "-y", "-m0", "-v8k", "set.rar", "extra.txt"]);
+    assert!(out.status.success(), "{out:?}");
+    for volume in &volumes {
+        assert!(
+            !names(volume).contains("Original name:"),
+            "{volume} kept it"
+        );
+    }
+}

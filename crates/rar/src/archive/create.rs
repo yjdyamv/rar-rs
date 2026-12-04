@@ -857,10 +857,15 @@ impl RarArchive {
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let name = match volume_number {
             None => stored_name,
-            Some(number) => match stored_name.rsplit_once(".rar") {
-                Some((base, "")) => format!("{base}.part{number}.rar"),
-                _ => format!("{stored_name}.part{number}"),
-            },
+            Some(number) => {
+                // The volume number field is one less than the part number
+                // (`part2` carries 1), so the stored name uses `number + 1`.
+                let part = number + 1;
+                match stored_name.rsplit_once(".rar") {
+                    Some((base, "")) => format!("{base}.part{part}.rar"),
+                    _ => format!("{stored_name}.part{part}"),
+                }
+            }
         };
         let time = meta
             .archive_metadata_time

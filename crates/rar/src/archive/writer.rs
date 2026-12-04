@@ -602,6 +602,7 @@ pub struct AppendOptions {
     dictionary_size: Option<DictionarySize>,
     thread_count: Option<ThreadCount>,
     volume_size: Option<u64>,
+    save_archive_metadata: bool,
 }
 
 impl AppendOptions {
@@ -639,6 +640,14 @@ impl AppendOptions {
         self
     }
 
+    /// Save the archive name and creation time (`-ams`) in every volume's
+    /// main header while the append rewrites the set.
+    #[must_use]
+    pub fn save_archive_metadata(mut self, enabled: bool) -> Self {
+        self.save_archive_metadata = enabled;
+        self
+    }
+
     /// Reshape the archive into a multi-volume set of `bytes` bytes (WinRAR
     /// `-v` on an existing archive, which the official tools refuse). A
     /// single-volume archive becomes a set; an existing set is rebuilt at the
@@ -657,6 +666,7 @@ impl fmt::Debug for AppendOptions {
             .field("dictionary_size", &self.dictionary_size)
             .field("thread_count", &self.thread_count)
             .field("volume_size", &self.volume_size)
+            .field("save_archive_metadata", &self.save_archive_metadata)
             .finish()
     }
 }
@@ -798,17 +808,12 @@ impl ArchiveWriter {
     /// volumes). [`AppendOptions::volume_size`] reshapes the archive into a set
     /// of the requested size.
     pub fn append_with(path: impl AsRef<Path>, options: AppendOptions) -> RarResult<Self> {
-        let mut archive = match options.volume_size {
-            Some(size) => RarArchive::open_append_rewrite(
-                path,
-                options.password.as_deref().unwrap_or(""),
-                Some(size),
-            )?,
-            None => match options.password.as_deref() {
-                Some(password) => RarArchive::open_append_with_password(path, password)?,
-                None => RarArchive::open_append(path)?,
-            },
-        };
+        let mut archive = RarArchive::open_append_options(
+            path,
+            options.password.as_deref().unwrap_or(""),
+            options.volume_size,
+            options.save_archive_metadata,
+        )?;
         let configure = (|| {
             if let Some(size) = options.dictionary_size {
                 archive.set_dictionary(
