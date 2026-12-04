@@ -938,12 +938,17 @@ pub fn extract_names_and_dest(
     let mut names = crate::listfile::expand(names, list_files)?;
     let dest_given = dest.is_some();
     let mut dest = dest.unwrap_or(".").to_string();
+    // WinRAR takes the last argument as the destination when it ends with a
+    // separator **or** names an existing directory (measured on 6.23:
+    // `x a.rar existing-dir` extracts into it; a name that does not exist on
+    // disk stays a member mask).
     if !dest_given
         && let Some(last) = names.last()
-        && last
+        && (last
             .chars()
             .next_back()
             .is_some_and(std::path::is_separator)
+            || std::path::Path::new(last).is_dir())
     {
         dest = names.pop().expect("checked above");
     }

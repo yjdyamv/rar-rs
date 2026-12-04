@@ -118,7 +118,9 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   first volume (`x set.part*.rar` and `x sub/set.part*.rar` do not re-extract
   the set per part).
 - **Extraction destination**: the trailing argument is the destination when it
-  ends with a path separator (`rar x arc.rar dest\`); an explicit `--dest` wins.
+  ends with a path separator (`rar x arc.rar dest\`) or names an existing
+  directory (`rar x arc.rar existing-dir`, like WinRAR 6.23); an explicit
+  `--dest` wins.
 - `rar d archive` without members deletes every member and removes the archive
   once it is empty (measured against WinRAR 6.23), not a no-op.
 

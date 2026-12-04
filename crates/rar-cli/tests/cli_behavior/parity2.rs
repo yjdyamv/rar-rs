@@ -2470,3 +2470,27 @@ fn ch_amr_asks_before_overwriting_the_saved_name() {
     assert!(out.status.success(), "{out:?}");
     assert!(dir.path().join("renamed.rar").exists(), "eof keeps it");
 }
+
+#[test]
+fn existing_directory_without_separator_is_the_destination() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
+    std::fs::create_dir(dir.path().join("dest")).unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["a", "-idq", "-y", "d.rar", "a.txt"]).status.success());
+    let out = run(&["x", "-idq", "-y", "d.rar", "dest"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        dir.path().join("dest/a.txt").exists(),
+        "extracted into dest"
+    );
+    // A name that is not on disk stays a member mask, and a miss is exit 10.
+    let out = run(&["x", "-idq", "-y", "d.rar", "gone"]);
+    assert_eq!(out.status.code(), Some(10), "{out:?}");
+}
