@@ -49,7 +49,7 @@ pub fn insert_volume_recovery_record(path: &Path, percent: u8) -> RarResult<()> 
     // The end block closes the volume; everything between the main header and
     // it (members, quick-open record) moves verbatim.
     let mut pos = header_end;
-    let end_start = loop {
+    let (end_start, end_end) = loop {
         cursor.seek(SeekFrom::Start(pos))?;
         let Some(meta) = read_block(&mut cursor, None)? else {
             return Err(RarError::format(
@@ -57,7 +57,9 @@ pub fn insert_volume_recovery_record(path: &Path, percent: u8) -> RarResult<()> 
             ));
         };
         if meta.block_type == BLOCK_TYPE_END_ARCHIVE {
-            break meta.block_start;
+            // The volume may be padded to its size; the padding is not part
+            // of the archive and WinRAR drops it when the record is inserted.
+            break (meta.block_start, meta.data_end);
         }
         pos = meta.data_end;
     };
@@ -128,7 +130,7 @@ pub fn insert_volume_recovery_record(path: &Path, percent: u8) -> RarResult<()> 
         );
         out.write_all(&rr_header)?;
         out.write_all(&rr_data)?;
-        out.write_all(&bytes[end_start as usize..])?;
+        out.write_all(&bytes[end_start as usize..end_end as usize])?;
         out.sync_all()?;
         Ok(())
     })();
