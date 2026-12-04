@@ -2657,3 +2657,37 @@ fn missing_legacy_volume_names_the_member_and_exits_6() {
         );
     }
 }
+
+#[test]
+fn closing_the_stdout_pipe_ends_p_with_success() {
+    use std::io::Read;
+
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("big.bin"), vec![0x7eu8; 200_000]).unwrap();
+    let status = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["a", "-idq", "-m0", "pipe.rar", "big.bin"])
+        .status()
+        .unwrap();
+    assert!(status.success(), "create: {status:?}");
+
+    let mut child = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["p", "-idq", "pipe.rar"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut first = [0u8; 10];
+    stdout.read_exact(&mut first).unwrap();
+    drop(stdout); // closing the pipe is what `| head` does
+
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        output.stderr.is_empty(),
+        "broken pipe must stay quiet: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

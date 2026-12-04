@@ -123,12 +123,22 @@ impl From<&str> for CliError {
 
 impl From<std::io::Error> for CliError {
     fn from(error: std::io::Error) -> Self {
+        if error.kind() == std::io::ErrorKind::BrokenPipe {
+            // `rar p big.rar | head` is a normal way to stop reading; official
+            // tools exit 0 without a diagnostic.
+            return Self::silent(0);
+        }
         Self::fatal(error.to_string())
     }
 }
 
 impl From<RarError> for CliError {
     fn from(error: RarError) -> Self {
+        if let RarError::Io(io) = &error
+            && io.kind() == std::io::ErrorKind::BrokenPipe
+        {
+            return Self::silent(0);
+        }
         Self {
             exit_code: exit_code_for(error.code()),
             message: error.to_string(),
