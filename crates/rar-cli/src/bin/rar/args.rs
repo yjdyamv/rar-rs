@@ -938,6 +938,74 @@ pub(crate) fn as_files_args(args: &CreateArgs) -> FilesArgs {
     }
 }
 
+/// Adapt update/freshen switches for the delegation of `u` on a missing
+/// archive to the create pipeline: an update of a nonexistent archive
+/// creates it, like WinRAR. Only the fields the two command lines share are
+/// carried over; creation-only switches keep their defaults because `u`
+/// does not accept them.
+pub(crate) fn as_create_args(args: &FilesArgs) -> CreateArgs {
+    CreateArgs {
+        level: args.level,
+        password: args.password.clone(),
+        dict_size: args.dict_size.clone(),
+        archive_format: args.archive_format.clone(),
+        dict_extract: args.dict_extract.clone(),
+        ts_specs: args.ts_specs.clone(),
+        keep_time: args.keep_time.clone(),
+        solid: args.solid,
+        store_links: args.store_links,
+        store_hardlinks: args.store_hardlinks,
+        no_sort: args.no_sort,
+        mc_params: args.mc_params.clone(),
+        delete_after: args.delete_after,
+        test_after: args.test_after,
+        archive: args.archive.clone(),
+        files: args.files.clone(),
+        volume_size: None,
+        no_volumes: false,
+        old_numbering: false,
+        blake2: false,
+        quick_open: false,
+        quick_open_auto: false,
+        no_quick_open: false,
+        header_encrypt: None,
+        recovery_percent: None,
+        recovery_sectors: None,
+        recovery_volumes: None,
+        threads: None,
+        basename_only: false,
+        strip_base: false,
+        full_paths: false,
+        full_paths_drive: false,
+        no_recurse: false,
+        recurse: false,
+        recurse_zero: false,
+        lowercase: false,
+        uppercase: false,
+        path_prefix: None,
+        after: None,
+        before: None,
+        tn_filters: Vec::new(),
+        to_filters: Vec::new(),
+        latest_time: false,
+        auto_name: None,
+        sfx_module: None,
+        size_less: None,
+        size_more: None,
+        no_empty_dirs: false,
+        no_empty_dirs1: false,
+        no_comment: false,
+        store_types: Vec::new(),
+        exclude_prefix: None,
+        sync_archive: false,
+        solid_params: None,
+        long_match: None,
+        recycle_bin: false,
+        wipe: false,
+        stdin_name: None,
+    }
+}
+
 /// Whether an archive member name matches one `-ms<list>` entry: a bare
 /// extension (`bin` matches `*.bin`) or a wildcard mask (`*.bin`, `a?c`)
 /// matched against the basename.

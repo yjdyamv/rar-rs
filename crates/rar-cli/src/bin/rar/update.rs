@@ -39,7 +39,14 @@ fn cmd_update_freshen(
     // `rar u set.rar …` names the set by its base while the volumes on disk
     // are `set.part1.rar` …; accept that spelling like the create path does.
     if !archive_path.exists() && rar_rs::discover_volumes(archive_path).len() <= 1 {
-        return Err(format!("archive not found: {}", archive_path.display()).into());
+        // WinRAR creates the archive for `u`; `f` only reports the missing
+        // members and exits 10 without writing anything.
+        if !freshen {
+            return crate::create::cmd_create(&crate::args::as_create_args(args), misc);
+        }
+        crate::info!("Creating archive {}", archive_path.display());
+        crate::info!("WARNING: No files");
+        return Err(crate::error::CliError::silent(crate::error::EXIT_NO_FILES));
     }
 
     // Validate all operation options before allocating the staged copy.

@@ -2536,3 +2536,25 @@ fn details_line_reports_recovery_and_encrypted_headers() {
         "Details: RAR 5, recovery record, encrypted headers"
     );
 }
+
+#[test]
+fn update_of_a_missing_archive_creates_it_but_freshen_does_not() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"aaaa").unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    let out = run(&["u", "-idq", "-y", "-m0", "u.rar", "a.txt"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(dir.path().join("u.rar").exists());
+    let listing = run(&["lt", "u.rar"]);
+    assert!(String::from_utf8_lossy(&listing.stdout).contains("-m0"));
+
+    let out = run(&["f", "-idq", "-y", "f.rar", "a.txt"]);
+    assert_eq!(out.status.code(), Some(10), "{out:?}");
+    assert!(!dir.path().join("f.rar").exists(), "freshen writes nothing");
+}

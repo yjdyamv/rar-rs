@@ -123,6 +123,11 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   `--dest` wins.
 - `rar d archive` without members deletes every member and removes the archive
   once it is empty (measured against WinRAR 6.23), not a no-op.
+- `u` on a missing archive creates it (like `a`); `f` prints
+  `Creating archive …` + `WARNING: No files` and exits 10 without writing,
+  as Rar.exe 6.23 does.
+- Invalid `-md`/`-ta` values are rejected with exit 2; Rar.exe 6.23 silently
+  falls back to the defaults (a deliberate strictness difference).
 
 ### Compression & format
 
