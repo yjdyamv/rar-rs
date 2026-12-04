@@ -360,7 +360,18 @@ pub(super) fn emit_rar4_split<'a>(
             rolled = true;
         }
         let used = this.bytes_written();
-        let available = legacy_data_budget(this, used, segment_reserve, eoa, volume_size);
+        // WinRAR leaves 18 bytes spare in every *non-final* volume of a
+        // `-rr` set (measured on 6.23: 5%, 10%, 50% and 200k volumes all
+        // show exactly 18 unclaimed bytes before the end block), so a chunk
+        // that fills this volume must stop that much earlier. Without a
+        // record the volume is filled exactly.
+        let slack = if this.recovery_volume_reserve(used) > 0 {
+            18
+        } else {
+            0
+        };
+        let available =
+            legacy_data_budget(this, used, segment_reserve, eoa, volume_size).saturating_sub(slack);
         let chunk_size = (packed_size - sent).min(available);
         let split_after = sent + chunk_size < packed_size;
         let data = segment(this, sent, chunk_size)?;

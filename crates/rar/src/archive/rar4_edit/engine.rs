@@ -149,6 +149,14 @@ fn apply_multivolume_edits(
                     }
                     out.write_all(view.raw_header()).map_err(RarError::Io)?;
                     copy_range(&mut src, &mut out, view.data_offset(), view.add_size)?;
+                    // WinRAR pads a non-final volume out to `volume_size`; the
+                    // zero tail is not a block stream, so everything after the
+                    // end block is copied verbatim and the scan stops here.
+                    let trailing = file_len.saturating_sub(view.end());
+                    if trailing > 0 {
+                        copy_range(&mut src, &mut out, view.end(), trailing)?;
+                    }
+                    break;
                 } else if view.head_type == NEWSUB_HEAD && is_rr_record(&view.header) {
                     // Dropped: rebuilt in front of the end block instead, over
                     // the rewritten volume.

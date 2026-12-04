@@ -103,6 +103,7 @@
       **完整预算模型**（设 `V = volume_size`）：① `bound = V − 8`（8 = RAR5 END；`-hp` 时 32）。② 无 `-rr` 时 `term = bound`；有 `-rr` 时取满足 `u + plan_inline_recovery(u,pct).payload_size() + 0x16 ≤ bound` 的**最大前缀** `u`，再 `term = u − 8`（`FUN_14007de58` 里 `ctx[0x1f80] = lVar3 − lVar6` 的 `−8`）。③ `QO 预留 = 有 QO ? quick_open::entry_len_upper(V, header_len) + 8 : 0`（我们现在只到 `+0`）。④ 成员数据预算 `data = term − QO预留 − (8 签名 + 主头 + 文件头)`。⑤ **补零规则**：`content = 8 + 主头 + 文件头 + data + QO实际 + RR实际 + END`；非末卷**当且仅当 `V − content ≤ max(V/128, 1024)`** 时补零到 `V`，否则停在 `content`（末卷永不补）。
       **对拍**（`-m0` STORE，`-v{32k…512k} × -rr{1..100}%`，取每例的非末卷）：实现后**卷文件大小 / 成员 `data` / `content` 全部 1000/1000**。`-qo-` 无 RR 时本就逐字节相同。
       **实现（2026-11-22）**：`volume_term()` 复刻 `FUN_14007de58` 的 term；`volume_tail_reserve()` 用 `QO预留(+8) + (V − term)`；`pad_volume_tail()` 复刻「`V − content ≤ max(V/128,1024)` 才补零」；顺带把服务块 `data_size`/`unpacked_size` 改为走成员宽度分档（实测官方在 >7.5 KiB 时也宽 3 字节，QO 与 RR 都如此）。`format_parity` 的 `-rr` 分卷用例已从「字段级」升级为「padding 与 chunk 全等」，`cargo test --workspace --all-features` 全绿。取证过程在 git 历史；Ghidra 结论在 `Rar7.exe` 的 `rar5-volume` note。
+      RAR 1.5–4 的 `-rr` 分卷（2026-12-04）：非末卷同样留 18 字节松量并补零到卷大小（实测 5%/10%/50% 与 200k 卷恒为 18），`total_blocks`/parity 与官方逐字节相同；唯一残余是 legacy RR 头里未被读取的 `file_crc`/`file_time` 字段（我们写 0）。
 
 - [x] **solid 里的滤波：换逐块选择器（2026-11-21）**：solid 成员改用非 solid 的
       逐 64 KiB 块选择器（`best_combined_specs`），拿回整员探针漏掉的 x86——87 MB

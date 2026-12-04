@@ -3050,3 +3050,59 @@ fn ch_amr_on_a_volume_set_restores_time_without_renaming() {
         "time was not restored: {restored:?}"
     );
 }
+
+#[test]
+fn rar4_recovery_volumes_match_winrar_and_stay_editable() {
+    // WinRAR 6.23, -ma4 -m0 -v100k -rr5% over 250000 bytes with a 7-character
+    // member name: it keeps 18 spare bytes in every non-final volume (data
+    // 96744 each) and pads those volumes to 102400, which used to make a later
+    // `c`/`rn` trip over the zero tail as if it were a block header.
+    let dir = make_temp_dir();
+    let data: Vec<u8> = (0..250_000u32)
+        .map(|i| (i.wrapping_mul(31) >> 3) as u8)
+        .collect();
+    std::fs::write(dir.path().join("big.bin"), &data).unwrap();
+    let status = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args([
+            "a", "-ma4", "-m0", "-v100k", "-rr5%", "-idq", "set.rar", "big.bin",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let base = dir.path().join("set.rar");
+    let volumes = rar_rs::discover_volumes(&base);
+    assert_eq!(volumes.len(), 3, "{volumes:?}");
+    let lengths: Vec<u64> = volumes
+        .iter()
+        .map(|v| std::fs::metadata(v).unwrap().len())
+        .collect();
+    assert_eq!(lengths, vec![102_400, 102_400, 60_456]);
+    let data_sizes: Vec<u32> = volumes
+        .iter()
+        .map(|v| {
+            let bytes = std::fs::read(v).unwrap();
+            u32::from_le_bytes(bytes[27..31].try_into().unwrap())
+        })
+        .collect();
+    assert_eq!(data_sizes, vec![96_744, 96_744, 56_512]);
+
+    // The padded tail must not look like a block header to the editor.
+    let mut child = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .arg("c")
+        .arg(&volumes[0])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child.stdin.as_mut().unwrap().write_all(b"kept\n").unwrap();
+    assert!(child.wait().unwrap().success(), "c over a padded -rr set");
+    let mut reader = rar_rs::ArchiveReader::open(&volumes[0]).unwrap();
+    assert_eq!(
+        reader.comment().unwrap().as_deref(),
+        Some(b"kept\n".as_slice())
+    );
+}

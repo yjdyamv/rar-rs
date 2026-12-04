@@ -1268,7 +1268,14 @@ impl RarArchive {
         if self.write_ctx().solid.rar4_unp_ver < 29 {
             return Ok(());
         }
-        self.write_rar4_end_block(next_volume)
+        self.write_rar4_end_block(next_volume)?;
+        // WinRAR pads a non-final legacy volume out to `volume_size` when the
+        // content ends within its padding threshold (the same rule the RAR5
+        // path applies); the `-rr` reserve is what leaves that slack.
+        if self.rar4_recovery_requested() {
+            self.pad_volume_tail(next_volume)?;
+        }
+        Ok(())
     }
 
     /// Whether a legacy recovery record was requested (`-rr` in any form, or
