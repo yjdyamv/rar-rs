@@ -210,9 +210,10 @@ fn cli_positional_extraction_destination() {
     assert!(dir.path().join("explicit").join("a.txt").exists());
 }
 
-/// `rar d` without members is a successful no-op (WinRAR exit 0).
+/// `rar d` without members deletes every member and erases the archive,
+/// like WinRAR (measured on 6.23: `Erasing empty archive d.rar`).
 #[test]
-fn cli_delete_without_members_is_a_noop() {
+fn cli_delete_without_members_removes_the_archive() {
     let dir = make_temp_dir();
     std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
     assert!(
@@ -220,10 +221,13 @@ fn cli_delete_without_members_is_a_noop() {
             .status
             .success()
     );
-    let before = std::fs::read(dir.path().join("d.rar")).unwrap();
-    let out = run(&["d", "-idq", "d.rar"], dir.path());
-    assert!(out.status.success());
-    assert_eq!(std::fs::read(dir.path().join("d.rar")).unwrap(), before);
+    let out = run(&["d", "d.rar"], dir.path());
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Deleted 1 file(s)"));
+    assert!(
+        !dir.path().join("d.rar").exists(),
+        "empty archive is erased"
+    );
 }
 
 /// A bare `-z` reads the archive comment from stdin and a bare `-si` names

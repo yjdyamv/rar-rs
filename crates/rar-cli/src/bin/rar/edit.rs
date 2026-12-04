@@ -332,14 +332,20 @@ pub(crate) fn cmd_delete(args: &DeleteArgs, misc: &common::MiscSwitches) -> CliR
     let archive_path = &args.archive;
     let logs = crate::log::specs_from(misc)?;
     let expanded = crate::listfile::expand(&args.names, misc.list_files.as_deref())?;
-    if expanded.is_empty() {
-        // WinRAR treats `d` without members as a successful no-op.
-        return Ok(());
-    }
     let names: Vec<&str> = expanded.iter().map(|s| s.as_str()).collect();
     let mut editor = open_editor(archive_path, args.password.password.as_deref())?;
-    let plan = editor_delete_selector_plan(&editor, &names)
-        .map_err(|e| crate::error::CliError::from(e).context("delete"))?;
+    // No member list means "every member": the official `d` deletes all of
+    // them and removes the archive once it is empty (measured on 6.23).
+    let plan = if names.is_empty() {
+        let mut plan = rar_rs::EditPlan::new();
+        for entry in editor.entries() {
+            plan = plan.delete(entry.id());
+        }
+        plan
+    } else {
+        editor_delete_selector_plan(&editor, &names)
+            .map_err(|e| crate::error::CliError::from(e).context("delete"))?
+    };
     let deleted = editor
         .apply(plan)
         .map_err(|e| crate::error::CliError::from(e).context("delete"))?

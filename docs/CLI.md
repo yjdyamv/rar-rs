@@ -119,7 +119,8 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   the set per part).
 - **Extraction destination**: the trailing argument is the destination when it
   ends with a path separator (`rar x arc.rar dest\`); an explicit `--dest` wins.
-- `rar d archive` without members is a successful no-op, like WinRAR.
+- `rar d archive` without members deletes every member and removes the archive
+  once it is empty (measured against WinRAR 6.23), not a no-op.
 
 ### Compression & format
 
@@ -294,7 +295,10 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   `-ver` writes every version as `name;N`, `-verN` writes only version `N` under
   the plain name, and a `name;N` selector picks that version alone. RAR5 stores
   the version in the VERSION extra record (RAR 1.5–4.x keeps `;N` in the name),
-  so WinRAR reads our archives the same way
+  so WinRAR reads our archives the same way. One ordering difference remains:
+  WinRAR physically keeps old versions in ascending order (`;1`, `;2`, current),
+  while we shift version numbers in place, so `lb`/`l` may list `;2` before
+  `;1` (counts and extraction are unaffected)
 - `-ag[fmt]` — auto-name from the local time
 - `-y` / `-o±` — yes / overwrite mode. On a console (stdin is a terminal),
   extraction without `-y`/`-o±`/`-or` asks before replacing each existing file
