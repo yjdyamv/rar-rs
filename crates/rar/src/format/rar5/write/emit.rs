@@ -523,9 +523,9 @@ pub(super) fn write_split_member(
 
 /// Build the header CRC, extra-area records (encryption + BLAKE2sp)
 /// and stored hash value for a member, plus the per-member encryption
-/// session reused for the payload (one KDF/salt per member). For
-/// encrypted members the checksums are MAC'd with the hash key,
-/// matching WinRAR.
+/// session reused for the payload (one KDF/salt per member). WinRAR's
+/// member records carry only the password-check flag, so the stored
+/// CRC/hash stay plaintext unless the caller asks for the MAC flag.
 #[allow(clippy::type_complexity)]
 pub(crate) fn payload_extra_and_crc(
     password: Option<&str>,
@@ -540,8 +540,13 @@ pub(crate) fn payload_extra_and_crc(
 ) {
     if let Some(password) = password {
         let session = crypto::MemberEncryption::generate(password, kdf_strength);
-        let header_crc = session.mac_crc32(plain_crc);
-        let stored_hash = plain_blake.map(|h| session.mac_hash32(h));
+        let mac = session.uses_hash_mac();
+        let header_crc = if mac {
+            session.mac_crc32(plain_crc)
+        } else {
+            plain_crc
+        };
+        let stored_hash = plain_blake.map(|h| if mac { session.mac_hash32(h) } else { h });
         let mut extra = session.extra_bytes();
         if let Some(h) = stored_hash {
             extra.extend(crate::format::rar5::headers::hash_extra_record(h));

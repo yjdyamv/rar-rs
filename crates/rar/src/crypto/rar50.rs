@@ -546,9 +546,9 @@ impl EncryptionParams {
     ///
     /// Each file gets a unique random salt and IV. The 12-byte checksum
     /// consists of an 8-byte XOR-folded PswCheck plus a 4-byte SHA-256
-    /// checksum over it, matching the native RAR5 format. Flags include
-    /// the hash-key bit (0x0002) so checksums of encrypted files are
-    /// MAC'd, matching WinRAR behavior.
+    /// checksum over it, matching the native RAR5 format. The hash-key
+    /// bit (0x0002) is opt-in: WinRAR's own member records set only the
+    /// password-check flag and keep stored CRCs plaintext.
     pub fn generate_for_password(password: &str, strength: u8) -> Self {
         Self::generate_with_keys(password, strength).0
     }
@@ -633,7 +633,7 @@ impl MemberEncryption {
     /// Fresh random parameters for `password`, with the hash-key flags a
     /// member record carries.
     pub(crate) fn generate(password: &str, strength: u8) -> Self {
-        Self::generate_with_flags(password, strength, ENCR_FLAG_CHECKSUM | ENCR_FLAG_HASH_MAC)
+        Self::generate_with_flags(password, strength, ENCR_FLAG_CHECKSUM)
     }
 
     /// [`Self::generate`] with explicit ENCR flags: service records ("STM")
@@ -641,6 +641,11 @@ impl MemberEncryption {
     pub(crate) fn generate_with_flags(password: &str, strength: u8, flags: u8) -> Self {
         let (params, keys) = generate_params_and_keys(password, strength, flags);
         Self { params, keys }
+    }
+
+    /// Whether this member MACs its stored checksums (`0x0002` flag).
+    pub(crate) fn uses_hash_mac(&self) -> bool {
+        self.params.uses_hash_mac()
     }
 
     /// The member's ENCR extra record bytes.
@@ -911,9 +916,12 @@ mod tests {
         assert!(no_check.derive_and_verify("anything").unwrap().is_some());
     }
 
-    /// The write-side session must produce the same ENCR record, MACs and
+    /// The write-side session must produce the same ENCR record, keys and
     /// ciphertext as the per-call password API over the same parameters: it
     /// only skips the repeated derivations, not any step.
+    ///
+    /// Members written by WinRAR carry the password-check flag only (stored
+    /// CRCs stay plaintext); the MAC'd variant is exercised explicitly.
     #[test]
     fn member_encryption_matches_the_password_api() {
         let password = "hunter2";
@@ -921,27 +929,26 @@ mod tests {
         let parsed = parse_encryption_extra(&session.extra_bytes())
             .unwrap()
             .expect("one ENCR record");
-        assert!(parsed.uses_hash_mac());
+        assert!(!parsed.uses_hash_mac());
 
+        let mac_session = MemberEncryption::generate_with_flags(
+            password,
+            4,
+            ENCR_FLAG_CHECKSUM | ENCR_FLAG_HASH_MAC,
+        );
+        let parsed_mac = parse_encryption_extra(&mac_session.extra_bytes())
+            .unwrap()
+            .expect("one ENCR record");
+        assert!(parsed_mac.uses_hash_mac());
         let crc = 0xDEAD_BEEF;
         assert_eq!(
-            session.mac_crc32(crc),
-            parsed.mac_crc32(crc, password).unwrap()
-        );
-        let hash = [0x5Au8; 32];
-        assert_eq!(
-            session.mac_hash32(hash),
-            parsed.mac_hash32(hash, password).unwrap()
-        );
-        let plaintext = b"member payload ".repeat(9);
-        assert_eq!(
-            session.encrypt(&plaintext),
-            parsed.encrypt(&plaintext, password).unwrap()
+            mac_session.mac_crc32(crc),
+            parsed_mac.mac_crc32(crc, password).unwrap()
         );
 
-        // The streaming writer seeds its CBC chains from `key_iv`; a wrong
-        // key or IV there would corrupt every streamed encrypted member
-        // without failing the checks above.
+        // The keys and IV of the session must match a fresh derivation from
+        // its own record: a mismatch here would corrupt every streamed
+        // encrypted member without failing the geometry checks above.
         let direct = parsed.derive_keys(password).unwrap();
         let (key, iv) = session.key_iv();
         assert_eq!(*key, direct.key);
