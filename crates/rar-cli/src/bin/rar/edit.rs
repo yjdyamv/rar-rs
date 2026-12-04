@@ -732,7 +732,11 @@ pub(crate) fn cmd_change(
         // Header-encrypted archives (and anything the surgery cannot parse
         // yet) fall through to the rebuild path, which re-encrypts headers.
         let inserted = if rar5 {
-            rar_rs::insert_volume_recovery_record(archive_path, percent)
+            rar_rs::insert_volume_recovery_record(
+                archive_path,
+                percent,
+                args.password.password.as_deref(),
+            )
         } else {
             rar_rs::insert_legacy_volume_recovery_record(archive_path, percent)
         };

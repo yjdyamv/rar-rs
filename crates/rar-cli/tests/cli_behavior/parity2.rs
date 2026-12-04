@@ -3609,6 +3609,9 @@ fn ch_rr_on_a_header_encrypted_set_keeps_encryption() {
             .unwrap()
             .success()
     );
+    let size = |name: &str| std::fs::metadata(dir.path().join(name)).unwrap().len();
+    let first_before = size("q.part1.rar");
+    let second_before = size("q.part2.rar");
     assert!(
         std::process::Command::new(crate::support::RAR_CLI)
             .current_dir(dir.path())
@@ -3616,6 +3619,13 @@ fn ch_rr_on_a_header_encrypted_set_keeps_encryption() {
             .status()
             .unwrap()
             .success()
+    );
+    assert_eq!(size("q.part2.rar"), second_before);
+    assert!(
+        size("q.part1.rar") > first_before,
+        "only the opened volume grows: {} -> {}",
+        first_before,
+        size("q.part1.rar")
     );
     let out = std::process::Command::new(crate::support::RAR_CLI)
         .current_dir(dir.path())

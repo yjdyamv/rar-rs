@@ -13,7 +13,7 @@ use crate::format::rar5::headers::locator::{
     DEFAULT_OFFSET_WIDTH, build_main_header, patch_locator_fields,
 };
 use crate::format::rar5::headers::{
-    ArchiveHeader, build_service_block, locator_quick_open_offset, read_block, split_main_extra,
+    ArchiveHeader, build_service_block, locator_quick_open_offset, split_main_extra,
 };
 use crate::format::rar5::{
     ARCHIVE_FLAG_RECOVERY, BLOCK_FLAG_SKIP_IF_UNKNOWN, BLOCK_TYPE_ARCHIVE_HEADER,
@@ -26,32 +26,73 @@ use crate::vint;
 /// Only the opened volume changes; a set's other volumes and any `.rev`
 /// companion stay as they are, matching `Rar.exe ch -rr` on a set. Refuses
 /// archives that already carry a record (the caller rebuilds those instead).
-pub fn insert_volume_recovery_record(path: &Path, percent: u8) -> RarResult<()> {
+///
+/// Header-encrypted archives are handled too: the main header and the record's
+/// service header are re-sealed with the archive key, and locator offsets are
+/// anchored at the main header block (which sits behind the `ENCR` block).
+pub fn insert_volume_recovery_record(
+    path: &Path,
+    percent: u8,
+    password: Option<&str>,
+) -> RarResult<()> {
+    use crate::format::rar5::BLOCK_TYPE_ENCRYPT_HEADER;
+    use crate::format::rar5::headers::{parse_archive_encrypt_header, read_block};
+
     let bytes = std::fs::read(path)?;
     let sfx = crate::detect::sfx_offset_of(&bytes)
         .ok_or_else(|| RarError::format("not a RAR archive"))? as u64;
-    let base = sfx + RAR5_SIGNATURE.len() as u64;
+    let signature_end = sfx + RAR5_SIGNATURE.len() as u64;
     let mut cursor = Cursor::new(&bytes[..]);
-    cursor.seek(SeekFrom::Start(base))?;
-    let Some(header) = read_block(&mut cursor, None)? else {
+    cursor.seek(SeekFrom::Start(signature_end))?;
+    let Some(first) = read_block(&mut cursor, None)? else {
+        return Err(RarError::format("archive is missing the main header"));
+    };
+
+    let key = if first.block_type == BLOCK_TYPE_ENCRYPT_HEADER {
+        let pw = password.ok_or_else(|| {
+            RarError::encrypted("header encryption password is required to ch -rr")
+        })?;
+        let params = parse_archive_encrypt_header(&first.raw)?;
+        if !params.verify_password(pw) {
+            return Err(RarError::WrongPassword);
+        }
+        Some(params.derive_keys(pw)?.key)
+    } else {
+        None
+    };
+
+    // The main header starts right after the `ENCR` block when headers are
+    // encrypted (and at the signature otherwise); every locator offset is
+    // relative to this position.
+    let header_start = if first.block_type == BLOCK_TYPE_ENCRYPT_HEADER {
+        first.data_end
+    } else {
+        first.block_start
+    };
+    cursor.seek(SeekFrom::Start(header_start))?;
+    let Some(header) = read_block(&mut cursor, key.as_ref())? else {
         return Err(RarError::format("archive is missing the main header"));
     };
     if header.block_type != BLOCK_TYPE_ARCHIVE_HEADER {
         return Err(RarError::format("archive is missing the main header"));
     }
-    let ah = ArchiveHeader::from_raw(&header.raw)?;
+    let plain = unseal_header(&header.header_bytes, key.as_ref())?;
+    let mut plain_cursor = Cursor::new(plain.as_slice());
+    let Some(parsed) = read_block(&mut plain_cursor, None)? else {
+        return Err(RarError::format("main header is truncated"));
+    };
+    let ah = ArchiveHeader::from_raw(&parsed.raw)?;
     if ah.flags & ARCHIVE_FLAG_RECOVERY != 0 {
         return Err(RarError::format("archive already has a recovery record"));
     }
-    let header_len = header.header_bytes.len();
-    let header_end = base + header_len as u64;
+    let header_end = header_start + header.header_bytes.len() as u64;
 
     // The end block closes the volume; everything between the main header and
     // it (members, quick-open record) moves verbatim.
     let mut pos = header_end;
     let (end_start, end_end) = loop {
         cursor.seek(SeekFrom::Start(pos))?;
-        let Some(meta) = read_block(&mut cursor, None)? else {
+        let Some(meta) = read_block(&mut cursor, key.as_ref())? else {
             return Err(RarError::format(
                 "volume has no end block; refusing to insert a recovery record",
             ));
@@ -69,7 +110,7 @@ pub fn insert_volume_recovery_record(path: &Path, percent: u8) -> RarResult<()> 
         return Err(RarError::format("archive already has a recovery record"));
     }
     let width = locator_width(&ah.extra_data).unwrap_or(DEFAULT_OFFSET_WIDTH);
-    let (mut new_header, qo_field, rr_field) = build_main_header(
+    let (new_plain, qo_field, rr_field) = build_main_header(
         ah.flags | ARCHIVE_FLAG_RECOVERY,
         &rest_extra,
         had_qo,
@@ -77,20 +118,25 @@ pub fn insert_volume_recovery_record(path: &Path, percent: u8) -> RarResult<()> 
         ah.volume_number,
         width,
     );
-    let delta = new_header.len() as u64 - header_len as u64;
+    let new_header = seal_header(&new_plain, key.as_ref());
+    let delta = new_header.len() as u64 - header.header_bytes.len() as u64;
     let qo_old = locator_quick_open_offset(&ah.extra_data)
         .filter(|rel| *rel != 0)
-        .map(|rel| base + rel);
+        .map(|rel| header_start + rel);
     let qo_new = qo_old.map(|offset| offset + delta);
+
+    let mut patched_plain = new_plain;
     let rr_abs = end_start + delta;
     patch_locator_fields(
-        &mut new_header,
+        &mut patched_plain,
         qo_new,
         Some(rr_abs),
         qo_field,
         rr_field,
-        base,
+        header_start,
     )?;
+    let patched_header = seal_header(&patched_plain, key.as_ref());
+    debug_assert_eq!(patched_header.len(), new_header.len());
 
     // Write the new prefix first: the parity is computed over exactly the
     // bytes that precede the record.
@@ -100,8 +146,8 @@ pub fn insert_volume_recovery_record(path: &Path, percent: u8) -> RarResult<()> 
     ));
     let result = (|| {
         let mut out = std::fs::File::create(&tmp)?;
-        out.write_all(&bytes[..base as usize])?;
-        out.write_all(&new_header)?;
+        out.write_all(&bytes[..header_start as usize])?;
+        out.write_all(&patched_header)?;
         out.write_all(&bytes[header_end as usize..end_start as usize])?;
         out.sync_all()?;
         let prefix_len = out.stream_position()?;
@@ -122,12 +168,13 @@ pub fn insert_volume_recovery_record(path: &Path, percent: u8) -> RarResult<()> 
         subdata.extend(vint::encode(2));
         subdata.extend(vint::encode(0x07));
         subdata.push(percent);
-        let rr_header = build_service_block(
+        let rr_plain = build_service_block(
             "RR",
             &subdata,
             rr_data.len() as u64,
             BLOCK_FLAG_SKIP_IF_UNKNOWN,
         );
+        let rr_header = seal_header(&rr_plain, key.as_ref());
         out.write_all(&rr_header)?;
         out.write_all(&rr_data)?;
         out.write_all(&bytes[end_start as usize..end_end as usize])?;
@@ -140,6 +187,33 @@ pub fn insert_volume_recovery_record(path: &Path, percent: u8) -> RarResult<()> 
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// Decrypt a stored header when the archive has header encryption: the first
+/// 16 bytes are the IV, the rest is padded AES-CBC ciphertext.
+fn unseal_header(stored: &[u8], key: Option<&[u8; 32]>) -> RarResult<Vec<u8>> {
+    let Some(key) = key else {
+        return Ok(stored.to_vec());
+    };
+    if stored.len() < 16 {
+        return Err(RarError::format("encrypted header is too short"));
+    }
+    let iv: [u8; 16] = stored[..16]
+        .try_into()
+        .map_err(|_| RarError::format("encrypted header IV is malformed"))?;
+    crate::crypto::decrypt_data(&stored[16..], key, &iv)
+}
+
+/// Seal a plaintext header for a header-encrypted archive (fresh random IV).
+fn seal_header(plain: &[u8], key: Option<&[u8; 32]>) -> Vec<u8> {
+    let Some(key) = key else {
+        return plain.to_vec();
+    };
+    let mut iv = [0u8; 16];
+    rand::fill(&mut iv);
+    let mut out = iv.to_vec();
+    out.extend(crate::crypto::encrypt_data(plain, key, &iv));
+    out
 }
 
 /// Reserved width of the locator's offset fields, read back from the record
