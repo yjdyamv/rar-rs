@@ -665,6 +665,26 @@ fn cli_create_sfx_prepends_module() {
     assert!(status.success(), "unrar t on the created SFX");
 }
 
+/// The bundled stub, run without an appended archive, must explain itself
+/// rather than scan its own PE image and report a header CRC mismatch.
+#[test]
+fn bare_sfx_stub_prints_usage_instead_of_crc_error() {
+    let out = std::process::Command::new(sfx_stub())
+        .output()
+        .expect("run the rar-sfx stub");
+    assert!(out.status.success(), "bare stub must exit 0");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("SFX module itself"),
+        "bare stub must explain what it is: {stdout:?}"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("CRC mismatch"),
+        "bare stub must not report a header CRC error: {stderr:?}"
+    );
+}
+
 /// `a -sfx -v<size>` keeps WinRAR's naming: the SFX volume takes the platform's
 /// executable extension (`{base}.part1.exe`/`{base}.exe` on Windows,
 /// `{base}.part1.sfx`/`{base}.sfx` elsewhere).

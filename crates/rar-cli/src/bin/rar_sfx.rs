@@ -57,6 +57,46 @@ struct Args {
     destination: PathBuf,
 }
 
+/// Whether the PE image carries data after its last section (an overlay).
+///
+/// A bare `rar-sfx.exe` and an SFX archive use the same executable; the
+/// difference is the appended archive, i.e. the overlay. `sfx_offset_of`
+/// cannot tell a payload-less module from a truncated one, the overlay can:
+/// nothing appended means there was never an archive.
+fn has_appended_payload(bytes: &[u8]) -> bool {
+    fn u16_at(bytes: &[u8], offset: usize) -> Option<u16> {
+        let pair = bytes.get(offset..offset.checked_add(2)?)?;
+        Some(u16::from_le_bytes([pair[0], pair[1]]))
+    }
+    fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
+        let quad = bytes.get(offset..offset.checked_add(4)?)?;
+        Some(u32::from_le_bytes([quad[0], quad[1], quad[2], quad[3]]))
+    }
+    let pe = match u32_at(bytes, 0x3c) {
+        Some(offset) => offset as usize,
+        None => return true,
+    };
+    if bytes.get(pe..pe.saturating_add(4)) != Some(b"PE\0\0") {
+        return true;
+    }
+    let (sections, optional_header) = match (u16_at(bytes, pe + 6), u16_at(bytes, pe + 20)) {
+        (Some(sections), Some(optional_header)) => (sections as usize, optional_header as usize),
+        _ => return true,
+    };
+    let table = pe.saturating_add(24).saturating_add(optional_header);
+    let mut image_end = table.saturating_add(sections.saturating_mul(40));
+    for index in 0..sections {
+        let section = table.saturating_add(index.saturating_mul(40));
+        let (Some(raw_size), Some(raw_ptr)) =
+            (u32_at(bytes, section + 16), u32_at(bytes, section + 20))
+        else {
+            return true;
+        };
+        image_end = image_end.max(raw_ptr as usize + raw_size as usize);
+    }
+    bytes.len() > image_end
+}
+
 fn main() -> ExitCode {
     ExitCode::from(run())
 }
@@ -81,6 +121,39 @@ fn run() -> u8 {
             return 1;
         }
     };
+
+    // A bare module (no archive appended yet, or a payload whose main header
+    // cannot be parsed) is not an archive: opening it would scan the PE image
+    // for a signature and end in a confusing "CRC mismatch in block header".
+    // The official console module prints nothing in that case; say what this
+    // binary is instead and exit successfully.
+    let bytes = match std::fs::read(&self_path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("rar-sfx: cannot read my own executable: {error}");
+            return 1;
+        }
+    };
+    if rar_rs::sfx_offset_of(&bytes).is_none() {
+        if has_appended_payload(&bytes) {
+            // An overlay exists but no readable archive header: the payload
+            // was appended and then truncated, or its header is damaged.
+            // Treating this like a bare module would hide a corrupt archive.
+            eprintln!(
+                "rar-sfx: no readable archive header in {}; the SFX payload is truncated or corrupt",
+                self_path.display()
+            );
+            return error::EXIT_CRC as u8;
+        }
+        print_help();
+        println!();
+        println!("This executable is the SFX module itself; no archive is appended.");
+        println!(
+            "Append one with `rar a -sfx <archive> <files>` or `rar s <archive>`, or
+pass a real SFX archive created that way."
+        );
+        return 0;
+    }
 
     println!("RAR SFX archive");
     match args.command {
