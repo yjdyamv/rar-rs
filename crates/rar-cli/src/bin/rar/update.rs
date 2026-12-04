@@ -243,6 +243,16 @@ fn cmd_update_freshen(
         };
     let volume_set = rar_rs::discover_volumes(archive_path).len() > 1;
     let apply = |staged_path: &std::path::Path| -> CliResult<()> {
+        // An existing archive keeps its container: a delete that erases the
+        // last member falls back to recreating the file, and rebuilding it
+        // from the CLI's default `-ma` would silently turn a RAR 1.5-4
+        // archive into RAR5.
+        let container_version = staged_path.exists().then(|| {
+            crate::ops::open_reader(staged_path, password.as_deref())
+                .ok()
+                .map(|reader| reader.container_version())
+        });
+
         // Refresh members in place when possible: WinRAR keeps a refreshed
         // member in its own slot, while delete + append moves it to the end.
         // Fall back to delete + append whenever an in-place replace is not
@@ -362,7 +372,7 @@ fn cmd_update_freshen(
                 })?
             } else {
                 let mut writer_opts = rar_rs::WriterOptions::new()
-                    .compression(version)
+                    .compression(container_version.flatten().unwrap_or(version))
                     .save_ctime(ts.save_ctime)
                     .save_atime(ts.save_atime)
                     .save_mtime(ts.save_mtime)

@@ -3161,3 +3161,29 @@ fn rar4_update_keeps_the_container_version() {
     let tail = &bytes[bytes.len() - 7..];
     assert_eq!(tail[2], 0x7b, "ENDARC block must be written: {tail:02x?}");
 }
+
+#[test]
+fn update_keeps_a_rar4_archive_in_rar4() {
+    // `u` deletes the changed member and, when it was the last one, recreates
+    // the archive from the CLI's default `-ma`. Without a detected container
+    // version that turned RAR 1.5-4 archives into RAR5.
+    let dir = make_temp_dir();
+    let member = dir.path().join("y.bin");
+    std::fs::write(&member, [0u8; 5000]).unwrap();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    run(&["a", "-idq", "-ma4", "u.rar", "y.bin"]);
+    std::fs::write(&member, [1u8; 5010]).unwrap();
+    run(&["u", "-idq", "u.rar", "y.bin"]);
+
+    let bytes = std::fs::read(dir.path().join("u.rar")).unwrap();
+    assert_eq!(bytes[9], 0x73, "main header must stay RAR4");
+    let tail = &bytes[bytes.len() - 7..];
+    assert_eq!(tail[2], 0x7b, "ENDARC block must be written");
+}
