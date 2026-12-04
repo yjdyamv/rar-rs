@@ -33,6 +33,9 @@ use crate::error::{RarError, RarResult};
 /// [`RarError::StaleEntryId`] afterwards.
 pub struct ArchiveEditor {
     archive: RarArchive,
+    /// Metadata write requested by [`ArchiveEditor::save_archive_metadata`],
+    /// applied once the rewrite path has a write context.
+    pending_metadata: Option<(bool, Option<std::time::SystemTime>)>,
 }
 
 impl std::fmt::Debug for ArchiveEditor {
@@ -58,7 +61,10 @@ impl ArchiveEditor {
         } else {
             RarArchive::open_with_password(path, password)?
         };
-        Ok(Self { archive })
+        Ok(Self {
+            archive,
+            pending_metadata: None,
+        })
     }
 
     /// Iterate over all members in archive order.
@@ -113,6 +119,20 @@ impl ArchiveEditor {
     /// supports in-place member replacement ([`EditPlan::replace`]).
     pub fn is_rar5(&self) -> bool {
         !self.archive.is_rar4() && !self.archive.is_rar13()
+    }
+
+    /// Save the archive's original name and creation time on the next rewrite
+    /// (`-ams`), or drop the existing record (`enabled == false`). Ignored by
+    /// the RAR 1.3–4 editors, which have no record for it.
+    pub fn save_archive_metadata(&mut self, enabled: bool, time: Option<std::time::SystemTime>) {
+        if self.is_rar5() {
+            self.pending_metadata = Some((enabled, time));
+        }
+    }
+
+    /// Original archive name and creation time saved by `-ams`.
+    pub fn archive_metadata(&mut self) -> RarResult<Option<(String, std::time::SystemTime)>> {
+        self.archive.archive_metadata()
     }
 }
 
@@ -379,6 +399,12 @@ impl ArchiveEditor {
                     ));
                 }
             }
+        }
+        if let Some((enabled, time)) = self.pending_metadata.take() {
+            self.archive.ensure_write_ctx();
+            let meta = &mut self.archive.write_ctx_mut().meta;
+            meta.save_archive_metadata = enabled;
+            meta.archive_metadata_time = time;
         }
         let summary = self.archive.edit_plan(
             &deletes,

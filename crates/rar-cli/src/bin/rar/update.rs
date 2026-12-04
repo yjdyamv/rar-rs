@@ -356,6 +356,7 @@ fn cmd_update_freshen(
                     .save_owner(misc.owner)
                     .save_streams(misc.save_streams)
                     .ignore_attributes(misc.ignore_attr)
+                    .save_archive_metadata(misc.saves_archive_metadata())
                     .filters(match args.mc_params.as_deref() {
                         Some(spec) => crate::args::parse_mc_params(spec),
                         None => Default::default(),
@@ -428,6 +429,19 @@ fn cmd_update_freshen(
         update_volume_set_transactionally(archive_path, apply)?;
     } else {
         update_archive_transactionally(archive_path, apply)?;
+    }
+    // An append rewrites the main header: without `-ams` the saved
+    // original-name record disappears, with `-ams` it is refreshed. The
+    // rewrite runs on the committed archive so it records the final name.
+    if let Some(first) = rar_rs::discover_volumes(std::path::Path::new(archive_path))
+        .into_iter()
+        .next()
+    {
+        crate::edit::refresh_archive_metadata(
+            &first.to_string_lossy(),
+            password.as_deref(),
+            misc.saves_archive_metadata(),
+        )?;
     }
     crate::log::write_logs(&logs, &[archive_path.to_path_buf()], &log_files)?;
     if misc.lock {

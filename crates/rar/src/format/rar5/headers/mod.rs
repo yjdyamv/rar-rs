@@ -43,9 +43,9 @@ pub(crate) use serialize::build_owner_extra_record;
 pub(crate) use serialize::build_stream_block;
 pub use serialize::hash_extra_record;
 pub(crate) use serialize::{
-    build_comment_block, build_service_block, file_time_extra_record,
-    file_time_extra_record_windows, frame_block, redirect_extra_bytes, version_extra_record,
-    vint_fixed,
+    archive_metadata_record, build_comment_block, build_service_block, file_time_extra_record,
+    file_time_extra_record_windows, frame_block, parse_archive_metadata, redirect_extra_bytes,
+    version_extra_record, vint_fixed,
 };
 
 /// A raw, unparsed RAR5 block as read from the archive stream.
@@ -98,6 +98,11 @@ pub struct ArchiveHeader {
     pub flags: u64,
     pub extra_data: Vec<u8>,
     pub volume_number: Option<u64>,
+    /// Original archive name from the metadata extra record (`-ams`).
+    pub original_name: Option<String>,
+    /// Original archive creation time from that record, as
+    /// `(unix seconds, nanoseconds)`.
+    pub original_time: Option<(u64, u32)>,
 }
 
 // ── End of Archive Header ──────────────────────────────────────────────────

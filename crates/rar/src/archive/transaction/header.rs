@@ -25,6 +25,30 @@ impl RarArchive {
             return Err(RarError::ArchiveLocked);
         }
         let (had_qo, _had_rr, extra) = split_main_extra(&ah.extra_data)?;
+        // An append without `-ams` drops the original-name record (measured
+        // against WinRAR 6.23); `-ams` refreshes it with this archive's name
+        // and the requested time.
+        let extra = crate::format::rar5::headers::retain_extra_records(
+            &extra,
+            &[crate::format::rar5::EXTRA_ARCHIVE_METADATA],
+        );
+        let meta = &self.write_ctx().meta;
+        let extra = if meta.save_archive_metadata {
+            let name = self
+                .path
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            let time = meta
+                .archive_metadata_time
+                .unwrap_or_else(std::time::SystemTime::now);
+            let mut with_metadata = extra;
+            with_metadata.extend(crate::format::rar5::headers::archive_metadata_record(
+                &name, time,
+            ));
+            with_metadata
+        } else {
+            extra
+        };
         self.write_ctx_mut().locator.quick_open = had_qo && !self.header_encryption;
         // The recovery record is rebuilt when the original archive had one
         // (or when the caller forces it, e.g. the `rr` command).

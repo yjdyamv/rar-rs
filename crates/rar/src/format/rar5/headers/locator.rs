@@ -132,6 +132,8 @@ pub(crate) fn build_main_header(
         flags: arch_flags,
         extra_data: all_extra,
         volume_number,
+        original_name: None,
+        original_time: None,
     };
     let hdr = ah.to_bytes();
     // The extra area is the last body field, so it starts this many bytes

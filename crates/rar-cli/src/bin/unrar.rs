@@ -408,10 +408,10 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
                 args.archive = archive.to_string();
                 let names = listfile::expand(&args.names, cli.misc.list_files.as_deref())
                     .map_err(error::CliError::from)?;
-                let rar = ops::open_reader_quick(&args.archive, password)?;
+                let mut rar = ops::open_reader_quick(&args.archive, password)?;
                 let damaged = ops::report_damage(&rar);
                 ops::list_entries(
-                    &rar,
+                    &mut rar,
                     &args.archive,
                     &names,
                     true,
@@ -490,9 +490,9 @@ fn cmd_list_technical(
 ) -> CliResult<()> {
     let names =
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
-    let rar = ops::open_reader_quick(&args.archive, password)?;
+    let mut rar = ops::open_reader_quick(&args.archive, password)?;
     let damaged = ops::report_damage(&rar);
-    ops::list_technical(&rar, &args.archive, &names, service);
+    ops::list_technical(&mut rar, &args.archive, &names, service);
     ops::finish_read(damaged)
 }
 
@@ -679,9 +679,9 @@ fn cmd_list(
 ) -> CliResult<()> {
     let names =
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
-    let rar = ops::open_reader_quick(&args.archive, password)?;
+    let mut rar = ops::open_reader_quick(&args.archive, password)?;
     let damaged = ops::report_damage(&rar);
-    ops::list_entries(&rar, &args.archive, &names, false, service);
+    ops::list_entries(&mut rar, &args.archive, &names, false, service);
     ops::finish_read(damaged)
 }
 

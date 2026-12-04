@@ -254,6 +254,62 @@ fn compress_one(path: &std::path::Path) -> std::io::Result<()> {
     if ok == 0 { Err(error) } else { Ok(()) }
 }
 
+/// Set a file's creation (and modification) time to `time`, the way
+/// WinRAR's `ch -amr` restores the saved archive time. No-op on non-Windows
+/// hosts (they have no portable creation time; the caller sets the mtime).
+pub fn set_created_time(
+    path: &std::path::Path,
+    time: std::time::SystemTime,
+) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, SetFileTime,
+        };
+
+        let since_epoch = time
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let filetime = (since_epoch.as_secs() + 11_644_473_600) * 10_000_000
+            + u64::from(since_epoch.subsec_nanos() / 100);
+        let stamp = FILETIME {
+            dwLowDateTime: (filetime & 0xFFFF_FFFF) as u32,
+            dwHighDateTime: (filetime >> 32) as u32,
+        };
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let ok = unsafe { SetFileTime(handle, &stamp, std::ptr::null(), std::ptr::null()) };
+        let error = std::io::Error::last_os_error();
+        unsafe { CloseHandle(handle) };
+        if ok == 0 { Err(error) } else { Ok(()) }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, time);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -27,16 +27,16 @@ fn for_each_listed_volume<F>(
     mut list: F,
 ) -> CliResult<()>
 where
-    F: FnMut(&rar_rs::ArchiveReader, &str, &[String]) -> CliResult<()>,
+    F: FnMut(&mut rar_rs::ArchiveReader, &str, &[String]) -> CliResult<()>,
 {
     let names = filter_names(args, misc).map_err(error::CliError::from)?;
     // A listing of a damaged archive still lists every member (official keeps
     // a member whose header checksum failed) but exits 3 afterwards.
     let mut damaged = 0;
     if !misc.auto_volumes {
-        let rar = ops::open_reader_quick(&args.archive, args.password.password.as_deref())?;
+        let mut rar = ops::open_reader_quick(&args.archive, args.password.password.as_deref())?;
         damaged += ops::report_damage(&rar);
-        list(&rar, &args.archive, &names)?;
+        list(&mut rar, &args.archive, &names)?;
         write_list_logs(misc, &rar, &args.archive, &names)?;
         return crate::ops::finish_read(damaged);
     }
@@ -54,9 +54,9 @@ where
     }
     for path in volumes {
         let name = path.to_string_lossy().into_owned();
-        let rar = ops::open_reader_quick(&path, args.password.password.as_deref())?;
+        let mut rar = ops::open_reader_quick(&path, args.password.password.as_deref())?;
         damaged += ops::report_damage(&rar);
-        list(&rar, &name, &names)?;
+        list(&mut rar, &name, &names)?;
         write_list_logs(misc, &rar, &name, &names)?;
     }
     crate::ops::finish_read(damaged)

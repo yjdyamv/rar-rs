@@ -266,6 +266,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         .save_owner(misc.owner)
         .save_streams(misc.save_streams)
         .ignore_attributes(misc.ignore_attr)
+        .save_archive_metadata(misc.saves_archive_metadata())
         .time_precision_seconds(ts.precision_seconds);
 
     // A set is often addressed by its base name (`rar a set.rar …`) while the
@@ -931,6 +932,20 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
     } else {
         write_members(created.expect("new archive opened above"))?
     };
+    // WinRAR rewrites the main header on an append, so an `-ams` record is
+    // refreshed (and one without `-ams` disappears). The rewrite must run on
+    // the committed archive, not the staged copy the transaction replaced.
+    if existing {
+        let first = rar_rs::discover_volumes(std::path::Path::new(archive_path))
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| std::path::PathBuf::from(archive_path));
+        crate::edit::refresh_archive_metadata(
+            &first.to_string_lossy(),
+            password.as_deref(),
+            misc.saves_archive_metadata(),
+        )?;
+    }
     let was_existing = existing;
     // The replace path's report still names the staged copy the commit
     // consumed; re-discover the final volumes from the archive path (a `-v`

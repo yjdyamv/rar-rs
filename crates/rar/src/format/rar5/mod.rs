@@ -115,6 +115,12 @@ pub const EXTRA_FILE_OWNER: u64 = 0x06;
 /// name for "STM").
 pub const EXTRA_SERVICE_SUBDATA: u64 = 0x07;
 
+/// Main-header metadata record (`-am[s]`): the original archive name and
+/// creation time. Type `0x02` in a *main* header's extra area — the same
+/// number is a file hash record inside a member header, so the meaning is
+/// per-header-kind.
+pub const EXTRA_ARCHIVE_METADATA: u64 = 0x02;
+
 // ── Resource Limits ───────────────────────────────────────────────────────
 
 /// Upper bound on a block's *declared* data size when the payload has to be

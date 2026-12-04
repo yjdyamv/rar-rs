@@ -347,6 +347,10 @@ pub(crate) struct MetadataSettings {
     pub streams: bool,
     /// Ignore filesystem attributes and store predefined ones (`-ai`).
     pub ignore_attributes: bool,
+    /// Save the archive's original name and creation time (`-ams`).
+    pub save_archive_metadata: bool,
+    /// Time to store in that record; `None` means the moment of writing.
+    pub archive_metadata_time: Option<std::time::SystemTime>,
     /// Store timestamps at 1-second precision (`-ts...1`).
     pub time_precision_seconds: bool,
     /// Write BLAKE2sp hash records for members.
@@ -362,6 +366,8 @@ impl Default for MetadataSettings {
             owner: false,
             streams: false,
             ignore_attributes: false,
+            save_archive_metadata: false,
+            archive_metadata_time: None,
             time_precision_seconds: false,
             blake2: false,
         }

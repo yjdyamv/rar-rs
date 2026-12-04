@@ -2109,3 +2109,77 @@ fn find_string_matches_winrar_output_shape() {
     assert!(status.success());
     assert!(out.is_empty(), "{out:?}");
 }
+
+#[test]
+fn archive_metadata_saved_refreshed_and_restored() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
+    std::fs::write(dir.path().join("b.txt"), b"b").unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+
+    // `-ams` stores the original name and creation time.
+    let out = run(&["a", "-idq", "-y", "-ams", "meta.rar", "a.txt"]);
+    assert!(out.status.success(), "{out:?}");
+    let mut rar = rar_rs::ArchiveReader::open(dir.path().join("meta.rar")).unwrap();
+    let (name, _) = rar.archive_metadata().unwrap().expect("record saved");
+    assert_eq!(name, "meta.rar");
+
+    // `lt` prints both fields, the time with a ninth-digit nanosecond field.
+    let out = run(&["lt", "meta.rar"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("Original name: meta.rar"), "{text}");
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("Original time:"))
+        .expect("time line");
+    assert!(
+        line.split(',').count() == 2 && line.len() > "Original time: ".len() + 18,
+        "{line}"
+    );
+
+    // An append without `-ams` drops the record, like WinRAR.
+    let out = run(&["a", "-idq", "-y", "meta.rar", "b.txt"]);
+    assert!(out.status.success(), "{out:?}");
+    let mut rar = rar_rs::ArchiveReader::open(dir.path().join("meta.rar")).unwrap();
+    assert!(
+        rar.archive_metadata().unwrap().is_none(),
+        "dropped on append"
+    );
+    let out = run(&["l", "meta.rar"]);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("Original name:"));
+
+    // `-ams` on the append refreshes it.
+    let out = run(&["a", "-idq", "-y", "-ams", "meta.rar", "a.txt"]);
+    assert!(out.status.success(), "{out:?}");
+    let mut rar = rar_rs::ArchiveReader::open(dir.path().join("meta.rar")).unwrap();
+    assert_eq!(rar.archive_metadata().unwrap().unwrap().0, "meta.rar");
+
+    // `ch -amr` renames the archive back to the saved name and sets its time.
+    std::fs::copy(dir.path().join("meta.rar"), dir.path().join("renamed.rar")).unwrap();
+    let out = run(&["d", "-idq", "meta.rar", "a.txt"]);
+    assert!(out.status.success(), "{out:?}");
+    // The record still names meta.rar, so restoring renames renamed.rar.
+    std::fs::remove_file(dir.path().join("meta.rar")).unwrap();
+    let out = run(&["ch", "-amr", "renamed.rar"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(dir.path().join("meta.rar").exists(), "renamed back");
+    assert!(!dir.path().join("renamed.rar").exists());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("renamed.rar is renamed to meta.rar"),
+        "{text}"
+    );
+
+    // No record: `-amr` is a silent no-op with exit 0.
+    let out = run(&["a", "-idq", "-y", "plain.rar", "a.txt"]);
+    assert!(out.status.success());
+    let out = run(&["ch", "-amr", "plain.rar"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(dir.path().join("plain.rar").exists());
+}

@@ -464,6 +464,12 @@ impl ArchiveReader {
         self.archive.read_ctx_mut().overwrite_prompt = prompt;
     }
 
+    /// Original archive name and creation time saved by `-ams`, if the
+    /// archive carries the main-header metadata record.
+    pub fn archive_metadata(&mut self) -> RarResult<Option<(String, std::time::SystemTime)>> {
+        self.archive.archive_metadata()
+    }
+
     /// Iterate over all entries in archive order.
     pub fn entries(&self) -> Entries<'_> {
         Entries::new(self.archive.catalog_token(), &self.archive.entries)

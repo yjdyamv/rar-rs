@@ -182,7 +182,7 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   directories / sync
 - `-ad` / `-ad1` / `-ad2` / `-am` — append the archive name to the destination;
   extract into each archive's own directory (with / without a per-archive
-  subdirectory); archive metadata
+  subdirectory)
 - `-op<path>` / `-or` — output path / auto-rename
 
 **Links, streams, metadata**
@@ -198,6 +198,16 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   hard-link groups store the first path and redirect the rest, and every
   redirect keeps the link's modification time (Windows and Unix, RAR5 only).
   Extraction recreates a junction as a real NTFS mount point.
+- `-am[s,r]` — archive metadata. `-ams` (and bare `-am`) stores the
+  archive's original name and creation time in a main-header record; an
+  append without it drops the record and an append with it refreshes it to
+  the archive's current name and time, like WinRAR. `lt` prints
+  `Original name:` / `Original time:` (with a ninth-digit nanosecond field;
+  `l` shows minutes). `ch -amr` renames the file back to the saved name and
+  restores its times; an archive without a record makes it a silent no-op.
+  Deviations: volume sets are not refreshed per part, `-amr` reports an
+  existing target instead of prompting `Overwrite ?`, and the `ch` rewrite
+  repacks the members (WinRAR copies the compressed data).
 - `-os` / `-ow` — NTFS streams / owner
 - `-om[-|1][=ext;ext]` — propagate the archive's Mark of the Web to extracted
   files: zone value only, every field with `1`, optional extension filter
@@ -303,7 +313,7 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
 
 **Accepted as no-ops** (Windows-only or interactive in WinRAR, like WinRAR's own
 parser): `-dh`, `-ieml`, `-ioff`, `-isnd`, `-ri`, `-mlp`,
-`-am[s,r]`, `-vp`, `-sc`. `-os` is a no-op off Windows.
+`-vp`, `-sc`. `-os` is a no-op off Windows.
 **Rejected with an error** rather than silently ignored, because they would
 imply destructive changes: `-dr` (recycle bin), `-dw` (wipe), `-vd` (erase
 disk). A genuinely unknown switch is rejected too (exit 7), like WinRAR.

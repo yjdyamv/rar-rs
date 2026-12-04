@@ -524,6 +524,26 @@ impl RarArchive {
         Ok(archive)
     }
 
+    /// Original archive name and creation time saved by `-ams`, if the
+    /// archive carries the main-header metadata record.
+    ///
+    /// Header-encrypted archives are read with the password already set on
+    /// this handle (the main header sits behind the encryption block). RAR
+    /// 1.3–4 archives have no such record and return `Ok(None)`.
+    pub fn archive_metadata(&mut self) -> RarResult<Option<(String, std::time::SystemTime)>> {
+        if self.is_rar13() || self.is_legacy() {
+            return Ok(None);
+        }
+        let mut reader = File::open(&self.path).map_err(RarError::Io)?;
+        let main = crate::format::rar5::extract::open::read_main_header(self, &mut reader)?;
+        let Some((secs, ns)) = main.parsed.original_time else {
+            return Ok(None);
+        };
+        let name = main.parsed.original_name.unwrap_or_default();
+        let time = std::time::UNIX_EPOCH + std::time::Duration::new(secs, ns);
+        Ok((!name.is_empty()).then_some((name, time)))
+    }
+
     /// Inline recovery-record strength of the opened archive, for the
     /// recreate paths that rebuild an archive from scratch (`rar a` replacing
     /// its last member). The scan reads block headers only.
@@ -986,6 +1006,8 @@ impl RarArchive {
                     owner: opts.save_owner,
                     streams: opts.save_streams,
                     ignore_attributes: opts.ignore_attributes,
+                    save_archive_metadata: opts.save_archive_metadata,
+                    archive_metadata_time: opts.archive_metadata_time,
                     time_precision_seconds: opts.time_precision_seconds,
                     blake2: opts.blake2,
                 },

@@ -135,6 +135,10 @@ pub struct WriterOptions {
     pub(super) save_streams: bool,
     /// Store predefined attributes instead of the filesystem's (`-ai`).
     pub(super) ignore_attributes: bool,
+    /// Save the original archive name and creation time (`-ams`).
+    pub(super) save_archive_metadata: bool,
+    /// Time to store in that record; `None` means "now".
+    pub(super) archive_metadata_time: Option<std::time::SystemTime>,
     thread_count: Option<ThreadCount>,
     filters: FilterOptions,
 }
@@ -166,6 +170,8 @@ impl Default for WriterOptions {
             save_owner: false,
             save_streams: false,
             ignore_attributes: false,
+            save_archive_metadata: false,
+            archive_metadata_time: None,
             thread_count: None,
             filters: FilterOptions::default(),
         }
@@ -421,6 +427,20 @@ impl WriterOptions {
         self
     }
 
+    /// Save the archive's original name and creation time (`-ams`).
+    #[must_use]
+    pub fn save_archive_metadata(mut self, enabled: bool) -> Self {
+        self.save_archive_metadata = enabled;
+        self
+    }
+
+    /// Store `time` in the archive metadata record instead of "now".
+    #[must_use]
+    pub fn archive_metadata_time(mut self, time: Option<std::time::SystemTime>) -> Self {
+        self.archive_metadata_time = time;
+        self
+    }
+
     /// Save NTFS alternate data streams when supported.
     #[must_use]
     pub fn save_streams(mut self, enabled: bool) -> Self {
@@ -540,6 +560,8 @@ impl WriterOptions {
             save_owner: self.save_owner,
             save_streams: self.save_streams,
             ignore_attributes: self.ignore_attributes,
+            save_archive_metadata: self.save_archive_metadata,
+            archive_metadata_time: self.archive_metadata_time,
             threads: self.thread_count.map(ThreadCount::get),
         })
     }

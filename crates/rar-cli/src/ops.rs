@@ -374,10 +374,29 @@ impl VolumeView {
 }
 
 /// The `Archive:` / `Details:` preamble of the table listings.
-fn list_preamble(rar: &ArchiveReader, archive: &str, view: &VolumeView) {
+fn list_preamble(rar: &mut ArchiveReader, archive: &str, view: &VolumeView, technical: bool) {
     println!("Archive: {archive}");
     println!("Details: {}", archive_details(rar, view));
+    if let Ok(Some((name, time))) = rar.archive_metadata() {
+        println!("Original name: {name}");
+        println!("Original time: {}", archive_metadata_time(time, technical));
+    }
     println!();
+}
+
+/// `-ams` timestamp cell: `l` prints minutes (`YYYY-MM-DD HH:MM`), `lt` adds
+/// seconds and the ninth-digit nanosecond field WinRAR shows.
+fn archive_metadata_time(time: std::time::SystemTime, technical: bool) -> String {
+    let since_epoch = time
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = u32::try_from(since_epoch.as_secs()).unwrap_or(u32::MAX);
+    let stamp = crate::time::format_local_time(secs);
+    if technical {
+        format!("{stamp},{:09}", since_epoch.subsec_nanos())
+    } else {
+        stamp[..16].to_string()
+    }
 }
 
 /// WinRAR's `Details:` container label with its `, solid` / `, volume`
@@ -675,7 +694,7 @@ pub fn list_bare(rar: &ArchiveReader, archive: &str, names: &[String], service: 
 /// columns (`v`), in WinRAR's table shape. On a volume set only the members
 /// with data in the opened volume are listed, with per-fragment columns.
 pub fn list_entries(
-    rar: &ArchiveReader,
+    rar: &mut ArchiveReader,
     archive: &str,
     names: &[String],
     verbose: bool,
@@ -686,7 +705,7 @@ pub fn list_entries(
     }
     let view = VolumeView::of(archive);
     let streams = streams_by_owner(rar, service);
-    list_preamble(rar, archive, &view);
+    list_preamble(rar, archive, &view, false);
 
     let mut total_size = 0u64;
     let mut total_packed = 0u64;
@@ -774,7 +793,7 @@ pub fn list_entries(
 /// Technical list (`lt` / `vt`): WinRAR's per-member block shape (fragment
 /// values when listing one volume of a set).
 pub fn list_technical(
-    rar: &ArchiveReader,
+    rar: &mut ArchiveReader,
     archive: &str,
     names: &[String],
     service: ServiceListing,
@@ -784,7 +803,7 @@ pub fn list_technical(
     }
     let view = VolumeView::of(archive);
     let streams = streams_by_owner(rar, service);
-    list_preamble(rar, archive, &view);
+    list_preamble(rar, archive, &view, true);
     for (index, entry) in rar.entries().enumerate() {
         if !matches_filter(entry.name(), names) || !view.includes(&entry) {
             continue;

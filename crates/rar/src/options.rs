@@ -409,6 +409,13 @@ pub(crate) struct CreateOptions {
     pub save_streams: bool,
     /// Store predefined attributes instead of the filesystem's (`-ai`).
     pub ignore_attributes: bool,
+    /// Save the archive's original name and creation time in a main-header
+    /// metadata record (like WinRAR's `-am[s]`).
+    pub save_archive_metadata: bool,
+    /// Time to store in that record; `None` stores the moment the header is
+    /// written. Ignored unless [`save_archive_metadata`](Self::save_archive_metadata)
+    /// is set.
+    pub archive_metadata_time: Option<std::time::SystemTime>,
     /// Compression threads for this archive (like `-mt<N>`), in the range
     /// 0..=64. `Some(0)` requests automatic sizing for this archive regardless
     /// of the process-global setting; `None` uses the process-global
@@ -623,6 +630,8 @@ impl Default for CreateOptions {
             save_owner: false,
             save_streams: false,
             ignore_attributes: false,
+            save_archive_metadata: false,
+            archive_metadata_time: None,
             threads: None,
         }
     }

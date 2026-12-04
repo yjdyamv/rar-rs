@@ -758,6 +758,12 @@ pub struct MiscSwitches {
     )]
     #[allow(dead_code)]
     pub archive_meta: Option<String>,
+    /// Preserve the archive's original name and creation time (`-am[s]`).
+    #[arg(global = true, long = "save-archive-metadata")]
+    pub save_archive_metadata: bool,
+    /// Rename the archive back to its saved name and time (`-amr`, `ch`).
+    #[arg(global = true, long = "restore-archive-meta")]
+    pub restore_archive_meta: bool,
     /// Log errors to a file (`-ilog[name]`; default `rar.log`)
     #[arg(global = true, long = "log-errors", num_args = 0..=1, default_missing_value = "", require_equals = true, overrides_with = "log_errors")]
     pub log_errors: Option<String>,
@@ -789,6 +795,22 @@ pub struct MiscSwitches {
     #[arg(global = true, long = "sound", value_name = "FLAG")]
     #[allow(dead_code)]
     pub sound: Option<String>,
+}
+
+impl MiscSwitches {
+    #[allow(dead_code)] // only the `rar` binary consumes these
+    /// `-ams` (and bare `-am`) asks the writer to save the archive's
+    /// original name and creation time. The legacy `--archive-meta=<spec>`
+    /// spelling is kept for compatibility.
+    pub fn saves_archive_metadata(&self) -> bool {
+        self.save_archive_metadata || matches!(self.archive_meta.as_deref(), Some("") | Some("s"))
+    }
+
+    /// `-amr`: restore the saved name and time (`ch` only).
+    #[allow(dead_code)]
+    pub fn restores_archive_metadata(&self) -> bool {
+        self.restore_archive_meta || matches!(self.archive_meta.as_deref(), Some("r"))
+    }
 }
 
 /// Exact rar switch spellings and the clap long option they map to. A long
@@ -906,6 +928,8 @@ const PREFIX_SWITCHES: &[(&str, &str)] = &[
     ("-ri", "--priority="),
     ("-oi", "--identical="),
     ("-om", "--mark-web="),
+    ("-ams", "--save-archive-metadata"),
+    ("-amr", "--restore-archive-meta"),
     ("-am", "--archive-meta="),
     ("-op", "--output-path="),
     ("-ta", "--after="),

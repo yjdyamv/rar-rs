@@ -451,10 +451,15 @@ impl ArchiveHeader {
             Vec::new()
         };
 
+        let (original_name, original_time) =
+            crate::format::rar5::headers::parse_archive_metadata(&extra_data);
+
         Ok(ArchiveHeader {
             flags: arch_flags,
             extra_data,
             volume_number,
+            original_name,
+            original_time,
         })
     }
 }

@@ -844,6 +844,30 @@ impl RarArchive {
             .unwrap_or(crate::format::rar5::headers::locator::DEFAULT_OFFSET_WIDTH)
     }
 
+    /// Extra records to place in a main header before the locator: the
+    /// `-ams` metadata record when the writer saves one, otherwise nothing.
+    fn archive_metadata_extra(&self, volume_number: Option<u64>) -> Vec<u8> {
+        let meta = &self.write_ctx().meta;
+        if !meta.save_archive_metadata {
+            return Vec::new();
+        }
+        let stored_name = self
+            .path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let name = match volume_number {
+            None => stored_name,
+            Some(number) => match stored_name.rsplit_once(".rar") {
+                Some((base, "")) => format!("{base}.part{number}.rar"),
+                _ => format!("{stored_name}.part{number}"),
+            },
+        };
+        let time = meta
+            .archive_metadata_time
+            .unwrap_or_else(std::time::SystemTime::now);
+        crate::format::rar5::headers::archive_metadata_record(&name, time)
+    }
+
     pub(super) fn write_archive_header(&mut self) -> RarResult<()> {
         if self.recovery_percent.is_some() || self.write_ctx().locator.quick_open {
             return self.write_archive_header_with_locators();
@@ -853,9 +877,10 @@ impl RarArchive {
         } else {
             0
         };
+        let extra = self.archive_metadata_extra(None);
         let (hdr, _, _) = crate::format::rar5::headers::locator::build_main_header(
             flags,
-            &[],
+            &extra,
             false,
             false,
             None,
@@ -881,9 +906,10 @@ impl RarArchive {
         if self.write_ctx().solid.mode {
             arch_flags |= ARCHIVE_FLAG_SOLID;
         }
+        let extra = self.archive_metadata_extra(None);
         let (hdr, qo_field, rr_field) = crate::format::rar5::headers::locator::build_main_header(
             arch_flags,
-            &[],
+            &extra,
             quick_open,
             recovery,
             None,
@@ -914,9 +940,10 @@ impl RarArchive {
         if self.write_ctx().solid.mode || self.archive_solid {
             arch_flags |= ARCHIVE_FLAG_SOLID;
         }
+        let extra = self.archive_metadata_extra(volume_number);
         let (hdr, qo_field, rr_field) = crate::format::rar5::headers::locator::build_main_header(
             arch_flags,
-            &[],
+            &extra,
             quick_open,
             recovery,
             volume_number,

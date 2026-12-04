@@ -82,6 +82,45 @@ pub(crate) fn editor_delete_selector_plan(
     Ok(plan)
 }
 
+/// Refresh (or drop) the `-ams` main-header metadata record on an archive
+/// that was just appended to. WinRAR rewrites the main header on every
+/// append: without `-am` the original-name record disappears, with `-ams` it
+/// is refreshed to the archive's current name and time.
+///
+/// The rewrite goes through the editor (a self-rename gives it a non-empty
+/// plan), so the transaction path applies the strip/refresh rule. Volume
+/// sets are skipped: every part would have to carry its own record, which the
+/// writer already does when the volumes are created from scratch.
+pub(crate) fn refresh_archive_metadata(
+    path: &str,
+    password: Option<&str>,
+    keep: bool,
+) -> CliResult<()> {
+    if rar_rs::discover_volumes(std::path::Path::new(path)).len() > 1 {
+        return Ok(());
+    }
+    let mut editor = open_editor(path, password)?;
+    let had = editor
+        .archive_metadata()
+        .map_err(|e| CliError::from(e).context("archive metadata"))?
+        .is_some();
+    if !keep && !had {
+        return Ok(());
+    }
+    editor.save_archive_metadata(keep, None);
+    let Some((id, name)) = editor
+        .entries()
+        .next()
+        .map(|entry| (entry.id(), entry.name().to_string()))
+    else {
+        return Ok(());
+    };
+    editor
+        .apply(rar_rs::EditPlan::new().rename(id, name))
+        .map_err(|e| CliError::from(e).context("archive metadata"))?;
+    Ok(())
+}
+
 /// Resolve rename pairs onto an [`rar_rs::EditPlan`]. A pair whose old name
 /// matches nothing is skipped — WinRAR's `rn` treats the list as a filter, not
 /// as an assertion, so `rn arc.rar gone.txt new.txt` succeeds and leaves the
@@ -402,6 +441,7 @@ pub(crate) fn cmd_move(
             .save_owner(misc.owner)
             .save_streams(misc.save_streams)
             .ignore_attributes(misc.ignore_attr)
+            .save_archive_metadata(misc.saves_archive_metadata())
             .filters(match args.mc_params.as_deref() {
                 Some(spec) => crate::args::parse_mc_params(spec),
                 None => Default::default(),
@@ -521,6 +561,44 @@ pub(crate) fn cmd_change(args: &ChangeArgs, misc: &common::MiscSwitches) -> CliR
         .and_then(|meta| meta.modified())
         .ok();
     let mut editor = open_editor(&args.archive, args.password.password.as_deref())?;
+    if misc.restores_archive_metadata() {
+        // `-amr` restores the saved name/time and ignores every other
+        // archive modification switch (Rar.txt, `-am[s,r]`).
+        let saved = editor
+            .archive_metadata()
+            .map_err(|e| CliError::from(e).context("ch"))?;
+        drop(editor);
+        let Some((saved_name, time)) = saved else {
+            return Ok(());
+        };
+        let target = archive_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join(&saved_name);
+        let mut final_path = archive_path.to_path_buf();
+        if target != *archive_path
+            && final_path.file_name() != Some(std::ffi::OsStr::new(&saved_name))
+        {
+            if target.exists() {
+                return Err(format!("{} already exists", target.display()).into());
+            }
+            std::fs::rename(archive_path, &target)
+                .map_err(|e| format!("rename {archive}: {e}", archive = args.archive))?;
+            info!(
+                "{old} is renamed to {new}",
+                old = args.archive,
+                new = saved_name
+            );
+            final_path = target;
+        }
+        crate::time::set_file_mtime(&final_path, time)
+            .map_err(|e| format!("set archive time: {e}"))?;
+        crate::attrs::set_created_time(&final_path, time)
+            .map_err(|e| format!("set archive creation time: {e}"))?;
+        return Ok(());
+    }
+    editor.save_archive_metadata(misc.saves_archive_metadata(), None);
     let rar5 = editor.is_rar5();
     // `-tl` uses the newest member time. RAR 1.5–4.x stores DOS local civil
     // time, which the catalog keeps as civil seconds; RAR5 already stores a
@@ -595,6 +673,20 @@ pub(crate) fn cmd_change(args: &ChangeArgs, misc: &common::MiscSwitches) -> CliR
             plan.set_recovery_sectors(sectors)
         };
     }
+    let mut metadata_only = false;
+    if plan.is_empty() && misc.saves_archive_metadata() {
+        metadata_only = true;
+        // `ch -ams` with no other switch still rewrites the archive so the
+        // metadata record is refreshed; a self-rename gives the editor a
+        // non-empty plan without changing a member name.
+        if let Some((id, name)) = editor
+            .entries()
+            .next()
+            .map(|entry| (entry.id(), entry.name().to_string()))
+        {
+            plan = plan.rename(id, name);
+        }
+    }
     let report = if plan.is_empty() {
         // WinRAR's `ch` without modification switches copies the archive
         // data; the editor's rewrite path rejects an empty plan, so copy the
@@ -642,7 +734,7 @@ pub(crate) fn cmd_change(args: &ChangeArgs, misc: &common::MiscSwitches) -> CliR
         crate::time::set_file_mtime(archive_path, std::time::SystemTime::now())
             .map_err(|e| format!("set archive time: {e}"))?;
     }
-    if report.renamed() > 0 {
+    if report.renamed() > 0 && !metadata_only {
         info!(
             "Converted {renamed} name(s) in {archive}",
             renamed = report.renamed(),

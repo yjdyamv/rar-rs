@@ -271,6 +271,8 @@ fn chain_range_walks_across_a_non_solid_directory() {
             flags: 0,
             extra_data: Vec::new(),
             volume_number: None,
+            original_name: None,
+            original_time: None,
         }
         .to_bytes(),
     );

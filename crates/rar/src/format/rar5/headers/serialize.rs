@@ -8,8 +8,8 @@ use crate::format::rar5::{
     ARCHIVE_FLAG_VOLUME, ARCHIVE_FLAG_VOLUME_NUM, BLOCK_FLAG_DATA_AREA, BLOCK_FLAG_EXTRA_DATA,
     BLOCK_FLAG_SKIP_IF_UNKNOWN, BLOCK_TYPE_ARCHIVE_HEADER, BLOCK_TYPE_END_ARCHIVE,
     BLOCK_TYPE_FILE_HEADER, BLOCK_TYPE_SERVICE_HEADER, COMP_INFO_DICT_SHIFT,
-    COMP_INFO_METHOD_SHIFT, COMP_INFO_SOLID_BIT, EXTRA_FILE_HASH, EXTRA_FILE_TIME,
-    EXTRA_FILE_VERSION, FILE_FLAG_CRC32, FILE_FLAG_DIRECTORY, FILE_FLAG_TIME_UNIX,
+    COMP_INFO_METHOD_SHIFT, COMP_INFO_SOLID_BIT, EXTRA_ARCHIVE_METADATA, EXTRA_FILE_HASH,
+    EXTRA_FILE_TIME, EXTRA_FILE_VERSION, FILE_FLAG_CRC32, FILE_FLAG_DIRECTORY, FILE_FLAG_TIME_UNIX,
 };
 use crate::vint;
 
@@ -380,6 +380,106 @@ pub(crate) fn file_time_extra_record_windows(
 
 /// A Unix time (seconds + nanoseconds) as a Windows FILETIME: 100 ns ticks
 /// since 1601-01-01, the epoch NTFS and WinRAR's FILE_TIME record use.
+/// Serialize the main-header metadata record (`-am[s]`): the archive's
+/// original name and creation time.
+///
+/// Layout (matches WinRAR 6.23 byte for byte): `[flags][name len][name]
+/// [FILETIME]` with flags `0x0003` (name + time present, Windows time
+/// format). The FILETIME is little-endian 100 ns units since 1601, so the
+/// stored sub-second remainder is `ns / 100`.
+pub(crate) fn archive_metadata_record(name: &str, time: std::time::SystemTime) -> Vec<u8> {
+    let since_epoch = time
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let filetime = unix_to_filetime(since_epoch.as_secs(), since_epoch.subsec_nanos());
+    let name = name.as_bytes();
+    let mut body = Vec::with_capacity(4 + name.len() + 8);
+    body.extend(vint::encode(EXTRA_ARCHIVE_METADATA));
+    body.extend(vint::encode(0x0003));
+    body.extend(vint::encode(name.len() as u64));
+    body.extend(name);
+    body.extend(filetime.to_le_bytes());
+    let mut record = vint::encode(body.len() as u64);
+    record.extend(body);
+    record
+}
+
+/// Parse the main-header metadata record out of an extra area: the original
+/// archive name (UTF-8) and its creation time as `(unix seconds,
+/// nanoseconds)`. Returns `(None, None)` when the record is absent or
+/// malformed; the archive is still readable in that case.
+pub(crate) fn parse_archive_metadata(extra: &[u8]) -> (Option<String>, Option<(u64, u32)>) {
+    let mut offset = 0usize;
+    while offset < extra.len() {
+        let Ok((rec_size, n)) = vint::decode_from_slice(extra, offset) else {
+            break;
+        };
+        offset += n;
+        let Ok(rec_size) = usize::try_from(rec_size) else {
+            break;
+        };
+        let Some(rec_end) = offset.checked_add(rec_size) else {
+            break;
+        };
+        if rec_end > extra.len() {
+            break;
+        }
+        let Ok((rec_type, tn)) = vint::decode_from_slice(extra, offset) else {
+            break;
+        };
+        if rec_type != EXTRA_ARCHIVE_METADATA {
+            offset = rec_end;
+            continue;
+        }
+        let mut p = offset + tn;
+        let Ok((flags, fl)) = vint::decode_from_slice(extra, p) else {
+            break;
+        };
+        p += fl;
+        let mut name = None;
+        if flags & 0x0001 != 0 {
+            let Ok((len, ln)) = vint::decode_from_slice(extra, p) else {
+                break;
+            };
+            p += ln;
+            let Ok(len) = usize::try_from(len) else {
+                break;
+            };
+            let Some(end) = p.checked_add(len).filter(|end| *end <= rec_end) else {
+                break;
+            };
+            name = String::from_utf8(extra[p..end].to_vec()).ok();
+            p = end;
+        }
+        let mut time = None;
+        if flags & 0x0002 != 0 {
+            if flags & 0x0004 != 0 {
+                // Unix format: seconds, optionally with a nanosecond field.
+                let Ok((secs, sn)) = vint::decode_from_slice(extra, p) else {
+                    break;
+                };
+                p += sn;
+                let mut ns = 0u32;
+                if flags & 0x0008 != 0 {
+                    let Ok((value, _)) = vint::decode_from_slice(extra, p) else {
+                        break;
+                    };
+                    ns = u32::try_from(value.min(u64::from(u32::MAX))).unwrap_or(0);
+                }
+                time = Some((secs, ns));
+            } else if p + 8 <= rec_end {
+                // Windows FILETIME: 100 ns units since 1601-01-01.
+                let ft = u64::from_le_bytes(extra[p..p + 8].try_into().unwrap());
+                let secs = (ft / 10_000_000).saturating_sub(11_644_473_600);
+                let ns = u32::try_from((ft % 10_000_000) * 100).unwrap_or(0);
+                time = Some((secs, ns));
+            }
+        }
+        return (name, time);
+    }
+    (None, None)
+}
+
 fn unix_to_filetime(secs: u64, ns: u32) -> u64 {
     /// Seconds from 1601-01-01 to 1970-01-01.
     const EPOCH_DELTA_SECS: u64 = 11_644_473_600;
@@ -566,6 +666,37 @@ pub(crate) fn vint_fixed(value: u64, width: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `-ams` record matches Rar.exe 6.23: `[size][type=0x02]`
+    /// `[flags=0x03][name len][name][FILETIME]`, where the size counts the
+    /// type byte plus the body.
+    #[test]
+    fn archive_metadata_record_round_trips_and_matches_winrar_layout() {
+        let time = std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, 123_456_700);
+        let record = archive_metadata_record("saved.rar", time);
+        assert_eq!(record[0], 20, "size counts type + body for a 9-byte name");
+        assert_eq!(record[1], 0x02);
+        let parsed = parse_archive_metadata(&record);
+        assert_eq!(parsed.0.as_deref(), Some("saved.rar"));
+        let (secs, ns) = parsed.1.expect("time");
+        assert_eq!(secs, 1_700_000_000, "FILETIME keeps 100 ns units");
+        assert!(ns.abs_diff(123_456_700) <= 100, "ns {ns}");
+    }
+
+    /// A Unix-format record (flags 0x04/0x08) is accepted too: WinRAR writes
+    /// it from the Unix tools, and third-party writers use it.
+    #[test]
+    fn archive_metadata_parses_unix_time_format() {
+        let mut body = vec![0x02, 0x0F];
+        body.extend_from_slice(&[4, b'u', b'n', b'i', b'x']);
+        body.extend_from_slice(&[0xE8, 0x07]); // 1000
+        body.extend_from_slice(&[0x2A]); // 42 ns
+        let mut record = vec![u8::try_from(body.len()).unwrap()];
+        record.extend_from_slice(&body);
+        let (name, time) = parse_archive_metadata(&record);
+        assert_eq!(name.as_deref(), Some("unix"));
+        assert_eq!(time, Some((1000, 42)));
+    }
 
     /// The VERSION extra record is byte-identical to WinRAR's: `[size=3]
     /// [type=0x04][flags=0][version]`.
