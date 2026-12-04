@@ -312,6 +312,7 @@ pub(super) fn emit_rar4_split<'a>(
     packed_size: u64,
     mut segment: impl FnMut(&mut dyn Engine, u64, u64) -> RarResult<Cow<'a, [u8]>>,
 ) -> RarResult<Vec<crate::model::DataChunk>> {
+    let mut volume_size = volume_size;
     let segment_reserve = rar4_segment_header_reserve(
         params.encoded_name,
         params.salt.is_some(),
@@ -354,6 +355,7 @@ pub(super) fn emit_rar4_split<'a>(
                 )));
             }
             this.start_next_volume()?;
+            volume_size = this.write_ctx().output.volume_size.unwrap_or(volume_size);
             vol_index = this.current_volume_index();
             rolled = true;
         }

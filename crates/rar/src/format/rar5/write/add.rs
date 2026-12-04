@@ -749,7 +749,7 @@ pub(super) fn ensure_rar5_volume_space(
     added: u64,
     packed_run: u64,
 ) -> RarResult<()> {
-    let Some(volume_size) = cx.write_ctx().output.volume_size else {
+    let Some(mut volume_size) = cx.write_ctx().output.volume_size else {
         return Ok(());
     };
     let mut rolled = false;
@@ -766,6 +766,7 @@ pub(super) fn ensure_rar5_volume_space(
             )));
         }
         cx.start_next_volume()?;
+        volume_size = cx.write_ctx().output.volume_size.unwrap_or(volume_size);
         rolled = true;
     }
 }

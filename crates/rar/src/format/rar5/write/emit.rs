@@ -258,6 +258,7 @@ pub(super) fn write_split_member(
     fh_base: FileHeader,
     mut phase: impl FnMut(&mut dyn Engine, SplitPhase, u64, u64, bool) -> RarResult<u64>,
 ) -> RarResult<()> {
+    let mut volume_size = volume_size;
     let mut offset = 0u64;
     let mut chunks = Vec::new();
     let mut is_first = true;
@@ -436,6 +437,7 @@ pub(super) fn write_split_member(
             // the next volume is still the member's first and must not
             // carry `BLOCK_FLAG_DATA_CONTINUES`.
             cx.start_next_volume()?;
+            volume_size = cx.write_ctx().output.volume_size.unwrap_or(volume_size);
             rolled = true;
             continue;
         }
@@ -499,6 +501,7 @@ pub(super) fn write_split_member(
 
         if !is_last {
             cx.start_next_volume()?;
+            volume_size = cx.write_ctx().output.volume_size.unwrap_or(volume_size);
         }
     }
 

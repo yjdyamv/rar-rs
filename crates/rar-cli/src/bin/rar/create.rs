@@ -234,10 +234,10 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
     } else {
         opts
     };
-    let opts = if let Some(size) = args.volume_size {
-        opts.volume_size(size)
-    } else {
+    let opts = if args.volume_sizes.is_empty() {
         opts
+    } else {
+        opts.volume_sizes(args.volume_sizes.clone())
     };
     let opts = if args.old_numbering {
         opts.old_numbering(true)
@@ -746,7 +746,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         use std::collections::HashSet;
         // With no explicit `-v` the append repack keeps the original set shape
         // (volume size and numbering); an explicit `-v` reshapes it instead.
-        let requested_volume_size = args.volume_size;
+        let requested_volume_size = args.volume_sizes.first().copied();
         let incoming: HashSet<String> = collected
             .iter()
             .map(|c| c.name.clone())
@@ -1163,7 +1163,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                 .map_err(|e| CliError::from(e).context("sync"))?;
         }
     }
-    if args.volume_size.is_some() {
+    if !args.volume_sizes.is_empty() {
         info!(
             "Created {} volume(s) ({} file(s), level {})",
             write_report.volume_paths().len(),

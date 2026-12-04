@@ -2974,6 +2974,52 @@ fn unmatched_masks_report_no_files_without_an_error() {
 }
 
 #[test]
+fn repeated_volume_sizes_size_the_first_volumes_individually() {
+    let dir = make_temp_dir();
+    let mut data = vec![0u8; 60_000];
+    let mut seed = 0x1234_5678u32;
+    for byte in &mut data {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        *byte = (seed >> 16) as u8;
+    }
+    std::fs::write(dir.path().join("big.bin"), &data).unwrap();
+    let output = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["a", "-idq", "-m0", "-v5k", "-v10k", "sched.rar", "big.bin"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let mut volumes: Vec<(u32, u64)> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy().to_string();
+            let number: u32 = name
+                .strip_prefix("sched.part")?
+                .strip_suffix(".rar")?
+                .parse()
+                .ok()?;
+            Some((number, entry.metadata().unwrap().len()))
+        })
+        .collect();
+    volumes.sort_unstable();
+    assert!(volumes.len() >= 3, "{volumes:?}");
+    assert!(
+        volumes[0].1 <= 5 * 1024,
+        "first volume takes the first -v: {volumes:?}"
+    );
+    assert!(
+        volumes[1].1 > 5 * 1024 && volumes[1].1 <= 10 * 1024,
+        "later volumes take the last -v: {volumes:?}"
+    );
+    assert!(
+        volumes[2..].iter().all(|(_, len)| *len <= 10 * 1024),
+        "{volumes:?}"
+    );
+}
+
+#[test]
 fn ch_amr_on_a_volume_set_restores_time_without_renaming() {
     use std::time::{Duration, UNIX_EPOCH};
 

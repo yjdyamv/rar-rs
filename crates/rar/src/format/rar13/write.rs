@@ -627,7 +627,7 @@ fn write_rar13_split_member(
     cx: &mut dyn Engine,
     member: &MemberHeader<'_>,
     packed_size: u64,
-    volume_size: u64,
+    mut volume_size: u64,
     mut source: impl FnMut(&mut dyn Engine, u64, u64, &mut Vec<u8>) -> RarResult<()>,
 ) -> RarResult<()> {
     let continuation = MemberHeader {
@@ -665,6 +665,7 @@ fn write_rar13_split_member(
                 )));
             }
             cx.start_next_volume_rar13()?;
+            volume_size = cx.write_ctx().output.volume_size.unwrap_or(volume_size);
             rolled = true;
         }
         let header = build_file_header(member)?;
@@ -714,6 +715,7 @@ fn write_rar13_split_member(
                 )));
             }
             cx.start_next_volume_rar13()?;
+            volume_size = cx.write_ctx().output.volume_size.unwrap_or(volume_size);
             rolled = true;
         }
         let used = cx.bytes_written();

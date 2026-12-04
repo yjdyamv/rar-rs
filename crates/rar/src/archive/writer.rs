@@ -122,6 +122,7 @@ pub struct WriterOptions {
     pub(super) recovery_volumes_percent: Option<u8>,
     pub(super) recovery_volume_count: Option<u32>,
     volume_size: Option<u64>,
+    volume_sizes: Vec<u64>,
     pub(super) old_numbering: bool,
     pub(super) dictionary_size: Option<DictionarySize>,
     /// RAR4 `-md` window as FHD bits (0 = 64 KiB … 6 = 4 MiB); `None` keeps the
@@ -160,6 +161,7 @@ impl Default for WriterOptions {
             recovery_volumes_percent: None,
             recovery_volume_count: None,
             volume_size: None,
+            volume_sizes: Vec::new(),
             old_numbering: false,
             dictionary_size: None,
             rar4_dict_bits: None,
@@ -351,6 +353,17 @@ impl WriterOptions {
     #[must_use]
     pub fn volume_size(mut self, bytes: u64) -> Self {
         self.volume_size = Some(bytes);
+        self
+    }
+
+    /// WinRAR's repeated `-v`: size volume 1 by the first entry, volume 2 by
+    /// the second, and repeat the last entry for every later volume.
+    #[must_use]
+    pub fn volume_sizes(mut self, sizes: impl IntoIterator<Item = u64>) -> Self {
+        self.volume_sizes = sizes.into_iter().collect();
+        if let Some(first) = self.volume_sizes.first() {
+            self.volume_size = Some(*first);
+        }
         self
     }
 
@@ -546,6 +559,7 @@ impl WriterOptions {
             recovery_volumes_percent: self.recovery_volumes_percent,
             recovery_volume_count: self.recovery_volume_count,
             volume_size: self.volume_size,
+            volume_sizes: self.volume_sizes.clone(),
             old_numbering: self.old_numbering,
             demote_single_volume: true,
             dict_size_log: dictionary_log,
@@ -582,6 +596,7 @@ impl fmt::Debug for WriterOptions {
             .field("recovery_volumes_percent", &self.recovery_volumes_percent)
             .field("recovery_volume_count", &self.recovery_volume_count)
             .field("volume_size", &self.volume_size)
+            .field("volume_sizes", &self.volume_sizes)
             .field("old_numbering", &self.old_numbering)
             .field("dictionary_size", &self.dictionary_size)
             .field("save_ctime", &self.save_ctime)

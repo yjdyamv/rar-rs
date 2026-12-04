@@ -427,7 +427,11 @@ pub(crate) struct OutputState {
     /// never leaves a partial archive at the final path.
     pub pending: Option<PendingCommit>,
     /// Volume size limit for multi-volume creation (None = single volume).
+    /// When `volume_sizes` is non-empty, this is the *current* volume's size
+    /// and is refreshed by `RarArchive::advance_volume_size`.
     pub volume_size: Option<u64>,
+    /// WinRAR's repeated `-v`: per-volume sizes, the last one repeating.
+    pub volume_sizes: Vec<u64>,
     /// RAR5 only: the `.rev` protection ratio carried over by a deferred
     /// multi-volume append as `(recovery volumes, data volumes)`. Used at
     /// close to rescale the regenerated recovery set to the new volume count

@@ -1047,7 +1047,8 @@ impl RarArchive {
                 },
                 output: OutputState {
                     pending: None,
-                    volume_size: opts.volume_size,
+                    volume_size: opts.volume_sizes.first().copied().or(opts.volume_size),
+                    volume_sizes: opts.volume_sizes.clone(),
                     recovery_ratio: None,
                     old_numbering: opts.old_numbering,
                     demote_single_volume: opts.demote_single_volume,

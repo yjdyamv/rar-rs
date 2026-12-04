@@ -348,6 +348,10 @@ pub(crate) struct CreateOptions {
     pub recovery_volume_count: Option<u32>,
     /// Volume size in bytes; when set, produces a multi-volume archive.
     pub volume_size: Option<u64>,
+    /// WinRAR's repeated `-v`: the first entry sizes volume 1, the second
+    /// volume 2, and the last entry repeats for every later volume. When
+    /// non-empty it takes precedence over [`Self::volume_size`].
+    pub volume_sizes: Vec<u64>,
     /// RAR4 only (WinRAR `-vn`): name the volume set the old way —
     /// `{base}.rar`, `{base}.r00`, … — and leave `MHD_NEWNUMBERING` clear,
     /// instead of the default zero-padded `{base}.partNN.rar` naming with the
@@ -613,6 +617,7 @@ impl Default for CreateOptions {
             kdf_strength: DEFAULT_KDF_STRENGTH,
             recovery_percent: None,
             recovery_sectors: None,
+            volume_sizes: Vec::new(),
             recovery_volumes_percent: None,
             recovery_volume_count: None,
             volume_size: None,

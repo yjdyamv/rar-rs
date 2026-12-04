@@ -1448,6 +1448,19 @@ impl RarArchive {
         Ok(())
     }
 
+    /// Switch to the next volume's size from a WinRAR `-v` schedule.
+    pub(super) fn advance_volume_size(&mut self) {
+        let ctx = self.write_ctx_mut();
+        if let Some(size) = ctx
+            .output
+            .volume_sizes
+            .get(ctx.output.current_volume.saturating_sub(1))
+            .copied()
+        {
+            ctx.output.volume_size = Some(size);
+        }
+    }
+
     pub(super) fn start_next_volume_rar4(&mut self) -> RarResult<()> {
         if self.write_ctx().output.current_volume >= crate::fs::volume::LEGACY_VOLUME_MAX {
             return Err(RarError::invalid_option(format!(
@@ -1458,6 +1471,7 @@ impl RarArchive {
         self.finish_volume_rar4(true)?;
         self.stream = None;
         self.write_ctx_mut().output.current_volume += 1;
+        self.advance_volume_size();
         let number = self.write_ctx().output.current_volume as u64 + 1;
         self.notify_volume_start(number);
         let (parent, tmp_base, final_base) = match &self.write_ctx().output.pending {

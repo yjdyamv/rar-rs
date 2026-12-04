@@ -664,7 +664,7 @@ pub(crate) fn write_rar4_dir_entry(
     // volume-set end-of-archive block (same rule as file members). A volume
     // too small for even a fresh header must error instead of rolling
     // forever.
-    if let Some(volume_size) = cx.write_ctx().output.volume_size {
+    if let Some(mut volume_size) = cx.write_ctx().output.volume_size {
         let endarc = crate::format::rar4::write::endarc_volume_reserve(
             header_encryption,
             cx.write_ctx().solid.rar4_unp_ver,
@@ -685,6 +685,7 @@ pub(crate) fn write_rar4_dir_entry(
                 )));
             }
             cx.start_next_volume()?;
+            volume_size = cx.write_ctx().output.volume_size.unwrap_or(volume_size);
             rolled = true;
         }
     }

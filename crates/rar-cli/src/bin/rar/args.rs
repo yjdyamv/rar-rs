@@ -503,11 +503,18 @@ pub(crate) struct CreateArgs {
     pub(crate) level: u8,
     #[command(flatten)]
     pub(crate) password: password::PasswordArgs,
-    /// Volume size (e.g. 1m = 1 MiB, 100K = 100,000 bytes; fractions allowed)
-    #[arg(short = 'v', long = "volume-size", value_name = "SIZE", value_parser = parse_size)]
-    pub(crate) volume_size: Option<u64>,
+    /// Volume sizes (e.g. 1m = 1 MiB, 100K = 100,000 bytes; fractions
+    /// allowed). Repeat to size the first volumes individually, like WinRAR.
+    #[arg(
+        short = 'v',
+        long = "volume-size",
+        value_name = "SIZE",
+        value_parser = parse_size,
+        action = clap::ArgAction::Append
+    )]
+    pub(crate) volume_sizes: Vec<u64>,
     /// Cancel volume creation (WinRAR `-v-`)
-    #[arg(long = "no-volumes", overrides_with = "volume_size")]
+    #[arg(long = "no-volumes", overrides_with = "volume_sizes")]
     pub(crate) no_volumes: bool,
     /// Use old-style volume names (WinRAR `-vn`): `{base}.rar`/`{base}.rNN`
     /// instead of the zero-padded `{base}.partNN.rar` (RAR 1.5–4.x only;
@@ -968,7 +975,7 @@ pub(crate) fn as_create_args(args: &FilesArgs) -> CreateArgs {
         test_after: args.test_after,
         archive: args.archive.clone(),
         files: args.files.clone(),
-        volume_size: None,
+        volume_sizes: Vec::new(),
         no_volumes: false,
         old_numbering: false,
         blake2: false,
