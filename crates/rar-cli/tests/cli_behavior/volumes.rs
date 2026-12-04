@@ -33,6 +33,42 @@ fn test_ok(dir: &Path, archive: &Path) -> bool {
         .success()
 }
 
+/// Replacing the last member of a scheduled set (`-v100k -v200k`) rebuilds it
+/// with the same per-volume sizes: official tools keep the short first volume
+/// and the longer later ones.
+#[test]
+fn cli_rar5_recreate_keeps_the_volume_size_schedule() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = pseudo_random_bytes(250_000, 7);
+    std::fs::write(dir.path().join("m.bin"), &data).unwrap();
+
+    let archive = dir.path().join("sched.rar");
+    assert!(
+        run(
+            dir.path(),
+            &["a", "-m0", "-v100k", "-v200k", "-idq"],
+            &archive,
+            &dir.path().join("m.bin")
+        )
+        .success()
+    );
+    let before = volume_lengths(&archive);
+    assert_eq!(before.len(), 2, "{before:?}");
+
+    assert!(
+        run(
+            dir.path(),
+            &["a", "-m0", "-y", "-idq"],
+            &archive,
+            &dir.path().join("m.bin")
+        )
+        .success()
+    );
+    let after = volume_lengths(&archive);
+    assert_eq!(after, before, "the schedule survives the rebuild");
+    assert!(test_ok(dir.path(), &archive));
+}
+
 /// `a -v<new> <existing set>` keeps the set's original volume size: official
 /// tools ignore `-v` when modifying an existing archive (6.23 and 7.23).
 #[test]

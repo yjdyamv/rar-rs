@@ -772,15 +772,25 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
             // volume size, format, solid flag, header encryption, comment and
             // recovery record the original carried.
             let staged_volumes = rar_rs::discover_volumes(staged_path);
-            let set_volume_size = (staged_volumes.len() > 1)
-                .then(|| {
-                    staged_volumes[..staged_volumes.len() - 1]
-                        .iter()
-                        .filter_map(|volume| std::fs::metadata(volume).ok())
-                        .map(|metadata| metadata.len())
-                        .min()
-                })
-                .flatten();
+            // Capture every part's length so a scheduled set (`-v100k -v200k`)
+            // is rebuilt with the same per-volume sizes; the last length also
+            // covers any parts added later.
+            let set_volume_sizes: Vec<u64> = if staged_volumes.len() > 1 {
+                let mut lengths: Vec<u64> = staged_volumes
+                    .iter()
+                    .filter_map(|volume| std::fs::metadata(volume).ok())
+                    .map(|metadata| metadata.len())
+                    .collect();
+                // The final part was not filled to its limit, so its length
+                // is not the limit the set was built with; give it slack so
+                // the replayed data and the end block still fit.
+                if let Some(last) = lengths.last_mut() {
+                    *last = last.saturating_add(1 << 20);
+                }
+                lengths
+            } else {
+                Vec::new()
+            };
             let old_numbering = staged_volumes.len() > 1
                 && staged_volumes.iter().skip(1).all(|volume| {
                     !volume
@@ -880,8 +890,8 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                     Some(version) => opts.clone().compression(version),
                     None => opts.clone(),
                 };
-                if let Some(size) = requested_volume_size.or(set_volume_size) {
-                    recreate = recreate.volume_size(size);
+                if !set_volume_sizes.is_empty() {
+                    recreate = recreate.volume_sizes(set_volume_sizes.clone());
                 }
                 if old_numbering && original_version.is_some_and(|version| version.is_legacy()) {
                     recreate = recreate.old_numbering(true);
