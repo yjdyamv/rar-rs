@@ -3549,3 +3549,48 @@ fn ch_rr_on_a_rar5_set_grows_only_the_volume_it_was_given() {
     );
     assert!(!archive.exists());
 }
+
+#[test]
+fn ch_rr_on_a_rar4_set_grows_only_the_volume_it_was_given() {
+    let dir = crate::support::make_temp_dir();
+    let data = dir.path().join("big.bin");
+    std::fs::write(&data, vec![9u8; 250_000]).unwrap();
+    assert!(
+        std::process::Command::new(crate::support::RAR_CLI)
+            .current_dir(dir.path())
+            .args(["a", "-idq", "-ma4", "-m0", "-v100k", "q.rar", "big.bin"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let part1 = dir.path().join("q.part1.rar");
+    let part2 = dir.path().join("q.part2.rar");
+    let part3 = dir.path().join("q.part3.rar");
+    let before = (
+        std::fs::metadata(&part1).unwrap().len(),
+        std::fs::metadata(&part2).unwrap().len(),
+        std::fs::metadata(&part3).unwrap().len(),
+    );
+    assert!(
+        std::process::Command::new(crate::support::RAR_CLI)
+            .current_dir(dir.path())
+            .args(["ch", "-rr5%", "q.part1.rar"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let after = (
+        std::fs::metadata(&part1).unwrap().len(),
+        std::fs::metadata(&part2).unwrap().len(),
+        std::fs::metadata(&part3).unwrap().len(),
+    );
+    assert!(after.0 > before.0, "part1 grew: {before:?} -> {after:?}");
+    assert_eq!((after.1, after.2), (before.1, before.2));
+    let out = std::process::Command::new(crate::support::RAR_CLI)
+        .current_dir(dir.path())
+        .args(["lt", "q.part1.rar"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("recovery record"), "{text}");
+}
