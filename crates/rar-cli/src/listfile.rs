@@ -3,9 +3,9 @@
 //! A parameter starting with `@` names a plain text file whose lines are
 //! file/member names; `@` alone reads the list from stdin. `//` starts a
 //! comment, and `-@` disables list processing (`-@+` re-enables it), like
-//! WinRAR. `-sc<charset>l` is accepted but decoding is UTF-8 with a Windows
-//! ANSI (`CP_ACP`, e.g. CP936) then Latin-1 fallback; UTF-16 lists are
-//! detected by their byte order mark.
+//! WinRAR. `-sc<charset>l` overrides the automatic decoding (UTF-8 with a
+//! Windows ANSI (`CP_ACP`, e.g. CP936) then Latin-1 fallback; UTF-16 lists
+//! are detected by their byte order mark).
 
 use std::io::Read;
 
@@ -36,7 +36,9 @@ pub fn expand(specs: &[String], list_files: Option<&str>) -> Result<Vec<String>,
         } else {
             std::fs::read(path).map_err(|error| format!("read list file {path}: {error}"))?
         };
-        for line in decode(&bytes).lines() {
+        let text = crate::charset::decode(&bytes, crate::charset::OBJECT_LIST)
+            .unwrap_or_else(|| decode(&bytes));
+        for line in text.lines() {
             let name = line.split("//").next().unwrap_or_default().trim_end();
             if !name.is_empty() {
                 out.push(name.to_string());

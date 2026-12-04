@@ -112,6 +112,16 @@ macro_rules! eprintln {
     };
 }
 
+/// `-sc<charset>r`: re-encode messages sent to a redirected handle. A
+/// console keeps the Unicode path (`WriteConsoleW`); payload bytes never
+/// reach here, they are written directly by `ops`.
+fn redirected(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    match crate::charset::encode_message(bytes) {
+        Some(encoded) => std::borrow::Cow::Owned(encoded),
+        None => std::borrow::Cow::Borrowed(bytes),
+    }
+}
+
 fn write_stdout_impl(bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(test)]
     if test_capture::record(bytes) {
@@ -121,7 +131,7 @@ fn write_stdout_impl(bytes: &[u8]) -> std::io::Result<()> {
     if let Some(handle) = console_handle(windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE) {
         return write_console(handle, bytes);
     }
-    std::io::stdout().lock().write_all(bytes)
+    std::io::stdout().lock().write_all(&redirected(bytes))
 }
 
 fn write_stderr_impl(bytes: &[u8]) -> std::io::Result<()> {
@@ -133,7 +143,7 @@ fn write_stderr_impl(bytes: &[u8]) -> std::io::Result<()> {
     if let Some(handle) = console_handle(windows_sys::Win32::System::Console::STD_ERROR_HANDLE) {
         return write_console(handle, bytes);
     }
-    std::io::stderr().lock().write_all(bytes)
+    std::io::stderr().lock().write_all(&redirected(bytes))
 }
 
 #[cfg(windows)]

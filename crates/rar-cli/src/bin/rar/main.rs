@@ -5,6 +5,8 @@
 mod conout;
 #[path = "../../attrs.rs"]
 mod attrs;
+#[path = "../../charset.rs"]
+mod charset;
 #[path = "../../common.rs"]
 mod common;
 #[path = "../../error.rs"]
@@ -106,6 +108,10 @@ fn main() {
     output::SILENT.store(cli.silent, std::sync::atomic::Ordering::Relaxed);
     output::ERR.store(cli.err, std::sync::atomic::Ordering::Relaxed);
     progress::configure(&cli.misc.id_flags, cli.quiet, cli.silent, cli.err);
+    charset::configure(cli.misc.charset.as_deref()).unwrap_or_else(|message| {
+        eprintln!("rar: {message}");
+        process::exit(error::EXIT_BAD_COMMAND);
+    });
     if let Some(dir) = &cli.work_dir {
         // WinRAR's `-w<p>` only selects the directory used for temporary
         // files (and requires it to exist); it never changes the working

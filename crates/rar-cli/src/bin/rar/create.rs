@@ -672,6 +672,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
             } else {
                 std::fs::read(comment_file).map_err(|e| CliError::from(e).context("comment"))?
             };
+            let data = crate::charset::comment_input(data);
             writer
                 .set_archive_comment(Some(data))
                 .map_err(|e| CliError::from(e).context("comment"))?;

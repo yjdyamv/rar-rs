@@ -654,7 +654,7 @@ pub(crate) fn cmd_change(args: &ChangeArgs, misc: &common::MiscSwitches) -> CliR
                 .and_then(|mut handle| handle.read_to_end(&mut comment))
                 .map_err(|e| format!("read comment file {file}: {e}"))?;
         }
-        plan = plan.set_comment(comment);
+        plan = plan.set_comment(crate::charset::comment_input(comment));
     }
     if let Some(percent) = args.recovery_percent {
         plan = plan.set_recovery(percent);

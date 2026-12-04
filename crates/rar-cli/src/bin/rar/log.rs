@@ -84,15 +84,18 @@ pub(crate) fn write_logs(
         if text.is_empty() {
             continue;
         }
-        let bytes: Vec<u8> = if spec.unicode {
-            let mut bytes = Vec::with_capacity(text.len() * 2);
-            for unit in text.encode_utf16() {
-                bytes.extend_from_slice(&unit.to_le_bytes());
-            }
-            bytes
-        } else {
-            text.into_bytes()
-        };
+        let bytes: Vec<u8> =
+            if let Some(encoded) = crate::charset::encode(&text, crate::charset::OBJECT_LOG) {
+                encoded
+            } else if spec.unicode {
+                let mut bytes = Vec::with_capacity(text.len() * 2);
+                for unit in text.encode_utf16() {
+                    bytes.extend_from_slice(&unit.to_le_bytes());
+                }
+                bytes
+            } else {
+                text.into_bytes()
+            };
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true);
         if spec.append {

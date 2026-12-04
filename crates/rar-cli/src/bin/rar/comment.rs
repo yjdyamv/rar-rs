@@ -21,6 +21,7 @@ pub(crate) fn cmd_comment_set(args: &CommentArgs, misc: &common::MiscSwitches) -
             .read_to_end(&mut comment)
             .map_err(|e| format!("stdin: {e}"))?;
     }
+    let comment = crate::charset::comment_input(comment);
     let mut editor = open_editor(&args.archive, args.password.password.as_deref())?;
     let remove = comment.is_empty();
     editor
@@ -54,6 +55,7 @@ pub(crate) fn cmd_file_comment_set(
             .map_err(|e| format!("stdin: {e}"))?;
     }
     let mut editor = open_editor(&args.archive, args.password.password.as_deref())?;
+    let comment = crate::charset::comment_input(comment);
     let id = editor
         .unique_entry(&args.member)
         .map_err(|e| CliError::from(e).context(format!("cf: {}", args.member)))?;
@@ -90,6 +92,7 @@ pub(crate) fn cmd_comment_write(args: &CommentWriteArgs) -> CliResult<()> {
         info!("Comment is not present");
         return Ok(());
     };
+    let comment = crate::charset::comment_output(&comment).unwrap_or(comment);
     if let Some(file) = &args.output {
         std::fs::write(file, &comment).map_err(|e| format!("write comment file {file}: {e}"))?;
         info!("Write comment to {file}");

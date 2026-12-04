@@ -2183,3 +2183,77 @@ fn archive_metadata_saved_refreshed_and_restored() {
     assert!(out.status.success(), "{out:?}");
     assert!(dir.path().join("plain.rar").exists());
 }
+
+#[test]
+fn charset_switch_decodes_lists_encodes_messages_and_comments() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
+    std::fs::write(dir.path().join("b.txt"), b"b").unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    let run_in = |args: &[&str], stdin: &[u8]| {
+        use std::io::Write;
+        let mut child = std::process::Command::new(RAR_CLI)
+            .args(args)
+            .current_dir(dir.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.as_mut().unwrap().write_all(stdin).unwrap();
+        drop(child.stdin.take());
+        child.wait_with_output().unwrap()
+    };
+
+    assert!(run(&["a", "-idq", "-y", "s.rar", "a.txt"]).status.success());
+
+    // `-scul` reads `@` (stdin) as UTF-16LE even without a BOM.
+    let mut list = Vec::new();
+    for unit in "a.txt\r\n".encode_utf16() {
+        list.extend_from_slice(&unit.to_le_bytes());
+    }
+    let out = run_in(&["l", "-scul", "s.rar", "@"], &list);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("a.txt"),
+        "{out:?}"
+    );
+
+    // `c -scuc`: the comment file is UTF-16LE with a BOM, like WinRAR.
+    let mut bom = vec![0xFF, 0xFE];
+    for unit in "hi\n".encode_utf16() {
+        bom.extend_from_slice(&unit.to_le_bytes());
+    }
+    std::fs::write(dir.path().join("c.txt"), &bom).unwrap();
+    let out = run(&["c", "-scuc", "-zc.txt", "s.rar"]);
+    assert!(out.status.success(), "{out:?}");
+
+    // `cw -scuc`: UTF-16LE with a BOM in the written file.
+    let out = run(&["cw", "-scuc", "s.rar", "outu.txt"]);
+    assert!(out.status.success(), "{out:?}");
+    let written = std::fs::read(dir.path().join("outu.txt")).unwrap();
+    assert_eq!(&written[..2], &[0xFF, 0xFE], "{written:?}");
+    let text = String::from_utf16_lossy(
+        &written[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(text, "hi\n");
+
+    // `lb -scur`: redirected messages become UTF-16LE without a BOM.
+    let out = run(&["lb", "-scur", "s.rar"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(&out.stdout[..4], b"a\0.\0", "{:?}", out.stdout);
+
+    // A bad or missing charset is rejected with exit 7.
+    assert_eq!(run(&["l", "-scx", "s.rar"]).status.code(), Some(7));
+    assert_eq!(run(&["l", "-sc", "s.rar"]).status.code(), Some(7));
+}

@@ -95,8 +95,8 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   list (`rar a arc @files.lst`, `unrar x arc @members.lst`); `@` alone reads the
   list from stdin. `//` starts a comment, blank lines are ignored, and `-@`
   disables list processing (`-@+` re-enables). Lists are decoded as UTF-8 with a
-  Latin-1 fallback; UTF-16 lists are detected by BOM. `-sc<charset>l` is
-  accepted (its charset conversion is not applied).
+  Latin-1 fallback; UTF-16 lists are detected by BOM. `-sc<charset>l` overrides
+  the guessing (see `-sc`).
 - **Implicit `*.*`**: `rar a archive` with no files (and no `-si`) archives
   everything in the current directory, like WinRAR.
 - **Creation names**: `rar a foo f.txt` writes `foo.rar` — a missing extension
@@ -208,6 +208,15 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   Deviations: volume sets are not refreshed per part, `-amr` reports an
   existing target instead of prompting `Overwrite ?`, and the `ch` rewrite
   repacks the members (WinRAR copies the compressed data).
+- `-sc<charset>[GLCR]` — character set for text files and redirected
+  messages: `U` UTF-16 (BOM picks the endianness, missing BOM means LE),
+  `F` UTF-8, `A` the native ANSI code page, `O` the OEM/DOS code page.
+  Objects: `G` `-ilog` log files, `L` `@listfile`s, `C` comment files
+  (`-z`, `c`, `cf`, `ch`, `cw`), `R` messages written to redirected files or
+  pipes; without objects the charset applies to all. Comment files and `cw`
+  output carry a BOM like WinRAR's; redirected messages do not. Conversion to
+  a legacy code page replaces unrepresentable characters (`?` on hosts
+  without the Windows code pages).
 - `-os` / `-ow` — NTFS streams / owner
 - `-om[-|1][=ext;ext]` — propagate the archive's Mark of the Web to extracted
   files: zone value only, every field with `1`, optional extension filter
@@ -313,7 +322,7 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
 
 **Accepted as no-ops** (Windows-only or interactive in WinRAR, like WinRAR's own
 parser): `-dh`, `-ieml`, `-ioff`, `-isnd`, `-ri`, `-mlp`,
-`-vp`, `-sc`. `-os` is a no-op off Windows.
+`-vp`. `-os` is a no-op off Windows.
 **Rejected with an error** rather than silently ignored, because they would
 imply destructive changes: `-dr` (recycle bin), `-dw` (wipe), `-vd` (erase
 disk). A genuinely unknown switch is rejected too (exit 7), like WinRAR.

@@ -6,6 +6,9 @@ mod conout;
 #[path = "../attrs.rs"]
 #[allow(dead_code)] // ops.rs uses the filter; the rest is `rar` only
 mod attrs;
+#[path = "../charset.rs"]
+#[allow(dead_code)] // shared with `rar`; here only redirected output uses it
+mod charset;
 #[path = "../common.rs"]
 mod common;
 #[path = "../error.rs"]
@@ -295,6 +298,10 @@ fn main() {
     );
     output::SILENT.store(cli.silent, std::sync::atomic::Ordering::Relaxed);
     output::ERR.store(cli.err, std::sync::atomic::Ordering::Relaxed);
+    charset::configure(cli.misc.charset.as_deref()).unwrap_or_else(|message| {
+        eprintln!("unrar: {message}");
+        process::exit(error::EXIT_BAD_COMMAND);
+    });
     if let Err(e) = run(cli, command.as_deref()) {
         // A silent outcome (exit code only) was already reported on stdout.
         // `-inul` drops even the error message while keeping the exit code.
