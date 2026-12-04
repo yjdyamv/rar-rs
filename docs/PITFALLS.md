@@ -234,6 +234,11 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   规则（`pad_volume_tail`），故非末卷**逐字节一致**。唯一差别是 `{RB}` 头的随机
   nonce（见上），官方侧本就不确定。`.rev` 编码本身逐字节一致
   （`rar5_recovery_volumes_match_winrar_byte_for_byte`）。
+- **`ch -rr` 就地插入时卷尾填充要丢掉**。非末卷的 `pad_volume_tail`
+  补零不属于档案（ENDARC 之后没有块），插入记录时末尾只能搬到 ENDARC 的
+  `data_end`；把填充一起搬过去会让我们比官方长 8 字节（这次踩过，见
+  `insert_volume_recovery_record`）。同理，用两个工具建“同名档案”才知道
+  RAR5 RR 载荷尺寸其实一致：差 3 字节是 `../f` 与 `f` 的成员名，不是奇偶。
 - **`rar rr` 只在 3% 上写记录是官方缺陷**：6.23/7.23 无视
   `-rr10`/`-rr20`/已有记录一律写 3%。我们**显式强度照样生效**（与 `a`
   同一套单位），裸 `-rr` 才 3%。

@@ -3626,3 +3626,50 @@ fn ch_rr_on_a_header_encrypted_set_keeps_encryption() {
     assert!(text.contains("recovery record"), "{text}");
     assert!(text.contains("encrypted headers"), "{text}");
 }
+
+#[test]
+fn ch_rr_on_an_sfx_set_keeps_the_stub_and_the_data() {
+    let dir = crate::support::make_temp_dir();
+    let data: Vec<u8> = (0..250_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(dir.path().join("d.bin"), &data).unwrap();
+    assert!(
+        std::process::Command::new(crate::support::RAR_CLI)
+            .current_dir(dir.path())
+            .args([
+                "a", "-idq", "-ma5", "-m0", "-sfx", "-v100k", "q.rar", "d.bin"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let stub = dir.path().join("q.part1.exe");
+    let before = std::fs::read(&stub).unwrap();
+    assert!(
+        std::process::Command::new(crate::support::RAR_CLI)
+            .current_dir(dir.path())
+            .args(["ch", "-rr5%", "q.part1.exe"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let after = std::fs::read(&stub).unwrap();
+    assert!(after.len() > before.len());
+    assert_eq!(&after[..2], b"MZ", "stub kept");
+    let listing = std::process::Command::new(crate::support::RAR_CLI)
+        .current_dir(dir.path())
+        .args(["lt", "q.part1.exe"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&listing.stdout);
+    assert!(text.contains("recovery record"), "{text}");
+    let out = dir.path().join("out");
+    assert!(
+        std::process::Command::new(crate::support::RAR_CLI)
+            .current_dir(dir.path())
+            .args(["x", "-idq", "-y", "q.part1.exe", "out/"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(std::fs::read(out.join("d.bin")).unwrap(), data);
+}
