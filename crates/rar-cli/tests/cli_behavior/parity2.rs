@@ -2459,7 +2459,7 @@ fn ch_amr_asks_before_overwriting_the_saved_name() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("is renamed to saved.rar"));
     assert!(!dir.path().join("renamed.rar").exists(), "renamed");
 
-    // A closed stdin counts as "no", so scripts never clobber the target.
+    // A closed stdin aborts the program like the official tools (exit 12).
     copy("renamed.rar");
     let out = std::process::Command::new(RAR_CLI)
         .args(["ch", "-amr", "renamed.rar"])
@@ -2467,7 +2467,8 @@ fn ch_amr_asks_before_overwriting_the_saved_name() {
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
-    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.status.code(), Some(12), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Program aborted"));
     assert!(dir.path().join("renamed.rar").exists(), "eof keeps it");
 }
 
@@ -2877,4 +2878,45 @@ fn ch_on_a_directory_is_an_empty_mask_not_an_error() {
         .unwrap();
     assert_eq!(loud.status.code(), Some(0), "{loud:?}");
     assert_eq!(String::from_utf8_lossy(&loud.stdout).trim(), "Done");
+}
+
+#[test]
+fn ch_amr_respects_overwrite_modes_without_a_console() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.bin"), vec![7u8; 512]).unwrap();
+    // `a -ams` stores the archive's own name in its metadata.
+    std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["a", "-idq", "-ams", "-m0", "saved.rar"])
+        .arg(dir.path().join("a.bin"))
+        .output()
+        .unwrap();
+    let base = std::fs::read(dir.path().join("saved.rar")).unwrap();
+
+    let run = |mode: Option<&str>| {
+        let work = make_temp_dir();
+        std::fs::write(work.path().join("saved.rar"), &base).unwrap();
+        std::fs::write(work.path().join("copy.rar"), &base).unwrap();
+        let mut cmd = std::process::Command::new(RAR_CLI);
+        cmd.current_dir(work.path()).args(["ch", "-amr", "-idq"]);
+        if let Some(mode) = mode {
+            cmd.arg(mode);
+        }
+        cmd.stdin(std::process::Stdio::piped());
+        let mut child = cmd.arg("copy.rar").spawn().unwrap();
+        use std::io::Write as _;
+        child.stdin.take().unwrap().write_all(b"y\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        (
+            work.path().join("saved.rar").exists(),
+            work.path().join("copy.rar").exists(),
+        )
+    };
+
+    // `-o+` skips the question; without it the piped answer line decides.
+    assert_eq!(run(None), (true, false));
+    assert_eq!(run(Some("-o+")), (true, false));
+    // `-o-` leaves the source archive alone.
+    assert_eq!(run(Some("-o-")), (true, true));
 }

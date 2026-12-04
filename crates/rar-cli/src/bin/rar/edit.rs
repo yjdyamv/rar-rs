@@ -66,19 +66,36 @@ pub(crate) fn editor_delete_plan(
     Ok(plan)
 }
 
-/// Ask WinRAR's `ch -amr` overwrite question before replacing an existing
-/// file. A missing answer (closed stdin) counts as "no", so scripts stay
-/// safe; `Q`/`E` also mean "no" once.
-fn confirm_archive_overwrite(name: &str) -> CliResult<bool> {
-    crate::conout::println_stdout(format_args!("\nOverwrite {name} ?"));
-    crate::conout::println_stdout(format_args!("[Y]es, [N]o, [A]ll, n[E]ver, [Q]uit "));
+/// Answer to WinRAR's `ch -amr` overwrite question.
+enum OverwriteAnswer {
+    Yes,
+    No,
+    /// Closed stdin: official tools print `Program aborted` and exit 12.
+    Abort,
+}
+
+/// Ask WinRAR's `ch -amr` overwrite question. The question itself is only
+/// shown on a console; a redirected stdin still consumes one answer line, and
+/// EOF aborts like the official tools.
+fn confirm_archive_overwrite(name: &str) -> CliResult<OverwriteAnswer> {
+    if crate::output::interactive() {
+        crate::conout::println_stdout(format_args!("\nOverwrite {name} ?"));
+        crate::conout::println_stdout(format_args!("[Y]es, [N]o, [A]ll, n[E]ver, [Q]uit "));
+    }
     let mut answer = String::new();
     let read = std::io::stdin().read_line(&mut answer);
     if read.is_err() {
-        return Ok(false);
+        return Ok(OverwriteAnswer::No);
+    }
+    if answer.is_empty() {
+        return Ok(OverwriteAnswer::Abort);
     }
     let answer = answer.trim().to_ascii_lowercase();
-    Ok(matches!(answer.as_str(), "y" | "yes" | "a" | "all"))
+    Ok(if matches!(answer.as_str(), "y" | "yes" | "a" | "all") {
+        OverwriteAnswer::Yes
+    } else {
+        OverwriteAnswer::No
+    })
 }
 
 /// Resolve the `d` command's names the way WinRAR does: every name is a
@@ -637,8 +654,21 @@ pub(crate) fn cmd_change(args: &ChangeArgs, misc: &common::MiscSwitches) -> CliR
         if target != *archive_path
             && final_path.file_name() != Some(std::ffi::OsStr::new(&saved_name))
         {
-            if target.exists() && !confirm_archive_overwrite(&saved_name)? {
-                return Ok(());
+            if target.exists() {
+                // `-o+`/`-o-` answer the question up front; otherwise one
+                // stdin line decides, and EOF aborts (official exit 12).
+                match args.overwrite.as_deref() {
+                    Some("never") => return Ok(()),
+                    Some("always") => {}
+                    _ => match confirm_archive_overwrite(&saved_name)? {
+                        OverwriteAnswer::Yes => {}
+                        OverwriteAnswer::No => return Ok(()),
+                        OverwriteAnswer::Abort => {
+                            info!("Program aborted");
+                            return Err(CliError::silent(crate::error::EXIT_PASSWORD_REQUIRED));
+                        }
+                    },
+                }
             }
             std::fs::rename(archive_path, &target)
                 .map_err(|e| format!("rename {archive}: {e}", archive = args.archive))?;

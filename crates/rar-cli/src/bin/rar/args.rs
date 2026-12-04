@@ -201,6 +201,13 @@ pub(crate) struct ChangeArgs {
         default_missing_value = ""
     )]
     pub(crate) keep_time: Option<String>,
+    /// Overwrite mode for `-amr` (like `-o+` / `-o-`)
+    #[arg(
+        long = "overwrite",
+        value_name = "MODE",
+        value_parser = ["always", "never"]
+    )]
+    pub(crate) overwrite: Option<String>,
     /// Set the archive modification time to its newest member (`-tl`)
     #[arg(long = "set-latest-time")]
     pub(crate) set_latest_time: bool,

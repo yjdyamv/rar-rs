@@ -33,6 +33,9 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
     if args.recycle_bin {
         return Err("-dr/--recycle-bin is not supported; no source files were deleted".into());
     }
+    // Official tools print the banner before they start scanning inputs, so
+    // "Cannot open <file>" follows it even when every argument is missing.
+    crate::progress::banner();
     let mut password = args.password.password.clone();
     // `-p-` normalizes to an empty value and explicitly disables password
     // use. Bare `-p` was rejected before clap parsing.
