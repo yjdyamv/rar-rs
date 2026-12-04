@@ -130,8 +130,9 @@ fn bad_archive_error(path: &Path, error: crate::error::CliError) -> crate::error
                 .cloned()
                 .and_then(|first| missing_volume_after(&first));
             if let Some(volume) = volume {
+                start_diagnostics();
                 crate::conout::print_stderr(format_args!(
-                    "\r\nCannot find volume {}\r\n",
+                    "Cannot find volume {}\r\n",
                     volume.display()
                 ));
             }
@@ -1205,8 +1206,9 @@ pub fn missing_volume_exit(rar: &ArchiveReader) -> Option<i32> {
         return None;
     }
     if !crate::output::silent() {
+        start_diagnostics();
         crate::conout::print_stderr(format_args!(
-            "\r\nCannot find volume {}\r\n",
+            "Cannot find volume {}\r\n",
             expected.display()
         ));
         // The strict catalog is empty when the set ends mid-volume, but the
@@ -1232,19 +1234,26 @@ pub fn missing_volume_exit(rar: &ArchiveReader) -> Option<i32> {
     Some(crate::error::EXIT_OPEN)
 }
 
+/// One blank line separates the diagnostics from whatever was printed before
+/// (a progress block, `p` payload); official tools emit it once per run, not
+/// once per archive when a mask matches several.
+pub fn start_diagnostics() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if !STARTED.swap(true, Ordering::Relaxed) && !crate::output::silent() {
+        crate::conout::print_stderr(format_args!("\r\n"));
+    }
+}
+
 pub fn report_member_failures<'a>(
     failures: impl Iterator<Item = (String, &'a rar_rs::RarError)>,
 ) -> i32 {
     let mut errors = 0usize;
     let mut code = crate::error::EXIT_FATAL;
-    let mut first = true;
+    if failures.size_hint().0 > 0 || failures.size_hint().1.is_none() {
+        start_diagnostics();
+    }
     for (name, error) in failures {
-        if first && !crate::output::silent() {
-            // Official tools separate the member report from the progress
-            // block with one blank line.
-            crate::conout::print_stderr(format_args!("\r\n"));
-        }
-        first = false;
         let text = error.to_string();
         let truncated = text.contains("truncated");
         if errors == 0 {
@@ -1997,6 +2006,11 @@ pub fn print_members(
             .map(|entry| (entry.id(), entry.metadata().name())),
         files,
     );
+    if rar.entries().next().is_none()
+        && let Some(code) = missing_volume_exit(rar)
+    {
+        return Err(CliError::silent(code));
+    }
     if wanted.is_empty() && !files.is_empty() {
         return Err(CliError::with_code(
             format!(
@@ -2026,10 +2040,9 @@ pub fn print_members(
             // `p` streams payload to stdout, so diagnostics go to stderr with
             // the blank line official tools put before them.
             if let Some((member, truncated)) = checksum_failure(&error) {
+                start_diagnostics();
                 if !crate::output::silent() {
-                    crate::conout::print_stderr(format_args!(
-                        "\r\n{member:<21}- checksum error\r\n"
-                    ));
+                    crate::conout::print_stderr(format_args!("{member:<21}- checksum error\r\n"));
                     if truncated {
                         crate::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
                     }

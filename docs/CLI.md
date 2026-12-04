@@ -445,7 +445,10 @@ extraction whose volume set is missing a part prints `Cannot find volume
 checksum error (exit 3) like WinRAR, but the official tool additionally
 prints `Unexpected end of archive` and `Truncated at the service block:
 quick open information`; the zero-filled read hides the cut from our
-decoder, so those two lines are missing. `-kb` installs a CRC-failed member in
+decoder, so those two lines are missing. Likewise `p` on a missing volume prints the
+same `Cannot find volume` + member diagnostics and exits 6, but emits no
+payload prefix: the strict catalog is empty, so the readable part of the
+member in volume 1 is not streamed. `-kb` installs a CRC-failed member in
 full; Closing the `p` stdout pipe early (`rar p a.rar | head`) ends the run with
 exit 0 and no diagnostic, like the official tool. A *truncated* stored member
 is a known deviation — the library rejects

@@ -106,7 +106,8 @@ pub(crate) fn cmd_extract(
             }
             if let Some((name, truncated)) = ops::checksum_failure(&error) {
                 if !crate::output::silent() {
-                    crate::conout::print_stderr(format_args!("\r\n{name:<21}- checksum error\r\n"));
+                    crate::ops::start_diagnostics();
+                    crate::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
                     if truncated {
                         crate::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
                     }
@@ -278,7 +279,8 @@ pub(crate) fn cmd_extract_flat(
             }
             if let Some((name, truncated)) = ops::checksum_failure(&error) {
                 if !crate::output::silent() {
-                    crate::conout::print_stderr(format_args!("\r\n{name:<21}- checksum error\r\n"));
+                    crate::ops::start_diagnostics();
+                    crate::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
                     if truncated {
                         crate::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
                     }

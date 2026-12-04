@@ -2761,3 +2761,41 @@ fn missing_rar5_volume_names_the_member_like_winrar() {
         "unexpected diagnostics: {stderr:?}"
     );
 }
+
+#[test]
+fn printed_missing_volume_reports_once_and_exits_6() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("big.bin"), vec![0x33u8; 60_000]).unwrap();
+    for name in ["s1.rar", "s2.rar"] {
+        let status = std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args(["a", "-idq", "-m0", "-v20k", name, "big.bin"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "create {name}: {status:?}");
+        std::fs::remove_file(dir.path().join(name.replace("s1", "s1.part2").replace("s2", "s2.part2"))).unwrap();
+    }
+
+    let masked = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["t", "-idq", "*.part1.rar"])
+        .output()
+        .unwrap();
+    assert_eq!(masked.status.code(), Some(6), "{masked:?}");
+    let stderr = String::from_utf8_lossy(&masked.stderr);
+    assert_eq!(stderr.matches("\r\n\r\n").count(), 0, "one blank line only: {stderr:?}");
+    assert_eq!(stderr.matches("Cannot find volume").count(), 2, "{stderr:?}");
+
+    let printed = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["p", "-idq", "s1.part1.rar"])
+        .output()
+        .unwrap();
+    assert_eq!(printed.status.code(), Some(6), "{printed:?}");
+    assert!(printed.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&printed.stderr).replace("\r\n", "\n");
+    assert!(
+        stderr.contains("Cannot find volume") && stderr.contains("- checksum error"),
+        "{stderr:?}"
+    );
+}
