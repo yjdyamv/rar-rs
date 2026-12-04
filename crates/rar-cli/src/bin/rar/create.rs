@@ -653,6 +653,11 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         writer
             .set_member_progress_callback(Some(Box::new(crate::progress::member_progress)))
             .map_err(|e| CliError::from(e).context("progress"))?;
+        if misc.pause_volumes {
+            writer
+                .set_volume_start_callback(Some(Box::new(crate::progress::pause_before_volume)))
+                .map_err(|e| CliError::from(e).context("volume pause"))?;
+        }
         // RAR 1.3/1.4 and RAR 1.5/2.x keep the comment inside the main
         // header, which is written before the first member: `-z` has to be
         // queued here. RAR 3.0+ (and RAR5) attach it after creation through

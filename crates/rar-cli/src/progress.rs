@@ -339,6 +339,18 @@ pub(crate) fn begin(label: &'static str, operation: &str) {
 
 /// Install the members that may be reported, keyed by the index the writer or
 /// extractor uses in its callback.
+/// `-vp`: wait for Enter before the next volume starts. WinRAR only really
+/// prompts on a console; a piped stdin keeps going, so non-interactive runs
+/// (and `-idq`) are unaffected.
+pub fn pause_before_volume(_number: u64) {
+    if crate::output::quiet() || !crate::output::interactive() {
+        return;
+    }
+    crate::conout::println_stdout(format_args!("Press Enter to continue..."));
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+}
+
 pub(crate) fn set_members(members: Vec<(usize, String)>) {
     let mut guard = lock_state();
     guard.entries.clear();

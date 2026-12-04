@@ -964,6 +964,15 @@ impl ArchiveWriter {
         self.with_archive(|archive| archive.set_progress_callback(callback))
     }
 
+    /// Install the `-vp` hook: called with the 1-based number of the next
+    /// volume right before a multi-volume write starts it.
+    pub fn set_volume_start_callback(
+        &mut self,
+        callback: Option<Box<dyn FnMut(u64) + Send>>,
+    ) -> RarResult<()> {
+        self.with_archive(|archive| archive.set_volume_start_callback(callback))
+    }
+
     /// Override the progress callback's total input-byte denominator.
     pub fn set_progress_total(&mut self, total: u64) -> RarResult<()> {
         self.with_archive(|archive| archive.set_progress_total(total))

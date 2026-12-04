@@ -2278,3 +2278,63 @@ fn priority_switch_applies_and_rejects_out_of_range_values() {
     assert_eq!(out.status.code(), Some(7), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("sleep"));
 }
+
+#[test]
+fn pause_volumes_prompts_only_on_a_console_between_volumes() {
+    let dir = make_temp_dir();
+    let big = dir.path().join("big.bin");
+    let mut bytes = Vec::with_capacity(200_000);
+    for index in 0..200_000u32 {
+        bytes.push((index.wrapping_mul(31) >> 3) as u8);
+    }
+    std::fs::write(&big, &bytes).unwrap();
+    let run = |name: &str, force: bool| {
+        use std::io::Write;
+        let mut cmd = std::process::Command::new(RAR_CLI);
+        cmd.args(["a", "-y", "-vp", "-m0", "-v60k", name, "big.bin"])
+            .current_dir(dir.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if force {
+            cmd.env("RAR_RS_FORCE_PROMPT", "1");
+        } else {
+            cmd.env_remove("RAR_RS_FORCE_PROMPT");
+        }
+        let mut child = cmd.spawn().unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"\n\n\n\n\n")
+            .unwrap();
+        drop(child.stdin.take());
+        child.wait_with_output().unwrap()
+    };
+
+    // Piped stdin is not a console: volumes are created without a pause.
+    let out = run("quiet.rar", false);
+    assert!(out.status.success(), "{out:?}");
+    let volumes = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("quiet.part")
+        })
+        .count();
+    assert!(volumes > 1, "expected a volume set");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("Press Enter"), "{stdout}");
+
+    // With the console prompt forced on, one prompt per volume after the first.
+    let out = run("loud.rar", true);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout.matches("Press Enter to continue...").count(),
+        volumes - 1
+    );
+}

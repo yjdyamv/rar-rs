@@ -208,6 +208,11 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   Deviations: volume sets are not refreshed per part, `-amr` reports an
   existing target instead of prompting `Overwrite ?`, and the `ch` rewrite
   repacks the members (WinRAR copies the compressed data).
+- `-vp` — pause before each next volume while creating a multi-volume set:
+  on a console the CLI prints `Press Enter to continue...` and waits for a
+  line; a piped stdin (and `-idq`) keeps going like WinRAR's own
+  non-interactive runs. Extraction does not pause per volume (the reader has
+  no per-volume hook).
 - `-ri<P>[:<S>]` — task priority, Windows only: `P` is 0 (leave the
   default) to 15 (realtime), mapped onto the Win32 priority classes
   (1-4 idle, 5-8 below normal, 9-11 normal, 12-14 high, 15 realtime).
@@ -327,7 +332,7 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   restoring the stored ones.
 
 **Accepted as no-ops** (Windows-only or interactive in WinRAR, like WinRAR's own
-parser): `-dh`, `-ieml`, `-ioff`, `-isnd`, `-mlp`, `-vp`. `-os` is a no-op off Windows.
+parser): `-dh`, `-ieml`, `-ioff`, `-isnd`, `-mlp`. `-os` is a no-op off Windows.
 **Rejected with an error** rather than silently ignored, because they would
 imply destructive changes: `-dr` (recycle bin), `-dw` (wipe), `-vd` (erase
 disk). A genuinely unknown switch is rejected too (exit 7), like WinRAR.

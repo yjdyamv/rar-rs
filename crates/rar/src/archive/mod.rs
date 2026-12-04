@@ -151,6 +151,10 @@ pub struct RarArchive {
     /// `add_batch` before each sequential member so its per-member progress
     /// is routed to the right tracker slot.
     pub(crate) progress_member: usize,
+    /// Optional callback invoked with the 1-based number of the next volume
+    /// right before a multi-volume write starts it (`-vp` pause hook). Only
+    /// the `rar` CLI installs one.
+    pub(crate) volume_start: Option<Box<dyn FnMut(u64) + Send>>,
     /// Caller-owned cancellation flag: when set to true, long-running
     /// create/extract/repair operations abort at their next check point
     /// with [`crate::RarError::Cancelled`]. Installed with
@@ -206,6 +210,7 @@ impl RarArchive {
             volume_paths: Vec::new(),
             progress: None,
             progress_member: 0,
+            volume_start: None,
             cancel: None,
             read,
             write,
@@ -971,6 +976,7 @@ impl RarArchive {
             volume_paths: Vec::new(),
             progress: None,
             progress_member: 0,
+            volume_start: None,
             read: None,
             write: Some(WriteState {
                 solid: SolidChain {
@@ -1068,6 +1074,22 @@ impl RarArchive {
             tracker.set_member_callback(Some(member));
         }
         self.progress_member = 0;
+    }
+
+    /// Install the `-vp` hook: called with the 1-based number of the next
+    /// volume right before a multi-volume write starts it.
+    pub(crate) fn set_volume_start_callback(
+        &mut self,
+        callback: Option<Box<dyn FnMut(u64) + Send>>,
+    ) {
+        self.volume_start = callback;
+    }
+
+    /// Invoke the `-vp` hook for `number`, if one is installed.
+    pub(crate) fn notify_volume_start(&mut self, number: u64) {
+        if let Some(callback) = self.volume_start.as_mut() {
+            callback(number);
+        }
     }
 
     /// Install a per-member progress callback for archive creation.

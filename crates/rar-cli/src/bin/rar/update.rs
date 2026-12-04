@@ -374,6 +374,11 @@ fn cmd_update_freshen(
                 crate::ops::create_writer(staged_path, writer_opts)
                     .map_err(|error| CliError::from(error).context("recreate staged archive"))?
             };
+            if misc.pause_volumes {
+                staged
+                    .set_volume_start_callback(Some(Box::new(crate::progress::pause_before_volume)))
+                    .map_err(|error| CliError::from(error).context("volume pause"))?;
+            }
             let mut write_entries: Vec<rar_rs::WriteEntry<'_>> =
                 Vec::with_capacity(write_items.len());
             for item in write_items {
