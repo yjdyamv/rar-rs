@@ -406,6 +406,9 @@ pub(crate) struct FilesArgs {
     /// Delete source files after a successful update (like `-df`)
     #[arg(long = "delete-after")]
     pub(crate) delete_after: bool,
+    /// Move deleted sources to the Recycle Bin (like `-dr`; Windows only)
+    #[arg(long = "recycle-bin")]
+    pub(crate) recycle_bin: bool,
     /// Keep the archive's original modification time, or set it to the
     /// given date (like `-tk[<date>]`, YYYYMMDDHHMMSS with optional
     /// separators)
@@ -945,6 +948,7 @@ pub(crate) fn as_files_args(args: &CreateArgs) -> FilesArgs {
         ts_specs: args.ts_specs.clone(),
         test_after: args.test_after,
         delete_after: args.delete_after,
+        recycle_bin: args.recycle_bin,
         keep_time: args.keep_time.clone(),
         store_links: args.store_links,
         store_hardlinks: args.store_hardlinks,

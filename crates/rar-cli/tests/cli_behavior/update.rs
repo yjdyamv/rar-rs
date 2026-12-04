@@ -860,7 +860,7 @@ fn cli_misc_switches_are_accepted_and_ilog_logs_errors() {
 
     // Destructive switches whose semantics are not implemented must fail
     // explicitly and leave source data untouched.
-    for switch in ["-vd", "-dw", "-dr"] {
+    for switch in ["-vd", "-dw"] {
         let out = std::process::Command::new(RAR_CLI)
             .args(["a", switch, "-idq"])
             .arg(dir.path().join(format!("unsafe-{}.rar", &switch[1..])))

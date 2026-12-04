@@ -607,19 +607,16 @@ fn cmd_update_freshen(
     // removes as well (deepest first, ignoring a directory that still holds
     // files the archive did not take); a file failure surfaces as a warning.
     let mut undeleted = 0usize;
-    if args.delete_after {
-        for item in &to_add {
-            if item.is_dir {
-                continue;
-            }
-            match std::fs::remove_file(&item.path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    eprintln!("rar: cannot delete {}: {error}", item.path.display());
-                    undeleted += 1;
-                }
-            }
+    if args.delete_after || args.recycle_bin {
+        crate::recycle::require_windows_recycle_bin(args.recycle_bin)?;
+        let files: Vec<std::path::PathBuf> = to_add
+            .iter()
+            .filter(|item| !item.is_dir)
+            .map(|item| item.path.clone())
+            .collect();
+        for (path, error) in crate::recycle::delete_files(&files, args.recycle_bin) {
+            eprintln!("rar: cannot delete {}: {error}", path.display());
+            undeleted += 1;
         }
         crate::common::delete_empty_source_dirs(
             to_add

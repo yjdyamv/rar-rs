@@ -3724,3 +3724,45 @@ fn quick_open_combines_with_header_encryption() {
     let bytes = std::fs::read(dir.path().join("q.rar")).unwrap();
     assert!(!bytes.windows(5).any(|w| w == b"a.bin"), "names leaked");
 }
+
+/// `-dr` implies deletion: the archived sources leave the directory (they are
+/// moved to the Recycle Bin, which needs the Windows shell).
+#[cfg(windows)]
+#[test]
+fn recycle_bin_switch_deletes_archived_sources() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("r.txt"), b"r").unwrap();
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-dr", "-idq", "r.rar", "r.txt"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(
+        !dir.path().join("r.txt").exists(),
+        "source must be recycled"
+    );
+    assert!(dir.path().join("r.rar").exists());
+}
+
+/// The Recycle Bin is a Windows shell feature; other targets refuse `-dr`
+/// before archiving anything, like WinRAR's own "Windows version only" note.
+#[cfg(not(windows))]
+#[test]
+fn recycle_bin_switch_is_rejected_off_windows() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("r.txt"), b"r").unwrap();
+    let out = std::process::Command::new(RAR_CLI)
+        .args(["a", "-dr", "-idq", "r.rar", "r.txt"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("only available on Windows"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!dir.path().join("r.rar").exists());
+    assert!(dir.path().join("r.txt").exists());
+}

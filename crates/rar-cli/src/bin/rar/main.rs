@@ -27,6 +27,8 @@ mod password;
 mod priority;
 #[path = "../../progress.rs"]
 mod progress;
+#[path = "../../recycle.rs"]
+mod recycle;
 #[path = "../../secret.rs"]
 mod secret;
 #[path = "../../selector.rs"]

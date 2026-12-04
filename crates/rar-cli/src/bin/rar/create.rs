@@ -30,9 +30,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
     if args.wipe {
         return Err("-dw/--wipe is not supported; no source files were deleted".into());
     }
-    if args.recycle_bin {
-        return Err("-dr/--recycle-bin is not supported; no source files were deleted".into());
-    }
+    crate::recycle::require_windows_recycle_bin(args.recycle_bin)?;
     // Official tools print the banner before they start scanning inputs, so
     // "Cannot open <file>" follows it even when every argument is missing.
     crate::progress::banner();
@@ -1147,18 +1145,17 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
     // delete a file surface as a warning: a locked or read-only source must
     // not look like a success.
     let mut undeleted = 0usize;
-    if args.delete_after {
-        for c in &collected {
-            if !c.is_dir {
-                match std::fs::remove_file(&c.path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        eprintln!("rar: cannot delete {}: {error}", c.path.display());
-                        undeleted += 1;
-                    }
-                }
-            }
+    // `-dr` implies deletion: WinRAR sends the sources to the Recycle Bin
+    // without requiring `-df`.
+    if args.delete_after || args.recycle_bin {
+        let files: Vec<std::path::PathBuf> = collected
+            .iter()
+            .filter(|c| !c.is_dir)
+            .map(|c| c.path.clone())
+            .collect();
+        for (path, error) in crate::recycle::delete_files(&files, args.recycle_bin) {
+            eprintln!("rar: cannot delete {}: {error}", path.display());
+            undeleted += 1;
         }
         crate::common::delete_empty_source_dirs(
             collected

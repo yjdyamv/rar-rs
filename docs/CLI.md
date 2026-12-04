@@ -308,6 +308,10 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
 - `-df` also removes the source directories the run emptied, deepest first; a
   directory that still holds files the archive did not take (an `-x`
   exclusion) is kept with a warning, like WinRAR
+- `-dr` implies deletion like WinRAR: the archived sources are moved to the
+  Recycle Bin (one `SHFileOperation` per run, files only; emptied source
+  directories stay, as official 7.23 leaves them). Windows only; elsewhere
+  the switch is rejected before anything is archived
 - `-df` also removes the source **directories** the run emptied, deepest
   first; a directory that still holds files the archive did not take (an
   `-x` exclusion) is kept with a warning, like WinRAR
@@ -371,8 +375,8 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
 **Accepted as no-ops** (Windows-only or interactive in WinRAR, like WinRAR's own
 parser): `-dh`, `-ieml`, `-ioff`, `-isnd`, `-mlp`. `-os` is a no-op off Windows.
 **Rejected with an error** rather than silently ignored, because they would
-imply destructive changes: `-dr` (recycle bin), `-dw` (wipe), `-vd` (erase
-disk). A genuinely unknown switch is rejected too (exit 7), like WinRAR.
+imply destructive changes: `-dw` (wipe), `-vd` (erase disk). A genuinely
+unknown switch is rejected too (exit 7), like WinRAR.
 
 **`-oni`** is wired: on Windows, extraction otherwise corrects WinRAR-hostile
 member names instead of refusing them - `:` becomes `_`, a trailing dot/space
@@ -393,7 +397,7 @@ spelling first and then drop whatever the target command does not declare, so a
 switch that is valid for _some_ command is never a usage error for another
 (measured against 7.23, where `-m5`/`-o+`/`-kb`/`-c-` on `l` all exit 0). This
 is the one deliberate exception to the rule that a switch is never silently
-dropped; the switches we refuse on purpose (`-dr`, `-dw`, `-vd`) stay declared
+dropped; the switches we refuse on purpose (`-dw`, `-vd`) stay declared
 where they apply, so they still reach their refusal.
 
 `-id` notes: every WinRAR `-id` letter is wired. `-idq`/`-inul` silence the
@@ -422,7 +426,7 @@ ones with reduced or absent behaviour:
 | `-mlp` | no-op: large pages need the "Lock pages in memory" privilege and a custom allocator |
 | `-isnd`, `-ieml` | no-op: notification sounds and MAPI mail are GUI/CDE features WinRAR keeps outside the archive |
 | `-ioff` | no-op: powering the machine off is never performed |
-| `-dr` | rejected (`exit 2`): moving source files to the Recycle Bin needs `IFileOperation`; the command refuses before deleting anything |
+| `-dr` | Windows-only (like WinRAR): `SHFileOperation` moves the archived sources to the Recycle Bin; other targets reject it before writing |
 | `-htc` | no-op: CRC32 is already the default hash (`-htb` selects BLAKE2sp) |
 | `-oni` | no-op: our own name policy decides what is representable |
 | `-me<par>` | only `s` (`-mes`) exists, exactly like 7.23 |
