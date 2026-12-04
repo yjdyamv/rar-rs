@@ -306,7 +306,9 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   extraction without `-y`/`-o±`/`-or` asks before replacing each existing file
   (`Y`es / `N`o / `A`ll / `R`ename / `Q`uit), like WinRAR; a non-interactive run
   (piped stdin, CI) keeps WinRAR's non-interactive outcome and skips. `-o+`
-  overwrites, `-o-` skips and `-or` auto-renames — none of them prompt
+  overwrites, `-o-` skips and `-or` auto-renames — none of them prompt. `-o-`
+  prints one `Skipping <path>` line per skipped member, which Rar.exe 6.23
+  does not
 - `-ierr` / `-ilog` / `-iver`, `-cfg-`, `-sc<charset>`
 - `--max-unpacked <size>` / `--max-total-unpacked <size>` — bound how much a
   disk extraction may write: the first rejects any member whose _declared_
