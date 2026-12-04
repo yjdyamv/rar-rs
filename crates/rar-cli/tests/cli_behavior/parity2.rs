@@ -3300,6 +3300,41 @@ fn rebuild_regenerates_the_recovery_volumes() {
 }
 
 #[test]
+fn update_with_nothing_to_do_warns_and_exits_10() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f.txt"), b"same").unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let created = run(&["a", "-idq", "-m0", "u.rar", "f.txt"]);
+    assert!(created.status.success(), "{created:?}");
+
+    let out = run(&["u", "-y", "u.rar", "f.txt"]);
+    assert_eq!(out.status.code(), Some(10));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Updating archive u.rar"), "{stdout:?}");
+    assert!(stdout.contains("WARNING: No files"), "{stdout:?}");
+    assert!(
+        out.stderr.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let quiet = run(&["u", "-idq", "-y", "u.rar", "f.txt"]);
+    assert_eq!(quiet.status.code(), Some(10));
+    assert!(
+        quiet.stdout.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&quiet.stdout)
+    );
+    assert!(quiet.stderr.is_empty());
+}
+
+#[test]
 fn update_rebuild_keeps_encryption_and_the_archive_comment() {
     let dir = make_temp_dir();
     std::fs::write(dir.path().join("r.bin"), vec![5u8; 250_000]).unwrap();

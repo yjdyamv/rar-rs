@@ -128,6 +128,9 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
 - `u` on a missing archive creates it (like `a`); `f` prints
   `Creating archive …` + `WARNING: No files` and exits 10 without writing,
   as Rar.exe 6.23 does.
+- `u`/`f` with nothing to change prints `Updating archive …` and
+  `WARNING: No files` on stdout and exits 10 (Rar.exe 6.23/7.23 do the same);
+  `-idq` silences both lines.
 - Invalid switch values are rejected where Rar.exe 6.23 silently falls back
   to a default: `-mdabc` and `-ta2020-13-40` still create an archive there,
   `-v0`/`-v5`/`-vabc` become a single-volume archive, and `-e+Q` (unknown
