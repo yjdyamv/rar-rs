@@ -3298,3 +3298,43 @@ fn rebuild_regenerates_the_recovery_volumes() {
     );
     assert!(std::fs::metadata(&rev).unwrap().len() > 0);
 }
+
+#[test]
+fn update_rebuild_keeps_encryption_and_the_archive_comment() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("r.bin"), vec![5u8; 250_000]).unwrap();
+    std::fs::write(dir.path().join("c.txt"), b"kept comment\n").unwrap();
+    let created = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args([
+            "a", "-idq", "-m0", "-v100k", "-hppw", "-zc.txt", "v.rar", "r.bin",
+        ])
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join("r.bin"))
+            .unwrap()
+            .write_all(b"x")
+            .unwrap();
+    }
+    let updated = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["u", "-idq", "-m0", "-ppw", "v.rar", "r.bin"])
+        .output()
+        .unwrap();
+    assert!(updated.status.success(), "{updated:?}");
+    let mut reader = rar_rs::ArchiveReader::open_with(
+        dir.path().join("v.part1.rar"),
+        rar_rs::OpenOptions::new().password("pw"),
+    )
+    .unwrap();
+    assert!(reader.headers_encrypted(), "rebuild cleared -hp");
+    assert_eq!(
+        reader.comment().unwrap().as_deref(),
+        Some(b"kept comment\n".as_slice())
+    );
+}

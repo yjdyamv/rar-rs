@@ -264,6 +264,21 @@ fn cmd_update_freshen(
                 .ok()
                 .map(|reader| reader.container_version())
         });
+        // Header encryption must survive the rebuild too: a `-hp` set whose
+        // last member is replaced is recreated from scratch, and writing its
+        // headers in the clear would silently downgrade the archive.
+        let headers_encrypted = staged_path.exists().then(|| {
+            crate::ops::open_reader(staged_path, password.as_deref())
+                .ok()
+                .is_some_and(|reader| reader.headers_encrypted())
+        });
+        // An archive comment lives in the main header, which a rebuild
+        // writes from scratch; keep it like the `a` replace path does.
+        let archived_comment = staged_path.exists().then(|| {
+            crate::ops::open_reader(staged_path, password.as_deref())
+                .ok()
+                .and_then(|mut reader| reader.comment().ok().flatten())
+        });
         // A rebuild must keep the recovery record the erased set carried:
         // the append path preserves it in place, but a delete that empties
         // the archive drops it (same carry-over as the `a` replace path).
@@ -332,6 +347,7 @@ fn cmd_update_freshen(
                 replaced_in_place = true;
             }
         }
+        let mut recreated = false;
         if !replaced_in_place && !to_delete.is_empty() {
             if let Some(version_spec) = &misc.version_control {
                 // Version control chains renames inside one call with
@@ -412,6 +428,14 @@ fn cmd_update_freshen(
                 if let Some(size) = dictionary {
                     writer_opts = writer_opts.dictionary_size(size);
                 }
+                if headers_encrypted.is_some_and(|encrypted| encrypted) {
+                    writer_opts = writer_opts
+                        .encrypt_headers(true)
+                        // Quick-open records live outside the encrypted
+                        // header and cannot accompany it.
+                        .quick_open(false)
+                        .quick_open_automatic(false);
+                }
                 if let Some(bits) = rar4_dict_bits {
                     writer_opts = writer_opts.rar4_dictionary_bits(bits);
                 }
@@ -452,6 +476,7 @@ fn cmd_update_freshen(
                             .recovery_volume_count(u32::try_from(revs).unwrap_or(u32::MAX));
                     }
                 }
+                recreated = true;
                 crate::ops::create_writer(staged_path, writer_opts)
                     .map_err(|error| CliError::from(error).context("recreate staged archive"))?
             };
@@ -500,6 +525,17 @@ fn cmd_update_freshen(
             staged
                 .finish()
                 .map_err(|error| CliError::from(error).context("close staged archive"))?;
+            if recreated && let Some(comment) = archived_comment.flatten() {
+                let first = rar_rs::discover_volumes(staged_path)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| staged_path.to_path_buf());
+                let mut editor = open_editor(&first, password.as_deref())
+                    .map_err(|error| error.context("restore comment"))?;
+                editor
+                    .apply(rar_rs::EditPlan::new().set_comment(comment))
+                    .map_err(|error| CliError::from(error).context("restore comment"))?;
+            }
         }
 
         if let Some(modified) = tk_date.or(original_mtime) {
