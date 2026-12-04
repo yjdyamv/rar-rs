@@ -1960,7 +1960,6 @@ fn ignore_attributes_on_add_and_extract() {
 /// a label for messages.
 #[test]
 fn stdin_archive_extracts_and_tests() {
-    use std::io::Write as _;
     use std::process::Stdio;
 
     let dir = make_temp_dir();
@@ -1974,6 +1973,7 @@ fn stdin_archive_extracts_and_tests() {
     assert!(out.status.success(), "{out:?}");
     let bytes = std::fs::read(dir.path().join("s.rar")).unwrap();
 
+    use std::io::Write;
     let piped = |program: &str, args: &[&str]| {
         let mut child = std::process::Command::new(program)
             .current_dir(dir.path())
@@ -2417,4 +2417,56 @@ fn archive_metadata_follows_each_volume_of_a_set() {
             "{volume} kept it"
         );
     }
+}
+
+#[test]
+fn ch_amr_asks_before_overwriting_the_saved_name() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    assert!(
+        run(&["a", "-idq", "-y", "-ams", "saved.rar", "a.txt"])
+            .status
+            .success()
+    );
+    let copy = |to: &str| std::fs::copy(dir.path().join("saved.rar"), dir.path().join(to)).unwrap();
+    let answer = |to: &str, reply: &str| {
+        std::fs::write(dir.path().join("answer.txt"), reply).unwrap();
+        let input = std::fs::File::open(dir.path().join("answer.txt")).unwrap();
+        std::process::Command::new(RAR_CLI)
+            .args(["ch", "-amr", to])
+            .current_dir(dir.path())
+            .stdin(input)
+            .output()
+            .unwrap()
+    };
+
+    copy("renamed.rar");
+    let out = answer("renamed.rar", "n\n");
+    assert!(out.status.success(), "{out:?}");
+    assert!(dir.path().join("renamed.rar").exists(), "declined rename");
+    assert!(dir.path().join("saved.rar").exists(), "target untouched");
+
+    copy("renamed.rar");
+    let out = answer("renamed.rar", "y\n");
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("is renamed to saved.rar"));
+    assert!(!dir.path().join("renamed.rar").exists(), "renamed");
+
+    // A closed stdin counts as "no", so scripts never clobber the target.
+    copy("renamed.rar");
+    let out = std::process::Command::new(RAR_CLI)
+        .args(["ch", "-amr", "renamed.rar"])
+        .current_dir(dir.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(dir.path().join("renamed.rar").exists(), "eof keeps it");
 }

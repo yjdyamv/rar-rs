@@ -49,6 +49,21 @@ pub(crate) fn editor_delete_plan(
     Ok(plan)
 }
 
+/// Ask WinRAR's `ch -amr` overwrite question before replacing an existing
+/// file. A missing answer (closed stdin) counts as "no", so scripts stay
+/// safe; `Q`/`E` also mean "no" once.
+fn confirm_archive_overwrite(name: &str) -> CliResult<bool> {
+    crate::conout::println_stdout(format_args!("\nOverwrite {name} ?"));
+    crate::conout::println_stdout(format_args!("[Y]es, [N]o, [A]ll, n[E]ver, [Q]uit "));
+    let mut answer = String::new();
+    let read = std::io::stdin().read_line(&mut answer);
+    if read.is_err() {
+        return Ok(false);
+    }
+    let answer = answer.trim().to_ascii_lowercase();
+    Ok(matches!(answer.as_str(), "y" | "yes" | "a" | "all"))
+}
+
 /// Resolve the `d` command's names the way WinRAR does: every name is a
 /// *member selector*, so a `*`/`?` mask matches across the whole tree, a
 /// plain name deletes the member together with everything under it, and `\`
@@ -89,8 +104,8 @@ pub(crate) fn editor_delete_selector_plan(
 ///
 /// The rewrite goes through the editor (a self-rename gives it a non-empty
 /// plan), so the transaction path applies the strip/refresh rule. Volume
-/// sets are skipped: every part would have to carry its own record, which the
-/// writer already does when the volumes are created from scratch.
+/// sets are skipped here: their append carries the flag into the staged
+/// rewrite, which stamps every part with its own record.
 pub(crate) fn refresh_archive_metadata(
     path: &str,
     password: Option<&str>,
@@ -580,8 +595,8 @@ pub(crate) fn cmd_change(args: &ChangeArgs, misc: &common::MiscSwitches) -> CliR
         if target != *archive_path
             && final_path.file_name() != Some(std::ffi::OsStr::new(&saved_name))
         {
-            if target.exists() {
-                return Err(format!("{} already exists", target.display()).into());
+            if target.exists() && !confirm_archive_overwrite(&saved_name)? {
+                return Ok(());
             }
             std::fs::rename(archive_path, &target)
                 .map_err(|e| format!("rename {archive}: {e}", archive = args.archive))?;
