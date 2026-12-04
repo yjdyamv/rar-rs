@@ -365,6 +365,9 @@ pub(crate) struct MetadataSettings {
     pub save_archive_metadata: bool,
     /// Time to store in that record; `None` means the moment of writing.
     pub archive_metadata_time: Option<std::time::SystemTime>,
+    /// The archive name a rebuild should record with `-ams`, since the staged
+    /// volume set is written under a temporary first volume's name.
+    pub archive_metadata_base: Option<String>,
     /// Store timestamps at 1-second precision (`-ts...1`).
     pub time_precision_seconds: bool,
     /// Write BLAKE2sp hash records for members.
@@ -382,6 +385,7 @@ impl Default for MetadataSettings {
             ignore_attributes: false,
             save_archive_metadata: false,
             archive_metadata_time: None,
+            archive_metadata_base: None,
             time_precision_seconds: false,
             blake2: false,
         }

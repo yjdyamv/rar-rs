@@ -140,6 +140,7 @@ pub struct WriterOptions {
     pub(super) save_archive_metadata: bool,
     /// Time to store in that record; `None` means "now".
     pub(super) archive_metadata_time: Option<std::time::SystemTime>,
+    pub(super) archive_metadata_base: Option<String>,
     thread_count: Option<ThreadCount>,
     filters: FilterOptions,
 }
@@ -174,6 +175,7 @@ impl Default for WriterOptions {
             ignore_attributes: false,
             save_archive_metadata: false,
             archive_metadata_time: None,
+            archive_metadata_base: None,
             thread_count: None,
             filters: FilterOptions::default(),
         }
@@ -454,6 +456,13 @@ impl WriterOptions {
         self
     }
 
+    /// Name recorded by `-ams` when it differs from the writer's path, as it
+    /// does for a staged volume set that is rebuilt under a temporary name.
+    pub fn archive_metadata_base(mut self, name: Option<String>) -> Self {
+        self.archive_metadata_base = name;
+        self
+    }
+
     /// Save NTFS alternate data streams when supported.
     #[must_use]
     pub fn save_streams(mut self, enabled: bool) -> Self {
@@ -576,6 +585,7 @@ impl WriterOptions {
             ignore_attributes: self.ignore_attributes,
             save_archive_metadata: self.save_archive_metadata,
             archive_metadata_time: self.archive_metadata_time,
+            archive_metadata_base: self.archive_metadata_base,
             threads: self.thread_count.map(ThreadCount::get),
         })
     }

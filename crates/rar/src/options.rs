@@ -420,6 +420,9 @@ pub(crate) struct CreateOptions {
     /// written. Ignored unless [`save_archive_metadata`](Self::save_archive_metadata)
     /// is set.
     pub archive_metadata_time: Option<std::time::SystemTime>,
+    /// Base archive name recorded by `-ams`; a rebuild writes the staged set
+    /// under a temporary name, so the CLI supplies the original one.
+    pub archive_metadata_base: Option<String>,
     /// Compression threads for this archive (like `-mt<N>`), in the range
     /// 0..=64. `Some(0)` requests automatic sizing for this archive regardless
     /// of the process-global setting; `None` uses the process-global
@@ -632,6 +635,7 @@ impl Default for CreateOptions {
             ignore_attributes: false,
             save_archive_metadata: false,
             archive_metadata_time: None,
+            archive_metadata_base: None,
             threads: None,
         }
     }

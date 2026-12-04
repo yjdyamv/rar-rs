@@ -1102,6 +1102,7 @@ impl RarArchive {
                     ignore_attributes: opts.ignore_attributes,
                     save_archive_metadata: opts.save_archive_metadata,
                     archive_metadata_time: opts.archive_metadata_time,
+                    archive_metadata_base: opts.archive_metadata_base,
                     time_precision_seconds: opts.time_precision_seconds,
                     blake2: opts.blake2,
                 },

@@ -851,10 +851,17 @@ impl RarArchive {
         if !meta.save_archive_metadata {
             return Vec::new();
         }
-        let stored_name = self
-            .path
-            .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let stored_name = meta.archive_metadata_base.clone().unwrap_or_else(|| {
+            self.path
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+        });
+        // A rebuild writes the staged set under its first volume's name
+        // (`v.part1.rar`), but `-ams` must record the set's real base name.
+        let stored_name = match stored_name.strip_suffix(".part1.rar") {
+            Some(base) if stored_name != ".part1.rar" => format!("{base}.rar"),
+            _ => stored_name,
+        };
         let name = match volume_number {
             None => stored_name,
             Some(number) => {

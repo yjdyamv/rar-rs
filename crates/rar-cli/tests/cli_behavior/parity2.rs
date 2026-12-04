@@ -3335,6 +3335,42 @@ fn update_with_nothing_to_do_warns_and_exits_10() {
 }
 
 #[test]
+fn update_rebuild_records_each_volume_name_with_ams() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("r.bin"), vec![7u8; 250_000]).unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let created = run(&["a", "-idq", "-m0", "-v100k", "-ams", "v.rar", "r.bin"]);
+    assert!(created.status.success(), "{created:?}");
+    {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join("r.bin"))
+            .unwrap()
+            .write_all(b"x")
+            .unwrap();
+    }
+    let updated = run(&["u", "-idq", "-m0", "-ams", "v.rar", "r.bin"]);
+    assert!(updated.status.success(), "{updated:?}");
+    let mut part1 = rar_rs::ArchiveReader::open(dir.path().join("v.part1.rar")).unwrap();
+    let mut part2 = rar_rs::ArchiveReader::open(dir.path().join("v.part2.rar")).unwrap();
+    assert_eq!(
+        part1.archive_metadata().unwrap().map(|(name, _)| name),
+        Some("v.rar".to_string())
+    );
+    assert_eq!(
+        part2.archive_metadata().unwrap().map(|(name, _)| name),
+        Some("v.part2.rar".to_string())
+    );
+}
+
+#[test]
 fn update_rebuild_keeps_encryption_and_the_archive_comment() {
     let dir = make_temp_dir();
     std::fs::write(dir.path().join("r.bin"), vec![5u8; 250_000]).unwrap();
