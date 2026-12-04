@@ -576,18 +576,21 @@ pub(crate) fn sector_tag(sector: &[u8]) -> u16 {
 }
 
 /// Number of 512-byte sectors a legacy `-rrN%` record declares over a
-/// `prefix` of `prefix_len` bytes: `N%` of the protected bytes **rounded up**
-/// to whole sectors, with a floor of two sectors so a tiny archive still gets
-/// a usable record. Rounding up is deliberate — the record must never protect
-/// less than the requested percent — and it is the closest reading of WinRAR
-/// 6.23, whose own count sits on or one above the ceiling (it drifts below
-/// only for multi-hundred-KiB archives; see `PLAN.md`). The `-rrN` (no
-/// percent) count form is used verbatim by the caller instead.
+/// `prefix` of `prefix_len` bytes, matching WinRAR 6.23's own count exactly
+/// (disassembled from `Rar.exe` and checked byte-for-byte across sizes and
+/// percentages): the requested percentage is scaled by `N*10 - 4` per
+/// 512000 protected bytes and biased by two sectors — a small archive still
+/// gets a usable record. When even that covers the whole prefix, the percent
+/// form degrades to "one sector per prefix sector". The `-rrN` (no percent)
+/// count form is used verbatim by the caller instead.
 pub(crate) fn recovery_sector_count(prefix_len: usize, percent: u8) -> u32 {
-    let percent = u64::from(percent);
-    let bytes = (prefix_len as u64).saturating_mul(percent);
-    let count = bytes.div_ceil(100 * 512);
-    u32::try_from(count).unwrap_or(u32::MAX).max(2)
+    let prefix = prefix_len as u64;
+    let factor = u64::from(percent).saturating_mul(10).saturating_sub(4);
+    let mut count = factor.saturating_mul(prefix) / 512_000 + 2;
+    if prefix < count.saturating_mul(512) {
+        count = (prefix >> 9) + 1;
+    }
+    u32::try_from(count.min(0x8_0000)).unwrap_or(u32::MAX)
 }
 
 /// Build a complete RAR 3.x/4.x NEWSUB (0x7a) recovery block — the shape
@@ -888,13 +891,12 @@ mod tests {
         prefix.extend_from_slice(&fh);
         prefix.extend_from_slice(&payload);
 
-        // 10% recovery, rounded up: the record never protects less than the
-        // requested percent.
+        // 10% recovery, using WinRAR's own sector-count rule.
         let rec = recovery_sector_count(prefix.len(), 10);
         assert_eq!(
-            rec,
-            (prefix.len() as u64 * 10).div_ceil(51_200) as u32,
-            "rec formula rounds up"
+            u64::from(rec),
+            (10u64 * 10 - 4) * prefix.len() as u64 / 512_000 + 2,
+            "rec formula follows WinRAR"
         );
         let block = build_legacy_recovery_block(&prefix, rec).expect("build");
         let total_blocks = prefix.len().div_ceil(512) as u32;
@@ -1020,17 +1022,19 @@ mod tests {
         assert_eq!(protected_sector_image(b"abc", usize::MAX, 3), [0u8; 512]);
     }
 
-    /// The percent form rounds **up**: a record must never protect less than
-    /// the requested percent (the caller uses the `-rr<N>` count verbatim).
+    /// The percent form is WinRAR's own `(N*10 - 4) * prefix / 512000 + 2`
+    /// rule (see `recovery_sector_count`), including the degradation to
+    /// "one sector per prefix sector" when the percentage covers everything.
     #[test]
-    fn percent_recovery_count_rounds_up() {
-        // 50_000 bytes at 10% is 9.77 sectors: 10, never 9.
-        assert_eq!(recovery_sector_count(50_000, 10), 10);
-        // A whole multiple stays exact.
-        assert_eq!(recovery_sector_count(100 * 512, 10), 10);
-        // One byte past a multiple still rounds up.
-        assert_eq!(recovery_sector_count(100 * 512 + 1, 10), 11);
-        // A tiny archive keeps the two-sector floor.
-        assert_eq!(recovery_sector_count(1_000, 1), 2);
+    fn percent_recovery_count_matches_winrar() {
+        // Values measured from Rar.exe 6.23 (`-ma4 -m0 -rr<N>%`, `-m0` stores
+        // the file, so the prefix is the file plus its headers).
+        assert_eq!(recovery_sector_count(60_064, 5), 7);
+        assert_eq!(recovery_sector_count(250_064, 5), 24);
+        assert_eq!(recovery_sector_count(1_000_064, 5), 91);
+        assert_eq!(recovery_sector_count(1_000_064, 100), 1947);
+        assert_eq!(recovery_sector_count(1_064, 1), 2);
+        // 100% of a 196-sector prefix covers everything: one per sector.
+        assert_eq!(recovery_sector_count(100_064, 100), 196);
     }
 }
