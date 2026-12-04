@@ -2002,7 +2002,7 @@ fn stdin_archive_extracts_and_tests() {
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("Testing archive dummy.rar"), "{stdout}");
-    assert!(stdout.contains("2 OK, 0 failed"), "{stdout}");
+    assert!(stdout.contains("All OK"), "{stdout}");
 
     let out = piped(UNRAR_CLI, &["x", "-si", "-y", "dummy.rar", "unrar-src/"]);
     assert!(out.status.success(), "{out:?}");
@@ -2580,4 +2580,49 @@ fn missing_archive_edit_commands_use_winrar_exit_codes() {
     assert_eq!(code(&["ch", "-idq", "gone.rar"]), Some(10), "ch");
     assert_eq!(code(&["c", "-idq", "gone.rar"]), Some(10), "c");
     assert_eq!(code(&["cw", "-idq", "gone.rar"]), Some(10), "cw");
+}
+
+#[test]
+fn missing_volume_is_reported_on_test_and_extract() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("big.bin"), vec![0x5au8; 200_000]).unwrap();
+    let status = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["a", "-idq", "-m0", "-v60k", "mv.rar", "big.bin"])
+        .status()
+        .unwrap();
+    assert!(status.success(), "create: {status:?}");
+    let parts: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("mv.part")
+        })
+        .collect();
+    assert!(parts.len() > 1, "expected volumes, got {parts:?}");
+    std::fs::remove_file(dir.path().join("mv.part2.rar")).unwrap();
+
+    for command in ["t", "x"] {
+        let output = std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args([command, "-idq", "-y", "mv.part1.rar", "out/"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(6), "{command}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("Cannot find volume mv.part2.rar"),
+            "{command}: {stderr}"
+        );
+    }
+
+    let listed = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["l", "-idq", "mv.part1.rar"])
+        .status()
+        .unwrap();
+    assert!(listed.success(), "l must still list: {listed:?}");
 }

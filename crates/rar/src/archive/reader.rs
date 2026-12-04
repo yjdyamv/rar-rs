@@ -470,6 +470,11 @@ impl ArchiveReader {
         self.archive.archive_metadata()
     }
 
+    /// Path the archive was opened from.
+    pub fn path(&self) -> &Path {
+        &self.archive.path
+    }
+
     /// Iterate over all entries in archive order.
     pub fn entries(&self) -> Entries<'_> {
         Entries::new(self.archive.catalog_token(), &self.archive.entries)
@@ -523,6 +528,12 @@ impl ArchiveReader {
     /// listable and, when its data survived, readable.
     pub fn salvage_damaged(&self) -> bool {
         self.archive.read_ctx().salvage_damaged
+    }
+
+    /// Whether the main archive header failed its CRC (WinRAR still lists and
+    /// extracts the members but exits 3).
+    pub fn main_header_damaged(&self) -> bool {
+        self.archive.read_ctx().main_header_damaged
     }
 
     /// Whether any catalogued member came from a header whose checksum

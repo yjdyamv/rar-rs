@@ -184,16 +184,23 @@ pub fn report_damage(rar: &ArchiveReader) -> usize {
         .filter(|entry| entry.damaged())
         .map(|entry| entry.name().to_string())
         .collect();
-    if damaged.is_empty() || crate::output::SILENT.load(std::sync::atomic::Ordering::Relaxed) {
+    if damaged.is_empty() && !rar.main_header_damaged() {
+        return 0;
+    }
+    if crate::output::SILENT.load(std::sync::atomic::Ordering::Relaxed) {
         // `-inul` silences every message, but the exit code still reports
         // the damage.
-        return damaged.len();
+        return damaged.len().max(1);
     }
     // The report opens a new line first, like the official tool, so the
     // notice never continues the line the command was writing.
     eprint!("\n");
     if family == rar_rs::detect::ArchiveFamily::Rar50Plus {
         eprintln!("Corrupt header is found");
+    }
+    if rar.main_header_damaged() {
+        eprint!("Main archive header is corrupt");
+        return damaged.len().max(1);
     }
     let last = damaged.len() - 1;
     for (index, name) in damaged.iter().enumerate() {
@@ -988,6 +995,11 @@ pub fn verify_members(
     attr_filter: crate::attrs::AttrFilter,
 ) -> CliResult<rar_rs::VerificationReport> {
     let mut options = verify_options();
+    if rar.entries().next().is_none()
+        && let Some(code) = missing_volume_exit(rar)
+    {
+        return Err(CliError::silent(code));
+    }
     if names.is_empty() {
         if skip_encrypted || !attr_filter.is_empty() {
             let ids: Vec<EntryId> = rar
@@ -1091,20 +1103,115 @@ fn install_progress(rar: &ArchiveReader, wanted: Option<&[EntryId]>, options: &m
 /// first failure's category (CRC 3, wrong password 11, ...) instead of a
 /// generic error, or the fatal code when nothing failed. Both `t`
 /// implementations share this; only their summary line differs.
+/// Print WinRAR's per-member failure diagnostics and return the exit code.
+///
+/// Official tools write `<name> - checksum error` (name padded to 21 columns)
+/// to **stderr** for every bad member, add a separate `Unexpected end of
+/// archive` line when the payload was cut short, and end stdout with
+/// `Total errors: <n>` counting the checksum plus the truncation line. The run
+/// exits 3 (CRC) even when the underlying library error is a truncated
+/// payload. `-inul` suppresses the whole report.
+/// The next part WinRAR would open when the set the user named ends after its
+/// first volume and no member could be read.
+///
+/// `discover_volumes` stops at the first gap, so a single discovered path with
+/// a `.part<number>.` spelling means every later part is absent. Some of them
+/// may have been deleted (`Cannot find volume vol.part2.rar`, exit 6).
+fn missing_volume_after(first: &std::path::Path) -> Option<std::path::PathBuf> {
+    let name = first.file_name()?.to_str()?;
+    let lowered = name.to_ascii_lowercase();
+    let marker = lowered.find(".part")?;
+    let digits_start = marker + ".part".len();
+    let digits_len = lowered[digits_start..]
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    if digits_len == 0 {
+        return None;
+    }
+    let number: u64 = name[digits_start..digits_start + digits_len].parse().ok()?;
+    let width = digits_len;
+    let extension = &name[digits_start + digits_len..];
+    if !extension.starts_with('.') {
+        return None;
+    }
+    let next = format!(
+        "{}{:0width$}{}",
+        &name[..digits_start],
+        number + 1,
+        extension,
+        width = width
+    );
+    Some(first.with_file_name(next))
+}
+
+/// Report a missing continuation volume the way WinRAR does and return the
+/// exit code to use (`6`), or `None` when the set looks complete.
+pub fn missing_volume_exit(rar: &ArchiveReader) -> Option<i32> {
+    if !rar.entries().next().is_none() {
+        return None;
+    }
+    let discovered = rar_rs::discover_volumes(rar.path());
+    if discovered.len() > 1 {
+        return None;
+    }
+    let expected = missing_volume_after(discovered.first()?)?;
+    if expected.exists() {
+        return None;
+    }
+    if !crate::output::silent() {
+        crate::conout::print_stderr(format_args!(
+            "Cannot find volume {}\r\n",
+            expected.display()
+        ));
+    }
+    Some(crate::error::EXIT_OPEN)
+}
+
+pub fn report_member_failures<'a>(
+    failures: impl Iterator<Item = (String, &'a rar_rs::RarError)>,
+) -> i32 {
+    let mut errors = 0usize;
+    let mut code = crate::error::EXIT_FATAL;
+    for (name, error) in failures {
+        let text = error.to_string();
+        let truncated = text.contains("truncated");
+        if errors == 0 {
+            code = match error.code() {
+                rar_rs::ErrorCode::CrcMismatch
+                | rar_rs::ErrorCode::HashMismatch
+                | rar_rs::ErrorCode::Format
+                | rar_rs::ErrorCode::Io => crate::error::EXIT_CRC,
+                other => crate::error::exit_code_for(other),
+            };
+        }
+        if !crate::output::silent() {
+            crate::conout::print_stderr(format_args!(
+                "{name:<21}- checksum error{}",
+                if truncated { "\r\n" } else { "" }
+            ));
+        }
+        errors += 1;
+        if truncated {
+            if !crate::output::silent() {
+                crate::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
+            }
+            errors += 1;
+        }
+    }
+    crate::info!("Total errors: {errors}");
+    code
+}
+
+/// `t` on a verification report (see [`report_member_failures`]).
 pub fn test_failure_exit_code(rar: &ArchiveReader, report: &rar_rs::VerificationReport) -> i32 {
-    for failure in report.failures() {
+    report_member_failures(report.failures().iter().map(|failure| {
         let name = rar
             .entry(failure.entry_id())
             .map(|entry| entry.name().to_string())
             .unwrap_or_else(|_| "<unknown>".to_string());
-        crate::info!("{name}: {}", failure.error());
-    }
-    report
-        .failures()
-        .first()
-        .map_or(crate::error::EXIT_FATAL, |failure| {
-            crate::error::exit_code_for(failure.error().code())
-        })
+        (name, failure.error())
+    }))
 }
 
 /// Verification streams every member to a sink, so the in-memory size caps
@@ -1535,6 +1642,13 @@ fn extract_members(
     } else {
         wanted
     };
+
+    if wanted.is_empty()
+        && rar.entries().next().is_none()
+        && let Some(code) = missing_volume_exit(rar)
+    {
+        return Err(CliError::silent(code));
+    }
 
     install_progress(rar, Some(&wanted), &mut options);
     let report = rar

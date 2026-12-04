@@ -104,6 +104,19 @@ pub(crate) fn cmd_extract(
                 // Close the unterminated member line before the error text.
                 crate::progress::finish("All OK", false);
             }
+            if let Some((name, truncated)) = checksum_member(&error) {
+                if !crate::output::silent() {
+                    crate::conout::print_stderr(format_args!(
+                        "{name:<21}- checksum error{}",
+                        if truncated { "\r\n" } else { "" }
+                    ));
+                    if truncated {
+                        crate::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
+                    }
+                }
+                info!("Total errors: {}", if truncated { 2 } else { 1 });
+                return Err(error::CliError::silent(error::EXIT_CRC));
+            }
             return Err(error);
         }
     };
@@ -118,6 +131,15 @@ pub(crate) fn cmd_extract(
             // member verified).
             let complete = report.failed_count() == 0 && report.written_count() > 0;
             crate::progress::finish("All OK", complete);
+        }
+        if report.failed_count() > 0 {
+            let code = ops::report_member_failures(
+                report
+                    .failures()
+                    .iter()
+                    .map(|failure| (failure.name().to_string(), failure.error())),
+            );
+            return Err(error::CliError::silent(code));
         }
         info!("{}", extract_summary(report.written_count(), &request.dest));
         if args.delete_archive && stdin_archive.is_none() {
@@ -138,6 +160,24 @@ pub(crate) fn cmd_extract(
         ops::finish_read(damaged)?;
     }
     Ok(())
+}
+
+/// The member name and whether the payload was cut short, for the two
+/// integrity failures WinRAR reports as `<name> - checksum error`.
+///
+/// The library words them as `CRC mismatch in <name>: …` and
+/// `RAR format error: <name>: packed payload is truncated (…)`.
+fn checksum_member(error: &error::CliError) -> Option<(String, bool)> {
+    let message = error.message();
+    if let Some(rest) = message.strip_prefix("CRC mismatch in ") {
+        return rest
+            .split_once(':')
+            .map(|(name, _)| (name.to_string(), false));
+    }
+    let rest = message.strip_prefix("RAR format error: ")?;
+    let (name, tail) = rest.split_once(": ")?;
+    tail.starts_with("packed payload is truncated")
+        .then(|| (name.to_string(), true))
 }
 
 /// Final extraction line; when every file was left alone (all existing and
@@ -257,6 +297,19 @@ pub(crate) fn cmd_extract_flat(
                 // Close the unterminated member line before the error text.
                 crate::progress::finish("All OK", false);
             }
+            if let Some((name, truncated)) = checksum_member(&error) {
+                if !crate::output::silent() {
+                    crate::conout::print_stderr(format_args!(
+                        "{name:<21}- checksum error{}",
+                        if truncated { "\r\n" } else { "" }
+                    ));
+                    if truncated {
+                        crate::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
+                    }
+                }
+                info!("Total errors: {}", if truncated { 2 } else { 1 });
+                return Err(error::CliError::silent(error::EXIT_CRC));
+            }
             return Err(error);
         }
     };
@@ -271,6 +324,15 @@ pub(crate) fn cmd_extract_flat(
             // member verified).
             let complete = report.failed_count() == 0 && report.written_count() > 0;
             crate::progress::finish("All OK", complete);
+        }
+        if report.failed_count() > 0 {
+            let code = ops::report_member_failures(
+                report
+                    .failures()
+                    .iter()
+                    .map(|failure| (failure.name().to_string(), failure.error())),
+            );
+            return Err(error::CliError::silent(code));
         }
         info!("{}", extract_summary(report.written_count(), &request.dest));
         if args.delete_archive && stdin_archive.is_none() {

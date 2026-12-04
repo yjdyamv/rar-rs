@@ -39,6 +39,8 @@ struct CatalogBuilder {
     max_kdf_strength: u8,
     /// Set when a salvage scan had to resync past a corrupt block.
     damaged: bool,
+    /// Set when the main archive header's CRC failed but its body parsed.
+    main_damaged: bool,
     /// Set once a main archive header has been seen. A stream that never
     /// carries one (e.g. a file holding only the 8-byte signature) is not a
     /// valid archive; without this check it scanned to an empty catalog and
@@ -58,6 +60,7 @@ impl CatalogBuilder {
             max_chunks,
             max_kdf_strength,
             damaged: false,
+            main_damaged: false,
             saw_main: false,
         }
     }
@@ -132,6 +135,10 @@ impl CatalogBuilder {
             match raw.block_type {
                 BLOCK_TYPE_ARCHIVE_HEADER => {
                     self.saw_main = true;
+                    if meta.damaged {
+                        self.damaged = true;
+                        self.main_damaged = true;
+                    }
                     let ah = ArchiveHeader::from_raw(raw)?;
                     if ah.flags & crate::format::rar5::ARCHIVE_FLAG_SOLID != 0 {
                         self.archive_solid = true;
@@ -621,6 +628,7 @@ fn rebuild_catalog_capped(
     // [`ensure_complete_catalog`]).
     cx.read_ctx_mut().catalog_complete = saw_end_block;
     cx.read_ctx_mut().salvage_damaged = builder.damaged;
+    cx.read_ctx_mut().main_header_damaged = builder.main_damaged;
     let solid = cx.archive_solid() || builder.archive_solid;
     cx.set_archive_solid(solid);
     Ok(())

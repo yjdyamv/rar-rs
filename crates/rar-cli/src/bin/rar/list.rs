@@ -4,7 +4,6 @@ use crate::args::{ArchiveArgs, ListArgs};
 use crate::common;
 use crate::error;
 use crate::error::CliResult;
-use crate::info;
 use crate::ops;
 
 /// Expand `@listfiles` in a list/test command's member filter.
@@ -253,17 +252,20 @@ pub(crate) fn cmd_test(args: &ListArgs, misc: &common::MiscSwitches) -> CliResul
         crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?,
     )?;
     guard.disarm();
-    if !ops::MULTI_ARCHIVE.load(std::sync::atomic::Ordering::Relaxed) {
-        crate::progress::finish("All OK", report.failed() == 0);
-        info!("{} OK, {} failed", report.passed(), report.failed());
+    if !ops::MULTI_ARCHIVE.load(std::sync::atomic::Ordering::Relaxed) && report.failed() == 0 {
+        crate::progress::finish("All OK", true);
     }
     if report.failed() == 0 {
         // Every member verified, but a header had to be trusted anyway:
         // official reports 2 extra "errors" per damaged header.
         crate::ops::finish_test(damaged)
     } else {
+        if !ops::MULTI_ARCHIVE.load(std::sync::atomic::Ordering::Relaxed) {
+            // Close the member line without an OK; the diagnostics follow.
+            crate::progress::finish("All OK", false);
+        }
         let code = ops::test_failure_exit_code(&rar, &report);
-        Err(error::CliError::with_code("test failed", code))
+        Err(error::CliError::silent(code))
     }
 }
 

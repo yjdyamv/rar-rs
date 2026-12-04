@@ -549,6 +549,6 @@ fn progress_review_regressions() {
     let (status, out, err) = run(&["x", "-y", &bad_arg, &bad_dest]);
     assert!(!status.success(), "{out:?} {err:?}");
     assert!(!out.contains("All OK"), "{out:?}");
-    assert!(err.contains("CRC mismatch"), "{err:?}");
+    assert!(err.contains("checksum error"), "{err:?}");
     assert_eq!(out.matches("  OK ").count(), 1, "{out:?}");
 }

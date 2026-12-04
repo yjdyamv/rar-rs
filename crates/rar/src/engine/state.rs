@@ -138,6 +138,10 @@ pub(crate) struct ReadState {
     /// damaged member never enters the catalog, so this is how `rar r` still
     /// reports the loss (and exits 3).
     pub salvage_damaged: bool,
+    /// Set when the main archive header itself failed its CRC but the body
+    /// still parsed: WinRAR reports `Corrupt header is found` +
+    /// `Main archive header is corrupt` and keeps going.
+    pub main_header_damaged: bool,
 }
 
 impl Default for ReadState {
@@ -153,6 +157,7 @@ impl Default for ReadState {
             catalog_token: 0,
             overwrite_prompt: None,
             salvage_damaged: false,
+            main_header_damaged: false,
         }
     }
 }

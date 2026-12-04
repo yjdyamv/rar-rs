@@ -593,7 +593,7 @@ fn cli_damaged_header_is_listed_and_reported() {
     let out = run_rar(dir.path(), &["t"]).arg(&archive).output().unwrap();
     assert_eq!(out.status.code(), Some(3));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("3 OK, 0 failed"), "{stdout}");
+    assert!(stdout.contains("All OK"), "{stdout}");
     assert!(stdout.contains("Total errors: 2"), "{stdout}");
 
     // Extraction keeps working and still exits 3.
