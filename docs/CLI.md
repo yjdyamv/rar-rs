@@ -228,9 +228,11 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   compressed data is never recompressed.
 - `-vp` — pause before each next volume while creating a multi-volume set:
   on a console the CLI prints `Press Enter to continue...` and waits for a
-  line; a piped stdin (and `-idq`) keeps going like WinRAR's own
-  non-interactive runs. Extraction does not pause per volume (the reader has
-  no per-volume hook).
+  line; a piped stdin (and `-idq`) keeps going. Deviation: official 7.23
+  always prompts (`Create next volume? [Y]es, [N]o, [A]ll `), where `n`/`q`
+  stop with exit 255, a single `y` asks again, `a` stops asking, and EOF is
+  `Read error in the file stdin` with exit 12. Extraction does not pause per
+  volume (the reader has no per-volume hook).
 - `-ri<P>[:<S>]` — task priority, Windows only: `P` is 0 (leave the
   default) to 15 (realtime), mapped onto the Win32 priority classes
   (1-4 idle, 5-8 below normal, 9-11 normal, 12-14 high, 15 realtime).
