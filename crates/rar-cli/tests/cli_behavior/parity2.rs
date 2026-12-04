@@ -3187,3 +3187,37 @@ fn update_keeps_a_rar4_archive_in_rar4() {
     let tail = &bytes[bytes.len() - 7..];
     assert_eq!(tail[2], 0x7b, "ENDARC block must be written");
 }
+
+#[test]
+fn update_keeps_a_volume_sets_shape_when_it_rebuilds() {
+    let dir = make_temp_dir();
+    let data = vec![0u8; 150_000];
+    std::fs::write(dir.path().join("big.bin"), &data).unwrap();
+    let create = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["a", "-idq", "-ma4", "-m0", "-v100k", "set.rar", "big.bin"])
+        .output()
+        .unwrap();
+    assert!(create.status.success(), "{create:?}");
+    // Touch the member so the update replaces it rather than skipping it.
+    {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join("big.bin"))
+            .unwrap()
+            .write_all(b"z")
+            .unwrap();
+    }
+    let update = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["u", "-idq", "-ma4", "-m0", "set.rar", "big.bin"])
+        .output()
+        .unwrap();
+    assert!(update.status.success(), "{update:?}");
+    assert!(dir.path().join("set.part1.rar").exists());
+    assert!(
+        dir.path().join("set.part2.rar").exists(),
+        "a rebuilt set keeps enough volumes for its data"
+    );
+}

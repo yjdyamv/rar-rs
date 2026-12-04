@@ -241,7 +241,19 @@ fn cmd_update_freshen(
         } else {
             Vec::new()
         };
-    let volume_set = rar_rs::discover_volumes(archive_path).len() > 1;
+    let original_volumes = rar_rs::discover_volumes(archive_path);
+    let volume_set = original_volumes.len() > 1;
+    // A recreate must reproduce the set's shape: the delete path can erase the
+    // last member, and rebuilding from the CLI arguments alone would collapse
+    // the set into a single volume.
+    let volume_lengths: Vec<u64> = if volume_set {
+        original_volumes
+            .iter()
+            .filter_map(|path| std::fs::metadata(path).ok().map(|meta| meta.len()))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let apply = |staged_path: &std::path::Path| -> CliResult<()> {
         // An existing archive keeps its container: a delete that erases the
         // last member falls back to recreating the file, and rebuilding it
@@ -373,6 +385,7 @@ fn cmd_update_freshen(
             } else {
                 let mut writer_opts = rar_rs::WriterOptions::new()
                     .compression(container_version.flatten().unwrap_or(version))
+                    .volume_sizes(volume_lengths.clone())
                     .save_ctime(ts.save_ctime)
                     .save_atime(ts.save_atime)
                     .save_mtime(ts.save_mtime)
