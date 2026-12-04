@@ -2558,3 +2558,26 @@ fn update_of_a_missing_archive_creates_it_but_freshen_does_not() {
     assert_eq!(out.status.code(), Some(10), "{out:?}");
     assert!(!dir.path().join("f.rar").exists(), "freshen writes nothing");
 }
+
+#[test]
+fn missing_archive_edit_commands_use_winrar_exit_codes() {
+    let dir = make_temp_dir();
+    let code = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+            .status
+            .code()
+    };
+    assert_eq!(
+        code(&["d", "-idq", "gone.rar", "x"]),
+        Some(6),
+        "d: Program aborted"
+    );
+    assert_eq!(code(&["rn", "-idq", "gone.rar", "a", "b"]), Some(10), "rn");
+    assert_eq!(code(&["ch", "-idq", "gone.rar"]), Some(10), "ch");
+    assert_eq!(code(&["c", "-idq", "gone.rar"]), Some(10), "c");
+    assert_eq!(code(&["cw", "-idq", "gone.rar"]), Some(10), "cw");
+}

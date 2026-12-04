@@ -2,7 +2,7 @@
 
 use crate::args::{CommentArgs, CommentWriteArgs, FileCommentArgs};
 use crate::common;
-use crate::edit::open_editor;
+use crate::edit::open_editor_or;
 use crate::error::CliError;
 use crate::error::CliResult;
 use crate::info;
@@ -22,7 +22,11 @@ pub(crate) fn cmd_comment_set(args: &CommentArgs, misc: &common::MiscSwitches) -
             .map_err(|e| format!("stdin: {e}"))?;
     }
     let comment = crate::charset::comment_input(comment);
-    let mut editor = open_editor(&args.archive, args.password.password.as_deref())?;
+    let mut editor = open_editor_or(
+        &args.archive,
+        args.password.password.as_deref(),
+        crate::error::EXIT_NO_FILES,
+    )?;
     let remove = comment.is_empty();
     editor
         .apply(rar_rs::EditPlan::new().set_comment(comment))
@@ -54,7 +58,11 @@ pub(crate) fn cmd_file_comment_set(
             .read_to_end(&mut comment)
             .map_err(|e| format!("stdin: {e}"))?;
     }
-    let mut editor = open_editor(&args.archive, args.password.password.as_deref())?;
+    let mut editor = open_editor_or(
+        &args.archive,
+        args.password.password.as_deref(),
+        crate::error::EXIT_NO_FILES,
+    )?;
     let comment = crate::charset::comment_input(comment);
     let id = editor
         .unique_entry(&args.member)
@@ -86,7 +94,7 @@ pub(crate) fn cmd_comment_write(args: &CommentWriteArgs) -> CliResult<()> {
         options = options.password(pw);
     }
     let mut rar = rar_rs::ArchiveReader::open_with(&args.archive, options)
-        .map_err(|e| format!("open: {e}"))?;
+        .map_err(crate::error::open_error)?;
     rar.set_cancel_flag(crate::ops::time_limit_flag());
     let Some(comment) = rar.comment().map_err(|e| CliError::from(e).context("cw"))? else {
         info!("Comment is not present");

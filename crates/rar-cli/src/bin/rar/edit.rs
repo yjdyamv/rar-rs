@@ -17,11 +17,28 @@ pub(crate) fn open_editor(
     path: impl AsRef<std::path::Path>,
     password: Option<&str>,
 ) -> CliResult<rar_rs::ArchiveEditor> {
+    open_editor_or(path, password, crate::error::EXIT_FATAL)
+}
+
+/// Like [`open_editor`], but a missing archive exits with `missing_code`
+/// instead of the generic 2: WinRAR answers `d` with 6 ("Program aborted")
+/// and `ch`/`cw`/`c`/`rn` with 10.
+pub(crate) fn open_editor_or(
+    path: impl AsRef<std::path::Path>,
+    password: Option<&str>,
+    missing_code: i32,
+) -> CliResult<rar_rs::ArchiveEditor> {
+    let map = |error: rar_rs::RarError| {
+        if matches!(&error, rar_rs::RarError::Io(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return CliError::silent(missing_code);
+        }
+        CliError::from(error).context("open")
+    };
     let mut editor = match password {
-        Some(pw) if !pw.is_empty() => rar_rs::ArchiveEditor::open_with_password(path, pw)
-            .map_err(|error| CliError::from(error).context("open"))?,
-        _ => rar_rs::ArchiveEditor::open(path)
-            .map_err(|error| CliError::from(error).context("open"))?,
+        Some(pw) if !pw.is_empty() => {
+            rar_rs::ArchiveEditor::open_with_password(path, pw).map_err(map)?
+        }
+        _ => rar_rs::ArchiveEditor::open(path).map_err(map)?,
     };
     editor.set_cancel_flag(crate::ops::time_limit_flag());
     Ok(editor)
@@ -333,7 +350,11 @@ pub(crate) fn cmd_delete(args: &DeleteArgs, misc: &common::MiscSwitches) -> CliR
     let logs = crate::log::specs_from(misc)?;
     let expanded = crate::listfile::expand(&args.names, misc.list_files.as_deref())?;
     let names: Vec<&str> = expanded.iter().map(|s| s.as_str()).collect();
-    let mut editor = open_editor(archive_path, args.password.password.as_deref())?;
+    let mut editor = open_editor_or(
+        archive_path,
+        args.password.password.as_deref(),
+        crate::error::EXIT_OPEN,
+    )?;
     // No member list means "every member": the official `d` deletes all of
     // them and removes the archive once it is empty (measured on 6.23).
     let plan = if names.is_empty() {
@@ -370,7 +391,11 @@ pub(crate) fn cmd_rename(args: &RenameArgs) -> CliResult<()> {
         .collect();
     // A `-hp` archive needs its password: the rename rewrites the encrypted
     // FILE_HEAD.
-    let mut editor = open_editor(archive_path, args.password.password.as_deref())?;
+    let mut editor = open_editor_or(
+        archive_path,
+        args.password.password.as_deref(),
+        crate::error::EXIT_NO_FILES,
+    )?;
     let plan = editor_rename_plan(&editor, &pairs)
         .map_err(|e| crate::error::CliError::from(e).context("rename"))?;
     // WinRAR treats a pair list that matches nothing as a no-op, not a
@@ -581,7 +606,11 @@ pub(crate) fn cmd_change(args: &ChangeArgs, misc: &common::MiscSwitches) -> CliR
     let original_mtime = std::fs::metadata(archive_path)
         .and_then(|meta| meta.modified())
         .ok();
-    let mut editor = open_editor(&args.archive, args.password.password.as_deref())?;
+    let mut editor = open_editor_or(
+        &args.archive,
+        args.password.password.as_deref(),
+        crate::error::EXIT_NO_FILES,
+    )?;
     if misc.restores_archive_metadata() {
         // `-amr` restores the saved name/time and ignores every other
         // archive modification switch (Rar.txt, `-am[s,r]`).
