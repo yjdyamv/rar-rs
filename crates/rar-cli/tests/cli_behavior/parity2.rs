@@ -240,8 +240,8 @@ fn cli_links_ol_stores_symlink_redirects() {
 // ── Audit batch 2026-09-13 (2): -w, -htc, -ad1/2, -sfx at create ─────────
 
 /// `-w<p>` only names the directory RAR uses for temporary files (WinRAR
-/// semantics); it must never change where the archive is written. A
-/// missing directory is rejected before anything is created.
+/// semantics); it must never change where the archive is written, and a
+/// missing directory is ignored like WinRAR does.
 #[test]
 fn cli_work_dir_does_not_relocate_outputs() {
     let dir = make_temp_dir();
@@ -270,8 +270,8 @@ fn cli_work_dir_does_not_relocate_outputs() {
         .status()
         .unwrap();
     assert!(
-        !status.success(),
-        "a missing work directory must be rejected"
+        status.success(),
+        "a missing work directory is ignored, like WinRAR"
     );
 }
 

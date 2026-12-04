@@ -114,16 +114,12 @@ fn main() {
         eprintln!("rar: {message}");
         process::exit(error::EXIT_BAD_COMMAND);
     });
-    if let Some(dir) = &cli.work_dir {
-        // WinRAR's `-w<p>` only selects the directory used for temporary
-        // files (and requires it to exist); it never changes the working
-        // directory, so neither do we. Our staging files stay next to
-        // their target so an interrupted commit never crosses volumes.
-        if !std::path::Path::new(dir).is_dir() {
-            eprintln!("rar: cannot set work directory {dir}: no such directory");
-            process::exit(error::EXIT_BAD_COMMAND);
-        }
-    }
+    // WinRAR's `-w<p>` selects the directory used for temporary files and
+    // silently ignores a missing one (measured: `-w`, `-w.` and a bad path
+    // all succeed). It never changes the working directory, so neither do
+    // we: staging files stay next to their target, so an interrupted commit
+    // never crosses volumes.
+    let _work_dir = cli.work_dir.as_deref();
     if let Some(spec) = cli.misc.priority.as_deref()
         && let Err(message) = priority::apply(spec)
     {
