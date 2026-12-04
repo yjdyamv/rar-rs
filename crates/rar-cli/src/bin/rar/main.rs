@@ -297,7 +297,7 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
             // normalized switches.
             let (password, positionals) = split_external_args(&ext[1..]);
             // `i<string>` (and `ic`/`ih` variants) find strings in members.
-            if name.len() > 1 && name.starts_with('i') {
+            if name.starts_with('i') {
                 list::cmd_find(&name, &positionals, password.as_deref())
             // WinRAR's canonical `rv[N]` embeds the count in the command
             // token (`rar rv3 data.part01.rar`); route those here.

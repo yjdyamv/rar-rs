@@ -129,8 +129,7 @@ pub(crate) enum Command {
     /// Verbosely list technical (like `vt`; `vta` is accepted as an alias)
     #[command(visible_aliases = ["vt", "vta"])]
     VerboseListTechnical(ListArgs),
-    /// Show archive info
-    #[command(visible_alias = "i")]
+    /// Show archive info (rar-rs extension; WinRAR's `i` is the search)
     Info(ArchiveArgs),
     /// Unknown commands starting with `i` are the string search: `rar i<string>`
     #[command(external_subcommand)]

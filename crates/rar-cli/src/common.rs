@@ -404,24 +404,57 @@ fn drop_undeclared(args: Vec<String>, cmd: &clap::Command) -> Vec<String> {
 /// The `unrar` binary shares this module but has no external commands.
 #[allow(dead_code)]
 pub fn switches_after_external_command(args: Vec<String>) -> Vec<String> {
-    let is_external = |arg: &String| -> bool {
-        (arg.len() > 1 && arg.starts_with('i'))
+    let is_external = |arg: &str| -> bool {
+        arg == "i"
+            || (arg.len() > 1 && arg.starts_with('i'))
             || (arg.len() >= 2
                 && (arg.starts_with("rv") || arg.starts_with("rr"))
                 && arg[2..].chars().all(|c| c.is_ascii_digit() || c == '%'))
             // `s<module>` converts the archive with the named SFX module.
             || (arg.len() > 1 && arg.starts_with('s') && !arg.starts_with("--"))
     };
-    let Some(index) = args.iter().position(is_external) else {
+    // The command token is the first argument that is not a switch; anything
+    // earlier is WinRAR's "switches before the command" form.
+    let Some(index) = args.iter().position(|arg| !arg.starts_with("--")) else {
         return args;
     };
-    if index == 0 || !args[..index].iter().all(|arg| arg.starts_with("--")) {
+    if !is_external(&args[index]) {
         return args;
     }
-    let mut reordered = Vec::with_capacity(args.len());
+    // clap hands an external subcommand every remaining argument verbatim,
+    // flags included. Top-level switches (`-idq`) must sit in front of the
+    // token for the global parser; subcommand-scoped ones (`-p<pw>`,
+    // `-rr<N>`) must stay right after it, where the external splitter reads
+    // them.
+    let mut globals: Vec<String> = Vec::new();
+    let mut locals: Vec<String> = Vec::new();
+    let mut rest: Vec<String> = Vec::new();
+    for (position, arg) in args.iter().enumerate() {
+        if position == index {
+            continue;
+        }
+        if !arg.starts_with("--") {
+            rest.push(arg.clone());
+            continue;
+        }
+        let global = arg == "--quiet"
+            || arg == "--silent"
+            || arg == "--err"
+            || arg == "--no-config"
+            || arg.starts_with("--id=");
+        if global {
+            globals.push(arg.clone());
+        } else {
+            locals.push(arg.clone());
+        }
+    }
+    if globals.is_empty() && locals.is_empty() {
+        return args;
+    }
+    let mut reordered = globals;
     reordered.push(args[index].clone());
-    reordered.extend(args[..index].iter().cloned());
-    reordered.extend(args[index + 1..].iter().cloned());
+    reordered.extend(locals);
+    reordered.extend(rest);
     reordered
 }
 

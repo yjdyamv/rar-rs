@@ -2041,3 +2041,71 @@ fn oc_compresses_extracted_files() {
     }
     assert_ne!(attrs & FILE_ATTRIBUTE_COMPRESSED, 0);
 }
+
+#[test]
+fn find_string_matches_winrar_output_shape() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"alpha\nMATCH one\nbeta\n").unwrap();
+    std::fs::write(dir.path().join("b.txt"), b"nothing here\n").unwrap();
+    let archive = dir.path().join("f.rar");
+    let run = |args: &[&str], stdin: Option<&[u8]>| {
+        use std::io::Write;
+        let mut command = std::process::Command::new(RAR_CLI);
+        command.args(args).current_dir(dir.path());
+        command
+            .stdin(if stdin.is_some() {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        if let Some(bytes) = stdin {
+            child.stdin.as_mut().unwrap().write_all(bytes).unwrap();
+        }
+        let output = child.wait_with_output().unwrap();
+        (
+            output.status,
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (status, _, err) = run(&["a", "-idq", "-m0", "f.rar", "a.txt", "b.txt"], None);
+    assert!(status.success(), "{err}");
+    let _ = &archive;
+
+    let (status, out, _) = run(&["i=match", "f.rar"], None);
+    assert!(status.success());
+    assert!(out.contains("Found  f.rar / a.txt"), "{out:?}");
+    assert!(!out.contains("b.txt"), "{out:?}");
+    // Text context starts at the matched line, indented by two spaces.
+    assert!(out.contains("  MATCH one beta"), "{out:?}");
+    assert!(out.ends_with("Done\n"), "{out:?}");
+
+    let (_, out, _) = run(&["ic=match", "f.rar"], None);
+    assert!(!out.contains("Found"), "ic is case sensitive: {out:?}");
+    let (_, out, _) = run(&["ic=MATCH", "f.rar"], None);
+    assert!(out.contains("Found  f.rar / a.txt"), "{out:?}");
+
+    let (_, out, _) = run(&["ih=4d41544348", "f.rar"], None);
+    assert!(out.contains("Found  f.rar / a.txt"), "{out:?}");
+    assert!(
+        out.contains("4d-41-54-43-48"),
+        "hex bytes dash-joined: {out:?}"
+    );
+
+    // Trailing member masks restrict the search.
+    let (_, out, _) = run(&["i=match", "f.rar", "b.txt"], None);
+    assert!(!out.contains("Found"), "{out:?}");
+
+    // A bare `i` uses an empty needle and marks every member.
+    let (_, out, _) = run(&["i", "f.rar"], None);
+    assert!(out.contains("Found  f.rar / a.txt"), "{out:?}");
+    assert!(out.contains("Found  f.rar / b.txt"), "{out:?}");
+
+    // `-idq` silences the report but keeps exit 0.
+    let (status, out, _) = run(&["i=match", "-idq", "f.rar"], None);
+    assert!(status.success());
+    assert!(out.is_empty(), "{out:?}");
+}

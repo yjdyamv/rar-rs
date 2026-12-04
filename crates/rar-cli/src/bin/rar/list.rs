@@ -61,34 +61,33 @@ where
     }
     crate::ops::finish_read(damaged)
 }
-/// Find a string in member contents (like `rar i<string>`).
+/// Find a string in member contents (like `rar i[i|c|h|t]=<str>`).
 ///
-/// The search string is attached to the command: `rar i<str> archive.rar`,
-/// with optional modifiers `ic` (case sensitive) and `ih` (hex bytes).
-/// `password` comes from the external command's trailing switch block.
+/// The needle is attached to the command: `rar i<str> archive.rar` for the
+/// simplified form, or `rar ic=<str> archive.rar` with modifiers. Output
+/// matches WinRAR: one `Found  <archive> / <member>` line per matching
+/// member, then a single context line indented by two spaces. Text mode
+/// shows the matched line (up to 69 bytes from its start, control bytes as
+/// spaces); hex mode shows a small window around the match with the matched
+/// bytes dash-joined. `-idq` silences the trailer.
 pub(crate) fn cmd_find(cmd: &str, args: &[String], password: Option<&str>) -> CliResult<()> {
     if args.is_empty() {
-        return Err("usage: rar i<string> <archive.rar>".into());
+        return Err("usage: rar i[i|c|h|t]=<string> <archive.rar>".into());
     }
-    let mut rest = &cmd[1..];
-    let mut case_sensitive = false;
-    let mut hex = false;
-    if let Some(r) = rest.strip_prefix("c") {
-        case_sensitive = true;
-        rest = r;
-    } else if let Some(r) = rest.strip_prefix("h") {
-        hex = true;
-        rest = r;
-    } else if let Some(r) = rest.strip_prefix("i") {
-        rest = r;
-    }
-    rest = rest.strip_prefix('=').unwrap_or(rest);
-    if rest.is_empty() {
-        return Err("usage: rar i<string> <archive.rar>".into());
-    }
-    let archive_path = &args[0];
-    let needle: Vec<u8> = if hex {
-        let digits: String = rest.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    let spec = &cmd[1..];
+    let (modifiers, needle_text) = match spec.split_once('=') {
+        Some((modifiers, needle)) => (modifiers, needle),
+        None => ("", spec),
+    };
+    let case_sensitive = modifiers.contains('c');
+    let hex = modifiers.contains('h');
+    // `t` searches the member bytes as ANSI/OEM as well as UTF-16.
+    let wide = modifiers.contains('t');
+    let mut needle: Vec<u8> = if hex {
+        let digits: String = needle_text
+            .chars()
+            .filter(|c| c.is_ascii_hexdigit())
+            .collect();
         if !digits.len().is_multiple_of(2) {
             return Err("hex search string must have an even number of digits".into());
         }
@@ -97,47 +96,123 @@ pub(crate) fn cmd_find(cmd: &str, args: &[String], password: Option<&str>) -> Cl
             .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
             .collect()
     } else {
-        rest.as_bytes().to_vec()
+        needle_text.as_bytes().to_vec()
     };
-    if needle.is_empty() {
-        return Err("empty search string".into());
-    }
+    let folded = |bytes: &[u8]| -> Vec<u8> {
+        if case_sensitive {
+            bytes.to_vec()
+        } else {
+            bytes.to_ascii_lowercase()
+        }
+    };
+    needle = folded(&needle);
+
+    let archive_path = &args[0];
+    let masks = &args[1..];
     let mut rar = ops::open_reader(archive_path, password).map_err(|e| format!("open: {e}"))?;
     let damaged = ops::report_damage(&rar);
     let entries: Vec<(rar_rs::EntryId, String)> = rar
         .entries()
-        .filter(|e| !e.is_dir())
-        .map(|e| (e.id(), e.name().to_string()))
+        .filter(|entry| !entry.is_dir())
+        .filter(|entry| crate::name_policy::member_matches(entry.name(), masks, &[]))
+        .map(|entry| (entry.id(), entry.name().to_string()))
         .collect();
     for (id, name) in entries {
-        let data = match rar.read_entry(id) {
-            Ok(d) => d,
-            Err(_) => continue,
+        let Ok(data) = rar.read_entry(id) else {
+            continue;
         };
-        let (haystack, n) = if case_sensitive {
-            (data.clone(), needle.clone())
+        let haystack = folded(&data);
+        let mut hit = if needle.is_empty() {
+            Some(0)
         } else {
-            (data.to_ascii_lowercase(), needle.to_ascii_lowercase())
+            haystack
+                .windows(needle.len())
+                .position(|window| window == needle.as_slice())
         };
-        if !haystack.windows(n.len()).any(|w| w == n.as_slice()) {
+        if hit.is_none() && wide && !needle.is_empty() {
+            let mut wide_needle: Vec<u8> = Vec::with_capacity(needle.len() * 2);
+            for byte in &needle {
+                wide_needle.push(*byte);
+                wide_needle.push(0);
+            }
+            hit = haystack
+                .windows(wide_needle.len())
+                .position(|window| window == wide_needle.as_slice());
+        }
+        let Some(position) = hit else {
+            continue;
+        };
+        crate::info!("Found  {archive_path} / {name}");
+        if needle.is_empty() {
             continue;
         }
-        println!("Found  {archive_path} / {name}");
-        for line in String::from_utf8_lossy(&data).split('\n') {
-            let (h, n2) = if case_sensitive {
-                (line.as_bytes().to_vec(), needle.clone())
-            } else {
-                (
-                    line.to_ascii_lowercase().into_bytes(),
-                    needle.to_ascii_lowercase(),
-                )
-            };
-            if h.windows(n2.len()).any(|w| w == n2.as_slice()) {
-                println!("{line}");
-            }
-        }
+        let context = if hex {
+            hex_context(&data, position, needle.len())
+        } else {
+            text_context(&data, position)
+        };
+        crate::info!("  {context}");
     }
+    crate::info!("Done");
     ops::finish_read(damaged)
+}
+
+/// The WinRAR text-mode context line: from the start of the matched line,
+/// at most 69 bytes, control bytes replaced by spaces, with one trailing
+/// space when the window reached the end of the member.
+fn text_context(data: &[u8], position: usize) -> String {
+    const WIDTH: usize = 69;
+    let start = data[..position]
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |newline| newline + 1);
+    let end = (start + WIDTH).min(data.len());
+    let mut out: String = data[start..end]
+        .iter()
+        .map(|&byte| {
+            if byte < 0x20 || byte == 0x7f {
+                ' '
+            } else {
+                byte as char
+            }
+        })
+        .collect();
+    if end == data.len() {
+        // WinRAR adds one trailing space when the window reaches EOF.
+        out.push(' ');
+    }
+    out
+}
+
+/// The WinRAR hex-mode context line: five bytes either side of the match,
+/// printable bytes as text (`?` otherwise), then the bytes as hex with the
+/// matched run joined by dashes.
+fn hex_context(data: &[u8], position: usize, length: usize) -> String {
+    let start = position.saturating_sub(5);
+    let end = (position + length + 5).min(data.len());
+    let window = &data[start..end];
+    let match_start = position - start;
+    let match_end = match_start + length.min(data.len() - position);
+    let mut text = String::new();
+    for &byte in window {
+        text.push(if (0x20..0x7f).contains(&byte) {
+            byte as char
+        } else {
+            '?'
+        });
+    }
+    let mut hex = String::new();
+    for (index, byte) in window.iter().enumerate() {
+        if index > 0 {
+            hex.push(if index > match_start && index < match_end {
+                '-'
+            } else {
+                ' '
+            });
+        }
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    format!("{text} ( {hex} )")
 }
 
 /// Verbose list (like `rar v`): adds the packed size, ratio and checksum
