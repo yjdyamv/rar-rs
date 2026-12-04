@@ -77,6 +77,7 @@ fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
     let new_numbering = scan.new_numbering;
     let damaged = scan.damaged;
     let saw_main = scan.saw_main;
+    let saw_endarc = scan.saw_endarc;
     scan.finish()?;
     // A stream that never carried a main header (signature only, or truncated
     // before it) is corrupt: report it instead of publishing an empty catalog
@@ -86,6 +87,7 @@ fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
     }
     cx.set_archive_solid(archive_solid);
     cx.read_ctx_mut().legacy.new_numbering = new_numbering;
+    cx.read_ctx_mut().legacy.saw_endarc = saw_endarc;
     cx.read_ctx_mut().salvage_damaged = damaged;
     cx.replace_catalog(out);
     Ok(())

@@ -512,17 +512,31 @@ impl RarArchive {
         password: &str,
         volume_size: Option<u64>,
     ) -> RarResult<Self> {
-        Self::open_append_options(path, password, volume_size, false)
+        Self::open_append_options(
+            path,
+            password,
+            volume_size,
+            false,
+            false,
+            false,
+            true,
+            false,
+        )
     }
 
     /// Like [`Self::open_append_rewrite`], also carrying the `-ams` flag into
     /// the write context before the append prepares its staged rewrite (a
     /// volume set is rebuilt inside `prepare_append`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_append_options(
         path: impl AsRef<Path>,
         password: &str,
         volume_size: Option<u64>,
         save_archive_metadata: bool,
+        save_ctime: bool,
+        save_atime: bool,
+        save_mtime: bool,
+        time_precision_seconds: bool,
     ) -> RarResult<Self> {
         if volume_size == Some(0) {
             return Err(RarError::invalid_option(
@@ -536,6 +550,10 @@ impl RarArchive {
         };
         let mut archive = Self::new_for_mode(path.as_ref().to_path_buf(), Mode::Append, pw);
         archive.write_ctx_mut().meta.save_archive_metadata = save_archive_metadata;
+        archive.write_ctx_mut().meta.ctime = save_ctime;
+        archive.write_ctx_mut().meta.atime = save_atime;
+        archive.write_ctx_mut().meta.mtime = save_mtime;
+        archive.write_ctx_mut().meta.time_precision_seconds = time_precision_seconds;
         archive.write_ctx_mut().append_volume_size = volume_size;
         if let Err(error) = crate::format::shared::extract::open::open_read(&mut archive)
             .and_then(|()| archive.prepare_append())
@@ -543,7 +561,60 @@ impl RarArchive {
             archive.abort();
             return Err(error);
         }
+        // The write context is built from the caller's `CreateOptions`, whose
+        // version defaults to RAR5. An append to a legacy container must emit
+        // members with the archive's own `unp_ver` (otherwise they are stamped
+        // as RAR 2.0 headers and the ENDARC block is skipped).
+        if archive.is_rar4() && archive.write_ctx().solid.rar4_unp_ver == 0 {
+            let unp_ver = archive
+                .entries
+                .first()
+                .map(|entry| entry.header.unp_ver)
+                .filter(|version| *version != 0)
+                .unwrap_or(29);
+            archive.write_ctx_mut().solid.rar4_unp_ver = unp_ver;
+        }
         Ok(archive)
+    }
+
+    /// The writer version that reproduces this archive's container when its
+    /// members are re-emitted ("plain `a` never changes the format").
+    ///
+    /// The member `unp_ver` alone is not enough: RAR 3.0+ containers store
+    /// STORE members as `unp_ver 20`, while a genuine RAR 2.0 archive has no
+    /// `ENDARC_HEAD` block. The end block (or a member already at 29+) marks
+    /// the modern container; anything else is the oldest member's era.
+    pub(crate) fn container_version(&self) -> crate::version::ArchiveVersion {
+        use crate::version::ArchiveVersion;
+        if !self.is_rar4() {
+            return if self
+                .entries
+                .iter()
+                .any(|entry| entry.header.comp_version == 1)
+            {
+                ArchiveVersion::V70
+            } else {
+                ArchiveVersion::V50
+            };
+        }
+        let endarc = self
+            .read
+            .as_ref()
+            .is_some_and(|read| read.legacy.saw_endarc);
+        let newest = self
+            .entries
+            .iter()
+            .map(|entry| entry.header.unp_ver)
+            .max()
+            .unwrap_or(0);
+        if endarc || newest >= 29 {
+            return if newest >= 36 {
+                ArchiveVersion::V36
+            } else {
+                ArchiveVersion::V29
+            };
+        }
+        ArchiveVersion::from_unp_ver(newest).unwrap_or(ArchiveVersion::V20)
     }
 
     /// Original archive name and creation time saved by `-ams`, if the

@@ -146,6 +146,8 @@ pub(crate) struct Rar4VolumeScan {
     pub new_numbering: bool,
     /// Set when a salvage scan had to resync past a corrupt block.
     pub damaged: bool,
+    /// Set when a RAR 3.x/4.x end-of-archive block terminated a volume.
+    pub saw_endarc: bool,
     /// Set once a main header has been seen. A stream carrying only the
     /// signature (no `MAIN_HEAD`) is not a valid archive; without this the
     /// scan published an empty catalog and `t`/`l` reported success.
@@ -284,7 +286,10 @@ impl Rar4VolumeScan {
                         out.push(done);
                     }
                 }
-                ENDARC_HEAD => break,
+                ENDARC_HEAD => {
+                    self.saw_endarc = true;
+                    break;
+                }
                 COMM_HEAD => {
                     // Standalone per-member comment block (RAR 3.x/4.x
                     // layout): it follows the member's data. Attach it to

@@ -3128,3 +3128,36 @@ fn rar4_exact_recovery_sectors_clamp_and_zero_disables() {
     assert_eq!(create("-rr0"), 1072);
     assert_eq!(create("-rr0%"), 1072);
 }
+
+#[test]
+fn rar4_update_keeps_the_container_version() {
+    // Replacing a member used to rebuild the archive from the first entry's
+    // `unp_ver`, and a `-m0` member reads back as `unp_ver 20` even inside a
+    // RAR 3+ container. The recreated archive then got RAR 2.0 window bits
+    // (0x80 instead of 0x20), lost its extended-time area and skipped the
+    // ENDARC block. WinRAR 6.23 keeps the container at v29.
+    let dir = make_temp_dir();
+    let member = dir.path().join("z.bin");
+    std::fs::write(&member, [0u8; 5000]).unwrap();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    run(&["a", "-idq", "-ma4", "-m0", "u.rar", "z.bin"]);
+    std::fs::write(&member, [1u8; 5010]).unwrap();
+    run(&["a", "-idq", "-ma4", "-m0", "u.rar", "z.bin"]);
+
+    let bytes = std::fs::read(dir.path().join("u.rar")).unwrap();
+    // Signature(7) + MAIN_HEAD(13) then the FILE_HEAD.
+    let file_head = 20;
+    assert_eq!(&bytes[file_head + 2..file_head + 3], &[0x74]);
+    let flags = u16::from_le_bytes([bytes[file_head + 3], bytes[file_head + 4]]);
+    assert_eq!(flags, 0x9020, "window bits and extended time must survive");
+    assert_eq!(bytes[file_head + 24], 20, "STORE members stay unp_ver 20");
+    let tail = &bytes[bytes.len() - 7..];
+    assert_eq!(tail[2], 0x7b, "ENDARC block must be written: {tail:02x?}");
+}

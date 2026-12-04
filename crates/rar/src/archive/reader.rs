@@ -464,6 +464,12 @@ impl ArchiveReader {
         self.archive.read_ctx_mut().overwrite_prompt = prompt;
     }
 
+    /// The container version a rewrite should target when re-emitting this
+    /// archive's members (RAR 1.5–4 only; RAR5 returns `V50`).
+    pub fn container_version(&self) -> crate::version::ArchiveVersion {
+        self.archive.container_version()
+    }
+
     /// Original archive name and creation time saved by `-ams`, if the
     /// archive carries the main-header metadata record.
     pub fn archive_metadata(&mut self) -> RarResult<Option<(String, std::time::SystemTime)>> {

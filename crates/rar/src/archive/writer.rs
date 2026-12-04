@@ -611,13 +611,33 @@ impl fmt::Debug for WriterOptions {
 }
 
 /// Options used by [`ArchiveWriter::append_with`].
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct AppendOptions {
     password: Option<Password>,
     dictionary_size: Option<DictionarySize>,
     thread_count: Option<ThreadCount>,
     volume_size: Option<u64>,
     save_archive_metadata: bool,
+    save_ctime: bool,
+    save_atime: bool,
+    save_mtime: bool,
+    time_precision_seconds: bool,
+}
+
+impl Default for AppendOptions {
+    fn default() -> Self {
+        Self {
+            password: None,
+            dictionary_size: None,
+            thread_count: None,
+            volume_size: None,
+            save_archive_metadata: false,
+            save_ctime: false,
+            save_atime: false,
+            save_mtime: true,
+            time_precision_seconds: false,
+        }
+    }
 }
 
 impl AppendOptions {
@@ -663,6 +683,35 @@ impl AppendOptions {
         self
     }
 
+    /// Save the creation time (`-tsc`) in the appended members' headers.
+    #[must_use]
+    pub fn save_ctime(mut self, enabled: bool) -> Self {
+        self.save_ctime = enabled;
+        self
+    }
+
+    /// Save the last access time (`-tsa`) in the appended members' headers.
+    #[must_use]
+    pub fn save_atime(mut self, enabled: bool) -> Self {
+        self.save_atime = enabled;
+        self
+    }
+
+    /// Save the modification time (`-tsm`). Defaults to enabled, matching
+    /// [`WriterOptions`].
+    #[must_use]
+    pub fn save_mtime(mut self, enabled: bool) -> Self {
+        self.save_mtime = enabled;
+        self
+    }
+
+    /// Store timestamps at whole-second precision (`-ts...1`).
+    #[must_use]
+    pub fn time_precision_seconds(mut self, enabled: bool) -> Self {
+        self.time_precision_seconds = enabled;
+        self
+    }
+
     /// Reshape the archive into a multi-volume set of `bytes` bytes (WinRAR
     /// `-v` on an existing archive, which the official tools refuse). A
     /// single-volume archive becomes a set; an existing set is rebuilt at the
@@ -682,6 +731,10 @@ impl fmt::Debug for AppendOptions {
             .field("thread_count", &self.thread_count)
             .field("volume_size", &self.volume_size)
             .field("save_archive_metadata", &self.save_archive_metadata)
+            .field("save_ctime", &self.save_ctime)
+            .field("save_atime", &self.save_atime)
+            .field("save_mtime", &self.save_mtime)
+            .field("time_precision_seconds", &self.time_precision_seconds)
             .finish()
     }
 }
@@ -828,6 +881,10 @@ impl ArchiveWriter {
             options.password.as_deref().unwrap_or(""),
             options.volume_size,
             options.save_archive_metadata,
+            options.save_ctime,
+            options.save_atime,
+            options.save_mtime,
+            options.time_precision_seconds,
         )?;
         let configure = (|| {
             if let Some(size) = options.dictionary_size {

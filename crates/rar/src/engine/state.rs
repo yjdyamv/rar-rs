@@ -73,6 +73,10 @@ pub(crate) struct LegacyReadState {
     pub decoded_through: isize,
     /// The legacy volume set used MHD_NEWNUMBERING (`.partN.rar` naming).
     pub new_numbering: bool,
+    /// A RAR4 `ENDARC_HEAD` block terminated the last volume. RAR 3.0+ writes
+    /// it, RAR 2.x does not; it distinguishes a modern container holding
+    /// `unp_ver 20` STORE members from a real RAR 2.0 archive when appending.
+    pub saw_endarc: bool,
     /// RAR 1.3/1.4 main-header flags of the first opened volume (`RE~^`
     /// family; comment/volume/solid bits).
     pub rar13_flags: u8,
@@ -87,6 +91,7 @@ impl Default for LegacyReadState {
             decoder: None,
             decoded_through: -1,
             new_numbering: false,
+            saw_endarc: false,
             rar13_flags: 0,
             rar13_extra: Vec::new(),
         }
