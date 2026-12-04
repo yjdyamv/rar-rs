@@ -940,13 +940,16 @@ const PREFIX_SWITCHES: &[(&str, &str)] = &[
     ("-ep4", "--exclude-prefix="),
     ("-sfx", "--sfx-module="),
     ("-ver", "--version-control="),
+    // `-mes` is the only supported `-me` parameter and is its own switch;
+    // it must be matched before the `-me` prefix form (and, like every
+    // four-character prefix, before the three-character entries).
+    ("-mes", "--skip-encrypted"),
+    ("-ams", "--save-archive-metadata"),
+    ("-amr", "--restore-archive-meta"),
     ("-log", "--log="),
     ("-mt", "--threads="),
     ("-ms", "--store-types="),
     ("-mc", "--mc="),
-    // `-mes` is the only supported `-me` parameter and is its own switch;
-    // it must be matched before the `-me` prefix form.
-    ("-mes", "--skip-encrypted"),
     ("-me", "--me="),
     ("-ma", "--archive-format="),
     ("-md", "--dict-size="),
@@ -959,8 +962,6 @@ const PREFIX_SWITCHES: &[(&str, &str)] = &[
     ("-ri", "--priority="),
     ("-oi", "--identical="),
     ("-om", "--mark-web="),
-    ("-ams", "--save-archive-metadata"),
-    ("-amr", "--restore-archive-meta"),
     ("-am", "--archive-meta="),
     ("-op", "--output-path="),
     ("-ta", "--after="),
@@ -1472,6 +1473,9 @@ mod tests {
             ("-hpsecret", "--header-encrypt=secret"),
             ("-rv3", "--recovery-volumes=3"),
             ("-agfmt", "--auto-name=fmt"),
+            ("-mes", "--skip-encrypted"),
+            ("-ams", "--save-archive-metadata"),
+            ("-amr", "--restore-archive-meta"),
         ] {
             assert_eq!(normalize_switch(input), expected, "{input}");
         }
