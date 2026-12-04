@@ -140,7 +140,14 @@ fn encode_with(charset: Charset, text: &str) -> Vec<u8> {
 }
 
 /// Encode a redirected message for `-sc…r`; `None` keeps the UTF-8 bytes.
+///
+/// Rar.txt marks object `R` as Windows-only, and the Unix build leaves
+/// redirected output in the native encoding, so the switch is accepted but
+/// inert off Windows.
 pub fn encode_message(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !cfg!(windows) {
+        return None;
+    }
     let text = String::from_utf8_lossy(bytes);
     encode(&text, OBJECT_REDIRECT)
 }

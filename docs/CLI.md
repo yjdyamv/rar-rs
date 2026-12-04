@@ -249,9 +249,11 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   Objects: `G` `-ilog` log files, `L` `@listfile`s, `C` comment files
   (`-z`, `c`, `cf`, `ch`, `cw`), `R` messages written to redirected files or
   pipes; without objects the charset applies to all. Comment files and `cw`
-  output carry a BOM like WinRAR's; redirected messages do not. Conversion to
-  a legacy code page replaces unrepresentable characters (`?` on hosts
-  without the Windows code pages).
+  output carry a BOM like WinRAR's; redirected messages do not. Object `R`
+  is Windows-only like Rar.txt says: the Unix build accepts the switch but
+  leaves redirected output in the native encoding. Conversion to a legacy
+  code page replaces unrepresentable characters (`?` on hosts without the
+  Windows code pages).
 - `-os` / `-ow` — NTFS streams / owner
 - `-om[-|1][=ext;ext]` — propagate the archive's Mark of the Web to extracted
   files: zone value only, every field with `1`, optional extension filter

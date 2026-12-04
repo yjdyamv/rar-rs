@@ -2248,10 +2248,15 @@ fn charset_switch_decodes_lists_encodes_messages_and_comments() {
     );
     assert_eq!(text, "hi\n");
 
-    // `lb -scur`: redirected messages become UTF-16LE without a BOM.
+    // `lb -scur`: redirected messages become UTF-16LE without a BOM. The
+    // object is Windows-only, so other hosts keep the native encoding.
     let out = run(&["lb", "-scur", "s.rar"]);
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(&out.stdout[..4], b"a\0.\0", "{:?}", out.stdout);
+    if cfg!(windows) {
+        assert_eq!(&out.stdout[..4], b"a\0.\0", "{:?}", out.stdout);
+    } else {
+        assert_eq!(out.stdout, b"a.txt\n", "{:?}", out.stdout);
+    }
 
     // A bad or missing charset is rejected with exit 7.
     assert_eq!(run(&["l", "-scx", "s.rar"]).status.code(), Some(7));
