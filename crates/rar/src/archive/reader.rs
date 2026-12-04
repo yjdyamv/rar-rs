@@ -542,6 +542,13 @@ impl ArchiveReader {
         self.archive.read_ctx().main_header_damaged
     }
 
+    /// Name of the service block the file ends inside, if the scan stopped
+    /// mid-record. WinRAR reports `Truncated at the service block: <name>`
+    /// and treats such an archive as damaged even with every member intact.
+    pub fn truncated_service(&self) -> Option<&str> {
+        self.archive.read_ctx().truncated_service.as_deref()
+    }
+
     /// Whether any catalogued member came from a header whose checksum
     /// failed ([`ArchiveEntry::damaged`]).
     ///

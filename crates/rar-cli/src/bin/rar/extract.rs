@@ -94,8 +94,20 @@ pub(crate) fn cmd_extract(
     );
     let mut rar = ops::open_reader(&source, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);
+    let service_truncated = ops::report_truncated_service(&rar, false) > 0;
     if !args.stdout {
         crate::progress::begin("Extracting", &format!("Extracting from {}", args.archive));
+    }
+    if service_truncated {
+        // WinRAR extracts nothing when the file ends inside a service record
+        // and reports it as a non-fatal error.
+        if !args.stdout {
+            // Official extraction prints the notice twice: once with the
+            // opening line and once when it gives up.
+            crate::ops::report_truncated_service(&rar, true);
+            crate::info!("No files to extract");
+        }
+        return Err(error::CliError::silent(error::EXIT_WARNING));
     }
     let extracted = match ops::extract(&mut rar, &request) {
         Ok(extracted) => extracted,
@@ -299,8 +311,20 @@ pub(crate) fn cmd_extract_flat(
     );
     let mut rar = ops::open_reader(&source, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);
+    let service_truncated = ops::report_truncated_service(&rar, false) > 0;
     if !args.stdout {
         crate::progress::begin("Extracting", &format!("Extracting from {}", args.archive));
+    }
+    if service_truncated {
+        // WinRAR extracts nothing when the file ends inside a service record
+        // and reports it as a non-fatal error.
+        if !args.stdout {
+            // Official extraction prints the notice twice: once with the
+            // opening line and once when it gives up.
+            crate::ops::report_truncated_service(&rar, true);
+            crate::info!("No files to extract");
+        }
+        return Err(error::CliError::silent(error::EXIT_WARNING));
     }
     let extracted = match ops::extract(&mut rar, &request) {
         Ok(extracted) => extracted,

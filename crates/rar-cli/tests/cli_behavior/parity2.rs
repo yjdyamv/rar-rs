@@ -3443,3 +3443,58 @@ fn update_rebuild_keeps_encryption_and_the_archive_comment() {
         Some(b"kept comment\n".as_slice())
     );
 }
+
+#[test]
+fn truncated_service_record_reports_like_winrar() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("r.bin"), vec![7u8; 200_000]).unwrap();
+    let created = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["a", "-idq", "-m0", "q.rar", "r.bin"])
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+
+    // Cut the file inside the quick-open record's name, after the member
+    // data and the end block.
+    let mut bytes = std::fs::read(dir.path().join("q.rar")).unwrap();
+    let qo = bytes
+        .windows(2)
+        .rposition(|window| window == b"QO")
+        .expect("quick-open record");
+    bytes.truncate(qo + 6);
+    std::fs::write(dir.path().join("q.rar"), &bytes).unwrap();
+
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let notice = "Truncated at the service block: quick open information";
+
+    let listed = run(&["l", "q.rar"]);
+    assert_eq!(listed.status.code(), Some(1), "{listed:?}");
+    assert!(
+        String::from_utf8_lossy(&listed.stderr).contains(notice),
+        "{listed:?}"
+    );
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("r.bin"));
+
+    let tested = run(&["t", "-y", "q.rar"]);
+    assert_eq!(tested.status.code(), Some(1), "{tested:?}");
+    assert!(
+        String::from_utf8_lossy(&tested.stderr).contains(notice),
+        "{tested:?}"
+    );
+    assert!(String::from_utf8_lossy(&tested.stdout).contains("Total errors: 1"));
+
+    let extracted = run(&["x", "-y", "q.rar", "out"]);
+    assert_eq!(extracted.status.code(), Some(1), "{extracted:?}");
+    assert!(
+        String::from_utf8_lossy(&extracted.stderr).contains(notice),
+        "{extracted:?}"
+    );
+    assert!(!dir.path().join("out").join("r.bin").exists());
+}

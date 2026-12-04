@@ -41,6 +41,9 @@ struct CatalogBuilder {
     damaged: bool,
     /// Set when the main archive header's CRC failed but its body parsed.
     main_damaged: bool,
+    /// Service record the scan could not finish because the file ended
+    /// inside it.
+    truncated_service: Option<String>,
     /// Set once a main archive header has been seen. A stream that never
     /// carries one (e.g. a file holding only the 8-byte signature) is not a
     /// valid archive; without this check it scanned to an empty catalog and
@@ -61,6 +64,7 @@ impl CatalogBuilder {
             max_kdf_strength,
             damaged: false,
             main_damaged: false,
+            truncated_service: None,
             saw_main: false,
         }
     }
@@ -106,7 +110,14 @@ impl CatalogBuilder {
                 crate::format::rar5::headers::read_block(stream, encr_key.as_ref())
             } {
                 Ok(Some(meta)) => meta,
-                Ok(None) => return Ok(false),
+                Ok(None) => {
+                    if block_start < volume_len
+                        && let Some(name) = classify_service_at(stream, block_start, volume_len)?
+                    {
+                        self.truncated_service = Some(name);
+                    }
+                    return Ok(false);
+                }
                 Err(error) => {
                     let salvageable =
                         salvage && encr_key.is_none() && !matches!(error, RarError::Io(_));
@@ -415,15 +426,28 @@ fn try_quick_open_entries(cx: &mut dyn Engine) -> RarResult<bool> {
         .and_then(|base| base.checked_add(qo_rel))
         .unwrap_or(u64::MAX);
     let stream = cx.stream_mut()?;
+    let file_len = crate::format::shared::stream_len(stream)?;
     stream.seek(SeekFrom::Start(qo_abs))?;
     // A corrupt QO block (bad CRC, malformed header) must fall back to
     // the full scan like a corrupt payload does; only I/O errors
     // propagate.
     let qo = match crate::format::rar5::headers::read_block(stream, None) {
         Ok(Some(qo)) => qo,
-        Ok(None) => return Ok(false),
+        Ok(None) => {
+            if qo_abs < file_len {
+                cx.read_ctx_mut().truncated_service =
+                    classify_service_at(stream, qo_abs, file_len)?;
+            }
+            return Ok(false);
+        }
         Err(RarError::Io(error)) => return Err(RarError::Io(error)),
-        Err(_) => return Ok(false),
+        Err(_) => {
+            if qo_abs < file_len {
+                cx.read_ctx_mut().truncated_service =
+                    classify_service_at(stream, qo_abs, file_len)?;
+            }
+            return Ok(false);
+        }
     };
     if qo.block_type != BLOCK_TYPE_SERVICE_HEADER {
         return Ok(false);
@@ -442,6 +466,9 @@ fn try_quick_open_entries(cx: &mut dyn Engine) -> RarResult<bool> {
         .read_to_end(&mut payload)
         .map_err(RarError::Io)?;
     if payload.len() as u64 != qo.raw.data_size {
+        if qo_abs < file_len {
+            cx.read_ctx_mut().truncated_service = classify_service_at(stream, qo_abs, file_len)?;
+        }
         return Ok(false);
     }
     match parse_quick_open_payload(&payload, qo_abs) {
@@ -525,6 +552,85 @@ pub(crate) fn rebuild_catalog_salvage(cx: &mut dyn Engine) -> RarResult<()> {
 /// without bound (the headers on disk are tiny, the entry objects are
 /// not), and a single continuing member is likewise bounded so its chunk
 /// vector cannot grow without limit.
+/// Detect a file that ends inside the quick-open record.
+///
+/// The record lives at a locator-declared offset, after the member data and
+/// the end block, so the sequential scan never reaches it. This check reads
+/// the main header for that offset and compares the record's declared size
+/// with the bytes actually present, which is what WinRAR reports.
+fn detect_qo_truncation(cx: &mut dyn Engine) -> RarResult<Option<String>> {
+    let base = cx.sfx_offset() + RAR5_SIGNATURE.len() as u64;
+    let stream = cx.stream_mut()?;
+    let saved = stream.stream_position()?;
+    let result = (|| {
+        stream.seek(SeekFrom::Start(base))?;
+        let Some(meta) = crate::format::rar5::headers::read_block(stream, None)? else {
+            return Ok(None);
+        };
+        if meta.block_type != BLOCK_TYPE_ARCHIVE_HEADER {
+            return Ok(None);
+        }
+        let ah = ArchiveHeader::from_raw(&meta.raw)?;
+        let Some(rel) = crate::format::rar5::headers::locator_quick_open_offset(&ah.extra_data)
+        else {
+            return Ok(None);
+        };
+        let qo_abs = base.saturating_add(rel);
+        let len = crate::format::shared::stream_len(stream)?;
+        if qo_abs >= len {
+            return Ok(None);
+        }
+        stream.seek(SeekFrom::Start(qo_abs))?;
+        match crate::format::rar5::headers::read_block(stream, None) {
+            Ok(Some(record)) if record.block_type == BLOCK_TYPE_SERVICE_HEADER => {
+                let end = record.data_offset.saturating_add(record.raw.data_size);
+                if end > len {
+                    classify_service_at(stream, qo_abs, len)
+                } else {
+                    Ok(None)
+                }
+            }
+            Ok(Some(_)) => Ok(None),
+            Ok(None) | Err(_) => classify_service_at(stream, qo_abs, len),
+        }
+    })();
+    let _ = stream.seek(SeekFrom::Start(saved));
+    result
+}
+
+/// Name the service record a cut archive ends inside.
+///
+/// The block header may itself be incomplete, so its type and name fields
+/// cannot be parsed; the file tail usually still carries the record's name
+/// bytes, which is what WinRAR prints.
+fn classify_service_at<R: Read + Seek>(
+    stream: &mut R,
+    block_start: u64,
+    file_len: u64,
+) -> RarResult<Option<String>> {
+    const TAIL: u64 = 256;
+    let start = block_start.min(file_len);
+    let len = (file_len - start).min(TAIL) as usize;
+    if len == 0 {
+        return Ok(None);
+    }
+    stream.seek(SeekFrom::Start(start))?;
+    let mut tail = vec![0u8; len];
+    stream.read_exact(&mut tail)?;
+    let name = if tail.windows(3).any(|w| w == b"CMT") {
+        "archive comment"
+    } else if tail.windows(2).any(|w| w == b"QO") {
+        "quick open information"
+    } else if tail.windows(2).any(|w| w == b"RR") {
+        "recovery record"
+    } else if tail.windows(3).any(|w| w == b"STM") {
+        "NTFS stream"
+    } else {
+        "service information"
+    };
+    Ok(Some(name.to_string()))
+}
+
 fn rebuild_catalog_capped(
     cx: &mut dyn Engine,
     max_entries: usize,
@@ -627,8 +733,12 @@ fn rebuild_catalog_capped(
     // catalog provably hold every member of the archive (see
     // [`ensure_complete_catalog`]).
     cx.read_ctx_mut().catalog_complete = saw_end_block;
+    if builder.truncated_service.is_none() {
+        builder.truncated_service = detect_qo_truncation(cx)?;
+    }
     cx.read_ctx_mut().salvage_damaged = builder.damaged;
     cx.read_ctx_mut().main_header_damaged = builder.main_damaged;
+    cx.read_ctx_mut().truncated_service = builder.truncated_service;
     let solid = cx.archive_solid() || builder.archive_solid;
     cx.set_archive_solid(solid);
     Ok(())

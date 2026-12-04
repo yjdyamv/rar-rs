@@ -35,6 +35,7 @@ where
     if !misc.auto_volumes {
         let mut rar = ops::open_reader_quick(&args.archive, args.password.password.as_deref())?;
         damaged += ops::report_damage(&rar);
+        damaged += ops::report_truncated_service(&rar, true);
         list(&mut rar, &args.archive, &names)?;
         write_list_logs(misc, &rar, &args.archive, &names)?;
         return crate::ops::finish_read(damaged);
@@ -55,6 +56,7 @@ where
         let name = path.to_string_lossy().into_owned();
         let mut rar = ops::open_reader_quick(&path, args.password.password.as_deref())?;
         damaged += ops::report_damage(&rar);
+        damaged += ops::report_truncated_service(&rar, true);
         list(&mut rar, &name, &names)?;
         write_list_logs(misc, &rar, &name, &names)?;
     }
@@ -110,6 +112,7 @@ pub(crate) fn cmd_find(cmd: &str, args: &[String], password: Option<&str>) -> Cl
     let masks = &args[1..];
     let mut rar = ops::open_reader(archive_path, password).map_err(|e| format!("open: {e}"))?;
     let damaged = ops::report_damage(&rar);
+    ops::report_truncated_service(&rar, true);
     let entries: Vec<(rar_rs::EntryId, String)> = rar
         .entries()
         .filter(|entry| !entry.is_dir())
@@ -243,6 +246,7 @@ pub(crate) fn cmd_test(args: &ListArgs, misc: &common::MiscSwitches) -> CliResul
     let mut rar = ops::open_reader(&source, args.password.password.as_deref())
         .map_err(|e| e.context("open"))?;
     let damaged = ops::report_damage(&rar);
+    let service_truncated = ops::report_truncated_service(&rar, true) > 0;
     // Official `t` reports an unmatched mask before the archive line.
     let catalog_has_members = rar.entries().next().is_some();
     if catalog_has_members
@@ -264,8 +268,16 @@ pub(crate) fn cmd_test(args: &ListArgs, misc: &common::MiscSwitches) -> CliResul
         crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?,
     )?;
     guard.disarm();
-    if !ops::MULTI_ARCHIVE.load(std::sync::atomic::Ordering::Relaxed) && report.failed() == 0 {
+    if !ops::MULTI_ARCHIVE.load(std::sync::atomic::Ordering::Relaxed)
+        && report.failed() == 0
+        && !service_truncated
+    {
         crate::progress::finish("All OK", true);
+    }
+    if service_truncated {
+        // WinRAR counts the cut record once, after the members verified.
+        crate::info!("Total errors: 1");
+        return Err(error::CliError::silent(error::EXIT_WARNING));
     }
     if report.failed() == 0 {
         // Every member verified, but a header had to be trusted anyway:
@@ -340,6 +352,7 @@ fn write_list_logs(
 pub(crate) fn cmd_info(args: &ArchiveArgs) -> CliResult<()> {
     let rar = ops::open_reader_quick(&args.archive, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);
+    ops::report_truncated_service(&rar, true);
 
     let files: Vec<_> = rar.entries().filter(|e| !e.is_dir()).collect();
     let dirs: Vec<_> = rar.entries().filter(|e| e.is_dir()).collect();

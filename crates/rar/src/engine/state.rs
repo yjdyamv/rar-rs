@@ -151,6 +151,11 @@ pub(crate) struct ReadState {
     /// still parsed: WinRAR reports `Corrupt header is found` +
     /// `Main archive header is corrupt` and keeps going.
     pub main_header_damaged: bool,
+    /// Name of a service block (quick-open record, recovery record, …) that
+    /// the scan could not finish because the file ended inside it. WinRAR
+    /// reports `Truncated at the service block: <name>` and treats the
+    /// archive as damaged even when every member is intact.
+    pub truncated_service: Option<String>,
 }
 
 impl Default for ReadState {
@@ -167,6 +172,7 @@ impl Default for ReadState {
             overwrite_prompt: None,
             salvage_damaged: false,
             main_header_damaged: false,
+            truncated_service: None,
         }
     }
 }

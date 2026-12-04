@@ -417,6 +417,7 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
                     .map_err(error::CliError::from)?;
                 let mut rar = ops::open_reader_quick(&args.archive, password)?;
                 let damaged = ops::report_damage(&rar);
+                ops::report_truncated_service(&rar, true);
                 ops::list_entries(
                     &mut rar,
                     &args.archive,
@@ -483,6 +484,7 @@ fn cmd_list_bare(
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
     let rar = ops::open_reader_quick(&args.archive, password)?;
     let damaged = ops::report_damage(&rar);
+    ops::report_truncated_service(&rar, true);
     ops::list_bare(&rar, &args.archive, &names, service);
     ops::finish_read(damaged)
 }
@@ -499,6 +501,7 @@ fn cmd_list_technical(
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
     let mut rar = ops::open_reader_quick(&args.archive, password)?;
     let damaged = ops::report_damage(&rar);
+    ops::report_truncated_service(&rar, true);
     ops::list_technical(&mut rar, &args.archive, &names, service);
     ops::finish_read(damaged)
 }
@@ -591,6 +594,11 @@ fn extract_one(
 ) -> CliResult<()> {
     let mut rar = ops::open_reader(archive, password)?;
     let damaged = ops::report_damage(&rar);
+    if ops::report_truncated_service(&rar, true) > 0 {
+        crate::ops::report_truncated_service(&rar, false);
+        crate::info!("No files to extract");
+        return Err(error::CliError::silent(error::EXIT_WARNING));
+    }
     if let Some(report) = ops::extract(&mut rar, request)? {
         if misc.ntfs_compressed {
             crate::attrs::compress_extracted(report.written());
@@ -688,6 +696,7 @@ fn cmd_list(
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
     let mut rar = ops::open_reader_quick(&args.archive, password)?;
     let damaged = ops::report_damage(&rar);
+    ops::report_truncated_service(&rar, true);
     ops::list_entries(&mut rar, &args.archive, &names, false, service);
     ops::finish_read(damaged)
 }
@@ -710,6 +719,7 @@ fn cmd_test(
     );
     let mut rar = ops::open_reader(&source, password)?;
     let damaged = ops::report_damage(&rar);
+    ops::report_truncated_service(&rar, true);
     let report = ops::verify_members(
         &mut rar,
         &names,
@@ -740,6 +750,7 @@ fn cmd_print(
 ) -> CliResult<()> {
     let mut rar = ops::open_reader(&args.archive, password)?;
     let damaged = ops::report_damage(&rar);
+    ops::report_truncated_service(&rar, true);
     ops::print_members(&mut rar, &args.files, max_dict_size)?;
     ops::finish_read(damaged)
 }

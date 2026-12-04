@@ -456,13 +456,14 @@ extraction whose volume set is missing a part leaves the member line at
 checksum error on stderr, `Total errors: 2`, and exits 6. `p` streams the volume-1 prefix first (the
 quick catalog is used when the strict one comes back empty), then reports the
 same way. A volume cut short *inside* a RAR5 member is reported as the member's
-checksum error plus `Unexpected end of archive` (exit 3) like WinRAR. Only
-the extra `Truncated at the service block: quick open information` line is
-missing: our reader notices the short data area but not the truncated
-quick-open service block. Likewise `p` on a missing volume prints the
-same `Cannot find volume` + member diagnostics and exits 6, but emits no
-payload prefix: the strict catalog is empty, so the readable part of the
-member in volume 1 is not streamed. `-kb` installs a CRC-failed member in
+checksum error plus `Unexpected end of archive` (exit 3) like WinRAR. A file
+that ends inside a service record (quick-open information, recovery record,
+archive comment, NTFS stream) is named: `l`/`t` print
+`Unexpected end of archive` + `Truncated at the service block: <name>` on
+stderr and exit 1 (`t` still verifies the members and prints
+`Total errors: 1`); `x` extracts nothing, prints the notice once with the
+opening line and once at the end, and exits 1. The notice's last line carries
+no newline, matching the official tools. `-kb` installs a CRC-failed member in
 full; Closing the `p` stdout pipe early (`rar p a.rar | head`) ends the run with
 exit 0 and no diagnostic, like the official tool. A *truncated* stored member
 is a known deviation — the library rejects

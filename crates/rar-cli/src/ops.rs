@@ -200,6 +200,33 @@ pub fn open_reader_quick(
 /// Returns how many members came from a corrupt header: a read command must
 /// complete normally and then exit 3 ([`finish_read`]), while a command that
 /// would rewrite the archive must refuse (see [`refuse_damaged`]).
+/// Set when the archive ends inside a service record. Listing, testing and
+/// extraction report it and exit 1 (WinRAR's non-fatal error code).
+pub static TRUNCATED_SERVICE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Print WinRAR's service-truncation notice and remember it for the exit
+/// code. Returns 1 when a notice was printed (or suppressed by `-inul`).
+pub fn report_truncated_service(rar: &ArchiveReader, final_notice: bool) -> usize {
+    let Some(name) = rar.truncated_service() else {
+        return 0;
+    };
+    TRUNCATED_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+    if crate::output::SILENT.load(std::sync::atomic::Ordering::Relaxed) {
+        return 1;
+    }
+    start_diagnostics();
+    crate::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
+    if final_notice {
+        // The official notice ends without a newline; the next message is
+        // expected to continue the line.
+        crate::conout::print_stderr(format_args!("Truncated at the service block: {name}"));
+    } else {
+        crate::conout::print_stderr(format_args!("Truncated at the service block: {name}\r\n"));
+    }
+    1
+}
+
 #[must_use]
 pub fn report_damage(rar: &ArchiveReader) -> usize {
     let family = rar.family();
@@ -241,6 +268,9 @@ pub fn report_damage(rar: &ArchiveReader) -> usize {
 /// is a warning, so the members are still listed/extracted and only the exit
 /// code says something was wrong.
 pub fn finish_read(damaged: usize) -> CliResult<()> {
+    if TRUNCATED_SERVICE.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(CliError::silent(crate::error::EXIT_WARNING));
+    }
     if damaged == 0 {
         return Ok(());
     }
