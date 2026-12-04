@@ -264,6 +264,14 @@ fn cmd_update_freshen(
                 .ok()
                 .map(|reader| reader.container_version())
         });
+        // A rebuild must keep the recovery record the erased set carried:
+        // the append path preserves it in place, but a delete that empties
+        // the archive drops it (same carry-over as the `a` replace path).
+        let carried_recovery = staged_path.exists().then(|| {
+            crate::ops::open_reader(staged_path, password.as_deref())
+                .ok()
+                .and_then(|mut reader| reader.recovery_record().ok().flatten())
+        });
 
         // Refresh members in place when possible: WinRAR keeps a refreshed
         // member in its own slot, while delete + append moves it to the end.
@@ -406,6 +414,32 @@ fn cmd_update_freshen(
                 }
                 if let Some(bits) = rar4_dict_bits {
                     writer_opts = writer_opts.rar4_dictionary_bits(bits);
+                }
+                // Legacy multi-volume rebuilds replay the captured sizes,
+                // but the legacy splitter reserves parity space per volume
+                // from the carried strength, so exact replay rolls an extra
+                // volume out (measured: 150 KB at 5% produced 3 parts where
+                // creation gives 2). A uniform size from the first volume
+                // reproduces the creation layout.
+                let legacy_multi_volume = original_volumes.len() > 1
+                    && container_version
+                        .flatten()
+                        .is_some_and(|version| version.is_legacy())
+                    && carried_recovery.flatten().is_some();
+                if legacy_multi_volume
+                    && let Some(first) = original_volumes.first()
+                    && let Ok(meta) = std::fs::metadata(first)
+                {
+                    writer_opts = writer_opts.volume_sizes([meta.len()]);
+                }
+                match carried_recovery.flatten() {
+                    Some(rar_rs::RecoveryRecord::Percent(percent)) => {
+                        writer_opts = writer_opts.recovery_percent(percent);
+                    }
+                    Some(rar_rs::RecoveryRecord::Sectors(sectors)) => {
+                        writer_opts = writer_opts.recovery_sectors(sectors);
+                    }
+                    None => {}
                 }
                 crate::ops::create_writer(staged_path, writer_opts)
                     .map_err(|error| CliError::from(error).context("recreate staged archive"))?
