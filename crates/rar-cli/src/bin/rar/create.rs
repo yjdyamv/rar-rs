@@ -791,6 +791,10 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
             } else {
                 Vec::new()
             };
+            let set_recovery_volumes = staged_volumes
+                .first()
+                .map(|first| crate::ops::recovery_volumes_of(first).len())
+                .unwrap_or(0);
             let old_numbering = staged_volumes.len() > 1
                 && staged_volumes.iter().skip(1).all(|volume| {
                     !volume
@@ -911,6 +915,14 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                         // header and cannot accompany it.
                         .quick_open(false)
                         .quick_open_automatic(false);
+                }
+                // Same for `-rv`: the commit retires the old `.rev` files,
+                // so a rebuild that lost them would silently drop the set's
+                // ability to replace a lost volume. An explicit `-rv` wins.
+                if args.recovery_volumes.is_none() && set_recovery_volumes > 0 {
+                    recreate = recreate.recovery_volume_count(
+                        u32::try_from(set_recovery_volumes).unwrap_or(u32::MAX),
+                    );
                 }
                 // An explicit `-rr` on the command line wins over the record
                 // the erased archive carried.

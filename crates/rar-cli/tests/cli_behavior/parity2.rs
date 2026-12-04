@@ -3264,3 +3264,37 @@ fn update_rebuild_keeps_the_recovery_record() {
         }
     }
 }
+
+#[test]
+fn rebuild_regenerates_the_recovery_volumes() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("r.bin"), vec![9u8; 250_000]).unwrap();
+    let created = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["a", "-idq", "-m0", "-v100k", "-rv10%", "v.rar", "r.bin"])
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let rev = dir.path().join("v.part1.rev");
+    assert!(rev.exists(), "need a recovery volume to carry over");
+    {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join("r.bin"))
+            .unwrap()
+            .write_all(b"x")
+            .unwrap();
+    }
+    let rebuilt = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["u", "-idq", "-m0", "v.rar", "r.bin"])
+        .output()
+        .unwrap();
+    assert!(rebuilt.status.success(), "{rebuilt:?}");
+    assert!(
+        rev.exists(),
+        "a rebuild retires the old .rev, so it has to write a new one"
+    );
+    assert!(std::fs::metadata(&rev).unwrap().len() > 0);
+}

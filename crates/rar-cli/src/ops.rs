@@ -1186,6 +1186,40 @@ fn missing_volume_after(first: &std::path::Path) -> Option<std::path::PathBuf> {
     Some(first.with_file_name(next))
 }
 
+/// `.rev` recovery volumes that belong to the set whose first data volume is
+/// `first`, sorted by name. A rebuild regenerates the same number of parity
+/// volumes, so the count is all the rebuild needs (the percent that produced
+/// them is not recoverable from the files).
+#[allow(dead_code)]
+pub(crate) fn recovery_volumes_of(first: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Some(name) = first.file_name().and_then(|name| name.to_str()) else {
+        return Vec::new();
+    };
+    let parent = first
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let base = name
+        .split_once(".part")
+        .map(|(base, _)| base)
+        .or_else(|| name.strip_suffix(".rar"))
+        .unwrap_or(name);
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut volumes: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| rar_rs::rev_name_belongs_to_set(parent, base, name))
+        })
+        .collect();
+    volumes.sort();
+    volumes
+}
+
 /// Report a missing continuation volume the way WinRAR does and return the
 /// exit code to use (`6`), or `None` when the set looks complete.
 /// The next volume of a set whose strict catalog came back empty, when that

@@ -441,6 +441,17 @@ fn cmd_update_freshen(
                     }
                     None => {}
                 }
+                // Rebuild the set's `.rev` parity volumes with the count the
+                // old set carried: the commit retires the stale files, so a
+                // rebuild that dropped them would silently downgrade a set
+                // that could lose a volume back to one that cannot.
+                if let Some(first) = original_volumes.first() {
+                    let revs = crate::ops::recovery_volumes_of(first).len();
+                    if revs > 0 {
+                        writer_opts = writer_opts
+                            .recovery_volume_count(u32::try_from(revs).unwrap_or(u32::MAX));
+                    }
+                }
                 crate::ops::create_writer(staged_path, writer_opts)
                     .map_err(|error| CliError::from(error).context("recreate staged archive"))?
             };
