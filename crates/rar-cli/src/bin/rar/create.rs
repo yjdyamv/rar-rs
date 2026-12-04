@@ -234,10 +234,16 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
     } else {
         opts
     };
-    let opts = if args.volume_sizes.is_empty() {
+    let volumes: Vec<u64> = args
+        .volume_sizes
+        .iter()
+        .copied()
+        .filter(|s| *s > 0)
+        .collect();
+    let opts = if volumes.is_empty() {
         opts
     } else {
-        opts.volume_sizes(args.volume_sizes.clone())
+        opts.volume_sizes(volumes)
     };
     let opts = if args.old_numbering {
         opts.old_numbering(true)
@@ -744,9 +750,11 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
     // old member.
     let write_report = if existing {
         use std::collections::HashSet;
-        // With no explicit `-v` the append repack keeps the original set shape
-        // (volume size and numbering); an explicit `-v` reshapes it instead.
-        let requested_volume_size = args.volume_sizes.first().copied();
+        // Official tools ignore `-v` when modifying an existing archive: a
+        // single file stays single and a set keeps its original volume size
+        // and numbering (measured on 6.23 and 7.23), so `-v` only applies to
+        // creation here too.
+        let requested_volume_size: Option<u64> = None;
         let incoming: HashSet<String> = collected
             .iter()
             .map(|c| c.name.clone())

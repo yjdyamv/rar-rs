@@ -49,7 +49,6 @@ fn cli_hostile_switch_values_exit_cleanly() {
         "-m6",
         "-m9",
         "-v-1",
-        "-v0",
         "-v1x",
         "-v99999999999999999999",
         "-sl-1",
@@ -85,6 +84,18 @@ fn cli_hostile_switch_values_exit_cleanly() {
         // create, so it is the one value that may be accepted here.
         assert!(!out.status.success(), "{sw} must be rejected");
     }
+
+    // `-v0` means "no volume split" in WinRAR, so it must succeed and leave a
+    // single archive.
+    let out = std::process::Command::new(RAR_CLI)
+        .args(["a", "-v0", "-idq"])
+        .arg(dir.path().join("v0.rar"))
+        .arg(dir.path().join("f.txt"))
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "-v0: {out:?}");
+    assert!(dir.path().join("v0.rar").exists());
 
     // Extraction-only switches are ignored on `a` (like WinRAR) but parsed on
     // `x`, where a hostile value must still be rejected cleanly.

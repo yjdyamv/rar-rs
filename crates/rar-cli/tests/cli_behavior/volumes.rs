@@ -33,10 +33,10 @@ fn test_ok(dir: &Path, archive: &Path) -> bool {
         .success()
 }
 
-/// `a -v<new> <existing set>` resplits the whole set at the new size and keeps
-/// every member readable.
+/// `a -v<new> <existing set>` keeps the set's original volume size: official
+/// tools ignore `-v` when modifying an existing archive (6.23 and 7.23).
 #[test]
-fn cli_rar5_set_is_resized() {
+fn cli_rar5_set_keeps_its_size_on_append() {
     let dir = tempfile::tempdir().expect("tempdir");
     let a = dir.path().join("a.bin");
     let b = dir.path().join("b.bin");
@@ -53,20 +53,20 @@ fn cli_rar5_set_is_resized() {
 
     assert!(
         run(dir.path(), &["a", "-m0", "-v64k", "-idq"], &first, &b).success(),
-        "resize the set"
+        "append the second member"
     );
     let lengths = volume_lengths(&first);
     assert!(lengths.len() > 1, "still a set: {lengths:?}");
     for length in &lengths[..lengths.len() - 1] {
-        assert_eq!(*length, 64 * 1024, "non-final volume is the new size");
+        assert_eq!(*length, 32 * 1024, "the original size is kept");
     }
-    assert!(test_ok(dir.path(), &first), "the resized set verifies");
+    assert!(test_ok(dir.path(), &first), "the set verifies");
 }
 
-/// `a -v<size> <existing single file>` turns a single-volume archive into a
-/// set of that size.
+/// `a -v<size> <existing single file>` stays single: official tools ignore
+/// `-v` when modifying an existing archive.
 #[test]
-fn cli_rar5_single_file_becomes_a_set() {
+fn cli_rar5_single_file_stays_single_on_append() {
     let dir = tempfile::tempdir().expect("tempdir");
     let a = dir.path().join("a.bin");
     let b = dir.path().join("b.bin");
@@ -79,19 +79,16 @@ fn cli_rar5_single_file_becomes_a_set() {
 
     assert!(
         run(dir.path(), &["a", "-m0", "-v40k", "-idq"], &single, &b).success(),
-        "reshape the single file into a set"
+        "append the second member"
     );
-    let first = dir.path().join("single.part1.rar");
-    let lengths = volume_lengths(&first);
-    assert!(lengths.len() > 1, "became a set: {lengths:?}");
-    assert!(!single.exists(), "the replaced single file is retired");
-    assert!(test_ok(dir.path(), &first));
+    assert!(single.exists(), "the single file stays single");
+    assert!(test_ok(dir.path(), &single));
 }
 
 /// The same reshape for the RAR 1.5–4.x container, which defaults to the
 /// modern `.partNN.rar` names.
 #[test]
-fn cli_rar4_single_file_becomes_a_set() {
+fn cli_rar4_single_file_stays_single_on_append() {
     let dir = tempfile::tempdir().expect("tempdir");
     let a = dir.path().join("a.bin");
     let b = dir.path().join("b.bin");
@@ -109,10 +106,8 @@ fn cli_rar4_single_file_becomes_a_set() {
             &b
         )
         .success(),
-        "reshape the single RAR4 file into a set"
+        "append the second RAR4 member"
     );
-    let first = dir.path().join("one.part1.rar");
-    assert!(volume_lengths(&first).len() > 1, "became a set");
-    assert!(!single.exists(), "the replaced single file is retired");
-    assert!(test_ok(dir.path(), &first));
+    assert!(single.exists(), "the single RAR4 file stays single");
+    assert!(test_ok(dir.path(), &single));
 }
