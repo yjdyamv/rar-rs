@@ -532,7 +532,8 @@ pub(crate) struct CreateArgs {
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     pub(crate) recovery_sectors: Option<u32>,
-    /// Recovery volumes: count or percentage (`20` or `20%`)
+    /// Recovery volumes: count or percentage (`20` or `20%`); a bare `-rv`
+    /// asks for WinRAR's 10% default
     #[arg(long = "recovery-volumes", value_name = "N|N%", value_parser = parse_recovery_volumes)]
     pub(crate) recovery_volumes: Option<RecoveryVolumes>,
     /// Compression threads

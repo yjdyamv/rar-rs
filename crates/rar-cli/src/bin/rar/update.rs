@@ -219,18 +219,19 @@ fn cmd_update_freshen(
     let updated_count = to_add.len();
     // -tsp: snapshot source access times before the update reads them.
     #[cfg(unix)]
-    let ts_preserve_atimes: Vec<(std::path::PathBuf, std::time::SystemTime)> = if misc.ts_preserve {
-        collected
-            .iter()
-            .filter(|item| !item.is_dir)
-            .filter_map(|item| {
-                let meta = std::fs::metadata(&item.path).ok()?;
-                Some((item.path.clone(), meta.accessed().ok()?))
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let ts_preserve_atimes: Vec<(std::path::PathBuf, std::time::SystemTime)> =
+        if misc.ts_preserve || ts.preserve_atime {
+            collected
+                .iter()
+                .filter(|item| !item.is_dir)
+                .filter_map(|item| {
+                    let meta = std::fs::metadata(&item.path).ok()?;
+                    Some((item.path.clone(), meta.accessed().ok()?))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
     let volume_set = rar_rs::discover_volumes(archive_path).len() > 1;
     let apply = |staged_path: &std::path::Path| -> CliResult<()> {
         // Refresh members in place when possible: WinRAR keeps a refreshed
@@ -435,7 +436,7 @@ fn cmd_update_freshen(
     // `-tsp`: restore the source access times the update's reads refreshed
     // (before `-df` removes any of the sources).
     #[cfg(unix)]
-    if misc.ts_preserve {
+    if misc.ts_preserve || ts.preserve_atime {
         for (path, atime) in &ts_preserve_atimes {
             if let Err(error) = std::fs::File::options()
                 .write(true)

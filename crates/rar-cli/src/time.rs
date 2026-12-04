@@ -127,16 +127,21 @@ pub struct TsSettings {
     pub save_mtime: bool,
     pub save_ctime: bool,
     pub save_atime: bool,
+    /// `p` in a combined `-ts` spec: keep the sources' access time while
+    /// reading them (same effect as the standalone `-tsp`).
+    pub preserve_atime: bool,
     pub precision_seconds: bool,
 }
 
-/// Parse repeatable `-ts[m,c,a][+,-,1]` specs with WinRAR semantics:
-/// a bare `-ts` (or no kinds) selects all three times; naming kinds *adds*
-/// them on top of the default (the modification time is on unless `-tsm-`
-/// removes it — `-tsc` keeps mtime and adds the creation time, like
+/// Parse repeatable `-ts[m,c,a,p][+,-,1]` specs with WinRAR semantics:
+/// a bare `-ts` (or no kind letters) selects all three times; naming kinds
+/// *adds* them on top of the default (the modification time is on unless
+/// `-tsm-` removes it — `-tsc` keeps mtime and adds the creation time, like
 /// WinRAR); `-` omits the named times, `1` selects 1-second precision, `+`
-/// high precision (default). All times of a member share one precision
-/// (`+` wins over `1`).
+/// high precision (default). Kinds and modifiers combine in one switch, each
+/// kind taking its own modifier (`-tsm1c1p` = low-precision mtime and ctime
+/// plus preserve-access-time), matching WinRAR's `-tscap`. All times of a
+/// member share one precision (`+` wins over `1`).
 pub fn parse_ts_specs(specs: &[String]) -> Result<TsSettings, String> {
     let mut settings = TsSettings {
         save_mtime: true,
@@ -146,65 +151,70 @@ pub fn parse_ts_specs(specs: &[String]) -> Result<TsSettings, String> {
         return Ok(settings);
     }
     let mut save = [true, false, false]; // m, c, a (mtime defaults on)
+    let mut preserve: Option<bool> = None;
     let mut saw_plus = false;
     let mut saw_one = false;
     for spec in specs {
-        let mut kinds = 0u8; // bit 0 = m, 1 = c, 2 = a
-        let mut mode: Option<char> = None;
-        for ch in spec.chars() {
-            match ch {
-                'm' => kinds |= 1,
-                'c' => kinds |= 2,
-                'a' => kinds |= 4,
-                '+' | '1' | '-' => {
-                    if mode.is_some() {
-                        return Err(format!("invalid -ts spec: {spec}"));
+        let chars: Vec<char> = spec.chars().collect();
+        if chars.is_empty() {
+            // Bare `-ts`: all three, default precision.
+            save = [true, true, true];
+            continue;
+        }
+        let mut cursor = 0;
+        while cursor < chars.len() {
+            let kind = chars[cursor];
+            let mut mode = None;
+            if cursor + 1 < chars.len() && matches!(chars[cursor + 1], '+' | '-' | '1') {
+                mode = Some(chars[cursor + 1]);
+                cursor += 1;
+            }
+            cursor += 1;
+            match kind {
+                'p' => preserve = Some(mode != Some('-')),
+                'm' | 'c' | 'a' => {
+                    let index = match kind {
+                        'm' => 0,
+                        'c' => 1,
+                        _ => 2,
+                    };
+                    match mode {
+                        Some('-') => save[index] = false,
+                        Some('1') => {
+                            save[index] = true;
+                            saw_one = true;
+                        }
+                        Some('+') => {
+                            save[index] = true;
+                            saw_plus = true;
+                        }
+                        Some(_) => unreachable!("modifier set is closed"),
+                        None => save[index] = true,
                     }
-                    mode = Some(ch);
+                }
+                // A lone modifier applies to all three times: `-ts-` omits
+                // everything, `-ts1` sets one-second precision, `-ts+` asks
+                // for the default high precision.
+                '+' | '-' | '1' => {
+                    if kind == '-' {
+                        save = [false, false, false];
+                    } else {
+                        save = [true, true, true];
+                        if kind == '1' {
+                            saw_one = true;
+                        } else {
+                            saw_plus = true;
+                        }
+                    }
                 }
                 _ => return Err(format!("invalid -ts spec: {spec}")),
-            }
-        }
-        if kinds == 0 {
-            kinds = 7; // bare -ts: all three
-        }
-        match mode {
-            Some('-') => {
-                // Omit the selected times entirely.
-                if kinds & 1 != 0 {
-                    save[0] = false;
-                }
-                if kinds & 2 != 0 {
-                    save[1] = false;
-                }
-                if kinds & 4 != 0 {
-                    save[2] = false;
-                }
-            }
-            Some('1') => {
-                saw_one = true;
-                for (i, bit) in [1u8, 2, 4].iter().enumerate() {
-                    if kinds & bit != 0 {
-                        save[i] = true;
-                    }
-                }
-            }
-            _ => {
-                // '+' or implicit: high precision.
-                if mode == Some('+') {
-                    saw_plus = true;
-                }
-                for (i, bit) in [1u8, 2, 4].iter().enumerate() {
-                    if kinds & bit != 0 {
-                        save[i] = true;
-                    }
-                }
             }
         }
     }
     settings.save_mtime = save[0];
     settings.save_ctime = save[1];
     settings.save_atime = save[2];
+    settings.preserve_atime = preserve.unwrap_or(false);
     settings.precision_seconds = saw_one && !saw_plus;
     Ok(settings)
 }
@@ -274,6 +284,18 @@ mod tests {
 
         assert!(ts("1").precision_seconds);
         assert!(!ts("c").precision_seconds);
+
+        // Combined kinds each take their own modifier; `p` preserves the
+        // sources' access time like the standalone `-tsp`.
+        let combined = ts("m1c1p");
+        assert!(combined.save_mtime && combined.save_ctime && !combined.save_atime);
+        assert!(combined.precision_seconds);
+        assert!(combined.preserve_atime);
+        assert!(!ts("m1c1").preserve_atime);
+        let cap = ts("cap");
+        assert!(cap.save_mtime && cap.save_ctime && cap.save_atime);
+        assert!(cap.preserve_atime);
+        assert!(!cap.precision_seconds);
     }
 
     #[test]

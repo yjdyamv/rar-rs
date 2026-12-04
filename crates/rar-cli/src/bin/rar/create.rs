@@ -565,24 +565,25 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
     collected.extend(dir_entries);
     // -tsp: snapshot source access times before reading the files.
     #[cfg(unix)]
-    let ts_preserve_atimes: Vec<(std::path::PathBuf, std::time::SystemTime)> = if misc.ts_preserve {
-        use std::os::unix::fs::MetadataExt;
-        collected
-            .iter()
-            .filter(|c| !c.is_dir)
-            .filter_map(|c| {
-                let m = std::fs::metadata(&c.path).ok()?;
-                Some((
-                    c.path.clone(),
-                    std::time::UNIX_EPOCH
-                        + std::time::Duration::from_secs(m.atime() as u64)
-                        + std::time::Duration::from_nanos(m.atime_nsec() as u64),
-                ))
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let ts_preserve_atimes: Vec<(std::path::PathBuf, std::time::SystemTime)> =
+        if misc.ts_preserve || ts.preserve_atime {
+            use std::os::unix::fs::MetadataExt;
+            collected
+                .iter()
+                .filter(|c| !c.is_dir)
+                .filter_map(|c| {
+                    let m = std::fs::metadata(&c.path).ok()?;
+                    Some((
+                        c.path.clone(),
+                        std::time::UNIX_EPOCH
+                            + std::time::Duration::from_secs(m.atime() as u64)
+                            + std::time::Duration::from_nanos(m.atime_nsec() as u64),
+                    ))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
     #[cfg(not(unix))]
     let ts_preserve_atimes: Vec<(std::path::PathBuf, std::time::SystemTime)> = Vec::new();
     let mut write_entries: Vec<rar_rs::WriteEntry<'_>> = Vec::with_capacity(collected.len());
@@ -985,7 +986,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
     crate::log::write_logs(&logs, &report_volumes, &log_files)?;
     // -tsp: restore the source files' access times that were recorded
     // before archiving (reading the files may have refreshed them).
-    if misc.ts_preserve {
+    if misc.ts_preserve || ts.preserve_atime {
         #[cfg(unix)]
         for (path, atime) in &ts_preserve_atimes {
             warn_on_time_error(

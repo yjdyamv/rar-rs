@@ -1616,3 +1616,82 @@ fn cli_all_skipped_exit_codes_match_the_official_tools() {
         );
     }
 }
+
+/// WinRAR's inline command tokens and stdin mask lists: `rr<N>`, `s<module>`,
+/// bare `-rv`, `-x@`, and a combined `-ts` spec must all be accepted rather
+/// than rejected as unknown commands or values.
+#[test]
+fn inline_tokens_and_stdin_masks() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("keep.txt"), b"keep\n").unwrap();
+    std::fs::write(dir.path().join("big.bin"), vec![3u8; 20_000]).unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+
+    let status = run(&["a", "-y", "-idq", "p0.rar", "big.bin"]).status;
+    assert!(status.success());
+    // `rr5%`: strength embedded in the command token.
+    let out = run(&["rr5%", "p0.rar"]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Recovery record 5%"), "{stdout:?}");
+
+    // `-x@`: masks come from stdin, one per line.
+    let mut child = std::process::Command::new(RAR_CLI)
+        .args(["a", "-y", "-idq", "-x@", "x.rar", "big.bin", "keep.txt"])
+        .current_dir(dir.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(b"*.bin\n").unwrap();
+    assert!(child.wait().unwrap().success());
+    let listing = run(&["l", "x.rar"]);
+    assert!(listing.status.success(), "{listing:?}");
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    assert!(listing.contains("keep.txt"), "{listing:?}");
+    assert!(!listing.contains("big.bin"), "{listing:?}");
+
+    // `s<module>`: the module name is part of the command token.
+    std::fs::write(dir.path().join("stub.sfx"), b"MZSTUB").unwrap();
+    let out = run(&["sstub.sfx", "p0.rar"]);
+    assert!(out.status.success(), "{out:?}");
+    let sfx = dir
+        .path()
+        .join(format!("p0.{}", if cfg!(windows) { "exe" } else { "sfx" }));
+    let bytes = std::fs::read(&sfx).unwrap();
+    assert!(bytes.starts_with(b"MZSTUB"), "module not prepended");
+
+    // Bare `-rv` asks for the 10% default while creating the volume set.
+    let out = run(&["a", "-y", "-idq", "-m0", "-v8k", "-rv", "v.rar", "big.bin"]);
+    assert!(out.status.success(), "{out:?}");
+    let revs = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".rev")
+        })
+        .count();
+    assert!(
+        revs > 0,
+        "bare -rv must create recovery volumes: {out:?} {:?}",
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect::<Vec<_>>()
+    );
+
+    // Combined `-ts` kinds: `m1c1p` parses instead of failing.
+    let out = run(&["a", "-y", "-idq", "-tsm1c1p", "ts.rar", "keep.txt"]);
+    assert!(out.status.success(), "{out:?}");
+}

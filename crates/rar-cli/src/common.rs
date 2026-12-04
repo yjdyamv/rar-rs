@@ -406,9 +406,11 @@ fn drop_undeclared(args: Vec<String>, cmd: &clap::Command) -> Vec<String> {
 pub fn switches_after_external_command(args: Vec<String>) -> Vec<String> {
     let is_external = |arg: &String| -> bool {
         (arg.len() > 1 && arg.starts_with('i'))
-            || (arg.len() > 2
-                && arg.starts_with("rv")
+            || (arg.len() >= 2
+                && (arg.starts_with("rv") || arg.starts_with("rr"))
                 && arg[2..].chars().all(|c| c.is_ascii_digit() || c == '%'))
+            // `s<module>` converts the archive with the named SFX module.
+            || (arg.len() > 1 && arg.starts_with('s') && !arg.starts_with("--"))
     };
     let Some(index) = args.iter().position(is_external) else {
         return args;
@@ -421,6 +423,35 @@ pub fn switches_after_external_command(args: Vec<String>) -> Vec<String> {
     reordered.extend(args[..index].iter().cloned());
     reordered.extend(args[index + 1..].iter().cloned());
     reordered
+}
+
+/// Replace a bare `-x@`/`-n@` with the masks read from standard input.
+///
+/// WinRAR reads one mask per line from stdin for these spellings (used by
+/// wrappers that generate exclude lists on the fly). Reading happens before
+/// clap sees the arguments because the value is not known until EOF; empty
+/// lines are skipped. Both spellings share the single stdin read.
+#[allow(dead_code)]
+pub fn expand_stdin_masks(args: Vec<String>) -> std::io::Result<Vec<String>> {
+    if !args.iter().any(|arg| arg == "-x@" || arg == "-n@") {
+        return Ok(args);
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+    let masks: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut expanded = Vec::with_capacity(args.len() + masks.len());
+    for arg in args {
+        match arg.as_str() {
+            "-x@" => expanded.extend(masks.iter().map(|mask| format!("--exclude={mask}"))),
+            "-n@" => expanded.extend(masks.iter().map(|mask| format!("--include={mask}"))),
+            _ => expanded.push(arg),
+        }
+    }
+    Ok(expanded)
 }
 
 /// Read the configuration file (`rar.ini` next to the executable on
@@ -913,6 +944,11 @@ pub fn normalize_switch(arg: &str) -> String {
             "" => "--quick-open-auto".into(),
             _ => "--quick-open".into(),
         };
+    }
+    // A bare `-rv` (no count) asks for WinRAR's 10% default; keep the value
+    // attached so the archive positional is not eaten as the count.
+    if arg == "-rv" {
+        return "--recovery-volumes=10%".into();
     }
     if let Some(rest) = arg.strip_prefix("-rr") {
         match rest.strip_suffix('%') {

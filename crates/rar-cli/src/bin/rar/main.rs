@@ -48,13 +48,19 @@ mod tests;
 use clap::CommandFactory;
 use std::process;
 
-use args::{Cli, Command, RecoveryVolumesArgs};
+use args::{Cli, Command, RecoveryArgs, RecoveryVolumesArgs, SfxArgs};
 use error::CliResult;
 
 fn main() {
     let raw: Vec<String> = std::env::args_os()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    // `-x@`/`-n@` take their masks from stdin, so resolve them before clap
+    // parses a value it does not have yet.
+    let raw = common::expand_stdin_masks(raw).unwrap_or_else(|error| {
+        eprintln!("rar: read mask list: {error}");
+        process::exit(error::EXIT_BAD_COMMAND);
+    });
     // Configuration sources (priority: command line > RARINISWITCHES >
     // rar.ini); normalized first so `-cfg-` and `--no-config` are the same
     // check.
@@ -303,6 +309,51 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
                     archive: positionals.first().cloned().unwrap_or_default(),
                     count_spec: if spec.is_empty() { "10%".into() } else { spec },
                 })
+            // WinRAR's canonical `rr[N]` embeds the strength in the command
+            // token (`rar rr5% data.rar`); `N%` is a percentage, a bare `N`
+            // the legacy RAR4 parity-sector count.
+            } else if name.len() > 2
+                && name.starts_with("rr")
+                && name[2..].chars().all(|c| c.is_ascii_digit() || c == '%')
+            {
+                let spec = &name[2..];
+                let (recovery_percent, recovery_sectors) = match spec.strip_suffix('%') {
+                    Some(percent) => (
+                        Some(percent.parse::<u8>().map_err(|_| {
+                            error::CliError::with_code(
+                                format!("invalid recovery percent: {name}"),
+                                error::EXIT_BAD_COMMAND,
+                            )
+                        })?),
+                        None,
+                    ),
+                    None => (
+                        None,
+                        Some(spec.parse::<u32>().map_err(|_| {
+                            error::CliError::with_code(
+                                format!("invalid recovery sectors: {name}"),
+                                error::EXIT_BAD_COMMAND,
+                            )
+                        })?),
+                    ),
+                };
+                recovery::cmd_rr(&RecoveryArgs {
+                    password: password::PasswordArgs { password },
+                    archive: positionals.first().cloned().unwrap_or_default(),
+                    percent: None,
+                    recovery_percent,
+                    recovery_sectors,
+                })
+            // `s<module>`: the module name is embedded in the command token
+            // (`rar sDefault.SFX data.rar`, spelled `s` + module).
+            } else if name.len() > 1 && name.starts_with('s') {
+                sfx::cmd_sfx(
+                    &SfxArgs {
+                        module: Some(name[1..].to_string()),
+                        archive: positionals.first().cloned().unwrap_or_default(),
+                    },
+                    cli.yes,
+                )
             } else {
                 Err(error::CliError::with_code(
                     format!("unknown command: {name}"),
