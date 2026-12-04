@@ -715,6 +715,16 @@ impl RarArchive {
             ));
         }
 
+        // With header encryption the data area is sealed too: a fresh IV
+        // followed by padded AES-CBC ciphertext, like WinRAR.
+        if let Some(key) = crate::format::rar5::extract::verify::archive_block_key(self)? {
+            let mut iv = [0u8; 16];
+            rand::fill(&mut iv);
+            let mut sealed = iv.to_vec();
+            sealed.extend(crate::crypto::encrypt_data(&payload, &key, &iv));
+            payload = sealed;
+        }
+
         // Service header: type 3, name "QO". WinRAR 7.23 writes no SUBDATA
         // record for it (its extra area is empty), so the payload is the data
         // area and nothing else.

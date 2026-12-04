@@ -505,7 +505,6 @@ impl WriterOptions {
         // `CreateOptions` struct rejects exactly the same set: a validated
         // typed option must never be silently dropped or clamped.
         crate::options::validate_combinations(crate::options::CombinationRules {
-            quick_open: self.quick_open || self.quick_open_auto,
             encrypt_headers: self.encrypt_headers,
             password: self.password.as_deref(),
             kdf_strength: self.kdf_strength,

@@ -49,12 +49,6 @@ fn create_options_reject_the_same_combinations_as_the_typed_builder() {
     let path = dir.path().join("invalid-combo.rar");
     for options in [
         crate::options::CreateOptions {
-            quick_open: true,
-            encrypt_headers: true,
-            password: Some("pw".into()),
-            ..Default::default()
-        },
-        crate::options::CreateOptions {
             recovery_volume_count: Some(1),
             ..Default::default()
         },

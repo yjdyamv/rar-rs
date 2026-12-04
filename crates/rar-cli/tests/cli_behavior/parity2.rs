@@ -3683,3 +3683,44 @@ fn ch_rr_on_an_sfx_set_keeps_the_stub_and_the_data() {
     );
     assert_eq!(std::fs::read(out.join("d.bin")).unwrap(), data);
 }
+
+#[test]
+fn quick_open_combines_with_header_encryption() {
+    let dir = crate::support::make_temp_dir();
+    std::fs::write(dir.path().join("a.bin"), vec![7u8; 200_000]).unwrap();
+    std::fs::write(dir.path().join("b.bin"), b"small").unwrap();
+    let out = std::process::Command::new(crate::support::RAR_CLI)
+        .current_dir(dir.path())
+        .args([
+            "a", "-idq", "-ma5", "-m0", "-qo", "-hpw", "q.rar", "a.bin", "b.bin",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let list = std::process::Command::new(crate::support::RAR_CLI)
+        .current_dir(dir.path())
+        .args(["lb", "-pw", "q.rar"])
+        .output()
+        .unwrap();
+    assert!(list.status.success(), "{list:?}");
+    let names = String::from_utf8_lossy(&list.stdout);
+    assert!(
+        names.contains("a.bin") && names.contains("b.bin"),
+        "{names}"
+    );
+
+    let extract = std::process::Command::new(crate::support::RAR_CLI)
+        .current_dir(dir.path())
+        .args(["x", "-idq", "-pw", "-y", "q.rar", "out/"])
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{extract:?}");
+    assert_eq!(
+        std::fs::read(dir.path().join("out").join("a.bin")).unwrap(),
+        vec![7u8; 200_000]
+    );
+    // The record's header and data are under the archive key, so nothing of
+    // the member list leaks into the clear.
+    let bytes = std::fs::read(dir.path().join("q.rar")).unwrap();
+    assert!(!bytes.windows(5).any(|w| w == b"a.bin"), "names leaked");
+}

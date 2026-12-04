@@ -440,7 +440,6 @@ impl CreateOptions {
         validate_solid_reset(self.compression, self.solid_reset)?;
         validate_dictionary(self.dict_size_log, self.dict_size_bytes)?;
         validate_combinations(CombinationRules {
-            quick_open: self.quick_open || self.quick_open_auto,
             encrypt_headers: self.encrypt_headers,
             password: self.password.as_deref(),
             kdf_strength: self.kdf_strength,
@@ -545,7 +544,6 @@ pub(crate) fn validate_locator_estimate(
 /// drop; validating the plain struct with the same rules keeps the two public
 /// surfaces from disagreeing about what is legal.
 pub(crate) struct CombinationRules<'a> {
-    pub quick_open: bool,
     pub encrypt_headers: bool,
     pub password: Option<&'a str>,
     pub kdf_strength: u8,
@@ -562,11 +560,6 @@ pub(crate) fn validate_combinations(rules: CombinationRules<'_>) -> RarResult<()
             "kdf strength {} exceeds maximum {MAX_KDF_COUNT_LOG}",
             rules.kdf_strength
         )));
-    }
-    if rules.quick_open && rules.encrypt_headers {
-        return Err(RarError::invalid_option(
-            "quick-open cannot be combined with header encryption",
-        ));
     }
     if rules.volume_size == Some(0) {
         return Err(RarError::invalid_option(

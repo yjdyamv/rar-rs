@@ -403,16 +403,52 @@ pub(crate) fn open_read_quick_rar5(cx: &mut dyn Engine) -> RarResult<()> {
 /// caller falls back to the full scan). QO-specific corruption falls
 /// back too; only genuine I/O errors propagate.
 fn try_quick_open_entries(cx: &mut dyn Engine) -> RarResult<bool> {
-    // Header-encrypted archives never carry a QO record, and reading
-    // their main header would need the derived key — bail out early.
-    let first = match crate::format::rar5::headers::read_block(cx.stream_mut()?, None)? {
-        Some(meta) => meta,
-        None => return Ok(false),
+    // Header-encrypted archives keep the record's header and data area under
+    // the archive key, so the leading `ENCR` block has to be resolved before
+    // anything else can be read.
+    let start = cx_sfx_start(cx)?;
+    let first = {
+        let stream = cx.stream_mut()?;
+        stream.seek(SeekFrom::Start(start))?;
+        crate::format::rar5::headers::read_block(stream, None)?
     };
-    if first.block_type != BLOCK_TYPE_ARCHIVE_HEADER {
+    let Some(first) = first else {
         return Ok(false);
-    }
-    let ah = ArchiveHeader::from_raw(&first.raw)?;
+    };
+    let (ah, main_start, key) = if first.block_type == BLOCK_TYPE_ENCRYPT_HEADER {
+        let params = crate::format::rar5::headers::parse_archive_encrypt_header(&first.raw)?;
+        let Some(password) = cx.password() else {
+            return Ok(false);
+        };
+        if !params.verify_password(password) {
+            return Ok(false);
+        }
+        let key = params.derive_keys(password)?.key;
+        let main = {
+            let stream = cx.stream_mut()?;
+            stream.seek(SeekFrom::Start(first.data_end))?;
+            crate::format::rar5::headers::read_block(stream, Some(&key))?
+        };
+        let Some(main) = main else {
+            return Ok(false);
+        };
+        if main.block_type != BLOCK_TYPE_ARCHIVE_HEADER {
+            return Ok(false);
+        }
+        (
+            ArchiveHeader::from_raw(&main.raw)?,
+            main.block_start,
+            Some(key),
+        )
+    } else if first.block_type == BLOCK_TYPE_ARCHIVE_HEADER {
+        (
+            ArchiveHeader::from_raw(&first.raw)?,
+            first.block_start,
+            None,
+        )
+    } else {
+        return Ok(false);
+    };
     if ah.flags & crate::format::rar5::ARCHIVE_FLAG_SOLID != 0 {
         cx.set_archive_solid(true);
     }
@@ -422,14 +458,14 @@ fn try_quick_open_entries(cx: &mut dyn Engine) -> RarResult<bool> {
     };
     // Locator offsets are relative to the start of the main header block,
     // which sits behind the ENCR block when headers are encrypted.
-    let qo_abs = first.block_start.saturating_add(qo_rel);
+    let qo_abs = main_start.saturating_add(qo_rel);
     let stream = cx.stream_mut()?;
     let file_len = crate::format::shared::stream_len(stream)?;
     stream.seek(SeekFrom::Start(qo_abs))?;
     // A corrupt QO block (bad CRC, malformed header) must fall back to
     // the full scan like a corrupt payload does; only I/O errors
     // propagate.
-    let qo = match crate::format::rar5::headers::read_block(stream, None) {
+    let qo = match crate::format::rar5::headers::read_block(stream, key.as_ref()) {
         Ok(Some(qo)) => qo,
         Ok(None) => {
             if qo_abs < file_len {
@@ -468,6 +504,12 @@ fn try_quick_open_entries(cx: &mut dyn Engine) -> RarResult<bool> {
             cx.read_ctx_mut().truncated_service = classify_service_at(stream, qo_abs, file_len)?;
         }
         return Ok(false);
+    }
+    if let Some(key) = key.as_ref() {
+        payload = match unseal_service_payload(&payload, key) {
+            Some(plain) => plain,
+            None => return Ok(false),
+        };
     }
     match parse_quick_open_payload(&payload, qo_abs) {
         Ok(entries) if !entries.is_empty() => {
@@ -754,6 +796,27 @@ fn rebuild_catalog_capped(
 /// `relative offset` points back to its original file header, from which
 /// the data-area offset follows. Returns an error for any structural,
 /// CRC or entry-count violation (the caller falls back to a full scan).
+/// Archive start after any SFX stub.
+fn cx_sfx_start(cx: &dyn Engine) -> RarResult<u64> {
+    Ok(cx.sfx_offset() + crate::format::rar5::RAR5_SIGNATURE.len() as u64)
+}
+
+/// Decrypt a service payload kept under the archive key: the first 16 bytes
+/// are the IV, the rest is padded AES-CBC ciphertext. AES padding hides the
+/// exact plaintext length, so trailing NULs (never part of a QO entry) are
+/// removed before parsing.
+fn unseal_service_payload(payload: &[u8], key: &[u8; 32]) -> Option<Vec<u8>> {
+    if payload.len() < 16 {
+        return None;
+    }
+    let iv: [u8; 16] = payload[..16].try_into().ok()?;
+    let mut plain = crate::crypto::decrypt_data(&payload[16..], key, &iv).ok()?;
+    while plain.last() == Some(&0) {
+        plain.pop();
+    }
+    Some(plain)
+}
+
 fn parse_quick_open_payload(payload: &[u8], qo_abs: u64) -> RarResult<Vec<ArchiveEntry>> {
     parse_quick_open_payload_capped(payload, qo_abs, MAX_CATALOG_ENTRIES)
 }
@@ -1173,5 +1236,47 @@ mod tests {
             matches!(err, RarError::Format(_) | RarError::LimitExceeded { .. }),
             "unexpected: {err:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod encrypted_quick_open_tests {
+    use crate::ScanStrategy;
+    use crate::archive::RarArchive;
+
+    /// The quick-open record is written and read under header encryption:
+    /// the catalog must come from the seeded record, not a fallback scan.
+    #[test]
+    fn quick_open_catalog_survives_header_encryption() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qo-hp.rar");
+        {
+            let mut ar = RarArchive::create_with_options(
+                &path,
+                crate::options::CreateOptions {
+                    quick_open: true,
+                    encrypt_headers: true,
+                    password: Some("pw".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            ar.add_bytes("a.bin", &vec![7u8; 5000], 0).unwrap();
+            ar.add_bytes("b.bin", &vec![9u8; 5000], 0).unwrap();
+            ar.close().unwrap();
+        }
+        let ar = RarArchive::open_capped(
+            &path,
+            Some("pw"),
+            ScanStrategy::PreferQuickOpen,
+            crate::crypto::MAX_KDF_COUNT_LOG,
+        )
+        .unwrap();
+        assert!(
+            ar.read_ctx().quick_open_catalog,
+            "the catalog must come from the encrypted quick-open record"
+        );
+        let names: Vec<_> = ar.entries.iter().map(|e| e.name().to_string()).collect();
+        assert_eq!(names, ["a.bin", "b.bin"]);
     }
 }

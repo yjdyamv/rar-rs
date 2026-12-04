@@ -644,3 +644,53 @@ fn open_quick_complete_lists_members_the_record_omits() {
         "completing the record must list every member: {complete:?}"
     );
 }
+
+#[test]
+fn open_quick_lists_header_encrypted_archives() {
+    let dir = temp_dir();
+    let path = dir.path().join("qohp.rar");
+    {
+        let mut rar = rar_rs::ArchiveWriter::create_with(
+            &path,
+            rar_rs::WriterOptions::default()
+                .quick_open(true)
+                .encrypt_headers(true)
+                .password("pw"),
+        )
+        .expect("create");
+        let opts = rar_rs::EntryWriteOptions::new()
+            .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
+        for (name, data) in payloads() {
+            rar.add_bytes(name, &data, opts).expect("add");
+        }
+        rar.finish().expect("close");
+    }
+    // Both the record's header and its data area are sealed, so the archive
+    // must not leak the member names in the clear; the listing below proves
+    // the record is still usable.
+    let bytes = fs::read(&path).expect("read");
+    assert!(
+        !bytes.windows(5).any(|w| w == b"a.bin"),
+        "member names must stay encrypted"
+    );
+
+    let full =
+        ArchiveReader::open_with(&path, rar_rs::OpenOptions::new().password("pw")).expect("open");
+    let quick = ArchiveReader::open_with(
+        &path,
+        rar_rs::OpenOptions::new()
+            .password("pw")
+            .scan_strategy(rar_rs::ScanStrategy::PreferQuickOpen),
+    )
+    .expect("open_quick");
+
+    let full_list: Vec<_> = full
+        .entries()
+        .map(|e| (e.name().to_string(), e.size(), e.method(), e.is_dir()))
+        .collect();
+    let quick_list: Vec<_> = quick
+        .entries()
+        .map(|e| (e.name().to_string(), e.size(), e.method(), e.is_dir()))
+        .collect();
+    assert_eq!(quick_list, full_list, "encrypted QO listing must match");
+}
