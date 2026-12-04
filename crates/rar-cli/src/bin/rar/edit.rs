@@ -655,7 +655,11 @@ pub(crate) fn cmd_change(
             .unwrap_or_else(|| std::path::Path::new("."))
             .join(&saved_name);
         let mut final_path = archive_path.to_path_buf();
-        if target != *archive_path
+        // Renaming one part of a set would break it; official tools only
+        // restore the time there.
+        let volume_set = rar_rs::discover_volumes(archive_path).len() > 1;
+        if !volume_set
+            && target != *archive_path
             && final_path.file_name() != Some(std::ffi::OsStr::new(&saved_name))
         {
             if target.exists() {

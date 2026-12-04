@@ -2971,3 +2971,35 @@ fn unmatched_masks_report_no_files_without_an_error() {
     assert_eq!(out.status.code(), Some(10), "{out:?}");
     assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
 }
+
+#[test]
+fn ch_amr_on_a_volume_set_restores_time_without_renaming() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.bin"), vec![3u8; 4096]).unwrap();
+    let ok = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["a", "-idq", "-ams", "-m0", "-v1k", "set.rar", "a.bin"])
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "{ok:?}");
+    let part1 = dir.path().join("set.part1.rar");
+    assert!(part1.exists(), "need more than one volume");
+
+    set_mtime(&part1, Duration::from_secs(1_000_000_000));
+    let out = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["ch", "-amr", "-idq", "-y", "set.part1.rar"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(part1.exists(), "renaming part 1 would break the set");
+    assert!(!dir.path().join("set.rar").exists(), "no base-name copy");
+    let restored = std::fs::metadata(&part1).unwrap().modified().unwrap();
+    assert!(
+        restored > UNIX_EPOCH + Duration::from_secs(1_500_000_000),
+        "time was not restored: {restored:?}"
+    );
+}

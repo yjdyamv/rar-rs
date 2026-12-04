@@ -1235,7 +1235,10 @@ pub fn missing_volume_exit(rar: &ArchiveReader) -> Option<i32> {
 pub fn start_diagnostics() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static STARTED: AtomicBool = AtomicBool::new(false);
-    if !STARTED.swap(true, Ordering::Relaxed) && !crate::output::silent() {
+    if !STARTED.swap(true, Ordering::Relaxed)
+        && !crate::output::silent()
+        && (!crate::progress::enabled() || !crate::progress::any_member_started())
+    {
         crate::conout::print_stderr(format_args!("\r\n"));
     }
 }

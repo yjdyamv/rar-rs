@@ -333,6 +333,11 @@ pub(crate) fn banner() {
     guard.banner();
 }
 
+/// True once any member line of the current operation has been drawn.
+pub(crate) fn any_member_started() -> bool {
+    lock_state().entries.iter().any(|entry| entry.started)
+}
+
 pub(crate) fn begin(label: &'static str, operation: &str) {
     let mut guard = lock_state();
     if !guard.cfg.enabled {
