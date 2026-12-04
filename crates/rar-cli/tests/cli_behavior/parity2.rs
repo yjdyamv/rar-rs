@@ -2811,3 +2811,46 @@ fn printed_missing_volume_reports_once_and_exits_6() {
         "{stderr:?}"
     );
 }
+
+#[test]
+fn wrong_password_names_each_member_like_winrar() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("e1.bin"), vec![1u8; 300]).unwrap();
+    std::fs::write(dir.path().join("e2.bin"), vec![2u8; 300]).unwrap();
+    let status = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args([
+            "a", "-idq", "-pSecret", "-m0", "enc.rar", "e1.bin", "e2.bin",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "create: {status:?}");
+
+    for command in ["t", "x"] {
+        let output = std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args([command, "-idq", "-pbad", "enc.rar"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(11), "{command}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+        assert!(
+            stderr.contains("Incorrect password for e1.bin")
+                && stderr.contains("Incorrect password for e2.bin"),
+            "{command}: {stderr:?}"
+        );
+        assert!(!stderr.contains("checksum error"), "{command}: {stderr:?}");
+    }
+
+    let masked = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["x", "-idq", "-pbad", "enc.rar", "e2.bin"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&masked.stderr);
+    assert!(
+        stderr.contains("Incorrect password for e2.bin"),
+        "{stderr:?}"
+    );
+    assert!(!stderr.contains("e1.bin"), "{stderr:?}");
+}

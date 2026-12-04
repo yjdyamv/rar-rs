@@ -104,6 +104,38 @@ pub(crate) fn cmd_extract(
                 // Close the unterminated member line before the error text.
                 crate::progress::finish("All OK", false);
             }
+            if error
+                .message()
+                .to_ascii_lowercase()
+                .contains("wrong password")
+            {
+                let names: Vec<String> = rar
+                    .entries()
+                    .filter(|entry| {
+                        !entry.is_dir()
+                            && (request.names.is_empty()
+                                || crate::name_policy::member_matches(
+                                    entry.name(),
+                                    &request.names,
+                                    &[],
+                                ))
+                    })
+                    .map(|entry| entry.name().to_string())
+                    .collect();
+                crate::ops::start_diagnostics();
+                if !crate::output::silent() {
+                    for name in names
+                        .iter()
+                        .map(String::as_str)
+                        .chain(names.is_empty().then_some(args.archive.as_str()))
+                    {
+                        crate::conout::print_stderr(format_args!(
+                            "Incorrect password for {name}\r\n"
+                        ));
+                    }
+                }
+                return Err(error::CliError::silent(error::EXIT_WRONG_PASSWORD));
+            }
             if let Some((name, truncated)) = ops::checksum_failure(&error) {
                 if !crate::output::silent() {
                     crate::ops::start_diagnostics();
@@ -276,6 +308,22 @@ pub(crate) fn cmd_extract_flat(
             if !args.stdout {
                 // Close the unterminated member line before the error text.
                 crate::progress::finish("All OK", false);
+            }
+            if error
+                .message()
+                .to_ascii_lowercase()
+                .contains("wrong password")
+            {
+                let name = rar
+                    .entries()
+                    .find(|entry| !entry.is_dir())
+                    .map(|entry| entry.name().to_string())
+                    .unwrap_or_else(|| args.archive.clone());
+                crate::ops::start_diagnostics();
+                if !crate::output::silent() {
+                    crate::conout::print_stderr(format_args!("Incorrect password for {name}\r\n"));
+                }
+                return Err(error::CliError::silent(error::EXIT_WRONG_PASSWORD));
             }
             if let Some((name, truncated)) = ops::checksum_failure(&error) {
                 if !crate::output::silent() {

@@ -1266,9 +1266,20 @@ pub fn report_member_failures<'a>(
             };
         }
         if !crate::output::silent() {
-            crate::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
+            if matches!(
+                error.code(),
+                rar_rs::ErrorCode::WrongPassword | rar_rs::ErrorCode::Encrypted
+            ) && text.to_ascii_lowercase().contains("password")
+            {
+                crate::conout::print_stderr(format_args!("Incorrect password for {name}\r\n"));
+            } else {
+                crate::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
+            }
         }
         errors += 1;
+        if matches!(error.code(), rar_rs::ErrorCode::WrongPassword) {
+            code = crate::error::EXIT_WRONG_PASSWORD;
+        }
         if truncated {
             if !crate::output::silent() {
                 crate::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
