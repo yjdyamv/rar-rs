@@ -2920,3 +2920,41 @@ fn ch_amr_respects_overwrite_modes_without_a_console() {
     // `-o-` leaves the source archive alone.
     assert_eq!(run(Some("-o-")), (true, true));
 }
+
+#[test]
+fn unmatched_masks_report_no_files_without_an_error() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
+    let make = |name: &str| {
+        std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args(["a", "-idq", "-m0", name, "a.txt"])
+            .output()
+            .unwrap()
+    };
+    assert!(make("m.rar").status.success());
+
+    for command in ["t", "x"] {
+        let out = std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args([command, "m.rar", "nomatch"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(10), "{command}: {out:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("No files to extract"),
+            "{command}: {stdout}"
+        );
+        assert!(out.stderr.is_empty(), "{command}: {out:?}");
+    }
+
+    // `p` is a payload command: an unmatched selector stays silent.
+    let out = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["p", "m.rar", "nomatch"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(10), "{out:?}");
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+}

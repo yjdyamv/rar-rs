@@ -116,10 +116,11 @@ fn cli_print_preserves_duplicate_members_and_reports_no_match() {
             !out.status.success(),
             "{binary} accepted a missing selector"
         );
-        assert!(out.stdout.is_empty());
+        assert_eq!(out.status.code(), Some(10), "{binary}: {out:?}");
+        // Official `p` with a selector that matches nothing is silent.
         assert!(
-            String::from_utf8_lossy(&out.stderr).contains("no archive members matched"),
-            "{binary} did not report the missing selector clearly"
+            out.stdout.is_empty() && out.stderr.is_empty(),
+            "{binary} printed a message for an unmatched selector"
         );
     }
 

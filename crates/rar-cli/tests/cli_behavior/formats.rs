@@ -516,8 +516,8 @@ fn cli_extract_member_selection_never_hijacks_dest() {
         String::from_utf8_lossy(&res.stderr)
     );
     assert!(
-        msg.contains("no archive members matched"),
-        "expected a clear no-match error, got: {msg}"
+        msg.contains("No files to extract"),
+        "expected the official no-match message, got: {msg}"
     );
     assert!(
         !miss.join("nope.txt").exists(),

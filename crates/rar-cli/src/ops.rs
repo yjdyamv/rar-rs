@@ -1055,13 +1055,8 @@ pub fn verify_members(
         names,
     );
     if ids.is_empty() {
-        return Err(CliError::with_code(
-            format!(
-                "no archive members matched the requested name(s): {}",
-                names.join(", ")
-            ),
-            crate::error::EXIT_NO_FILES,
-        ));
+        crate::info!("No files to extract");
+        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
     }
     let ids: Vec<EntryId> = if skip_encrypted || !attr_filter.is_empty() {
         let kept: Vec<EntryId> = ids
@@ -1658,13 +1653,8 @@ fn extract_members(
         }
         wanted.dedup();
         if wanted.is_empty() {
-            return Err(CliError::with_code(
-                format!(
-                    "no archive members matched the requested name(s): {}",
-                    names.join(", ")
-                ),
-                crate::error::EXIT_NO_FILES,
-            ));
+            crate::info!("No files to extract");
+            return Err(CliError::silent(crate::error::EXIT_NO_FILES));
         }
         wanted
     };
@@ -1972,13 +1962,8 @@ fn extract_to_stdout(
         names,
     );
     if wanted.is_empty() && !names.is_empty() {
-        return Err(CliError::with_code(
-            format!(
-                "no archive members matched the requested name(s): {}",
-                names.join(", ")
-            ),
-            crate::error::EXIT_NO_FILES,
-        ));
+        // `x -so` keeps stdout empty for payload consumers.
+        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
     }
 
     let options = ExtractOptions {
@@ -2023,13 +2008,7 @@ pub fn print_members(
         return Err(CliError::silent(code));
     }
     if wanted.is_empty() && !files.is_empty() {
-        return Err(CliError::with_code(
-            format!(
-                "no archive members matched the requested name(s): {}",
-                files.join(", ")
-            ),
-            crate::error::EXIT_NO_FILES,
-        ));
+        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
     }
 
     let options = ExtractOptions {

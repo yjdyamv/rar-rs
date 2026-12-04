@@ -243,6 +243,18 @@ pub(crate) fn cmd_test(args: &ListArgs, misc: &common::MiscSwitches) -> CliResul
     let mut rar = ops::open_reader(&source, args.password.password.as_deref())
         .map_err(|e| e.context("open"))?;
     let damaged = ops::report_damage(&rar);
+    // Official `t` reports an unmatched mask before the archive line.
+    let catalog_has_members = rar.entries().next().is_some();
+    if catalog_has_members
+        && !names.is_empty()
+        && !rar
+            .entries()
+            .any(|entry| crate::name_policy::member_matches(entry.name(), &names, &[]))
+    {
+        crate::progress::banner();
+        crate::info!("No files to extract");
+        return Err(error::CliError::silent(error::EXIT_NO_FILES));
+    }
     crate::progress::begin("Testing", &format!("Testing archive {}", args.archive));
     let guard = crate::progress::FinishGuard::new("All OK");
     let report = ops::verify_members(
