@@ -441,7 +441,10 @@ the CRC check is reported as `<name> - checksum error` on stderr (plus
 `Unexpected end of archive` when the file was cut short) with
 `Total errors: <n>` on stdout and exit 3, and `-idq` keeps the stderr half. An
 extraction whose volume set is missing a part prints `Cannot find volume
-<path>`, extracts nothing and exits 6.
+<path>`, extracts nothing and exits 6. `-kb` installs a CRC-failed member in
+full; a *truncated* stored member is a known deviation — the library rejects
+the declared packed length before decoding, so the file lands empty where
+WinRAR keeps the readable prefix.
 
 Two deliberate divergences from the official tools, both about `rar r`:
 
