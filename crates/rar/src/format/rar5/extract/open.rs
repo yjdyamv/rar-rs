@@ -420,11 +420,9 @@ fn try_quick_open_entries(cx: &mut dyn Engine) -> RarResult<bool> {
     else {
         return Ok(false);
     };
-    let qo_abs = cx
-        .sfx_offset()
-        .checked_add(RAR5_SIGNATURE.len() as u64)
-        .and_then(|base| base.checked_add(qo_rel))
-        .unwrap_or(u64::MAX);
+    // Locator offsets are relative to the start of the main header block,
+    // which sits behind the ENCR block when headers are encrypted.
+    let qo_abs = first.block_start.saturating_add(qo_rel);
     let stream = cx.stream_mut()?;
     let file_len = crate::format::shared::stream_len(stream)?;
     stream.seek(SeekFrom::Start(qo_abs))?;

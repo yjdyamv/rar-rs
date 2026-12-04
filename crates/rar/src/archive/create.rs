@@ -792,7 +792,10 @@ impl RarArchive {
         };
 
         let mut new_header = plain;
-        let base = self.sfx_offset + RAR5_SIGNATURE.len() as u64;
+        // Locator offsets are relative to the start of the main header block:
+        // with header encryption an ENCR block sits in front of it, so
+        // `sfx + 8` would be short by that block's size.
+        let base = start;
         crate::format::rar5::headers::locator::patch_locator_fields(
             &mut new_header,
             qo_offset,
