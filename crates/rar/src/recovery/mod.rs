@@ -7,6 +7,7 @@
 // Same rule as `format`: the tree is `pub(crate)` (ADR 0007 retired the
 // `raw` feature); a few wire-level helpers have no in-tree caller.
 
+pub mod inline;
 mod legacy;
 pub use legacy::{
     LegacyDamagedSector, LegacyRepair, repair_legacy_archive_path,

@@ -719,6 +719,23 @@ pub(crate) fn cmd_change(
         (false, false) => None,
         _ => return Err("usage: rar ch [-cl | -cu] <archive.rar>".into()),
     };
+    // WinRAR's `ch -rr` rewrites only the volume it was opened on: the main
+    // header gains the recovery flag and an RR offset, the body shifts, and
+    // the record lands between the data and the end block. Other volumes of a
+    // set are untouched. When no other parameter changes, do that surgery
+    // instead of rebuilding the archive.
+    if rar5
+        && kind.is_none()
+        && misc.comment_file.is_none()
+        && let Some(percent) = args.recovery_percent
+        && args.recovery_sectors.is_none()
+    {
+        drop(editor);
+        rar_rs::insert_volume_recovery_record(archive_path, percent)
+            .map_err(|e| CliError::from(e).context("ch"))?;
+        info!("Done");
+        return Ok(());
+    }
     let mut plan = rar_rs::EditPlan::new();
     if let Some(kind) = kind {
         for name in editor
