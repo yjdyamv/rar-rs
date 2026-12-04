@@ -1200,30 +1200,34 @@ pub fn missing_volume_exit(rar: &ArchiveReader) -> Option<i32> {
     if expected.exists() {
         return None;
     }
+    // The strict catalog is empty when the set ends mid-volume, but the
+    // first volume still carries the member header. Official tools name the
+    // member that continues into the missing part, so salvage a catalog just
+    // to recover it.
+    let name = rar
+        .entries()
+        .next()
+        .map(|entry| entry.name().to_string())
+        .or_else(|| {
+            open_reader_quick(rar.path(), None).ok().and_then(|reader| {
+                reader
+                    .entries()
+                    .next()
+                    .map(|entry| entry.name().to_string())
+            })
+        });
     if !crate::output::silent() {
+        if let Some(name) = name.as_deref() {
+            crate::progress::abandon_member(name);
+        }
         start_diagnostics();
         crate::conout::print_stderr(format_args!(
-            "Cannot find volume {}\r\n",
+            "Cannot find volume {}     \r\n",
             expected.display()
         ));
-        // The strict catalog is empty when the set ends mid-volume, but the
-        // first volume still carries the member header. Official tools name
-        // the member that continues into the missing part, so salvage a
-        // catalog just to recover it.
-        let name = rar
-            .entries()
-            .next()
-            .map(|entry| entry.name().to_string())
-            .or_else(|| {
-                open_reader_quick(rar.path(), None).ok().and_then(|reader| {
-                    reader
-                        .entries()
-                        .next()
-                        .map(|entry| entry.name().to_string())
-                })
-            });
         if let Some(name) = name {
             crate::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
+            crate::info!("Total errors: 2");
         }
     }
     Some(crate::error::EXIT_OPEN)

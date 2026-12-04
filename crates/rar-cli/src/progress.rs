@@ -67,6 +67,8 @@ struct State {
     current: Option<usize>,
     banner_done: bool,
     open: bool,
+    /// A member line (even an abandoned one) was drawn in this run.
+    drew: bool,
 }
 
 impl State {
@@ -79,6 +81,7 @@ impl State {
             current: None,
             banner_done: false,
             open: false,
+            drew: false,
         }
     }
 
@@ -333,9 +336,36 @@ pub(crate) fn banner() {
     guard.banner();
 }
 
+/// Print a member line that stops at 100% without the final `  OK ` — what
+/// official tools leave behind when the next volume is missing.
+pub(crate) fn abandon_member(name: &str) {
+    let mut guard = lock_state();
+    if !guard.cfg.enabled {
+        return;
+    }
+    if guard.cfg.names {
+        let width = match guard.label {
+            "Extracting" | "Testing" => 12,
+            _ => 10,
+        };
+        let mut bytes = format!("{:<width$}{name}", guard.label).into_bytes();
+        bytes.resize(LINE_WIDTH.max(bytes.len()), b' ');
+        guard.open = true;
+        guard.sink(&bytes);
+    }
+    if guard.cfg.percent {
+        guard.sink(&[BS, BS, BS, BS]);
+        guard.sink(b"100%");
+    }
+    guard.sink(&[CR, LF]);
+    guard.open = false;
+    guard.drew = true;
+}
+
 /// True once any member line of the current operation has been drawn.
 pub(crate) fn any_member_started() -> bool {
-    lock_state().entries.iter().any(|entry| entry.started)
+    let guard = lock_state();
+    guard.drew || guard.open || guard.entries.iter().any(|entry| entry.started)
 }
 
 pub(crate) fn begin(label: &'static str, operation: &str) {
