@@ -104,7 +104,7 @@ pub(crate) fn cmd_extract(
                 // Close the unterminated member line before the error text.
                 crate::progress::finish("All OK", false);
             }
-            if let Some((name, truncated)) = checksum_member(&error) {
+            if let Some((name, truncated)) = ops::checksum_failure(&error) {
                 if !crate::output::silent() {
                     crate::conout::print_stderr(format_args!(
                         "{name:<21}- checksum error{}",
@@ -160,24 +160,6 @@ pub(crate) fn cmd_extract(
         ops::finish_read(damaged)?;
     }
     Ok(())
-}
-
-/// The member name and whether the payload was cut short, for the two
-/// integrity failures WinRAR reports as `<name> - checksum error`.
-///
-/// The library words them as `CRC mismatch in <name>: …` and
-/// `RAR format error: <name>: packed payload is truncated (…)`.
-fn checksum_member(error: &error::CliError) -> Option<(String, bool)> {
-    let message = error.message();
-    if let Some(rest) = message.strip_prefix("CRC mismatch in ") {
-        return rest
-            .split_once(':')
-            .map(|(name, _)| (name.to_string(), false));
-    }
-    let rest = message.strip_prefix("RAR format error: ")?;
-    let (name, tail) = rest.split_once(": ")?;
-    tail.starts_with("packed payload is truncated")
-        .then(|| (name.to_string(), true))
 }
 
 /// Final extraction line; when every file was left alone (all existing and
@@ -297,7 +279,7 @@ pub(crate) fn cmd_extract_flat(
                 // Close the unterminated member line before the error text.
                 crate::progress::finish("All OK", false);
             }
-            if let Some((name, truncated)) = checksum_member(&error) {
+            if let Some((name, truncated)) = ops::checksum_failure(&error) {
                 if !crate::output::silent() {
                     crate::conout::print_stderr(format_args!(
                         "{name:<21}- checksum error{}",

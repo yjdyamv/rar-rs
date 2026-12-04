@@ -2626,3 +2626,34 @@ fn missing_volume_is_reported_on_test_and_extract() {
         .unwrap();
     assert!(listed.success(), "l must still list: {listed:?}");
 }
+
+#[test]
+fn missing_legacy_volume_names_the_member_and_exits_6() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("big.bin"), vec![0x33u8; 120_000]).unwrap();
+    let status = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["a", "-idq", "-ma4", "-m0", "-v40k", "lv.rar", "big.bin"])
+        .status()
+        .unwrap();
+    assert!(status.success(), "create: {status:?}");
+    std::fs::remove_file(dir.path().join("lv.part2.rar")).unwrap();
+
+    for command in ["t", "x"] {
+        let output = std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args([command, "-idq", "-y", "lv.part1.rar", "out/"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(6), "{command}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("Cannot find volume lv.part2.rar"),
+            "{command}: {stderr}"
+        );
+        assert!(
+            stderr.contains("big.bin              - checksum error"),
+            "{command}: {stderr}"
+        );
+    }
+}

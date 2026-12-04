@@ -116,6 +116,29 @@ pub fn open_reader(path: impl AsRef<Path>, password: Option<&str>) -> CliResult<
 /// Format failures read `Bad archive <name>` like WinRAR; everything else
 /// keeps the library's message and its own exit code.
 fn bad_archive_error(path: &Path, error: crate::error::CliError) -> crate::error::CliError {
+    // A legacy split member whose next volume is absent is not a bad archive:
+    // official tools name the missing volume, the member it breaks and exit 6.
+    if let Some(member) = error
+        .message()
+        .split_once("split member ")
+        .and_then(|(_, rest)| rest.split_once(" is missing its final volume"))
+        .map(|(member, _)| member.to_string())
+    {
+        if !crate::output::silent() {
+            let volume = rar_rs::discover_volumes(path)
+                .first()
+                .cloned()
+                .and_then(|first| missing_volume_after(&first));
+            if let Some(volume) = volume {
+                crate::conout::print_stderr(format_args!(
+                    "Cannot find volume {}\r\n",
+                    volume.display()
+                ));
+            }
+            crate::conout::print_stderr(format_args!("{member:<21}- checksum error"));
+        }
+        return crate::error::CliError::silent(crate::error::EXIT_OPEN);
+    }
     if error.exit_code() == crate::error::EXIT_BAD_ARCHIVE {
         return crate::error::CliError::with_code(
             format!("Bad archive {}", path.display()),
@@ -1111,6 +1134,25 @@ fn install_progress(rar: &ArchiveReader, wanted: Option<&[EntryId]>, options: &m
 /// `Total errors: <n>` counting the checksum plus the truncation line. The run
 /// exits 3 (CRC) even when the underlying library error is a truncated
 /// payload. `-inul` suppresses the whole report.
+/// The member name and whether the payload was cut short, for the two
+/// integrity failures WinRAR reports as `<name> - checksum error`.
+pub fn checksum_failure(error: &CliError) -> Option<(String, bool)> {
+    let message = error.message();
+    // Streaming paths prefix the member name (`<name>: CRC mismatch in
+    // <name>: …`), so locate the phrase instead of stripping a prefix.
+    if let Some(at) = message.find("CRC mismatch in ") {
+        let rest = &message[at + "CRC mismatch in ".len()..];
+        return rest
+            .split_once(':')
+            .map(|(name, _)| (name.to_string(), false));
+    }
+    let rest = message.find("RAR format error: ")?;
+    let rest = &message[rest + "RAR format error: ".len()..];
+    let (name, tail) = rest.split_once(": ")?;
+    tail.starts_with("packed payload is truncated")
+        .then(|| (name.to_string(), true))
+}
+
 /// The next part WinRAR would open when the set the user named ends after its
 /// first volume and no member could be read.
 ///
@@ -1953,8 +1995,23 @@ pub fn print_members(
             .map_err(|error| CliError::from(error).context("resolve archive member"))?
             .name()
             .to_string();
-        rar.copy_entry_to_with_options(id, &mut out, options.clone())
-            .map_err(|error| CliError::from(error).context(name))?;
+        if let Err(error) = rar.copy_entry_to_with_options(id, &mut out, options.clone()) {
+            let error = CliError::from(error).context(name);
+            // `p` streams payload to stdout, so diagnostics go to stderr with
+            // the blank line official tools put before them.
+            if let Some((member, truncated)) = checksum_failure(&error) {
+                if !crate::output::silent() {
+                    crate::conout::print_stderr(format_args!(
+                        "\r\n{member:<21}- checksum error\r\n"
+                    ));
+                    if truncated {
+                        crate::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
+                    }
+                }
+                return Err(CliError::silent(crate::error::EXIT_CRC));
+            }
+            return Err(error);
+        }
     }
     out.flush().map_err(CliError::from)
 }

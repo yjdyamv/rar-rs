@@ -83,6 +83,11 @@ impl CliError {
         if self.exit_code == EXIT_BAD_ARCHIVE && self.message.starts_with("Bad archive ") {
             return self;
         }
+        // A silent error already explained itself on stderr (or has nothing
+        // to add): a bare `open: ` prefix would be noise.
+        if self.message.is_empty() {
+            return self;
+        }
         self.message = format!("{}: {}", context.as_ref(), self.message);
         self
     }

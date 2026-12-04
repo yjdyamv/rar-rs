@@ -408,7 +408,7 @@ fn cli_inul_suppresses_messages_but_keeps_exit_codes() {
         "-idq must still stream the member data on stdout"
     );
     assert!(
-        String::from_utf8_lossy(&quiet.stderr).contains("CRC mismatch"),
+        String::from_utf8_lossy(&quiet.stderr).contains("checksum error"),
         "-idq must keep the error on stderr, got: {}",
         String::from_utf8_lossy(&quiet.stderr)
     );
