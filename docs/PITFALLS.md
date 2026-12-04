@@ -133,9 +133,11 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `official_unrar_validates_quick_open_volumes`。官方每卷在 ENDARC 后预留 8
   字节松弛（与 `-rr` + `-v` 同一类），我们的卷尾预算同样计入并把非末卷补零到
   `V`，故逐字节一致（而非「填满不留」）。
-- **`quick_open` + `volume_size` 不再互斥**：`validate_combinations` 里原先
-  的拒绝项已删除，`header_encrypted` + `quick_open` 仍然互斥（`-hp` 没有主头可放
-  locator）。
+- **`quick_open` + `volume_size` / `header_encryption` 均可组合**：
+  `validate_combinations` 里的拒绝项已删除；`-hp` 下每卷 QO 记录的块头与 data
+  area 都用归档密钥封装（读取时先从首个 ENCR 块取密钥）。契约
+  `open_quick_lists_header_encrypted_archives` /
+  `quick_open_combines_with_header_encryption`。
 - **RAR5 时间载体二选一**：头内 4 字节 mtime（`FILE_FLAG_TIME_UNIX`）**或**
   FILE_TIME extra 记录，绝不同时写；有记录就清头内标志（redirect
   与多卷分片头同规则）。契约

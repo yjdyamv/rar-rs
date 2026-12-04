@@ -297,7 +297,8 @@ pub(crate) struct CreateOptions {
     /// Add a RAR5 quick-open ("QO") service record containing a copy of
     /// every file header. A volume set carries one record per volume (each
     /// caching that volume's own copies of the headers), the way WinRAR
-    /// does. Without header encryption only.
+    /// does. With header encryption the record's header and data area are
+    /// sealed under the archive key.
     pub quick_open: bool,
     /// Write that record only when the volume earns it, WinRAR's default:
     /// a record appears iff some member's data run in the volume is longer

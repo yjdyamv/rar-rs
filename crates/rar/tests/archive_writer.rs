@@ -79,15 +79,15 @@ fn validated_value_types_enforce_boundaries_and_mappings() {
 fn writer_options_validate_combinations_before_staging_and_redact_passwords() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("invalid.rar");
-    // Quick-open cannot ride along with header encryption (WinRAR writes no
-    // QO record there either); the check runs before anything is staged. A
-    // recovery record, by contrast, is legal alongside volumes and writes one
-    // record per volume, and so is quick-open (one catalog per volume).
+    // Quick-open rides along with header encryption now (its record is sealed
+    // like the rest of the archive), so the password must still be redacted
+    // when another option is rejected. The check runs before anything is
+    // staged; a zero volume size can never be honored.
     let options = WriterOptions::new()
         .password("do-not-print")
         .encrypt_headers(true)
         .quick_open(true)
-        .volume_size(32 * 1024);
+        .volume_size(0);
     let debug = format!("{options:?}");
     assert!(debug.contains("<redacted>"));
     assert!(!debug.contains("do-not-print"));
@@ -365,36 +365,24 @@ fn typed_append_roundtrips_and_legacy_drop_still_commits() {
 #[test]
 fn typed_options_reject_combos_the_legacy_layer_would_silently_downgrade() {
     let dir = tempfile::tempdir().unwrap();
-    // The legacy writer silently skips quick-open for header-encrypted
-    // archives and ignores any dictionary size on RAR4. The typed builder
-    // rejects those combinations up front instead of writing an archive that
-    // did not honor the requested options. (Quick-open on multi-volume sets is
-    // no longer rejected: every volume carries its own catalog.)
-    for (name, options) in [
-        (
-            "qo-encrypted.rar",
-            WriterOptions::new()
-                .quick_open(true)
-                .encrypt_headers(true)
-                .password("pw"),
+    // The legacy writer ignores any dictionary size on RAR4. The typed
+    // builder rejects that combination up front instead of writing an archive
+    // that did not honor the requested options. (Quick-open is no longer
+    // rejected with header-encrypted archives or volume sets: its record is
+    // sealed under the archive key, and every volume carries its own catalog.)
+    let name = "rar4-dictionary.rar";
+    let path = dir.path().join(name);
+    let options = WriterOptions::new()
+        .compression(ArchiveVersion::V29)
+        .dictionary_size(DictionarySize::DEFAULT);
+    assert!(
+        matches!(
+            ArchiveWriter::create_with(&path, options),
+            Err(RarError::InvalidOption(_))
         ),
-        (
-            "rar4-dictionary.rar",
-            WriterOptions::new()
-                .compression(ArchiveVersion::V29)
-                .dictionary_size(DictionarySize::DEFAULT),
-        ),
-    ] {
-        let path = dir.path().join(name);
-        assert!(
-            matches!(
-                ArchiveWriter::create_with(&path, options),
-                Err(RarError::InvalidOption(_))
-            ),
-            "{name} must be rejected as an invalid option"
-        );
-        assert!(!path.exists(), "{name} was staged despite the rejection");
-    }
+        "{name} must be rejected as an invalid option"
+    );
+    assert!(!path.exists(), "{name} was staged despite the rejection");
 
     // The plain RAR4 create (no dictionary override) still works, so the
     // rejection is specific to the silently-ignored option. RAR4 members

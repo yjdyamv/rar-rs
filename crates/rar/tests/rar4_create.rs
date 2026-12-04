@@ -154,13 +154,16 @@ fn recovery_sectors(path: &std::path::Path) -> u32 {
 }
 
 /// `recovery_sectors` writes an exact parity count for a legacy RAR4 archive
-/// (WinRAR's `-rr<N>`), independent of the archive size; the percent form and
-/// the count are mutually exclusive, and a RAR5 record (sized by percent only)
-/// rejects the count instead of dropping it.
+/// (WinRAR's `-rr<N>`), clamped to the prefix's sector count (WinRAR never
+/// writes more parity than the protected data has sectors); the percent form
+/// and the count are mutually exclusive, and a RAR5 record (sized by percent
+/// only) rejects the count instead of dropping it.
 #[test]
 fn recovery_sector_count_is_exact_and_legacy_only() {
     let dir = tempfile::tempdir().unwrap();
-    for size in [4_000usize, 400_000] {
+    // 4000 bytes is 8 sectors, so the requested 10 clamps to 8; the larger
+    // archive can hold all 10 and must not scale with its size.
+    for (size, expected) in [(4_000usize, 8), (400_000, 10)] {
         let src = dir.path().join(format!("m{size}.bin"));
         std::fs::write(&src, vec![0x3b; size]).unwrap();
         let arc = dir.path().join(format!("rr{size}.rar"));
@@ -175,8 +178,8 @@ fn recovery_sector_count_is_exact_and_legacy_only() {
         archive.finish().expect("close");
         assert_eq!(
             recovery_sectors(&arc),
-            10,
-            "an exact count must not scale with the archive ({size} bytes)"
+            expected,
+            "an exact count is clamped to the prefix's sector count ({size} bytes)"
         );
     }
 

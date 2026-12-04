@@ -194,8 +194,8 @@ fn case_colliding_extraction_count_matches_official() {
             "count must reflect the single written file: {out}"
         );
         assert!(
-            out.contains("Skipping"),
-            "the skipped member must be reported: {out}"
+            !out.contains("Skipping"),
+            "WinRAR does not name skipped members: {out}"
         );
     }
 

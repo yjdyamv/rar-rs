@@ -174,7 +174,9 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
   RR，按 `plan`/`gf16`/`encode`/`repair`/`stream` 分文件）、`parity`（`.rev` /
   重建卷的 staged 安装值）、`rev50`（RAR5 `.rev`）、`rev3`（RAR 1.5–4.x
   `.rev`，GF(2^8)；同形分文件 `trailer`/`name`/`layout`/`build`/`repair` +
-  `rs8`）、`legacy`（PROTECT_HEAD / NEWSUB 修复）。受支持入口如
+  `rs8`）、`legacy`（PROTECT_HEAD / NEWSUB 修复）。插入内联 RR 到 `-hp`
+  卷时经 `crypto` 重新封装主头与 RR 服务头（故 `recovery` 向 `crypto` 有一条
+  向下边）。受支持入口如
   `repair_archive_path`、`rebuild_missing_volumes`、
   `build_recovery_volumes_for_set`。
 

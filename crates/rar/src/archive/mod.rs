@@ -1017,10 +1017,10 @@ impl RarArchive {
         // Header encryption is supported for multi-volume archives: every
         // volume starts with the plaintext encryption header and all
         // subsequent blocks are `[IV][AES-256-CBC header]` (WinRAR -hp
-        // convention). The combination rules (header encryption without a
-        // password, quick-open with volumes or header encryption, recovery
-        // records or volumes with the wrong volume setting) were already
-        // rejected by `validate` with the same wording as `WriterOptions`.
+        // convention). `validate` still rejects header encryption without a
+        // password, a zero volume size, and recovery volumes without a volume
+        // size. Quick-open combines with both volumes and header encryption:
+        // each volume's QO record is sealed under the archive key.
         // Automatic mode still reserves the locator, so it turns the "quick
         // open is on" switch on too and only gates the record itself.
         let quick_open = opts.quick_open || opts.quick_open_auto;
