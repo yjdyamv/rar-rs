@@ -296,6 +296,11 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
 - `-da` / `-df` / `-kb` / `-si<name>` — delete the archive after a successful
   extraction (volumes and `.rev` included) / delete sources / keep broken /
   stdin member. A delete failure exits 14 (WinRAR 7.30)
+- `-si` on `x` / `e` / `t` reads the whole archive from stdin (spooled to a
+  temporary file; the `ARCHIVE` argument is only a label). Deviation: a
+  concatenated multi-volume set on stdin verifies clean here (the parts are
+  read as one stream), where official 7.23 fails with
+  `Cannot find volume /rar` and exit 6.
 - `-df` also removes the source directories the run emptied, deepest first; a
   directory that still holds files the archive did not take (an `-x`
   exclusion) is kept with a warning, like WinRAR

@@ -2865,7 +2865,10 @@ fn ch_on_a_directory_is_an_empty_mask_not_an_error() {
         .output()
         .unwrap();
     assert_eq!(quiet.status.code(), Some(0), "{quiet:?}");
-    assert!(quiet.stdout.is_empty() && quiet.stderr.is_empty(), "{quiet:?}");
+    assert!(
+        quiet.stdout.is_empty() && quiet.stderr.is_empty(),
+        "{quiet:?}"
+    );
 
     let loud = std::process::Command::new(RAR_CLI)
         .current_dir(dir.path())

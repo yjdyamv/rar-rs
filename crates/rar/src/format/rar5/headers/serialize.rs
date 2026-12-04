@@ -448,7 +448,11 @@ pub(crate) fn parse_archive_metadata(extra: &[u8]) -> (Option<String>, Option<(u
             let Some(end) = p.checked_add(len).filter(|end| *end <= rec_end) else {
                 break;
             };
-            name = String::from_utf8(extra[p..end].to_vec()).ok();
+            // WinRAR counts the C terminator in the name length but prints
+            // the name without it.
+            name = String::from_utf8(extra[p..end].to_vec())
+                .ok()
+                .map(|name| name.trim_end_matches('\0').to_string());
             p = end;
         }
         let mut time = None;
@@ -685,6 +689,22 @@ mod tests {
 
     /// A Unix-format record (flags 0x04/0x08) is accepted too: WinRAR writes
     /// it from the Unix tools, and third-party writers use it.
+    #[test]
+    fn archive_metadata_strips_winrar_name_terminator() {
+        // WinRAR 7.23 stores the name with its C terminator counted in the
+        // length (name_len 14 for "off.part1.rar").
+        let mut record = Vec::new();
+        record.extend(vint::encode((1 + 1 + 1 + 14) as u64));
+        record.extend(vint::encode(EXTRA_ARCHIVE_METADATA));
+        record.extend(vint::encode(0x0001));
+        record.extend(vint::encode(14));
+        record.extend_from_slice(b"off.part1.rar\0");
+        assert_eq!(
+            parse_archive_metadata(&record),
+            (Some("off.part1.rar".to_string()), None)
+        );
+    }
+
     #[test]
     fn archive_metadata_parses_unix_time_format() {
         let mut body = vec![0x02, 0x0F];
