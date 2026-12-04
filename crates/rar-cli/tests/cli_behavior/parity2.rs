@@ -1955,3 +1955,56 @@ fn ignore_attributes_on_add_and_extract() {
         .file_attributes();
     assert_eq!(attrs & FILE_ATTRIBUTE_READONLY, 0, "-ai: {attrs:#x}");
 }
+
+/// `-si` feeds the archive itself through stdin; the ARCHIVE argument is only
+/// a label for messages.
+#[test]
+fn stdin_archive_extracts_and_tests() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"alpha").unwrap();
+    std::fs::write(dir.path().join("b.txt"), b"beta").unwrap();
+    let out = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["a", "-y", "-idq", "s.rar", "a.txt", "b.txt"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let bytes = std::fs::read(dir.path().join("s.rar")).unwrap();
+
+    let piped = |program: &str, args: &[&str]| {
+        let mut child = std::process::Command::new(program)
+            .current_dir(dir.path())
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        child.wait_with_output().unwrap()
+    };
+
+    let out = piped(RAR_CLI, &["x", "-si", "-y", "dummy.rar", "from-stdin/"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        std::fs::read(dir.path().join("from-stdin").join("a.txt")).unwrap(),
+        b"alpha"
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("from-stdin").join("b.txt")).unwrap(),
+        b"beta"
+    );
+
+    let out = piped(RAR_CLI, &["t", "-si", "-y", "dummy.rar"]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Testing archive dummy.rar"), "{stdout}");
+    assert!(stdout.contains("2 OK, 0 failed"), "{stdout}");
+
+    let out = piped(UNRAR_CLI, &["x", "-si", "-y", "dummy.rar", "unrar-src/"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(dir.path().join("unrar-src").join("b.txt").is_file());
+}

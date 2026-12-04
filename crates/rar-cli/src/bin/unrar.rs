@@ -131,6 +131,8 @@ enum Command {
 struct ExtractArgs {
     #[arg(value_name = "ARCHIVE")]
     archive: String,
+    #[arg(long = "stdin-name", value_name = "NAME", hide = true)]
+    stdin_name: Option<String>,
     #[arg(long = "dest", value_name = "DEST")]
     dest: Option<String>,
     /// One or more member names to extract; when omitted, every file member
@@ -215,6 +217,8 @@ fn size_limits(args: &ExtractArgs) -> Result<ops::ExtractLimits, String> {
 struct ArchiveArgs {
     #[arg(value_name = "ARCHIVE")]
     archive: String,
+    #[arg(long = "stdin-name", value_name = "NAME", hide = true)]
+    stdin_name: Option<String>,
     /// Member names to list/test (empty = every member)
     #[arg(value_name = "NAMES")]
     names: Vec<String>,
@@ -557,7 +561,16 @@ fn cmd_extract(
         version: common::version_selection(misc.version_control.as_deref())?,
         strip_path_prefix: args.archive_path.clone(),
     };
-    extract_one(&args.archive, &request, password, args)
+    let stdin_archive = if args.stdin_name.is_some() {
+        Some(ops::StdinArchive::read()?)
+    } else {
+        None
+    };
+    let archive = stdin_archive.as_ref().map_or_else(
+        || args.archive.clone(),
+        |spool| spool.path().to_string_lossy().into_owned(),
+    );
+    extract_one(&archive, &request, password, args)
 }
 
 /// Extract one archive (the per-archive body of a wildcard expansion or the
@@ -571,7 +584,7 @@ fn extract_one(
     let mut rar = ops::open_reader(archive, password)?;
     let damaged = ops::report_damage(&rar);
     if let Some(report) = ops::extract(&mut rar, request)? {
-        if args.delete_archive {
+        if args.delete_archive && args.stdin_name.is_none() {
             common::delete_archive_set(archive)?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
@@ -666,7 +679,16 @@ fn cmd_test(
 ) -> CliResult<()> {
     let names =
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
-    let mut rar = ops::open_reader(&args.archive, password)?;
+    let stdin_archive = if args.stdin_name.is_some() {
+        Some(ops::StdinArchive::read()?)
+    } else {
+        None
+    };
+    let source = stdin_archive.as_ref().map_or_else(
+        || std::path::PathBuf::from(&args.archive),
+        |spool| spool.path().to_path_buf(),
+    );
+    let mut rar = ops::open_reader(&source, password)?;
     let damaged = ops::report_damage(&rar);
     let report = ops::verify_members(
         &mut rar,

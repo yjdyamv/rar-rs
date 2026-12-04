@@ -764,14 +764,22 @@ impl ArchiveReader {
                 index,
                 member_size,
             );
-            if let Err(error) = self.copy_entry_to_with_options(id, &mut counted, options.clone()) {
-                if matches!(error, RarError::Cancelled) {
-                    return Err(error);
+            match self.copy_entry_to_with_options(id, &mut counted, options.clone()) {
+                Ok(_) => {
+                    // The byte counter stops one byte short (the CRC check has
+                    // not run yet); a clean decode is the member's completion.
+                    drop(counted);
+                    crate::extract_progress::report_member_done(&options.on_progress, member_size);
                 }
-                failures.push(VerificationFailure {
-                    entry_id: id,
-                    error,
-                });
+                Err(error) => {
+                    if matches!(error, RarError::Cancelled) {
+                        return Err(error);
+                    }
+                    failures.push(VerificationFailure {
+                        entry_id: id,
+                        error,
+                    });
+                }
             }
         }
 

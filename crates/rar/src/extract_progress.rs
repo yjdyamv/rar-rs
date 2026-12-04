@@ -73,3 +73,21 @@ impl Write for MemberByteCounter<'_> {
         self.inner.flush()
     }
 }
+
+/// Tell the per-member completion sink that `size` bytes were decoded. The
+/// byte counter never reports the final byte (the CRC check follows), so the
+/// verification loop uses this after a member decodes cleanly.
+pub(crate) fn report_member_done(sink: &Option<crate::options::ExtractionProgress>, size: u64) {
+    let Some(progress) = sink else {
+        return;
+    };
+    let Ok(mut guard) = progress.lock() else {
+        return;
+    };
+    if let Some(callback) = guard.as_mut() {
+        // A panicking display callback must not abort verification.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            callback(size, size);
+        }));
+    }
+}

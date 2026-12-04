@@ -163,6 +163,10 @@ pub(crate) struct CommentWriteArgs {
 pub(crate) struct ListArgs {
     #[command(flatten)]
     pub(crate) password: password::PasswordArgs,
+    /// Read the archive from stdin (like `-si`; ARCHIVE names it in
+    /// informational messages only)
+    #[arg(long = "stdin-name", value_name = "NAME", hide = true)]
+    pub(crate) stdin_name: Option<String>,
     #[arg(value_name = "ARCHIVE")]
     pub(crate) archive: String,
     /// Member names to list/test (empty = every member)
@@ -274,6 +278,10 @@ pub(crate) struct ExtractArgs {
     pub(crate) archive: String,
     #[arg(long = "dest", value_name = "DEST")]
     pub(crate) dest: Option<String>,
+    /// Read the archive from stdin (like `-si`; ARCHIVE names it in
+    /// informational messages only)
+    #[arg(long = "stdin-name", value_name = "NAME", hide = true)]
+    pub(crate) stdin_name: Option<String>,
     /// One or more member names to extract; when omitted, every file member
     /// is extracted (or, with `-so`, written to stdout). Member names match
     /// the full stored path, a `*`/`?` mask (masks also match basenames) or

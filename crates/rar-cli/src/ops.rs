@@ -1326,6 +1326,47 @@ fn split_version_selector(name: &str) -> Option<(&str, u64)> {
 /// created links, not directories or `-ol-` links. A name matching nothing is
 /// a hard error, so a mistyped selector is never silently swallowed or
 /// treated as a destination directory.
+/// An archive read from stdin (`-si` on `x`/`e`/`t`), spooled to a temporary
+/// file because the reader needs a seekable source. The temporary file is
+/// removed on drop.
+pub(crate) struct StdinArchive {
+    path: std::path::PathBuf,
+}
+
+impl StdinArchive {
+    /// Copy stdin to a uniquely named temporary file.
+    pub(crate) fn read() -> CliResult<Self> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let path =
+            std::env::temp_dir().join(format!("rar-rs-stdin-{}-{nanos}.rar", std::process::id()));
+        let copy = (|| -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&path)?;
+            std::io::copy(&mut std::io::stdin().lock(), &mut file)?;
+            file.sync_all()
+        })();
+        if let Err(error) = copy {
+            let _ = std::fs::remove_file(&path);
+            return Err(crate::error::CliError::with_code(
+                format!("read stdin: {error}"),
+                crate::error::EXIT_BAD_COMMAND,
+            ));
+        }
+        Ok(Self { path })
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for StdinArchive {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 fn extract_members(
     rar: &mut ArchiveReader,
     request: &ExtractRequest,

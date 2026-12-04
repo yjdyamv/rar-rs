@@ -157,7 +157,16 @@ pub(crate) fn cmd_verbose_list(
 /// requested member names.
 pub(crate) fn cmd_test(args: &ListArgs, misc: &common::MiscSwitches) -> CliResult<()> {
     let names = filter_names(args, misc).map_err(error::CliError::from)?;
-    let mut rar = ops::open_reader(&args.archive, args.password.password.as_deref())
+    let stdin_archive = if args.stdin_name.is_some() {
+        Some(ops::StdinArchive::read()?)
+    } else {
+        None
+    };
+    let source = stdin_archive.as_ref().map_or_else(
+        || std::path::PathBuf::from(&args.archive),
+        |spool| spool.path().to_path_buf(),
+    );
+    let mut rar = ops::open_reader(&source, args.password.password.as_deref())
         .map_err(|e| e.context("open"))?;
     let damaged = ops::report_damage(&rar);
     crate::progress::begin("Testing", &format!("Testing archive {}", args.archive));

@@ -81,7 +81,18 @@ pub(crate) fn cmd_extract(
         flat: false,
         strip_path_prefix: args.archive_path.clone(),
     };
-    let mut rar = ops::open_reader(&args.archive, args.password.password.as_deref())?;
+    // `-si`: the real bytes come from stdin; the ARCHIVE argument is only a
+    // label. Spool first so the reader has a seekable source.
+    let stdin_archive = if args.stdin_name.is_some() {
+        Some(ops::StdinArchive::read()?)
+    } else {
+        None
+    };
+    let source = stdin_archive.as_ref().map_or_else(
+        || std::path::PathBuf::from(&args.archive),
+        |spool| spool.path().to_path_buf(),
+    );
+    let mut rar = ops::open_reader(&source, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);
     if !args.stdout {
         crate::progress::begin("Extracting", &format!("Extracting from {}", args.archive));
@@ -106,7 +117,7 @@ pub(crate) fn cmd_extract(
             crate::progress::finish("All OK", complete);
         }
         info!("{}", extract_summary(report.written_count(), &request.dest));
-        if args.delete_archive {
+        if args.delete_archive && stdin_archive.is_none() {
             common::delete_archive_set(&args.archive)?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
@@ -223,7 +234,18 @@ pub(crate) fn cmd_extract_flat(
         version: common::version_selection(misc.version_control.as_deref())?,
         strip_path_prefix: args.archive_path.clone(),
     };
-    let mut rar = ops::open_reader(&args.archive, args.password.password.as_deref())?;
+    // `-si`: the real bytes come from stdin; the ARCHIVE argument is only a
+    // label. Spool first so the reader has a seekable source.
+    let stdin_archive = if args.stdin_name.is_some() {
+        Some(ops::StdinArchive::read()?)
+    } else {
+        None
+    };
+    let source = stdin_archive.as_ref().map_or_else(
+        || std::path::PathBuf::from(&args.archive),
+        |spool| spool.path().to_path_buf(),
+    );
+    let mut rar = ops::open_reader(&source, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);
     if !args.stdout {
         crate::progress::begin("Extracting", &format!("Extracting from {}", args.archive));
@@ -248,7 +270,7 @@ pub(crate) fn cmd_extract_flat(
             crate::progress::finish("All OK", complete);
         }
         info!("{}", extract_summary(report.written_count(), &request.dest));
-        if args.delete_archive {
+        if args.delete_archive && stdin_archive.is_none() {
             common::delete_archive_set(&args.archive)?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
