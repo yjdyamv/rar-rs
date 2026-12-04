@@ -441,7 +441,11 @@ the CRC check is reported as `<name> - checksum error` on stderr (plus
 `Unexpected end of archive` when the file was cut short) with
 `Total errors: <n>` on stdout and exit 3, and `-idq` keeps the stderr half. An
 extraction whose volume set is missing a part prints `Cannot find volume
-<path>`, extracts nothing and exits 6. `-kb` installs a CRC-failed member in
+<path>`, extracts nothing and exits 6. A volume cut short *inside* a RAR5 member is reported as the member's
+checksum error (exit 3) like WinRAR, but the official tool additionally
+prints `Unexpected end of archive` and `Truncated at the service block:
+quick open information`; the zero-filled read hides the cut from our
+decoder, so those two lines are missing. `-kb` installs a CRC-failed member in
 full; Closing the `p` stdout pipe early (`rar p a.rar | head`) ends the run with
 exit 0 and no diagnostic, like the official tool. A *truncated* stored member
 is a known deviation — the library rejects

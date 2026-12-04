@@ -1146,11 +1146,14 @@ pub fn checksum_failure(error: &CliError) -> Option<(String, bool)> {
             .split_once(':')
             .map(|(name, _)| (name.to_string(), false));
     }
-    let rest = message.find("RAR format error: ")?;
-    let rest = &message[rest + "RAR format error: ".len()..];
-    let (name, tail) = rest.split_once(": ")?;
-    tail.starts_with("packed payload is truncated")
-        .then(|| (name.to_string(), true))
+    if let Some(at) = message.find("packed payload is truncated") {
+        // `<name>: packed payload is truncated` (verification and streaming
+        // paths differ only in whether `RAR format error: ` precedes it).
+        let head = message[..at].trim_end_matches(": ").trim();
+        let name = head.rsplit(": ").next().unwrap_or(head);
+        return Some((name.to_string(), true));
+    }
+    None
 }
 
 /// The next part WinRAR would open when the set the user named ends after its
@@ -1234,7 +1237,14 @@ pub fn report_member_failures<'a>(
 ) -> i32 {
     let mut errors = 0usize;
     let mut code = crate::error::EXIT_FATAL;
+    let mut first = true;
     for (name, error) in failures {
+        if first && !crate::output::silent() {
+            // Official tools separate the member report from the progress
+            // block with one blank line.
+            crate::conout::print_stderr(format_args!("\r\n"));
+        }
+        first = false;
         let text = error.to_string();
         let truncated = text.contains("truncated");
         if errors == 0 {
@@ -1247,10 +1257,7 @@ pub fn report_member_failures<'a>(
             };
         }
         if !crate::output::silent() {
-            crate::conout::print_stderr(format_args!(
-                "{name:<21}- checksum error{}",
-                if truncated { "\r\n" } else { "" }
-            ));
+            crate::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
         }
         errors += 1;
         if truncated {

@@ -334,12 +334,19 @@ pub(crate) fn decode_file_at(
 
     let payload = read_packed_data(cx, idx)?;
     let mut raw_data = Vec::new();
-    crate::format::rar5::payload::decode_member(
+    let decoded = crate::format::rar5::payload::decode_member(
         &cx.entries()[idx].header,
         &payload,
         state,
         &mut raw_data,
-    )?;
+    );
+    if let Some((got, declared)) = payload.truncated {
+        let name = &cx.entries()[idx].header.name;
+        return Err(RarError::format(format!(
+            "{name}: packed payload is truncated (read {got} of {declared} bytes)"
+        )));
+    }
+    decoded?;
 
     let crc = crc32fast::hash(&raw_data);
     let blake = cx.entries()[idx]
