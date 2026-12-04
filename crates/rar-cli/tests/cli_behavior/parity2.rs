@@ -2288,7 +2288,7 @@ fn pause_volumes_prompts_only_on_a_console_between_volumes() {
         bytes.push((index.wrapping_mul(31) >> 3) as u8);
     }
     std::fs::write(&big, &bytes).unwrap();
-    let run = |name: &str, force: bool| {
+    let run = |name: &str, force: bool, answers: &[u8]| {
         use std::io::Write;
         let mut cmd = std::process::Command::new(RAR_CLI);
         cmd.args(["a", "-y", "-vp", "-m0", "-v60k", name, "big.bin"])
@@ -2302,18 +2302,13 @@ fn pause_volumes_prompts_only_on_a_console_between_volumes() {
             cmd.env_remove("RAR_RS_FORCE_PROMPT");
         }
         let mut child = cmd.spawn().unwrap();
-        child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(b"\n\n\n\n\n")
-            .unwrap();
+        child.stdin.as_mut().unwrap().write_all(answers).unwrap();
         drop(child.stdin.take());
         child.wait_with_output().unwrap()
     };
 
     // Piped stdin is not a console: volumes are created without a pause.
-    let out = run("quiet.rar", false);
+    let out = run("quiet.rar", false, b"\n\n\n\n\n");
     assert!(out.status.success(), "{out:?}");
     let volumes = std::fs::read_dir(dir.path())
         .unwrap()
@@ -2327,16 +2322,55 @@ fn pause_volumes_prompts_only_on_a_console_between_volumes() {
         .count();
     assert!(volumes > 1, "expected a volume set");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(!stdout.contains("Press Enter"), "{stdout}");
+    assert!(!stdout.contains("Create next volume? "), "{stdout}");
 
     // With the console prompt forced on, one prompt per volume after the first.
-    let out = run("loud.rar", true);
+    let out = run("loud.rar", true, b"\n\n\n\n\n");
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(
-        stdout.matches("Press Enter to continue...").count(),
+        stdout
+            .matches("Create next volume? [Y]es, [N]o, [A]ll")
+            .count(),
         volumes - 1
     );
+}
+
+#[test]
+fn pause_volumes_answers_cancel_all_and_eof_like_winrar() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("big.bin"), vec![9u8; 200_000]).unwrap();
+    let run = |name: &str, answers: &[u8], close_stdin: bool| {
+        use std::io::Write;
+        let mut cmd = std::process::Command::new(RAR_CLI);
+        cmd.args(["a", "-y", "-vp", "-m0", "-v60k", name, "big.bin"])
+            .current_dir(dir.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .env("RAR_RS_FORCE_PROMPT", "1");
+        let mut child = cmd.spawn().unwrap();
+        if !close_stdin {
+            child.stdin.as_mut().unwrap().write_all(answers).unwrap();
+        }
+        drop(child.stdin.take());
+        child.wait_with_output().unwrap()
+    };
+
+    let out = run("cancel.rar", b"n\n", false);
+    assert_eq!(out.status.code(), Some(255), "{out:?}");
+
+    let out = run("all.rar", b"a\n", false);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout.matches("Create next volume? ").count(),
+        1,
+        "{stdout}"
+    );
+
+    let out = run("eof.rar", b"", true);
+    assert_eq!(out.status.code(), Some(12), "{out:?}");
 }
 
 #[test]

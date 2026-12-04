@@ -136,6 +136,11 @@ fn main() {
         ops::install_time_limit(seconds);
     }
     if let Err(e) = run(cli, command.as_deref()) {
+        // A `-vp` answer cancelled the set: WinRAR exits 255 (or 12 after a
+        // closed stdin) and prints nothing else.
+        if let Some(code) = progress::volume_abort_code() {
+            process::exit(code);
+        }
         // `-limt<sec>`: the timer fired, so this is WinRAR's exit 15 rather
         // than the error the cancelled operation happened to surface (the
         // CLI stringifies some errors, losing the category).

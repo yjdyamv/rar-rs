@@ -1495,7 +1495,7 @@ impl RarArchive {
         self.write_ctx_mut().output.current_volume += 1;
         self.advance_volume_size();
         let number = self.write_ctx().output.current_volume as u64 + 1;
-        self.notify_volume_start(number);
+        self.notify_volume_start(number)?;
         let (parent, tmp_base, final_base) = match &self.write_ctx().output.pending {
             Some(PendingCommit::Volumes {
                 parent,

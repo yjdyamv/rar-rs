@@ -386,14 +386,65 @@ pub(crate) fn begin(label: &'static str, operation: &str) {
 /// `-vp`: wait for Enter before the next volume starts. WinRAR only really
 /// prompts on a console; a piped stdin keeps going, so non-interactive runs
 /// (and `-idq`) are unaffected.
-pub fn pause_before_volume(_number: u64) {
-    if crate::output::quiet() || !crate::output::interactive() {
-        return;
+/// Shape of the panel `-vp` draws, shared with [`crate::progress::finish`] so
+/// a cancellation still terminates the member line.
+static ASK_EVERY_VOLUME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Exit code to use after a `-vp` answer cancelled the set: 255 for `n`/`q`,
+/// 12 for a closed stdin (WinRAR's `Read error in the file stdin`).
+pub fn volume_abort_code() -> Option<i32> {
+    match ABORT_KIND.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Some(255),
+        2 => Some(crate::error::EXIT_PASSWORD_REQUIRED),
+        _ => None,
     }
-    crate::conout::println_stdout(format_args!("Press Enter to continue..."));
-    let mut line = String::new();
-    let _ = std::io::stdin().read_line(&mut line);
 }
+
+/// Ask before starting volume `number` like WinRAR's
+/// `Create next volume? [Y]es, [N]o, [A]ll ` prompt.
+///
+/// The official console reads an answer only when stdin is a console; a pipe
+/// keeps creating volumes (measured on 6.23 and 7.23), which is what
+/// `interactive()` already encodes. `n`/`q` cancel the set, `a` answers all
+/// remaining volumes at once, anything else (including an empty line) is a
+/// `y`.
+pub fn pause_before_volume(_number: u64) -> bool {
+    if crate::output::quiet()
+        || !crate::output::interactive()
+        || !ASK_EVERY_VOLUME.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return true;
+    }
+    crate::conout::print_stdout(format_args!("\r\nCreate next volume? [Y]es, [N]o, [A]ll "));
+    let mut line = String::new();
+    let read = std::io::stdin().read_line(&mut line);
+    match read {
+        Ok(0) => {
+            crate::conout::println_stdout(format_args!(""));
+            crate::info!("Read error in the file stdin");
+            ABORT_KIND.store(2, std::sync::atomic::Ordering::Relaxed);
+            false
+        }
+        Err(_) => {
+            ABORT_KIND.store(2, std::sync::atomic::Ordering::Relaxed);
+            false
+        }
+        Ok(_) => match line.trim().to_ascii_lowercase().as_str() {
+            "n" | "no" | "q" | "quit" => {
+                ABORT_KIND.store(1, std::sync::atomic::Ordering::Relaxed);
+                false
+            }
+            "a" | "all" => {
+                ASK_EVERY_VOLUME.store(false, std::sync::atomic::Ordering::Relaxed);
+                true
+            }
+            _ => true,
+        },
+    }
+}
+
+/// 0 = none, 1 = answered `n`/`q`, 2 = stdin read failure.
+static ABORT_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 pub(crate) fn set_members(members: Vec<(usize, String)>) {
     let mut guard = lock_state();

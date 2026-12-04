@@ -154,7 +154,7 @@ pub struct RarArchive {
     /// Optional callback invoked with the 1-based number of the next volume
     /// right before a multi-volume write starts it (`-vp` pause hook). Only
     /// the `rar` CLI installs one.
-    pub(crate) volume_start: Option<Box<dyn FnMut(u64) + Send>>,
+    pub(crate) volume_start: Option<Box<dyn FnMut(u64) -> bool + Send>>,
     /// Caller-owned cancellation flag: when set to true, long-running
     /// create/extract/repair operations abort at their next check point
     /// with [`crate::RarError::Cancelled`]. Installed with
@@ -1171,16 +1171,20 @@ impl RarArchive {
     /// volume right before a multi-volume write starts it.
     pub(crate) fn set_volume_start_callback(
         &mut self,
-        callback: Option<Box<dyn FnMut(u64) + Send>>,
+        callback: Option<Box<dyn FnMut(u64) -> bool + Send>>,
     ) {
         self.volume_start = callback;
     }
 
-    /// Invoke the `-vp` hook for `number`, if one is installed.
-    pub(crate) fn notify_volume_start(&mut self, number: u64) {
-        if let Some(callback) = self.volume_start.as_mut() {
-            callback(number);
+    /// Invoke the `-vp` hook for `number`, if one is installed. A `false`
+    /// answer cancels the set the way an interactive `n` does in WinRAR.
+    pub(crate) fn notify_volume_start(&mut self, number: u64) -> RarResult<()> {
+        if let Some(callback) = self.volume_start.as_mut()
+            && !callback(number)
+        {
+            return Err(RarError::invalid_state("volume creation cancelled"));
         }
+        Ok(())
     }
 
     /// Install a per-member progress callback for archive creation.

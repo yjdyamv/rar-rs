@@ -230,12 +230,13 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   stdin counts as "no"); the rewrite copies member payloads verbatim, so
   compressed data is never recompressed.
 - `-vp` — pause before each next volume while creating a multi-volume set:
-  on a console the CLI prints `Press Enter to continue...` and waits for a
-  line; a piped stdin (and `-idq`) keeps going. Deviation: official 7.23
-  always prompts (`Create next volume? [Y]es, [N]o, [A]ll `), where `n`/`q`
-  stop with exit 255, a single `y` asks again, `a` stops asking, and EOF is
-  `Read error in the file stdin` with exit 12. Extraction does not pause per
-  volume (the reader has no per-volume hook).
+  on a console the CLI asks `Create next volume? [Y]es, [N]o, [A]ll `, where
+  `n`/`q` cancel the set with exit 255, `a` answers every remaining volume at
+  once, and a closed stdin is `Read error in the file stdin` with exit 12
+  (Rar.exe 6.23/7.23 semantics). A piped stdin is not a console and keeps
+  creating volumes without a prompt, exactly like the official tool;
+  `-idq`/`-inul` silence the prompt. Extraction does not pause per volume
+  (the reader has no per-volume hook).
 - `-ri<P>[:<S>]` — task priority, Windows only: `P` is 0 (leave the
   default) to 15 (realtime), mapped onto the Win32 priority classes
   (1-4 idle, 5-8 below normal, 9-11 normal, 12-14 high, 15 realtime).

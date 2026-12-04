@@ -1055,7 +1055,7 @@ impl ArchiveWriter {
     /// volume right before a multi-volume write starts it.
     pub fn set_volume_start_callback(
         &mut self,
-        callback: Option<Box<dyn FnMut(u64) + Send>>,
+        callback: Option<Box<dyn FnMut(u64) -> bool + Send>>,
     ) -> RarResult<()> {
         self.with_archive(|archive| archive.set_volume_start_callback(callback))
     }
