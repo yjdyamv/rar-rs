@@ -259,6 +259,9 @@ pub(crate) fn read_packed_data(cx: &mut dyn Engine, idx: usize) -> RarResult<Dec
     let max_packed = crate::format::shared::extract::max_packed_bytes(cx);
     let p = cx.parts();
     let max_kdf_strength = p.read_ctx().extract_options.max_kdf_strength;
+    // `-kb` keeps the readable prefix of a member cut short by a truncated
+    // volume; every other caller still treats a short payload as fatal.
+    let allow_truncated = p.read_ctx().extract_options.keep_broken;
     let entry = &p.entries[idx];
     let hdr = &entry.header;
     let mut reader = crate::format::rar5::payload::StreamReader {
@@ -274,6 +277,7 @@ pub(crate) fn read_packed_data(cx: &mut dyn Engine, idx: usize) -> RarResult<Dec
         crate::format::rar5::payload::PayloadLimits {
             max_packed,
             max_kdf_strength,
+            allow_truncated,
         },
         || {
             if p.cancel
@@ -390,12 +394,22 @@ pub(crate) fn decode_file_to(
     let want_blake = cx.entries()[idx].header.hash_value.is_some();
     let mut sink = IntegritySink::new(writer, want_blake);
 
-    let written = crate::format::rar5::payload::decode_member(
+    let decoded = crate::format::rar5::payload::decode_member(
         &cx.entries()[idx].header,
         &payload,
         state,
         &mut sink,
-    )?;
+    );
+    if let Some((got, declared)) = payload.truncated {
+        // The readable prefix has already reached `sink` (that is what `-kb`
+        // installs); report the cut volume rather than the generic length
+        // mismatch so the caller prints WinRAR's `Unexpected end` diagnostics.
+        let name = &cx.entries()[idx].header.name;
+        return Err(RarError::format(format!(
+            "{name}: packed payload is truncated (read {got} of {declared} bytes)"
+        )));
+    }
+    let written = decoded?;
 
     let (crc, blake) = sink.finish();
     crate::format::rar5::extract::verify::verify_integrity(

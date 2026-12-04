@@ -20,6 +20,10 @@ pub(crate) struct DecryptedPayload {
     pub(crate) data: Vec<u8>,
     pub(crate) params: Option<crypto::EncryptionParams>,
     pub(crate) keys: Option<crypto::DerivedKeys>,
+    /// `(read, declared)` when the packed payload ran past its volume and the
+    /// caller allowed a partial read (`-kb`); decoding writes the bytes that
+    /// did arrive and the extraction then reports the truncation.
+    pub(crate) truncated: Option<(usize, usize)>,
 }
 
 /// Persistent decoder state for legacy solid chains.

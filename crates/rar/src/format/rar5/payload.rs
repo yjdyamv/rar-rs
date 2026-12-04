@@ -79,6 +79,9 @@ fn size_to_usize(size: u64, name: &str, what: &str) -> RarResult<usize> {
 pub(crate) struct PayloadLimits {
     pub(crate) max_packed: u64,
     pub(crate) max_kdf_strength: u8,
+    /// Keep the bytes that did arrive when the payload runs past its volume
+    /// (`-kb`); the caller reports the truncation after writing them.
+    pub(crate) allow_truncated: bool,
 }
 
 /// Read a member's full packed payload from the reader with per-chunk CRC
@@ -96,6 +99,7 @@ pub(crate) fn read_packed<R: ChunkReader + ?Sized>(
     let PayloadLimits {
         max_packed,
         max_kdf_strength,
+        allow_truncated,
     } = limits;
     let mut total_packed = 0u64;
     for c in chunks {
@@ -142,7 +146,8 @@ pub(crate) fn read_packed<R: ChunkReader + ?Sized>(
     // truncated or replaced volume file). `take(len).read_to_end` stops short
     // silently, so report the truncation here instead of letting a downstream
     // decode or checksum failure describe it.
-    if packed.len() != packed_len {
+    let truncated = (packed.len() != packed_len).then_some((packed.len(), packed_len));
+    if truncated.is_some() && !allow_truncated {
         return Err(RarError::format(format!(
             "{name}: packed payload is truncated (read {} of {packed_len} bytes)",
             packed.len()
@@ -191,6 +196,7 @@ pub(crate) fn read_packed<R: ChunkReader + ?Sized>(
         data: packed,
         params,
         keys,
+        truncated,
     })
 }
 
@@ -263,6 +269,7 @@ mod tests {
             data: b"abcdefgh".to_vec(),
             params: None,
             keys: None,
+            truncated: None,
         };
         let mut out = Vec::new();
         let err = decode_member(&hdr, &payload, None, &mut out).unwrap_err();
@@ -289,6 +296,7 @@ mod tests {
             data: b"ab\0\0".to_vec(),
             params: None,
             keys: None,
+            truncated: None,
         };
         let mut out = Vec::new();
         let written = decode_member(&hdr, &payload, None, &mut out).unwrap();
@@ -308,6 +316,7 @@ mod tests {
             data: b"ab".to_vec(),
             params: None,
             keys: None,
+            truncated: None,
         };
         let mut out = Vec::new();
         let err = decode_member(&hdr, &payload, None, &mut out).unwrap_err();

@@ -2691,3 +2691,45 @@ fn closing_the_stdout_pipe_ends_p_with_success() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn keep_broken_installs_the_readable_prefix_of_a_truncated_member() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"hello").unwrap();
+    std::fs::write(dir.path().join("b.bin"), vec![0x42u8; 5000]).unwrap();
+    let status = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["a", "-idq", "-m0", "kb.rar", "a.txt", "b.bin"])
+        .status()
+        .unwrap();
+    assert!(status.success(), "create: {status:?}");
+    let path = dir.path().join("kb.rar");
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.truncate(bytes.len() - 200);
+    std::fs::write(&path, &bytes).unwrap();
+
+    let kept = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["x", "-idq", "-y", "-kb", "kb.rar", "kept/"])
+        .status()
+        .unwrap();
+    assert_eq!(kept.code(), Some(3), "-kb run: {kept:?}");
+    assert_eq!(
+        std::fs::metadata(dir.path().join("kept/a.txt"))
+            .unwrap()
+            .len(),
+        5
+    );
+    let partial = std::fs::metadata(dir.path().join("kept/b.bin"))
+        .expect("the prefix must be kept")
+        .len();
+    assert!(partial > 0 && partial < 5000, "prefix length {partial}");
+
+    let dropped = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["x", "-idq", "-y", "kb.rar", "dropped/"])
+        .status()
+        .unwrap();
+    assert_eq!(dropped.code(), Some(3), "plain run: {dropped:?}");
+    assert!(!dir.path().join("dropped/b.bin").exists());
+}

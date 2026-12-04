@@ -728,6 +728,9 @@ fn extract_all_parallel(
     if cx.progress_slot().is_some()
         || opts.on_progress.is_some()
         || opts.on_member_bytes.is_some()
+        // `-kb` must install the bytes that did decode before the failure is
+        // reported; the parallel path buffers whole members and would drop them.
+        || opts.keep_broken
         || cx.entries().len() < PARALLEL_MIN_MEMBERS
     {
         return Ok(None);

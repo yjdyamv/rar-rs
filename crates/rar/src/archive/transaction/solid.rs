@@ -260,6 +260,7 @@ impl RarArchive {
             crate::format::rar5::payload::PayloadLimits {
                 max_packed: crate::format::shared::extract::max_packed_bytes(self),
                 max_kdf_strength: crate::crypto::MAX_KDF_COUNT_LOG,
+                allow_truncated: false,
             },
             || Ok(()),
         )
