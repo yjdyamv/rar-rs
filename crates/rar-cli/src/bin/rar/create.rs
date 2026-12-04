@@ -607,6 +607,41 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
     // The member write sequence is shared by the fresh-create and the
     // transactional replace paths.
     let write_members = |mut writer: rar_rs::ArchiveWriter| -> CliResult<rar_rs::WriteReport> {
+        // WinRAR prints the operation line before the members, then one
+        // padded line per member. The batch indices the writer reports are
+        // exactly the positions of `write_entries`, followed by the
+        // redirects and the `-si` member.
+        let operation = format!(
+            "{} archive {}",
+            if existing { "Updating" } else { "Creating" },
+            archive_path
+        );
+        // WinRAR labels the member lines with the operation verb: an append
+        // says `Updating` there too, not `Adding`.
+        crate::progress::begin(if existing { "Updating" } else { "Adding" }, &operation);
+        let guard = crate::progress::FinishGuard::new("Done");
+        let mut members: Vec<(usize, String)> = collected
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (index, entry.name.clone()))
+            .collect();
+        for redirect in &redirects {
+            members.push((members.len(), redirect.name.clone()));
+        }
+        let stdin_member = args.stdin_name.as_ref().map(|name| {
+            if name.is_empty() {
+                "stdin".to_string()
+            } else {
+                name.replace('\\', "/")
+            }
+        });
+        if let Some(name) = &stdin_member {
+            members.push((members.len(), name.clone()));
+        }
+        crate::progress::set_members(members);
+        writer
+            .set_member_progress_callback(Some(Box::new(crate::progress::member_progress)))
+            .map_err(|e| CliError::from(e).context("progress"))?;
         // RAR 1.3/1.4 and RAR 1.5/2.x keep the comment inside the main
         // header, which is written before the first member: `-z` has to be
         // queued here. RAR 3.0+ (and RAR5) attach it after creation through
@@ -668,9 +703,12 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                 .add_bytes(&name, &data, stdin_options)
                 .map_err(|e| CliError::from(e).context("add stdin"))?;
         }
-        writer
+        let report = writer
             .finish()
-            .map_err(|e| CliError::from(e).context("close"))
+            .map_err(|e| CliError::from(e).context("close"))?;
+        guard.disarm();
+        crate::progress::finish("Done", true);
+        Ok(report)
     };
     // WinRAR `rar a` semantics on an existing archive: members with the
     // same name as an incoming file are replaced — deleted first through

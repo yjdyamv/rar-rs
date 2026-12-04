@@ -809,6 +809,21 @@ pub struct ExtractOptions {
     /// on the extracting thread and a panic inside it is swallowed, so it
     /// cannot abort the extraction.
     pub on_progress: Option<ExtractionProgress>,
+    /// Display-only in-flight byte counter for one member.
+    ///
+    /// Invoked as `(catalog_index, bytes_written_so_far, member_unpacked_size)`
+    /// while a member's decoded bytes are being written to its temporary
+    /// staging file. Unlike [`Self::on_progress`] this does **not** promise
+    /// that the bytes have landed: the staging file is installed atomically
+    /// afterwards, so a failing run has reported bytes it then discarded. It
+    /// exists for progress displays that need a percentage before the member
+    /// finishes (a single multi-gigabyte member otherwise sits at 0% until it
+    /// lands). Also driven for `t`: the serial verification loop wraps its
+    /// sink in the same counter.
+    ///
+    /// A run that installs this sink still takes the serial extraction and
+    /// verification paths, because the whole-catalog sink is shared.
+    pub on_member_bytes: Option<ExtractionMemberBytes>,
 }
 
 impl ExtractOptions {
@@ -890,6 +905,7 @@ impl PartialEq for ExtractOptions {
             error_policy,
             // Not comparable by design.
             on_progress: _,
+            on_member_bytes: _,
         } = self;
         *safe_paths == other.safe_paths
             && *allow_incompatible_names == other.allow_incompatible_names
@@ -957,6 +973,14 @@ impl std::fmt::Debug for ExtractOptions {
                     "None"
                 },
             )
+            .field(
+                "on_member_bytes",
+                &if self.on_member_bytes.is_some() {
+                    "Some(callback)"
+                } else {
+                    "None"
+                },
+            )
             .finish()
     }
 }
@@ -989,6 +1013,7 @@ impl Default for ExtractOptions {
             strip_path_prefix: None,
             error_policy: ExtractErrorPolicy::Abort,
             on_progress: None,
+            on_member_bytes: None,
         }
     }
 }
@@ -1034,6 +1059,13 @@ pub type ExtractionProgress = std::sync::Arc<std::sync::Mutex<Option<ExtractionC
 /// The extraction run takes the closure out of the sink and moves it into its
 /// own tracker, so the sink never allocates a second wrapper around it.
 pub type ExtractionCallback = Box<dyn FnMut(u64, u64) + Send>;
+
+/// In-flight per-member byte sink: `(catalog_index, bytes_written, member_size)`.
+pub type ExtractionMemberBytes =
+    std::sync::Arc<std::sync::Mutex<Option<ExtractionMemberBytesCallback>>>;
+
+/// The bare callback an [`ExtractionMemberBytes`] sink carries.
+pub type ExtractionMemberBytesCallback = Box<dyn FnMut(usize, u64, u64) + Send>;
 
 /// The answer the interactive overwrite prompt gave for one destination
 /// (WinRAR's `Y`/`N`/`A`/`R`/`Q` on an existing file).

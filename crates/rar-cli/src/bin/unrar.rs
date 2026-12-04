@@ -18,8 +18,13 @@ mod name_policy;
 mod ops;
 #[path = "../output.rs"]
 mod output;
+// UnRAR never configures the display, so most of it is deliberately unused
+// here; the extract/test paths still consult `enabled()`/`member_bytes`.
 #[path = "../password.rs"]
 mod password;
+#[allow(dead_code)]
+#[path = "../progress.rs"]
+mod progress;
 #[path = "../secret.rs"]
 mod secret;
 #[path = "../selector.rs"]

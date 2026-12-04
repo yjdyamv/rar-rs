@@ -54,10 +54,12 @@ impl Write for ProgressWriter<'_> {
         self.written += n as u64;
         if let Some(progress) = &self.progress {
             let member = self.member;
-            progress
-                .lock()
-                .expect("progress lock")
-                .report(member, self.written, self.total);
+            let reached_total = self.written >= self.total;
+            let mut tracker = progress.lock().expect("progress lock");
+            tracker.report(member, self.written, self.total);
+            if reached_total {
+                tracker.complete(member, self.total);
+            }
         }
         Ok(n)
     }

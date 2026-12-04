@@ -875,10 +875,17 @@ pub(crate) fn encode_chunked_mt_with_progress(
                 SliceOut::Tokens(tokens) => collected.push(tokens),
             }
         }
-        if let Some(cb) = progress.as_deref_mut()
-            && bounds[last] > bounds[first]
-        {
-            cb(bounds[last] as u64, data.len() as u64);
+        if let Some(cb) = progress.as_deref_mut() {
+            // Report every slice the wave completed, not only the wave's end
+            // offset: a member that fits in a single wave (the common
+            // single-file `rar a`) would otherwise show exactly one step and
+            // the display could only jump from 0% to 100%. The offsets are
+            // monotonic within the member, which is what the tracker expects.
+            for i in (first + 1)..=last {
+                if bounds[i] > bounds[i - 1] {
+                    cb(bounds[i] as u64, data.len() as u64);
+                }
+            }
         }
         if let Some(builder) = chain_builder.as_mut()
             && next_last > last

@@ -866,6 +866,25 @@ const PREFIX_SWITCHES: &[(&str, &str)] = &[
 ///
 /// Simple spellings live in [`EXACT_SWITCHES`] and [`PREFIX_SWITCHES`]; only
 /// the three that need real logic stay as code below.
+/// Expand a combined `-id` switch into its letters.
+///
+/// WinRAR accepts `-idcdp` as one token meaning `-idc -idd -idp`, but
+/// [`normalize_switch`] maps one token to one long option, so the split has to
+/// happen first. Only letters WinRAR defines for `-id` are split (`c`, `d`,
+/// `n`, `p`, `q`); anything else is left alone and rejected by clap as before.
+#[allow(dead_code)] // shared by both binaries; only `rar` expands `-id*`
+pub fn expand_id_switch(arg: &str) -> Vec<String> {
+    if let Some(rest) = arg.strip_prefix("-id")
+        && rest.chars().count() > 1
+        && rest
+            .chars()
+            .all(|c| matches!(c, 'c' | 'd' | 'n' | 'p' | 'q'))
+    {
+        return rest.chars().map(|c| format!("-id{c}")).collect();
+    }
+    vec![arg.to_string()]
+}
+
 pub fn normalize_switch(arg: &str) -> String {
     // Official `rar`/`unrar` answer `-?` with the command and switch help —
     // the same display clap renders for `--help` — so translate the WinRAR

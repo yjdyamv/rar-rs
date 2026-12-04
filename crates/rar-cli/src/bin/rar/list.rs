@@ -160,7 +160,11 @@ pub(crate) fn cmd_test(args: &ListArgs, misc: &common::MiscSwitches) -> CliResul
     let mut rar = ops::open_reader(&args.archive, args.password.password.as_deref())
         .map_err(|e| e.context("open"))?;
     let damaged = ops::report_damage(&rar);
+    crate::progress::begin("Testing", &format!("Testing archive {}", args.archive));
+    let guard = crate::progress::FinishGuard::new("All OK");
     let report = ops::verify_members(&mut rar, &names)?;
+    guard.disarm();
+    crate::progress::finish("All OK", report.failed() == 0);
     info!("{} OK, {} failed", report.passed(), report.failed());
     if report.failed() == 0 {
         // Every member verified, but a header had to be trusted anyway:

@@ -160,13 +160,29 @@ impl RarArchive {
     /// Add raw bytes as a named member, dispatching on the container
     /// family.
     pub(crate) fn add_bytes(&mut self, arcname: &str, data: &[u8], level: u8) -> RarResult<()> {
-        crate::format::shared::write_ops::add_bytes(self, arcname, data, level)
+        let slot = self.progress_member;
+        let result = crate::format::shared::write_ops::add_bytes(self, arcname, data, level);
+        self.finish_single_progress_member(slot);
+        result
+    }
+
+    /// Single-member adds run outside a batch, whose loop is what normally
+    /// assigns `progress_member`. Continue the numbering after the last batch
+    /// member so a redirect or `-si` member gets its own slot instead of
+    /// borrowing the previous member's (the display keys entries by it).
+    fn finish_single_progress_member(&mut self, slot: usize) {
+        if self.progress.is_some() {
+            self.progress_member = slot.saturating_add(1);
+        }
     }
 
     /// Add a path (file or directory) to the archive, dispatching on the
     /// container family.
     pub(crate) fn add(&mut self, path: impl AsRef<Path>, compression_level: u8) -> RarResult<()> {
-        crate::format::shared::write_ops::add(self, path, compression_level)
+        let slot = self.progress_member;
+        let result = crate::format::shared::write_ops::add(self, path, compression_level);
+        self.finish_single_progress_member(slot);
+        result
     }
 
     /// [`Self::add`] under a caller-supplied archive name.
@@ -176,7 +192,11 @@ impl RarArchive {
         arcname: &str,
         compression_level: u8,
     ) -> RarResult<()> {
-        crate::format::shared::write_ops::add_as(self, path, arcname, compression_level)
+        let slot = self.progress_member;
+        let result =
+            crate::format::shared::write_ops::add_as(self, path, arcname, compression_level);
+        self.finish_single_progress_member(slot);
+        result
     }
 
     /// Add a directory entry without recursing into its children.
@@ -185,12 +205,21 @@ impl RarArchive {
         path: impl AsRef<Path>,
         arcname: &str,
     ) -> RarResult<()> {
-        crate::format::shared::write_ops::add_directory_only(self, path, arcname)
+        let slot = self.progress_member;
+        let result = crate::format::shared::write_ops::add_directory_only(self, path, arcname);
+        self.finish_single_progress_member(slot);
+        result
     }
 
     /// Add a whole batch of entries, preserving archive order.
     pub(crate) fn add_batch(&mut self, entries: &[BatchEntry<'_>]) -> RarResult<()> {
-        crate::format::shared::write_ops::add_batch(self, entries)
+        let result = crate::format::shared::write_ops::add_batch(self, entries);
+        // The batch loop leaves the counter on the last member; the next
+        // single add (a redirect, `-si`) owns the slot after the batch.
+        if self.progress.is_some() {
+            self.progress_member = entries.len();
+        }
+        result
     }
 
     /// Queue the RAR4 archive comment (emitted before the first member).
@@ -211,7 +240,10 @@ impl RarArchive {
         redir_type: u64,
         target: &str,
     ) -> RarResult<()> {
-        crate::format::rar5::write::add::add_redirect(self, name, redir_type, target)
+        let slot = self.progress_member;
+        let result = crate::format::rar5::write::add::add_redirect(self, name, redir_type, target);
+        self.finish_single_progress_member(slot);
+        result
     }
 
     /// [`Self::add_redirect`] carrying the link's modification time.
@@ -224,8 +256,11 @@ impl RarArchive {
         mtime: u32,
         mtime_ns: Option<u32>,
     ) -> RarResult<()> {
-        crate::format::rar5::write::add::add_redirect_with_time(
+        let slot = self.progress_member;
+        let result = crate::format::rar5::write::add::add_redirect_with_time(
             self, name, redir_type, target, size, mtime, mtime_ns,
-        )
+        );
+        self.finish_single_progress_member(slot);
+        result
     }
 }

@@ -939,8 +939,9 @@ pub fn verify_members(
     rar: &mut ArchiveReader,
     names: &[String],
 ) -> CliResult<rar_rs::VerificationReport> {
-    let options = verify_options();
+    let mut options = verify_options();
     if names.is_empty() {
+        install_progress(rar, None, &mut options);
         return rar
             .verify_with_options(options)
             .map_err(|e| CliError::from(e).context("test"));
@@ -960,8 +961,44 @@ pub fn verify_members(
             crate::error::EXIT_NO_FILES,
         ));
     }
+    install_progress(rar, Some(&ids), &mut options);
     rar.verify_ids_with_options(&ids, options)
         .map_err(|e| CliError::from(e).context("test"))
+}
+
+/// Install the WinRAR-format progress callbacks when the display is active.
+///
+/// The catalog indices used as keys are exactly what the extraction and
+/// verification loops pass to the per-member sinks. Directories are excluded:
+/// they never produce bytes and would desynchronize the sequential
+/// completion matching. `wanted` limits the display to the selected members;
+/// `None` means the whole archive.
+fn install_progress(rar: &ArchiveReader, wanted: Option<&[EntryId]>, options: &mut ExtractOptions) {
+    if !crate::progress::enabled() {
+        return;
+    }
+    let members: Vec<(usize, String)> = rar
+        .entries()
+        .enumerate()
+        .filter(|(_, entry)| !entry.is_dir())
+        .filter(|(_, entry)| wanted.is_none_or(|ids| ids.contains(&entry.id())))
+        .map(|(index, entry)| (index, entry.name().to_string()))
+        .collect();
+    crate::progress::set_members(members);
+    // Two signals: `on_member_bytes` paints the in-flight percentages (bytes
+    // a decoder actually produced; the library reports it before the member
+    // CRC is checked, so it never closes the line), and `on_progress` marks
+    // the member as verified so `  OK ` appears only after a successful
+    // decode. The library suppresses `on_progress` for members that were
+    // skipped or refused, so the sequential completion matching stays
+    // aligned with `members`. Either callback forces the serial paths the
+    // display needs.
+    options.on_progress = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(
+        |_, total| crate::progress::member_finished(total),
+    )))));
+    options.on_member_bytes = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(
+        crate::progress::member_bytes,
+    )))));
 }
 
 /// Print each failing member and return the exit code scripts expect: the
@@ -1245,7 +1282,7 @@ fn split_version_selector(name: &str) -> Option<(&str, u64)> {
 fn extract_members(
     rar: &mut ArchiveReader,
     request: &ExtractRequest,
-    options: ExtractOptions,
+    mut options: ExtractOptions,
 ) -> CliResult<ExtractionReport> {
     let (names, include_masks, exclude_masks) = (
         &request.names[..],
@@ -1342,6 +1379,7 @@ fn extract_members(
         kept
     };
 
+    install_progress(rar, Some(&wanted), &mut options);
     let report = rar
         .extract_ids_with_options(&wanted, dest, options)
         .map_err(CliError::from)?;

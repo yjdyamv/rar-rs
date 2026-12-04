@@ -80,8 +80,28 @@ pub(crate) fn cmd_extract(
     };
     let mut rar = ops::open_reader(&args.archive, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);
-    if let Some(report) = ops::extract(&mut rar, &request)? {
+    if !args.stdout {
+        crate::progress::begin("Extracting", &format!("Extracting from {}", args.archive));
+    }
+    let extracted = match ops::extract(&mut rar, &request) {
+        Ok(extracted) => extracted,
+        Err(error) => {
+            if !args.stdout {
+                // Close the unterminated member line before the error text.
+                crate::progress::finish("All OK", false);
+            }
+            return Err(error);
+        }
+    };
+    if let Some(report) = extracted {
         write_extract_logs(misc, &rar, args, &request.names)?;
+        if !args.stdout {
+            // `All OK` is a claim about the whole run: a partially failed
+            // extraction must not print it (WinRAR only says it when every
+            // member verified).
+            let complete = report.failed_count() == 0 && report.written_count() > 0;
+            crate::progress::finish("All OK", complete);
+        }
         info!("{}", extract_summary(report.written_count(), &request.dest));
         if args.delete_archive {
             common::delete_archive_set(&args.archive)?;
@@ -198,8 +218,28 @@ pub(crate) fn cmd_extract_flat(
     };
     let mut rar = ops::open_reader(&args.archive, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);
-    if let Some(report) = ops::extract(&mut rar, &request)? {
+    if !args.stdout {
+        crate::progress::begin("Extracting", &format!("Extracting from {}", args.archive));
+    }
+    let extracted = match ops::extract(&mut rar, &request) {
+        Ok(extracted) => extracted,
+        Err(error) => {
+            if !args.stdout {
+                // Close the unterminated member line before the error text.
+                crate::progress::finish("All OK", false);
+            }
+            return Err(error);
+        }
+    };
+    if let Some(report) = extracted {
         write_extract_logs(misc, &rar, args, &request.names)?;
+        if !args.stdout {
+            // `All OK` is a claim about the whole run: a partially failed
+            // extraction must not print it (WinRAR only says it when every
+            // member verified).
+            let complete = report.failed_count() == 0 && report.written_count() > 0;
+            crate::progress::finish("All OK", complete);
+        }
         info!("{}", extract_summary(report.written_count(), &request.dest));
         if args.delete_archive {
             common::delete_archive_set(&args.archive)?;

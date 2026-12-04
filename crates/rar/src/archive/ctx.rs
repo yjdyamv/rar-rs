@@ -223,10 +223,15 @@ impl WriteServices for RarArchive {
 
     fn report_progress(&mut self, done: u64, member_total: u64) {
         if let Some((progress, member)) = self.progress_slot() {
-            progress
-                .lock()
-                .expect("progress lock")
-                .report(member, done, member_total);
+            let mut tracker = progress.lock().expect("progress lock");
+            tracker.report(member, done, member_total);
+            // Several writers (RAR4, the legacy codecs) only report a
+            // member's first and last byte; completing here keeps their
+            // display lines from staying open without adding an explicit
+            // `complete` call to every codec path.
+            if done >= member_total {
+                tracker.complete(member, member_total);
+            }
         }
     }
 

@@ -236,15 +236,39 @@ fn prepare_data_entry(
     member: usize,
     progress: Option<&std::sync::Arc<std::sync::Mutex<ProgressTracker>>>,
 ) -> RarResult<PreparedEntry> {
-    let plain_crc = crc32fast::hash(data);
+    let method = level_to_method(level);
+    let stored = method == COMP_METHOD_STORE || sample_is_incompressible(data, method);
+    // STORE members reach the write-back with their payload already in memory
+    // and are emitted in one call, so without a report from the hashing pass
+    // the display would jump from 0% to 100%. Hash in chunks and report each
+    // one; the digest is identical to `crc32fast::hash(data)`.
+    let plain_crc = if stored {
+        if let Some(progress) = progress {
+            let total = data.len() as u64;
+            let mut hasher = crc32fast::Hasher::new();
+            let mut done = 0u64;
+            for chunk in data.chunks(256 * 1024) {
+                hasher.update(chunk);
+                done += chunk.len() as u64;
+                progress
+                    .lock()
+                    .expect("progress lock")
+                    .report(member, done, total);
+            }
+            hasher.finalize()
+        } else {
+            crc32fast::hash(data)
+        }
+    } else {
+        crc32fast::hash(data)
+    };
     let plain_blake = if ctx.blake2 {
         Some(crate::format::rar5::blake2sp::hash(data))
     } else {
         None
     };
-    let method = level_to_method(level);
 
-    if method == COMP_METHOD_STORE || sample_is_incompressible(data, method) {
+    if stored {
         // Count the member's bytes so a folder of incompressible files
         // moves the bar during the (CPU-heavy) hashing pass instead of
         // freezing at ~0% until the terminal event slams it to 100%.
@@ -611,7 +635,16 @@ fn write_prepared_entry(cx: &mut dyn Engine, entry: PreparedEntry) -> RarResult<
             .expect("progress lock")
             .report(member, unpacked_size, unpacked_size);
     }
-    super::emit::write_file_entry(cx, &entry.plan, &entry.payload)
+    super::emit::write_file_entry(cx, &entry.plan, &entry.payload)?;
+    // The payload is on the archive stream now; only here is the member's
+    // display line allowed to close with `OK`.
+    if let Some((progress, member)) = cx.progress_slot() {
+        progress
+            .lock()
+            .expect("progress lock")
+            .complete(member, entry.plan.unpacked_size);
+    }
+    Ok(())
 }
 
 #[cfg(all(test, feature = "parallel"))]

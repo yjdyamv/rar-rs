@@ -745,9 +745,26 @@ impl ArchiveReader {
         }
 
         let mut sink = std::io::sink();
+        let bytes_sink = options.on_member_bytes.clone();
 
         for &id in ids {
-            if let Err(error) = self.copy_entry_to_with_options(id, &mut sink, options.clone()) {
+            // Verification decodes into `sink`; wrap it so a progress display
+            // can still see in-flight bytes for one large member. The index
+            // and size come from the catalog entry the id resolves to.
+            let (index, member_size) = match self.resolve_id(id) {
+                Ok(index) => (
+                    index,
+                    self.entries().nth(index).map_or(0, |entry| entry.size()),
+                ),
+                Err(_) => (0, 0),
+            };
+            let mut counted = crate::extract_progress::MemberByteCounter::new(
+                &mut sink,
+                bytes_sink.clone(),
+                index,
+                member_size,
+            );
+            if let Err(error) = self.copy_entry_to_with_options(id, &mut counted, options.clone()) {
                 if matches!(error, RarError::Cancelled) {
                     return Err(error);
                 }

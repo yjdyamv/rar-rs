@@ -1030,9 +1030,42 @@ impl RarArchive {
     /// Callers no longer need to stitch per-file deltas together: the
     /// reported percentage is `bytes_committed / bytes_total` directly.
     pub fn set_progress_callback(&mut self, callback: Option<Box<dyn FnMut(u64, u64) + Send>>) {
+        // Replacing the aggregate callback must not silently drop a display
+        // callback installed earlier; the two hooks are independent.
+        let member = self
+            .progress
+            .as_ref()
+            .and_then(|progress| progress.lock().ok())
+            .and_then(|mut tracker| tracker.take_member_callback());
         self.progress = callback
             .map(|cb| std::sync::Arc::new(std::sync::Mutex::new(ProgressTracker::new(Some(cb)))));
+        if let (Some(member), Some(progress)) = (member, &self.progress)
+            && let Ok(mut tracker) = progress.lock()
+        {
+            tracker.set_member_callback(Some(member));
+        }
         self.progress_member = 0;
+    }
+
+    /// Install a per-member progress callback for archive creation.
+    ///
+    /// Receives `(member_index, bytes_done, member_total)` where
+    /// `member_index` is the member's position in the batch passed to
+    /// [`Self::add_batch`]. The callback fires from the compression workers
+    /// when parallel compression is enabled, may observe members out of
+    /// order, and also fires for zero-byte members (unlike the aggregate
+    /// callback, it is a display hook rather than a monotonic total).
+    pub fn set_member_progress_callback(
+        &mut self,
+        callback: Option<crate::write_progress::MemberProgressCallback>,
+    ) {
+        let progress = self.progress.get_or_insert_with(|| {
+            std::sync::Arc::new(std::sync::Mutex::new(ProgressTracker::new(None)))
+        });
+        progress
+            .lock()
+            .expect("progress lock")
+            .set_member_callback(callback);
     }
 
     /// Override the progress denominator. `add_batch` sets this automatically

@@ -342,3 +342,213 @@ fn cli_unrar_bare_archive_is_rejected() {
         );
     }
 }
+
+// ── WinRAR-format progress (-id family) ──
+
+/// `a` prints the operation line, one padded member line with in-place
+/// percentages, then `Done` — even when stdout is a pipe, like WinRAR.
+#[test]
+fn progress_matches_winrar_shape_on_a_pipe() {
+    let dir = make_temp_dir();
+    let data: Vec<u8> = (0..1_200_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(dir.path().join("p.bin"), &data).unwrap();
+    let archive = dir.path().join("p.rar");
+    let out = std::process::Command::new(RAR_CLI)
+        .args(["a"])
+        .arg(&archive)
+        .arg("p.bin")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.starts_with("\r\nRAR "), "banner: {stdout:?}");
+    assert!(stdout.contains("Creating archive"), "op line: {stdout:?}");
+    assert!(
+        stdout.contains("Adding    p.bin"),
+        "member line: {stdout:?}"
+    );
+    assert!(stdout.contains('\u{8}'), "in-place repaint: {stdout:?}");
+    assert!(
+        stdout.contains("  OK \r\n"),
+        "member terminator: {stdout:?}"
+    );
+    assert!(stdout.contains("Done\r\n"), "Done: {stdout:?}");
+}
+
+/// `-idp`/`-idn`/`-idd`/`-idc` each drop exactly their part, alone and
+/// combined (`-idpcd`), matching WinRAR's letters.
+#[test]
+fn progress_id_letters_and_combined_spelling() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("p.txt"), b"hello").unwrap();
+    let archive = dir.path().join("p.rar");
+    let run = |flags: &[&str]| {
+        let out = std::process::Command::new(RAR_CLI)
+            .args(flags)
+            .arg("a")
+            .arg(&archive)
+            .arg("p.txt")
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let plain = run(&[]);
+    assert!(plain.contains('%'));
+    assert!(plain.contains("Adding    p.txt"));
+    assert!(plain.contains("Done"));
+    assert!(plain.contains("RAR "));
+
+    let no_percent = run(&["-idp"]);
+    assert!(!no_percent.contains('%'), "-idp: {no_percent:?}");
+    // The archive exists by now, so the member line says `Updating`.
+    assert!(no_percent.contains("p.txt"), "-idp: {no_percent:?}");
+    assert!(!no_percent.contains("100%"), "-idp: {no_percent:?}");
+
+    let no_names = run(&["-idn"]);
+    assert!(!no_names.contains("Adding"), "-idn: {no_names:?}");
+
+    let no_done = run(&["-idd"]);
+    assert!(!no_done.contains("Done"), "-idd: {no_done:?}");
+
+    let no_banner = run(&["-idc"]);
+    assert!(!no_banner.starts_with("\r\nRAR "), "-idc: {no_banner:?}");
+    assert!(no_banner.contains("p.txt"), "-idc: {no_banner:?}");
+
+    let combined = run(&["-idpcd"]);
+    assert!(!combined.contains('%'), "-idpcd: {combined:?}");
+    assert!(!combined.contains("Done"), "-idpcd: {combined:?}");
+    assert!(!combined.starts_with("\r\nRAR "), "-idpcd: {combined:?}");
+}
+
+/// `t` and `x` report per-member bytes in flight and end with `All OK`.
+#[test]
+fn progress_covers_extract_and_test() {
+    let dir = make_temp_dir();
+    let data: Vec<u8> = (0..900_000u32).map(|i| (i % 241) as u8).collect();
+    std::fs::write(dir.path().join("e.bin"), &data).unwrap();
+    let archive = dir.path().join("e.rar");
+    let ok = std::process::Command::new(RAR_CLI)
+        .args(["a", "-idq"])
+        .arg(&archive)
+        .arg("e.bin")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(ok.success());
+
+    let out = std::process::Command::new(RAR_CLI)
+        .args(["t"])
+        .arg(&archive)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Testing archive"), "{stdout:?}");
+    assert!(stdout.contains("Testing     e.bin"), "{stdout:?}");
+    assert!(stdout.contains("All OK"), "{stdout:?}");
+
+    let dest = dir.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    // A directory argument needs its trailing separator; otherwise the CLI
+    // reads it as a member-name mask (WinRAR's rule too).
+    let dest_arg = format!("{}{}", dest.display(), std::path::MAIN_SEPARATOR);
+    let out = std::process::Command::new(RAR_CLI)
+        .args(["x", "-y"])
+        .arg(&archive)
+        .arg(&dest_arg)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Extracting  e.bin"), "{stdout:?}");
+    assert!(stdout.contains("All OK"), "{stdout:?}");
+    assert!(dest.join("e.bin").exists());
+}
+
+/// Regressions from the adversarial progress review: selective `t` shows its
+/// members, an append says `Updating`, RAR4 closes its member lines, `-o-`
+/// never claims a skipped member, and a corrupt member gets neither `  OK `
+/// nor a run-level `All OK`.
+#[test]
+fn progress_review_regressions() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("small.txt"), b"hello").unwrap();
+    std::fs::write(dir.path().join("big.bin"), vec![7u8; 900_000]).unwrap();
+    let archive = dir.path().join("r.rar");
+    let a = archive.to_str().unwrap().to_string();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(RAR_CLI)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        (
+            out.status,
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (status, _, _) = run(&["a", "-y", "-idq", &a, "small.txt", "big.bin"]);
+    assert!(status.success());
+
+    // An append labels the member lines with its own verb.
+    let (status, out, _) = run(&["a", "-y", &a, "small.txt"]);
+    assert!(status.success());
+    assert!(out.contains("Updating  small.txt"), "{out:?}");
+
+    // A name-selected `t` reports the selected member, nothing else.
+    let (status, out, _) = run(&["t", &a, "big.bin"]);
+    assert!(status.success(), "{out:?}");
+    assert!(out.contains("Testing     big.bin"), "{out:?}");
+    assert!(!out.contains("small.txt"), "{out:?}");
+
+    // RAR4 reports (and closes) one line per member.
+    let r4 = dir.path().join("r4.rar");
+    let r4 = r4.to_str().unwrap();
+    let (status, out, _) = run(&["a", "-y", "-ma4", r4, "small.txt", "big.bin"]);
+    assert!(status.success(), "{out:?}");
+    assert_eq!(out.matches("  OK ").count(), 2, "{out:?}");
+
+    // `-o-`: a skipped member is never painted as extracted.
+    let dest = format!(
+        "{}{}",
+        dir.path().join("out").display(),
+        std::path::MAIN_SEPARATOR
+    );
+    std::fs::create_dir_all(dir.path().join("out")).unwrap();
+    let (status, _, _) = run(&["x", "-y", &a, &dest]);
+    assert!(status.success());
+    let (_, out, _) = run(&["x", "-o-", &a, &dest]);
+    assert!(!out.contains("  OK "), "{out:?}");
+    assert!(out.contains("Skipping"), "{out:?}");
+
+    // A corrupt member must not print `  OK ` before its CRC is checked, and
+    // a failed run must not print `All OK`.
+    let bad = dir.path().join("bad.rar");
+    let bad_arg = bad.to_str().unwrap().to_string();
+    let (status, _, _) = run(&["a", "-y", "-idq", "-m0", &bad_arg, "small.txt", "big.bin"]);
+    assert!(status.success());
+    let mut bytes = std::fs::read(&bad).unwrap();
+    let pos = bytes
+        .windows(4)
+        .position(|window| window == [7, 7, 7, 7])
+        .expect("stored payload");
+    bytes[pos + 100] ^= 0xff;
+    std::fs::write(&bad, &bytes).unwrap();
+    let bad_dest = format!(
+        "{}{}",
+        dir.path().join("bad-out").display(),
+        std::path::MAIN_SEPARATOR
+    );
+    std::fs::create_dir_all(dir.path().join("bad-out")).unwrap();
+    let (status, out, err) = run(&["x", "-y", &bad_arg, &bad_dest]);
+    assert!(!status.success(), "{out:?} {err:?}");
+    assert!(!out.contains("All OK"), "{out:?}");
+    assert!(err.contains("CRC mismatch"), "{err:?}");
+    assert_eq!(out.matches("  OK ").count(), 1, "{out:?}");
+}

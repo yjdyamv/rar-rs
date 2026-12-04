@@ -49,6 +49,9 @@ pub mod error;
 // per-family container code (`format`). Kept below both so neither has to
 // depend on the other.
 mod engine;
+// In-flight per-member byte counter shared by disk extraction and
+// verification (display-only progress; see `ExtractOptions::on_member_bytes`).
+mod extract_progress;
 pub mod features;
 mod fs;
 // Generic `std::io` helpers owned by no single layer, so that the public

@@ -9,6 +9,8 @@ use crate::format::rar5::extract::{capped_dict_bytes, verify_integrity_for};
 
 use std::fs::{self, File};
 use std::io::Write;
+
+use crate::extract_progress::MemberByteCounter;
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "parallel")]
@@ -583,8 +585,16 @@ pub(crate) fn record_member_outcome(
     progress: Option<&std::sync::Arc<std::sync::Mutex<crate::write_progress::ProgressTracker>>>,
 ) -> RarResult<()> {
     match outcome {
-        Ok(_) => {
-            if let Some(progress) = progress {
+        Ok(path) => {
+            // Only a member that actually landed advances the display. A
+            // skip (`-o-`), a refused destination or a directory returns
+            // `Ok` without writing anything, and painting its line as
+            // `Extracting …  OK ` would claim bytes that never existed.
+            let landed = report
+                .written()
+                .last()
+                .is_some_and(|written| written == &path);
+            if landed && let Some(progress) = progress {
                 progress
                     .lock()
                     .expect("progress lock")
@@ -717,6 +727,7 @@ fn extract_all_parallel(
     // gives up; a run that asked for progress reports from the serial loop.
     if cx.progress_slot().is_some()
         || opts.on_progress.is_some()
+        || opts.on_member_bytes.is_some()
         || cx.entries().len() < PARALLEL_MIN_MEMBERS
     {
         return Ok(None);
@@ -963,6 +974,7 @@ pub(crate) fn verify_indices_parallel(
         || indices.len() < PARALLEL_MIN_MEMBERS
         || cx.progress_slot().is_some()
         || opts.on_progress.is_some()
+        || opts.on_member_bytes.is_some()
     {
         return Ok(None);
     }
@@ -1543,8 +1555,11 @@ fn extract_entry(
     };
 
     let keep_broken = cx.read_ctx().extract_options.keep_broken;
+    let bytes = cx.read_ctx().extract_options.on_member_bytes.clone();
+    let member_total = entry.header.unpacked_size;
     materialize_member_file(&dest_path, keep_broken, |file| {
-        crate::format::shared::extract::decode_entry_to(cx, idx, file).map(|_| ())
+        let mut counted = MemberByteCounter::new(file, bytes, idx, member_total);
+        crate::format::shared::extract::decode_entry_to(cx, idx, &mut counted).map(|_| ())
     })?;
 
     finish_member(cx, idx, entry, dest_path, report)

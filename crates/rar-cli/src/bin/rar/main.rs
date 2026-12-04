@@ -19,6 +19,8 @@ mod ops;
 mod output;
 #[path = "../../password.rs"]
 mod password;
+#[path = "../../progress.rs"]
+mod progress;
 #[path = "../../secret.rs"]
 mod secret;
 #[path = "../../selector.rs"]
@@ -59,7 +61,8 @@ fn main() {
     let cli_args: Vec<String> = raw
         .iter()
         .skip(1)
-        .map(|a| common::normalize_switch(a))
+        .flat_map(|a| common::expand_id_switch(a))
+        .map(|a| common::normalize_switch(&a))
         .collect();
     let surface = Cli::command();
     let value_options = common::value_options(&surface);
@@ -94,6 +97,7 @@ fn main() {
     );
     output::SILENT.store(cli.silent, std::sync::atomic::Ordering::Relaxed);
     output::ERR.store(cli.err, std::sync::atomic::Ordering::Relaxed);
+    progress::configure(&cli.misc.id_flags, cli.quiet, cli.silent, cli.err);
     if let Some(dir) = &cli.work_dir {
         // WinRAR's `-w<p>` only selects the directory used for temporary
         // files (and requires it to exist); it never changes the working

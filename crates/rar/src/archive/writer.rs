@@ -936,6 +936,16 @@ impl ArchiveWriter {
         self.with_archive(|archive| archive.set_progress_total(total))
     }
 
+    /// Install or clear the per-member write-progress callback.
+    ///
+    /// See [`rar_rs::ArchiveWriter::set_member_progress_callback`](crate::ArchiveWriter::set_member_progress_callback).
+    pub fn set_member_progress_callback(
+        &mut self,
+        callback: Option<crate::write_progress::MemberProgressCallback>,
+    ) -> RarResult<()> {
+        self.with_archive(|archive| archive.set_member_progress_callback(callback))
+    }
+
     /// Finalize the transaction and commit the staged output to its final
     /// path(s), returning the final data paths in volume order.
     ///

@@ -306,11 +306,21 @@ is the one deliberate exception to the rule that a switch is never silently
 dropped; the switches we refuse on purpose (`-dr`, `-dw`, `-vd`) stay declared
 where they apply, so they still reach their refusal.
 
-`-id` notes: `-idq`/`-inul` are honored, `-idc` is effectively always on (we
-never print WinRAR's copyright/trial banner, so `rar l` shows the list without
-it), and `-idn` (WinRAR's "list without member names") is accepted but not
-implemented — the names are still printed. `-iver` prints rar-rs's own version
-string rather than WinRAR's bare `<version> <arch>`.
+`-id` notes: every WinRAR `-id` letter is wired. `-idq`/`-inul` silence the
+operation display entirely, `-idc` drops the banner, `-idp` the percentages,
+`-idn` the member names and `-idd` the closing `Done`/`All OK`; combined
+spellings (`-idcdp`) are split before parsing. Progress follows WinRAR's
+shape: stdout, in place, CRLF, a member line padded to 73 columns and
+backspace-separated percentages every 5% (` 52%`), then `  OK ` and
+`Done`/`All OK`. The line closes only after the member verified, never on
+its last input byte (a corrupt member shows its percentages and then the CRC
+error, with no `  OK `). Percentages track bytes as they stream; RAR 1.3–4
+compress a whole member before writing it, so there a member line shows only
+its completion. It is written even when stdout is a pipe, so wrappers that
+already parse WinRAR output keep working; `p` and `-so` never emit it because
+their stdout is payload, and `-ierr` moves it to stderr. `l`/`lt` never print
+member names from `-idn` (they are the listing's payload). `-iver` prints
+rar-rs's own version string rather than WinRAR's bare `<version> <arch>`.
 
 ---
 

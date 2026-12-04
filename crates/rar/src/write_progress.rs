@@ -58,6 +58,9 @@ where
     }
 }
 
+/// Per-member display callback: `(member, written, total)`.
+pub(crate) type MemberProgressCallback = Box<dyn FnMut(usize, u64, u64) + Send>;
+
 #[derive(Clone, Copy)]
 pub(crate) struct ProgressReporter<'a>(pub(crate) &'a dyn WriteProgress);
 
@@ -87,18 +90,61 @@ impl ProgressReporter<'_> {
 /// compress a wave and by the single-threaded write-back loop.
 pub(crate) struct ProgressTracker {
     callback: Option<Box<dyn FnMut(u64, u64) + Send>>,
+    member_callback: Option<MemberProgressCallback>,
     total: u64,
     committed: u64,
     per_member: std::collections::HashMap<usize, u64>,
+    /// Members whose completion was already announced. Several paths can
+    /// complete the same member (the writer after its last chunk, the engine
+    /// at the accounting shortcut), so the display callback must fire once.
+    completed: std::collections::HashSet<usize>,
 }
 
 impl ProgressTracker {
     pub(crate) fn new(callback: Option<Box<dyn FnMut(u64, u64) + Send>>) -> Self {
         Self {
             callback,
+            member_callback: None,
             total: 0,
             committed: 0,
             per_member: std::collections::HashMap::new(),
+            completed: std::collections::HashSet::new(),
+        }
+    }
+
+    /// Install a callback that observes one member's own byte count, as
+    /// `(member_index, bytes_done, member_total)`. Unlike the aggregate
+    /// callback this one fires even when the delta is zero (an empty member
+    /// still has to appear on a progress display), and its index is the
+    /// batch position the writer uses for the aggregate stream. It is a
+    /// display hook: the aggregate contract stays monotonic and
+    /// operation-global.
+    pub(crate) fn set_member_callback(&mut self, callback: Option<MemberProgressCallback>) {
+        self.member_callback = callback;
+    }
+
+    /// Take the installed display callback (used when the aggregate callback
+    /// is replaced: the two hooks are independent, so the new tracker must
+    /// inherit the display one).
+    pub(crate) fn take_member_callback(&mut self) -> Option<MemberProgressCallback> {
+        self.member_callback.take()
+    }
+
+    /// Mark a member as finished: the display sees its exact total once.
+    /// Idempotent: the first completion announces the member, later ones are
+    /// ignored (they would otherwise paint the line twice).
+    pub(crate) fn complete(&mut self, member: usize, member_total: u64) {
+        if !self.completed.insert(member) {
+            return;
+        }
+        self.invoke_member(member, member_total, member_total);
+    }
+
+    fn invoke_member(&mut self, member: usize, done: u64, member_total: u64) {
+        if let Some(cb) = self.member_callback.as_mut() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cb(member, done, member_total);
+            }));
         }
     }
 
@@ -114,6 +160,15 @@ impl ProgressTracker {
     /// (e.g. the compress-pass spill of a member that later falls back to
     /// STORE and re-copies from the start).
     pub(crate) fn report(&mut self, member: usize, done: u64, member_total: u64) {
+        // A member's bytes are reported from several places: the real write
+        // path (per chunk), and accounting shortcuts that jump straight to the
+        // total (a prepared entry's bytes, an incompressible member's hashing
+        // pass). Only the former is a progress display signal; the latter
+        // would show 100% before anything was written. Completion goes through
+        // [`Self::complete`] instead.
+        if done < member_total {
+            self.invoke_member(member, done, member_total);
+        }
         if self.total == 0 {
             self.total = member_total;
         }
