@@ -2494,3 +2494,45 @@ fn existing_directory_without_separator_is_the_destination() {
     let out = run(&["x", "-idq", "-y", "d.rar", "gone"]);
     assert_eq!(out.status.code(), Some(10), "{out:?}");
 }
+
+#[test]
+fn details_line_reports_recovery_and_encrypted_headers() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"aaaa").unwrap();
+    std::fs::write(dir.path().join("b.txt"), b"bbbb").unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    let details = |args: &[&str]| {
+        let out = run(args);
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find(|line| line.starts_with("Details:"))
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert!(
+        run(&[
+            "a", "-idq", "-y", "-rr5%", "-m3", "-s", "s.rar", "a.txt", "b.txt"
+        ])
+        .status
+        .success()
+    );
+    assert_eq!(
+        details(&["lt", "s.rar"]),
+        "Details: RAR 5, solid, recovery record"
+    );
+    assert!(
+        run(&["a", "-idq", "-y", "-hpw", "-rr5%", "e.rar", "a.txt"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        details(&["lt", "-pw", "e.rar"]),
+        "Details: RAR 5, recovery record, encrypted headers"
+    );
+}

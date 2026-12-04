@@ -535,6 +535,12 @@ impl ArchiveReader {
         self.archive.entries.iter().any(ArchiveEntry::damaged)
     }
 
+    /// Whether the archive headers are encrypted (`-hp`), which WinRAR
+    /// reports as `Details: …, encrypted headers`.
+    pub fn has_encrypted_headers(&self) -> bool {
+        self.archive.header_encryption
+    }
+
     /// Whether the archive is solid: the main header carries the
     /// archive-level solid flag (legacy `MHD_SOLID`) and/or a member
     /// continues a solid chain (`FHD_SOLID`/`LHD_SOLID`).

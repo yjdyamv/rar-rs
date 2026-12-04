@@ -401,7 +401,7 @@ fn archive_metadata_time(time: std::time::SystemTime, technical: bool) -> String
 
 /// WinRAR's `Details:` container label with its `, solid` / `, volume`
 /// annotations.
-fn archive_details(rar: &ArchiveReader, view: &VolumeView) -> String {
+fn archive_details(rar: &mut ArchiveReader, view: &VolumeView) -> String {
     let first = rar.entries().next();
     let version = first.map(|entry| entry.version());
     let mut details = match version {
@@ -422,6 +422,13 @@ fn archive_details(rar: &ArchiveReader, view: &VolumeView) -> String {
     .to_string();
     if rar.is_solid() {
         details.push_str(", solid");
+    }
+    let has_recovery = rar.recovery_record().ok().flatten().is_some();
+    if has_recovery {
+        details.push_str(", recovery record");
+    }
+    if rar.has_encrypted_headers() {
+        details.push_str(", encrypted headers");
     }
     if view.count > 1 {
         let rar5 = matches!(version, Some(rc) if !rc.is_rar13() && !rc.is_legacy());
