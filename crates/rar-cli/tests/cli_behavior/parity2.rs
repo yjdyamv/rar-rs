@@ -3594,3 +3594,35 @@ fn ch_rr_on_a_rar4_set_grows_only_the_volume_it_was_given() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("recovery record"), "{text}");
 }
+
+#[test]
+fn ch_rr_on_a_header_encrypted_set_keeps_encryption() {
+    let dir = crate::support::make_temp_dir();
+    std::fs::write(dir.path().join("d.bin"), vec![3u8; 150_000]).unwrap();
+    assert!(
+        std::process::Command::new(crate::support::RAR_CLI)
+            .current_dir(dir.path())
+            .args([
+                "a", "-idq", "-ma5", "-m0", "-v100k", "-hpw", "q.rar", "d.bin"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        std::process::Command::new(crate::support::RAR_CLI)
+            .current_dir(dir.path())
+            .args(["ch", "-rr5%", "-pw", "q.part1.rar"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = std::process::Command::new(crate::support::RAR_CLI)
+        .current_dir(dir.path())
+        .args(["lt", "-pw", "q.part1.rar"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("recovery record"), "{text}");
+    assert!(text.contains("encrypted headers"), "{text}");
+}

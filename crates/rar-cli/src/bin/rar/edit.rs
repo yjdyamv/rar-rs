@@ -729,16 +729,18 @@ pub(crate) fn cmd_change(
         && let Some(percent) = args.recovery_percent
         && args.recovery_sectors.is_none()
     {
-        drop(editor);
-        if rar5 {
+        // Header-encrypted archives (and anything the surgery cannot parse
+        // yet) fall through to the rebuild path, which re-encrypts headers.
+        let inserted = if rar5 {
             rar_rs::insert_volume_recovery_record(archive_path, percent)
-                .map_err(|e| CliError::from(e).context("ch"))?;
         } else {
             rar_rs::insert_legacy_volume_recovery_record(archive_path, percent)
-                .map_err(|e| CliError::from(e).context("ch"))?;
+        };
+        if inserted.is_ok() {
+            drop(editor);
+            info!("Done");
+            return Ok(());
         }
-        info!("Done");
-        return Ok(());
     }
     let mut plan = rar_rs::EditPlan::new();
     if let Some(kind) = kind {
