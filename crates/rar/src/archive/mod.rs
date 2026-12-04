@@ -985,6 +985,7 @@ impl RarArchive {
                     mtime: opts.save_mtime,
                     owner: opts.save_owner,
                     streams: opts.save_streams,
+                    ignore_attributes: opts.ignore_attributes,
                     time_precision_seconds: opts.time_precision_seconds,
                     blake2: opts.blake2,
                 },

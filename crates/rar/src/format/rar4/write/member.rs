@@ -131,7 +131,7 @@ pub(crate) fn add_file_rar4(
     let file_size = meta.len();
     // RAR4 stores the file's DOS attributes (read-only/hidden/system), like
     // WinRAR; the model entry carries the same byte so a later repack keeps it.
-    let attr = crate::platform::rar4_file_attributes(&meta);
+    let attr = crate::platform::rar4_file_attributes(&meta, cx.write_ctx().meta.ignore_attributes);
     let mtime = meta
         .modified()
         .unwrap_or(SystemTime::now())
@@ -620,7 +620,7 @@ pub(crate) fn write_rar4_dir_entry(
     }
     // The directory's own DOS attributes (directory bit plus hidden/system),
     // like WinRAR; the model entry carries the same byte.
-    let attr = crate::platform::rar4_dir_attributes(meta);
+    let attr = crate::platform::rar4_dir_attributes(meta, cx.write_ctx().meta.ignore_attributes);
     // A `-p` member declares `unp_ver 29` (the RAR29 layout) even when it
     // stores nothing, so a reader selects the right cipher; a plain directory
     // stores as `unp_ver 20` like a stored file. WinRAR 6.23 stamps 29 on a

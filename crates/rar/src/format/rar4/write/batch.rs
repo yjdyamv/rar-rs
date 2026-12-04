@@ -48,6 +48,7 @@ pub(crate) fn prepare_rar4_file_member(
     save_ctime: bool,
     save_atime: bool,
     precision_seconds: bool,
+    ignore_attributes: bool,
 ) -> RarResult<Rar4PreparedMember> {
     let meta = fs::metadata(path)?;
     let file_size = meta.len();
@@ -66,7 +67,7 @@ pub(crate) fn prepare_rar4_file_member(
             .unwrap_or_default()
             .subsec_nanos()
     };
-    let attr = crate::platform::rar4_file_attributes(&meta);
+    let attr = crate::platform::rar4_file_attributes(&meta, ignore_attributes);
     let (ctime, atime) = crate::format::rar4::write::member_extra_times(
         save_ctime,
         save_atime,
@@ -302,6 +303,7 @@ pub(crate) fn add_batch_parallel_rar4(
             let save_ctime = cx.write_ctx().meta.ctime;
             let save_atime = cx.write_ctx().meta.atime;
             let precision_seconds = cx.write_ctx().meta.time_precision_seconds;
+            let ignore_attributes = cx.write_ctx().meta.ignore_attributes;
             let prepared: Vec<RarResult<(usize, Rar4PreparedMember)>> = pool.install(|| {
                 wave.par_iter()
                     .map(|&(idx, entry)| {
@@ -326,6 +328,7 @@ pub(crate) fn add_batch_parallel_rar4(
                             save_ctime,
                             save_atime,
                             precision_seconds,
+                            ignore_attributes,
                         )
                         .map(|p| (idx, p))
                     })

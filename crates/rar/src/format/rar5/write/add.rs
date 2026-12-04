@@ -388,7 +388,8 @@ pub(crate) fn add_file_rar5(
     let time_extra = time_extra_for(cx, &meta, path, mtime, mtime_ns);
     let owner_extra = owner_extra_for(cx, &meta);
 
-    let attrs = crate::platform::file_attributes(&meta);
+    let ignore_attributes = cx.write_ctx().meta.ignore_attributes;
+    let attrs = crate::platform::file_attributes(&meta, ignore_attributes);
 
     let name = match arcname {
         Some(s) => s.to_string(),
@@ -920,7 +921,7 @@ pub(crate) fn write_rar5_dir_entry(
     mtime_ns: u32,
     path: &Path,
 ) -> RarResult<()> {
-    let attrs = crate::platform::directory_attributes(meta);
+    let attrs = crate::platform::directory_attributes(meta, cx.write_ctx().meta.ignore_attributes);
 
     // WinRAR stores a directory's timestamp the same way it stores a file's:
     // in the FILE_TIME extra record (Windows keeps no mtime in the header

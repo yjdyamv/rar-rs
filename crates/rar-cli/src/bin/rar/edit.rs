@@ -401,6 +401,7 @@ pub(crate) fn cmd_move(
             .save_mtime(ts.save_mtime)
             .save_owner(misc.owner)
             .save_streams(misc.save_streams)
+            .ignore_attributes(misc.ignore_attr)
             .filters(match args.mc_params.as_deref() {
                 Some(spec) => crate::args::parse_mc_params(spec),
                 None => Default::default(),

@@ -328,6 +328,7 @@ impl ExtractArchiveOptions {
       // `ExtractArchiveTask::compute`.
       on_progress: None,
       on_member_bytes: None,
+      ignore_attributes: false,
     })
   }
 }

@@ -1142,6 +1142,8 @@ pub struct ExtractRequest {
     pub skip_encrypted: bool,
     /// `-e[+]<attr>` masks over stored attributes.
     pub attr_filter: crate::attrs::AttrFilter,
+    /// `-ai`: leave filesystem attributes alone instead of restoring them.
+    pub ignore_attributes: bool,
     /// Destination directory (unused by the stdout mode).
     pub dest: PathBuf,
     /// Flat extraction (basename only, like `e`).
@@ -1241,6 +1243,7 @@ impl ExtractRequest {
             set_access_time: self.set_access_time,
             skip_links: self.skip_links,
             allow_unsafe_links: self.allow_unsafe_links,
+            ignore_attributes: self.ignore_attributes,
             allow_incompatible_names: self.allow_names,
             file_version_suffix: matches!(self.version, VersionSelection::All)
                 || self
@@ -1746,6 +1749,7 @@ mod tests {
             exclude_masks: Vec::new(),
             skip_encrypted: false,
             attr_filter: Default::default(),
+            ignore_attributes: false,
             dest: std::path::PathBuf::new(),
             flat: false,
             stdout: false,

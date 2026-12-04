@@ -265,6 +265,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         .save_mtime(ts.save_mtime)
         .save_owner(misc.owner)
         .save_streams(misc.save_streams)
+        .ignore_attributes(misc.ignore_attr)
         .time_precision_seconds(ts.precision_seconds);
 
     // A set is often addressed by its base name (`rar a set.rar …`) while the

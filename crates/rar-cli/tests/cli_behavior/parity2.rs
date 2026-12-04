@@ -1889,3 +1889,69 @@ fn attribute_switches_filter_and_clear() {
         .file_attributes();
     assert_eq!(attrs & FILE_ATTRIBUTE_ARCHIVE, 0, "attributes={attrs:#x}");
 }
+
+/// `-ai` stores predefined attributes on add and skips attribute restore on
+/// extraction.
+#[cfg(windows)]
+#[test]
+fn ignore_attributes_on_add_and_extract() {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, SetFileAttributesW,
+    };
+
+    fn set_attrs(path: &std::path::Path, attrs: u32) {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        assert_ne!(unsafe { SetFileAttributesW(wide.as_ptr(), attrs) }, 0);
+    }
+    let run = |dir: &std::path::Path, args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("h.txt"), b"hidden").unwrap();
+    set_attrs(
+        &dir.path().join("h.txt"),
+        FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_HIDDEN,
+    );
+    let out = run(dir.path(), &["a", "-y", "-idq", "-ai", "ai.rar", "h.txt"]);
+    assert!(out.status.success(), "{out:?}");
+    let rar = rar_rs::ArchiveReader::open(dir.path().join("ai.rar")).unwrap();
+    assert_eq!(
+        rar.entries().next().unwrap().attributes(),
+        u64::from(FILE_ATTRIBUTE_ARCHIVE)
+    );
+
+    std::fs::write(dir.path().join("r.txt"), b"readonly").unwrap();
+    set_attrs(
+        &dir.path().join("r.txt"),
+        FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_READONLY,
+    );
+    let out = run(dir.path(), &["a", "-y", "-idq", "ro.rar", "r.txt"]);
+    assert!(out.status.success(), "{out:?}");
+    let out = run(dir.path(), &["x", "-y", "-idq", "ro.rar", "plain/"]);
+    assert!(out.status.success(), "{out:?}");
+    let attrs = std::fs::metadata(dir.path().join("plain").join("r.txt"))
+        .unwrap()
+        .file_attributes();
+    assert_ne!(attrs & FILE_ATTRIBUTE_READONLY, 0, "restored: {attrs:#x}");
+
+    let out = run(
+        dir.path(),
+        &["x", "-y", "-idq", "-ai", "ro.rar", "ignored/"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let attrs = std::fs::metadata(dir.path().join("ignored").join("r.txt"))
+        .unwrap()
+        .file_attributes();
+    assert_eq!(attrs & FILE_ATTRIBUTE_READONLY, 0, "-ai: {attrs:#x}");
+}

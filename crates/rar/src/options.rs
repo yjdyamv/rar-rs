@@ -407,6 +407,8 @@ pub(crate) struct CreateOptions {
     /// Save NTFS alternate data streams as "STM" service records (like
     /// WinRAR's `-os`); no-op off Windows.
     pub save_streams: bool,
+    /// Store predefined attributes instead of the filesystem's (`-ai`).
+    pub ignore_attributes: bool,
     /// Compression threads for this archive (like `-mt<N>`), in the range
     /// 0..=64. `Some(0)` requests automatic sizing for this archive regardless
     /// of the process-global setting; `None` uses the process-global
@@ -620,6 +622,7 @@ impl Default for CreateOptions {
             save_mtime: true,
             save_owner: false,
             save_streams: false,
+            ignore_attributes: false,
             threads: None,
         }
     }
@@ -824,6 +827,9 @@ pub struct ExtractOptions {
     /// A run that installs this sink still takes the serial extraction and
     /// verification paths, because the whole-catalog sink is shared.
     pub on_member_bytes: Option<ExtractionMemberBytes>,
+    /// Restore stored attributes on extracted members (`-ai` clears this:
+    /// WinRAR's "ignore attributes" leaves the filesystem defaults in place).
+    pub ignore_attributes: bool,
 }
 
 impl ExtractOptions {
@@ -903,6 +909,7 @@ impl PartialEq for ExtractOptions {
             file_version_suffix,
             strip_path_prefix,
             error_policy,
+            ignore_attributes,
             // Not comparable by design.
             on_progress: _,
             on_member_bytes: _,
@@ -930,6 +937,7 @@ impl PartialEq for ExtractOptions {
             && *allow_unsafe_links == other.allow_unsafe_links
             && *file_version_suffix == other.file_version_suffix
             && *strip_path_prefix == other.strip_path_prefix
+            && *ignore_attributes == other.ignore_attributes
             && *error_policy == other.error_policy
     }
 }
@@ -1014,6 +1022,7 @@ impl Default for ExtractOptions {
             error_policy: ExtractErrorPolicy::Abort,
             on_progress: None,
             on_member_bytes: None,
+            ignore_attributes: false,
         }
     }
 }

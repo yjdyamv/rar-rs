@@ -156,6 +156,7 @@ fn prepare_batch_wave(
         save_atime: cx.write_ctx().meta.atime,
         save_mtime: cx.write_ctx().meta.mtime,
         save_owner: cx.write_ctx().meta.owner,
+        ignore_attributes: cx.write_ctx().meta.ignore_attributes,
         time_precision_seconds: cx.write_ctx().meta.time_precision_seconds,
         threads,
         wave_len: wave.len(),
@@ -546,7 +547,7 @@ fn prepare_file_entry(
     );
     let owner_extra = owner_extra_cfg(ctx.save_owner, &meta);
 
-    let attrs = crate::platform::file_attributes(&meta);
+    let attrs = crate::platform::file_attributes(&meta, ctx.ignore_attributes);
 
     let name = match arcname {
         Some(s) => s.to_string(),

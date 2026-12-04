@@ -133,6 +133,8 @@ pub struct WriterOptions {
     save_mtime: bool,
     pub(super) save_owner: bool,
     pub(super) save_streams: bool,
+    /// Store predefined attributes instead of the filesystem's (`-ai`).
+    pub(super) ignore_attributes: bool,
     thread_count: Option<ThreadCount>,
     filters: FilterOptions,
 }
@@ -163,6 +165,7 @@ impl Default for WriterOptions {
             save_mtime: true,
             save_owner: false,
             save_streams: false,
+            ignore_attributes: false,
             thread_count: None,
             filters: FilterOptions::default(),
         }
@@ -411,6 +414,13 @@ impl WriterOptions {
         self
     }
 
+    /// Store predefined attributes instead of the filesystem's (`-ai`).
+    #[must_use]
+    pub fn ignore_attributes(mut self, enabled: bool) -> Self {
+        self.ignore_attributes = enabled;
+        self
+    }
+
     /// Save NTFS alternate data streams when supported.
     #[must_use]
     pub fn save_streams(mut self, enabled: bool) -> Self {
@@ -529,6 +539,7 @@ impl WriterOptions {
             save_mtime: self.save_mtime,
             save_owner: self.save_owner,
             save_streams: self.save_streams,
+            ignore_attributes: self.ignore_attributes,
             threads: self.thread_count.map(ThreadCount::get),
         })
     }

@@ -89,6 +89,7 @@ pub(crate) struct BatchPrepareCtx<'a> {
     pub(crate) save_atime: bool,
     pub(crate) save_mtime: bool,
     pub(crate) save_owner: bool,
+    pub(crate) ignore_attributes: bool,
     pub(crate) time_precision_seconds: bool,
     /// Compression worker count for this batch (per-file MT slicing).
     pub(crate) threads: usize,

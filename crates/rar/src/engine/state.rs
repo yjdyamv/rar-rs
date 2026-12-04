@@ -345,6 +345,8 @@ pub(crate) struct MetadataSettings {
     pub owner: bool,
     /// Save NTFS alternate data streams (`-os`; Windows only).
     pub streams: bool,
+    /// Ignore filesystem attributes and store predefined ones (`-ai`).
+    pub ignore_attributes: bool,
     /// Store timestamps at 1-second precision (`-ts...1`).
     pub time_precision_seconds: bool,
     /// Write BLAKE2sp hash records for members.
@@ -359,6 +361,7 @@ impl Default for MetadataSettings {
             mtime: true,
             owner: false,
             streams: false,
+            ignore_attributes: false,
             time_precision_seconds: false,
             blake2: false,
         }

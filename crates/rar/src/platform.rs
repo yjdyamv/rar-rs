@@ -45,8 +45,24 @@ pub(crate) const fn file_time_is_windows() -> bool {
     cfg!(windows)
 }
 
-/// Stored attributes for a regular file.
-pub(crate) fn file_attributes(meta: &std::fs::Metadata) -> u64 {
+/// Attributes WinRAR stores for a member with `-ai` (ignore attributes):
+/// the DOS Archive bit for a file and Directory bit for a directory on
+/// Windows, and the usual `0644`/`0755` modes for a Unix-host archive.
+pub(crate) const fn predefined_file_attributes() -> u64 {
+    if cfg!(windows) { 0x20 } else { 0o100_644 }
+}
+
+/// Directory counterpart of [`predefined_file_attributes`].
+pub(crate) const fn predefined_directory_attributes() -> u64 {
+    if cfg!(windows) { 0x10 } else { 0o040_755 }
+}
+
+/// Stored attributes for a regular file. With `ignore`, the predefined
+/// `-ai` value is stored instead of the filesystem's own attributes.
+pub(crate) fn file_attributes(meta: &std::fs::Metadata, ignore: bool) -> u64 {
+    if ignore {
+        return predefined_file_attributes();
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -65,7 +81,10 @@ pub(crate) fn file_attributes(meta: &std::fs::Metadata) -> u64 {
 }
 
 /// Stored attributes for a directory.
-pub(crate) fn directory_attributes(meta: &std::fs::Metadata) -> u64 {
+pub(crate) fn directory_attributes(meta: &std::fs::Metadata, ignore: bool) -> u64 {
+    if ignore {
+        return predefined_directory_attributes();
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -120,7 +139,10 @@ pub(crate) const fn redirect_attributes(redir_type: u64) -> u64 {
 /// `FILE_ATTRIBUTE_NORMAL` is not stored, so a file without the archive bit
 /// comes back as `0`. Unix has no DOS attributes, so the archive bit WinRAR
 /// uses for a plain member is kept there (unchanged Unix output).
-pub(crate) fn rar4_file_attributes(meta: &std::fs::Metadata) -> u32 {
+pub(crate) fn rar4_file_attributes(meta: &std::fs::Metadata, ignore: bool) -> u32 {
+    if ignore {
+        return 0x20;
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -135,7 +157,10 @@ pub(crate) fn rar4_file_attributes(meta: &std::fs::Metadata) -> u32 {
 
 /// DOS attribute bits for a RAR4 directory member (see
 /// [`rar4_file_attributes`]); a directory carries `0x10`.
-pub(crate) fn rar4_dir_attributes(meta: &std::fs::Metadata) -> u32 {
+pub(crate) fn rar4_dir_attributes(meta: &std::fs::Metadata, ignore: bool) -> u32 {
+    if ignore {
+        return 0x10;
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

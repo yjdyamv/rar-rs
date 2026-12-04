@@ -246,10 +246,15 @@ pub(crate) fn apply_member_times(
 /// filesystem that cannot represent the attributes must not fail an
 /// otherwise complete extraction.
 pub(crate) fn apply_member_attributes(
-    _cx: &dyn Engine,
+    cx: &dyn Engine,
     hdr: &crate::model::FileHeader,
     dest_path: &Path,
 ) {
+    // `-ai`: leave the filesystem's own defaults instead of restoring the
+    // archived attributes. The data and timestamps are unaffected.
+    if cx.read_ctx().extract_options.ignore_attributes {
+        return;
+    }
     #[cfg(unix)]
     if let crate::model::HostAttributes::UnixMode(mode) = hdr.host_attributes() {
         apply_unix_mode(dest_path, mode, hdr.is_directory);

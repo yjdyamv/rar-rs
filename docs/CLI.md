@@ -296,11 +296,13 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   no-op elsewhere).
 - `-ao` — add only files whose Archive bit is set (Windows; files pass on
   hosts without DOS attributes).
-- `-ai` — accepted as a no-op (see below): we never store fabricated
-  attributes and extraction already applies only the stored ones.
+- `-ai` — ignore attributes: an add stores WinRAR's predefined values (`A`
+  for a file, `D` for a directory; `0644`/`0755` modes on Unix) instead of the
+  source's, and extraction leaves the filesystem's defaults instead of
+  restoring the stored ones.
 
 **Accepted as no-ops** (Windows-only or interactive in WinRAR, like WinRAR's own
-parser): `-ai`, `-dh`, `-ieml`, `-ioff`, `-isnd`, `-ri`, `-mlp`, `-oc`,
+parser): `-dh`, `-ieml`, `-ioff`, `-isnd`, `-ri`, `-mlp`, `-oc`,
 `-am[s,r]`, `-vp`, `-sc`. `-os` is a no-op off Windows.
 **Rejected with an error** rather than silently ignored, because they would
 imply destructive changes: `-dr` (recycle bin), `-dw` (wipe), `-vd` (erase
