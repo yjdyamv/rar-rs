@@ -503,7 +503,7 @@ pub(crate) struct CreateArgs {
     pub(crate) level: u8,
     #[command(flatten)]
     pub(crate) password: password::PasswordArgs,
-    /// Volume size (e.g. 1m, 100k)
+    /// Volume size (e.g. 1m = 1 MiB, 100K = 100,000 bytes; fractions allowed)
     #[arg(short = 'v', long = "volume-size", value_name = "SIZE", value_parser = parse_size)]
     pub(crate) volume_size: Option<u64>,
     /// Cancel volume creation (WinRAR `-v-`)
@@ -766,7 +766,7 @@ fn parse_recovery_volumes(s: &str) -> Result<RecoveryVolumes, String> {
 }
 
 pub(crate) fn parse_size(s: &str) -> Result<u64, String> {
-    common::parse_byte_size(s)
+    common::parse_winrar_size(s)
 }
 
 /// Resolve a `-ma<ver>` archive-format request into the single version

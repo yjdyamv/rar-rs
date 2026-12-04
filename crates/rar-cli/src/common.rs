@@ -145,6 +145,7 @@ pub fn parse_threads(s: &str) -> Result<usize, String> {
 /// size guards (`--max-unpacked` / `--max-total-unpacked`). The official
 /// command-line tools have no equivalent of those guards, so they are
 /// long-option only rather than WinRAR `-` switches.
+#[allow(dead_code)]
 pub fn parse_byte_size(s: &str) -> Result<u64, String> {
     let s = s.trim();
     // Slicing off the last byte is sound because every suffix arm matched an
@@ -160,6 +161,36 @@ pub fn parse_byte_size(s: &str) -> Result<u64, String> {
         .map_err(|_| format!("invalid size: {s}"))?
         .checked_mul(mult)
         .ok_or_else(|| format!("size is too large: {s}"))
+}
+
+/// Parse a WinRAR `-v` size: decimal fractions are allowed, a suffix may be
+/// binary (`k`/`m`/`g`/`t`) or decimal thousands (`K`/`M`/`G`/`T`), `b`/`B`
+/// means bytes, and no suffix means thousands of bytes — the official reading
+/// (`-v100000` is 100 MB, not 100 kB).
+#[allow(dead_code)]
+pub fn parse_winrar_size(s: &str) -> Result<u64, String> {
+    let s = s.trim();
+    let (num, mult) = match s.chars().last() {
+        Some('b') | Some('B') => (&s[..s.len() - 1], 1f64),
+        Some('k') => (&s[..s.len() - 1], 1024f64),
+        Some('K') => (&s[..s.len() - 1], 1000f64),
+        Some('m') => (&s[..s.len() - 1], 1024f64 * 1024f64),
+        Some('M') => (&s[..s.len() - 1], 1_000_000f64),
+        Some('g') => (&s[..s.len() - 1], 1024f64 * 1024f64 * 1024f64),
+        Some('G') => (&s[..s.len() - 1], 1_000_000_000f64),
+        Some('t') => (&s[..s.len() - 1], 1024f64 * 1024f64 * 1024f64 * 1024f64),
+        Some('T') => (&s[..s.len() - 1], 1_000_000_000_000f64),
+        _ => (s, 1000f64),
+    };
+    let value: f64 = num.parse().map_err(|_| format!("invalid size: {s}"))?;
+    if !value.is_finite() || value < 0.0 {
+        return Err(format!("invalid size: {s}"));
+    }
+    let bytes = (value * mult).round();
+    if bytes >= (u64::MAX as f64) {
+        return Err(format!("size is too large: {s}"));
+    }
+    Ok(bytes as u64)
 }
 
 /// Long options that may consume a separate value token, collected from
@@ -1204,9 +1235,23 @@ fn volume_base(name: &str) -> Option<String> {
 mod tests {
     use super::{
         command_name, merge_default_switches, normalize_switch, parse_mdx_size, parse_threads,
-        switches_after_command, value_options,
+        parse_winrar_size, switches_after_command, value_options,
     };
     use std::collections::HashSet;
+
+    #[test]
+    fn winrar_volume_sizes_use_their_own_units_and_fractions() {
+        assert_eq!(parse_winrar_size("100k"), Ok(102_400));
+        assert_eq!(parse_winrar_size("100K"), Ok(100_000));
+        assert_eq!(parse_winrar_size("1m"), Ok(1_048_576));
+        assert_eq!(parse_winrar_size("1M"), Ok(1_000_000));
+        assert_eq!(parse_winrar_size("1.5m"), Ok(1_572_864));
+        assert_eq!(parse_winrar_size("1.5k"), Ok(1_536));
+        assert_eq!(parse_winrar_size("100000"), Ok(100_000_000));
+        assert_eq!(parse_winrar_size("512b"), Ok(512));
+        assert!(parse_winrar_size("1.5x").is_err());
+        assert!(parse_winrar_size("-1m").is_err());
+    }
 
     #[test]
     fn mcl_is_normalized_before_the_shorter_mc_prefix() {
