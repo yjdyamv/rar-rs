@@ -605,6 +605,18 @@ pub(crate) fn recovery_sector_count(prefix_len: usize, percent: u8) -> u32 {
 /// The caller appends this block between the last member and the
 /// end-of-archive block.
 pub(crate) fn build_legacy_recovery_block(prefix: &[u8], rec_sectors: u32) -> RarResult<Vec<u8>> {
+    build_legacy_recovery_block_with_time(prefix, rec_sectors, 0)
+}
+
+/// Same as [`build_legacy_recovery_block`], but stamps the volume's DOS
+/// modification time into the header like WinRAR does. `ch -rr` passes the
+/// volume's own mtime; the write path leaves it zero because the file does
+/// not exist yet when the record is sized.
+pub(crate) fn build_legacy_recovery_block_with_time(
+    prefix: &[u8],
+    rec_sectors: u32,
+    file_time: u32,
+) -> RarResult<Vec<u8>> {
     let (tags, parity, total_blocks) = legacy_record_data(prefix, rec_sectors)?;
     let data_len = tags.len() + parity.len();
     let data_len_u32 = u32::try_from(data_len)
@@ -618,8 +630,11 @@ pub(crate) fn build_legacy_recovery_block(prefix: &[u8], rec_sectors: u32) -> Ra
     header.extend_from_slice(&data_len_u32.to_le_bytes()); // packed/add
     header.extend_from_slice(&data_len_u32.to_le_bytes()); // unpacked
     header.push(2); // host_os: Windows
-    header.extend_from_slice(&0u32.to_le_bytes()); // file_crc (unused)
-    header.extend_from_slice(&0u32.to_le_bytes()); // file_time
+    // WinRAR writes the archive's CRC32 here; UnRAR never reads it back and
+    // its definition is undocumented (it is not the prefix CRC), so it stays
+    // zero. The timestamp is the volume file's mtime, as WinRAR stores it.
+    header.extend_from_slice(&0u32.to_le_bytes()); // file_crc
+    header.extend_from_slice(&file_time.to_le_bytes()); // file_time
     header.push(29); // unp_ver
     header.push(0x30); // method: store
     header.extend_from_slice(&2u16.to_le_bytes()); // name_size

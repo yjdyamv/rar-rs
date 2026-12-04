@@ -97,7 +97,10 @@ fn cli_extraction_reports_skipped_files() {
         String::from_utf8_lossy(&second.stderr)
     );
     let text = String::from_utf8_lossy(&second.stdout);
-    assert!(text.contains("Skipping"), "no skip report: {text}");
+    assert!(
+        !text.contains("Skipping"),
+        "WinRAR does not name skipped members: {text}"
+    );
     assert!(
         !text.contains("Extracted 2 file(s)") && !text.contains("Extracted 1 file(s)"),
         "false extracted count: {text}"
@@ -322,7 +325,7 @@ fn cli_selector_requires_the_stored_path_or_a_mask() {
 /// resolution: two members whose names collide under Windows case folding
 /// (`a.txt` / `A.txt`) are reported as one written file under the
 /// non-interactive skip-existing default, with the second reported as
-/// `Skipping` (the old `dest.join(name)` prediction said two).
+/// the skip/no-files outcome (the old `dest.join(name)` prediction said two).
 #[test]
 fn cli_extraction_count_uses_library_destination_resolution() {
     let dir = make_temp_dir();
@@ -355,8 +358,11 @@ fn cli_extraction_count_uses_library_destination_resolution() {
             files, 1,
             "case-folded collision must write one file: {text}"
         );
+        // WinRAR 7.23 resolves the case-folded collision before writing and
+        // reports `No files to extract` (exit 10); we write the surviving
+        // member and report one written file. Documented deviation.
         assert!(text.contains("Extracted 1 file(s)"), "{text}");
-        assert!(text.contains("Skipping"), "{text}");
+        assert!(!text.contains("Skipping"), "{text}");
     } else {
         assert_eq!(files, 2, "{text}");
         assert!(text.contains("Extracted 2 file(s)"), "{text}");

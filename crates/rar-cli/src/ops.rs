@@ -1885,9 +1885,9 @@ fn extract_members(
     for _ in report.corrected() {
         eprintln!("WARNING: Attempting to correct the invalid file or directory name");
     }
-    for path in report.skipped() {
-        crate::info!("Skipping {}", display_name(&path.to_string_lossy()));
-    }
+    // WinRAR reports an overwrite decision only through its prompt: a
+    // skipped member prints nothing (measured with `-o-`, and with an
+    // interactive `n` on a console).
     for path in report.refused() {
         crate::info!(
             "Skipping the potentially unsafe {} link",

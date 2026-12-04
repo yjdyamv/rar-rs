@@ -304,7 +304,18 @@ pub fn insert_legacy_volume_recovery_record(path: &Path, percent: u8) -> RarResu
 
     let prefix = &bytes[..end_start];
     let rec_sectors = crate::recovery::legacy_rr::recovery_sector_count(prefix.len(), percent);
-    let record = crate::recovery::legacy_rr::build_legacy_recovery_block(prefix, rec_sectors)?;
+    let file_time = std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| {
+            crate::format::shared::legacy_time::unix_to_dos_time(since.as_secs() as u32)
+        });
+    let record = crate::recovery::legacy_rr::build_legacy_recovery_block_with_time(
+        prefix,
+        rec_sectors,
+        file_time,
+    )?;
 
     let tmp = path.with_file_name(format!(
         ".{}.rr.tmp",

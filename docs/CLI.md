@@ -330,9 +330,12 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   extraction without `-y`/`-o±`/`-or` asks before replacing each existing file
   (`Y`es / `N`o / `A`ll / `R`ename / `Q`uit), like WinRAR; a non-interactive run
   (piped stdin, CI) keeps WinRAR's non-interactive outcome and skips. `-o+`
-  overwrites, `-o-` skips and `-or` auto-renames — none of them prompt. `-o-`
-  prints one `Skipping <path>` line per skipped member, which neither Rar.exe
-  6.23 nor 7.23 prints
+  overwrites, `-o-` skips and `-or` auto-renames — none of them prompt. A
+  skipped member prints nothing, matching Rar.exe 6.23/7.23: with `-o-` an
+  archive whose members all exist ends with `No files to extract` (exit 10).
+  Two members whose names collide under Windows case folding are resolved by
+  WinRAR before writing (`No files to extract`, exit 10); we write the
+  surviving member and report it as extracted
 - `-ierr` / `-ilog` / `-iver`, `-cfg-`, `-sc<charset>`
 - `--max-unpacked <size>` / `--max-total-unpacked <size>` — bound how much a
   disk extraction may write: the first rejects any member whose _declared_
@@ -408,6 +411,26 @@ already parse WinRAR output keep working; `p` and `-so` never emit it because
 their stdout is payload, and `-ierr` moves it to stderr. `l`/`lt` never print
 member names from `-idn` (they are the listing's payload). `-iver` prints
 rar-rs's own version string rather than WinRAR's bare `<version> <arch>`.
+
+### Switch status against WinRAR 7.23
+
+Every switch heading in `Rar.txt` (91 of them) is accepted by the parser. The
+ones with reduced or absent behaviour:
+
+| switch | status |
+|---|---|
+| `-mlp` | no-op: large pages need the "Lock pages in memory" privilege and a custom allocator |
+| `-isnd`, `-ieml` | no-op: notification sounds and MAPI mail are GUI/CDE features WinRAR keeps outside the archive |
+| `-ioff` | no-op: powering the machine off is never performed |
+| `-dr` | rejected (`exit 2`): moving source files to the Recycle Bin needs `IFileOperation`; the command refuses before deleting anything |
+| `-htc` | no-op: CRC32 is already the default hash (`-htb` selects BLAKE2sp) |
+| `-oni` | no-op: our own name policy decides what is representable |
+| `-me<par>` | only `s` (`-mes`) exists, exactly like 7.23 |
+
+Everything else is wired: `-ac`/`-ai`/`-ao`/`-e`, `-am[s,r]`, `-oh`, `-oi`,
+`-om`, `-os`, `-ow`, `-ms`, `-ag`, `-as`, `-ed`, `-ds`, `-mc…`, `-ri`, `-sc`,
+`-si`, `-oc`, `-vp`, `-qo`, `-tsp`, `-ts[mcap][+,-,1]`, `i[i|c|h|t]=`, `ch`
+parameters, and the earlier progress/`-id` family.
 
 ---
 

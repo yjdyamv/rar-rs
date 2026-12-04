@@ -526,7 +526,7 @@ fn progress_review_regressions() {
     assert!(status.success());
     let (_, out, _) = run(&["x", "-o-", &a, &dest]);
     assert!(!out.contains("  OK "), "{out:?}");
-    assert!(out.contains("Skipping"), "{out:?}");
+    assert!(!out.contains("Skipping"), "{out:?}");
 
     // A corrupt member must not print `  OK ` before its CRC is checked, and
     // a failed run must not print `All OK`.

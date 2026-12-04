@@ -20,7 +20,8 @@ pub use legacy::{
 /// to strip and rebuild.
 pub(crate) mod legacy_rr {
     pub(crate) use super::legacy::{
-        build_legacy_recovery_block, recovery_sector_count, scan_protect_file,
+        build_legacy_recovery_block, build_legacy_recovery_block_with_time, recovery_sector_count,
+        scan_protect_file,
     };
     // The slice scanners have no production caller left (the edit path always
     // goes through the password-aware file variant); the RAR4 edit tests
