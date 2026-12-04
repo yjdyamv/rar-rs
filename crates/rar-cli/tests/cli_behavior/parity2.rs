@@ -2008,3 +2008,36 @@ fn stdin_archive_extracts_and_tests() {
     assert!(out.status.success(), "{out:?}");
     assert!(dir.path().join("unrar-src").join("b.txt").is_file());
 }
+
+/// `-oc` marks extracted files NTFS-compressed (best-effort: skipped on a
+/// volume without compression support).
+#[cfg(windows)]
+#[test]
+fn oc_compresses_extracted_files() {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_COMPRESSED: u32 = 0x800;
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), vec![b'a'; 8192]).unwrap();
+    let out = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["a", "-y", "-idq", "c.rar", "a.txt"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    let out = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["x", "-y", "-idq", "-oc", "c.rar", "comp/"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let attrs = std::fs::metadata(dir.path().join("comp").join("a.txt"))
+        .unwrap()
+        .file_attributes();
+    if attrs & FILE_ATTRIBUTE_COMPRESSED == 0 {
+        eprintln!("skipping: this volume does not support NTFS compression");
+        return;
+    }
+    assert_ne!(attrs & FILE_ATTRIBUTE_COMPRESSED, 0);
+}

@@ -183,6 +183,77 @@ pub fn retain_collected(
     });
 }
 
+/// Mark every extracted path as NTFS-compressed (`-oc`). Compression is a
+/// file-system control operation, not an attribute bit: `SetFileAttributesW`
+/// silently ignores `FILE_ATTRIBUTE_COMPRESSED`, so this uses
+/// `FSCTL_SET_COMPRESSION`. Errors are best-effort — a volume without
+/// compression support must not turn a successful extraction into a failure.
+pub(crate) fn compress_extracted(paths: &[std::path::PathBuf]) {
+    #[cfg(windows)]
+    {
+        for path in paths {
+            let _ = compress_one(path);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = paths;
+    }
+}
+
+#[cfg(windows)]
+fn compress_one(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ,
+        FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    // `FSCTL_SET_COMPRESSION` with `COMPRESSION_FORMAT_DEFAULT` (`1u16`).
+    const FSCTL_SET_COMPRESSION: u32 = 0x0009_C040;
+    const COMPRESSION_FORMAT_DEFAULT: u16 = 1;
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // `FILE_FLAG_BACKUP_SEMANTICS` lets the same call open a directory.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut format = COMPRESSION_FORMAT_DEFAULT;
+    let mut returned = 0u32;
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            FSCTL_SET_COMPRESSION,
+            std::ptr::from_mut(&mut format).cast(),
+            std::mem::size_of::<u16>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    let error = std::io::Error::last_os_error();
+    unsafe { CloseHandle(handle) };
+    if ok == 0 { Err(error) } else { Ok(()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

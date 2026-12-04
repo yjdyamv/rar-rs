@@ -108,6 +108,9 @@ pub(crate) fn cmd_extract(
         }
     };
     if let Some(report) = extracted {
+        if misc.ntfs_compressed {
+            crate::attrs::compress_extracted(report.written());
+        }
         write_extract_logs(misc, &rar, args, &request.names)?;
         if !args.stdout {
             // `All OK` is a claim about the whole run: a partially failed
@@ -261,6 +264,9 @@ pub(crate) fn cmd_extract_flat(
         }
     };
     if let Some(report) = extracted {
+        if misc.ntfs_compressed {
+            crate::attrs::compress_extracted(report.written());
+        }
         write_extract_logs(misc, &rar, args, &request.names)?;
         if !args.stdout {
             // `All OK` is a claim about the whole run: a partially failed

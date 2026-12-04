@@ -570,7 +570,7 @@ fn cmd_extract(
         || args.archive.clone(),
         |spool| spool.path().to_string_lossy().into_owned(),
     );
-    extract_one(&archive, &request, password, args)
+    extract_one(&archive, &request, password, args, misc)
 }
 
 /// Extract one archive (the per-archive body of a wildcard expansion or the
@@ -580,10 +580,14 @@ fn extract_one(
     request: &ops::ExtractRequest,
     password: Option<&str>,
     args: &ExtractArgs,
+    misc: &common::MiscSwitches,
 ) -> CliResult<()> {
     let mut rar = ops::open_reader(archive, password)?;
     let damaged = ops::report_damage(&rar);
     if let Some(report) = ops::extract(&mut rar, request)? {
+        if misc.ntfs_compressed {
+            crate::attrs::compress_extracted(report.written());
+        }
         if args.delete_archive && args.stdin_name.is_none() {
             common::delete_archive_set(archive)?;
         }
@@ -655,7 +659,16 @@ fn cmd_extract_flat(
         version: common::version_selection(misc.version_control.as_deref())?,
         strip_path_prefix: args.archive_path.clone(),
     };
-    extract_one(&args.archive, &request, password, args)
+    let stdin_archive = if args.stdin_name.is_some() {
+        Some(ops::StdinArchive::read()?)
+    } else {
+        None
+    };
+    let archive = stdin_archive.as_ref().map_or_else(
+        || args.archive.clone(),
+        |spool| spool.path().to_string_lossy().into_owned(),
+    );
+    extract_one(&archive, &request, password, args, misc)
 }
 
 fn cmd_list(
