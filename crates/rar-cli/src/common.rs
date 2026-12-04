@@ -538,15 +538,14 @@ pub struct MiscSwitches {
     #[arg(global = true, long = "ignore-attr")]
     #[allow(dead_code)]
     pub ignore_attr: bool,
-    /// Exclude/include attribute mask (`-e[+]<attr>`; Windows-only)
+    /// Exclude/include attribute masks (`-e[+]<attr>`, repeatable)
     #[arg(
         global = true,
         long = "exclude-attrs",
         value_name = "MASK",
-        overrides_with = "exclude_attrs"
+        action = clap::ArgAction::Append
     )]
-    #[allow(dead_code)]
-    pub exclude_attrs: Option<String>,
+    pub exclude_attrs: Vec<String>,
     /// Skip encrypted members instead of stopping (`-mes`)
     #[arg(global = true, long = "skip-encrypted")]
     pub skip_encrypted: bool,

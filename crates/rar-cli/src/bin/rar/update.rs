@@ -88,7 +88,7 @@ fn cmd_update_freshen(
         None
     };
 
-    let collected = collect_inputs(
+    let mut collected = collect_inputs(
         &crate::name_policy::NamePolicy::default(),
         &crate::listfile::expand(&args.files, misc.list_files.as_deref())
             .map_err(crate::error::CliError::from)?,
@@ -98,6 +98,8 @@ fn cmd_update_freshen(
         misc.skip_links,
     )?
     .members;
+    let attr_filter = crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?;
+    crate::attrs::retain_collected(&mut collected, attr_filter, misc.archive_attr);
     let archive = ops::open_reader(archive_path, password.as_deref())
         .map_err(|error| error.context("open"))?;
     // Official refuses to rewrite an archive whose header checksum failed:

@@ -1805,3 +1805,87 @@ fn ch_copies_and_edits_archive_parameters() {
         "ch -rr5% must add an inline record"
     );
 }
+
+/// `-e[+]<attr>` filters adds by DOS attributes, `-ao` keeps only files with
+/// the Archive bit and `-ac` clears it after a successful add.
+#[cfg(windows)]
+#[test]
+fn attribute_switches_filter_and_clear() {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_ARCHIVE, SetFileAttributesW};
+
+    fn set_attrs(path: &std::path::Path, attrs: u32) {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        assert_ne!(
+            unsafe { SetFileAttributesW(wide.as_ptr(), attrs) },
+            0,
+            "SetFileAttributesW({path:?})"
+        );
+    }
+
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("plain.txt"), b"plain").unwrap();
+    std::fs::write(dir.path().join("hidden.txt"), b"hidden").unwrap();
+    set_attrs(
+        &dir.path().join("hidden.txt"),
+        FILE_ATTRIBUTE_ARCHIVE | 0x2, // FILE_ATTRIBUTE_HIDDEN
+    );
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let out = run(&[
+        "a",
+        "-y",
+        "-idq",
+        "-e+h",
+        "hidden.rar",
+        "plain.txt",
+        "hidden.txt",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let rar = rar_rs::ArchiveReader::open(dir.path().join("hidden.rar")).unwrap();
+    assert_eq!(rar.entries().count(), 1);
+    assert_eq!(rar.entries().next().unwrap().name(), "hidden.txt");
+
+    let out = run(&[
+        "a",
+        "-y",
+        "-idq",
+        "-eh",
+        "plain.rar",
+        "plain.txt",
+        "hidden.txt",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let rar = rar_rs::ArchiveReader::open(dir.path().join("plain.rar")).unwrap();
+    assert_eq!(rar.entries().count(), 1);
+    assert_eq!(rar.entries().next().unwrap().name(), "plain.txt");
+
+    // `-e+<attr>` that matches nothing is WinRAR's "No files to add" (10).
+    let out = run(&["a", "-y", "-idq", "-e+r", "none.rar", "plain.txt"]);
+    assert_eq!(out.status.code(), Some(10), "{out:?}");
+
+    // `-ao`: only Archive-flagged files; clear the bit first.
+    set_attrs(&dir.path().join("plain.txt"), 0);
+    let out = run(&["a", "-y", "-idq", "-ao", "ao.rar", "plain.txt"]);
+    assert_eq!(out.status.code(), Some(10), "{out:?}");
+
+    // `-ac`: clear the bit after a successful add.
+    set_attrs(&dir.path().join("plain.txt"), FILE_ATTRIBUTE_ARCHIVE);
+    let out = run(&["a", "-y", "-idq", "-ac", "ac.rar", "plain.txt"]);
+    assert!(out.status.success(), "{out:?}");
+    let attrs = std::fs::metadata(dir.path().join("plain.txt"))
+        .unwrap()
+        .file_attributes();
+    assert_eq!(attrs & FILE_ATTRIBUTE_ARCHIVE, 0, "attributes={attrs:#x}");
+}

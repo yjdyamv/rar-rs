@@ -3,6 +3,9 @@
 #[macro_use]
 #[path = "../conout.rs"]
 mod conout;
+#[path = "../attrs.rs"]
+#[allow(dead_code)] // ops.rs uses the filter; the rest is `rar` only
+mod attrs;
 #[path = "../common.rs"]
 mod common;
 #[path = "../error.rs"]
@@ -527,6 +530,7 @@ fn cmd_extract(
         include_masks: misc.include_masks.clone(),
         exclude_masks: misc.exclude_masks.clone(),
         skip_encrypted: misc.skip_encrypted,
+        attr_filter: crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?,
         dest,
         flat: args.flat,
         stdout: args.stdout,
@@ -610,6 +614,7 @@ fn cmd_extract_flat(
         include_masks: misc.include_masks.clone(),
         exclude_masks: misc.exclude_masks.clone(),
         skip_encrypted: misc.skip_encrypted,
+        attr_filter: crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?,
         dest,
         flat: true,
         stdout: args.stdout,
@@ -661,7 +666,12 @@ fn cmd_test(
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
     let mut rar = ops::open_reader(&args.archive, password)?;
     let damaged = ops::report_damage(&rar);
-    let report = ops::verify_members(&mut rar, &names, misc.skip_encrypted)?;
+    let report = ops::verify_members(
+        &mut rar,
+        &names,
+        misc.skip_encrypted,
+        crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?,
+    )?;
     info!();
     if report.failed() == 0 {
         info!("All {} files OK", report.checked());

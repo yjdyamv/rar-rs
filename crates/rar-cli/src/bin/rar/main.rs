@@ -3,6 +3,8 @@
 #[macro_use]
 #[path = "../../conout.rs"]
 mod conout;
+#[path = "../../attrs.rs"]
+mod attrs;
 #[path = "../../common.rs"]
 mod common;
 #[path = "../../error.rs"]

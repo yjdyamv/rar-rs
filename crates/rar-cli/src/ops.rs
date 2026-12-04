@@ -939,13 +939,17 @@ pub fn verify_members(
     rar: &mut ArchiveReader,
     names: &[String],
     skip_encrypted: bool,
+    attr_filter: crate::attrs::AttrFilter,
 ) -> CliResult<rar_rs::VerificationReport> {
     let mut options = verify_options();
     if names.is_empty() {
-        if skip_encrypted {
+        if skip_encrypted || !attr_filter.is_empty() {
             let ids: Vec<EntryId> = rar
                 .entries()
-                .filter(|entry| !entry.is_encrypted())
+                .filter(|entry| {
+                    (!skip_encrypted || !entry.is_encrypted())
+                        && attr_filter.keeps(entry.attributes())
+                })
                 .map(|entry| entry.id())
                 .collect();
             if ids.is_empty() {
@@ -977,13 +981,16 @@ pub fn verify_members(
             crate::error::EXIT_NO_FILES,
         ));
     }
-    let ids: Vec<EntryId> = if skip_encrypted {
+    let ids: Vec<EntryId> = if skip_encrypted || !attr_filter.is_empty() {
         let kept: Vec<EntryId> = ids
             .into_iter()
             .filter(|id| {
                 rar.entries()
                     .find(|entry| entry.id() == *id)
-                    .is_none_or(|entry| !entry.is_encrypted())
+                    .is_none_or(|entry| {
+                        (!skip_encrypted || !entry.is_encrypted())
+                            && attr_filter.keeps(entry.attributes())
+                    })
             })
             .collect();
         if kept.is_empty() {
@@ -1133,6 +1140,8 @@ pub struct ExtractRequest {
     pub exclude_masks: Vec<String>,
     /// Skip encrypted members instead of stopping at them (`-mes`).
     pub skip_encrypted: bool,
+    /// `-e[+]<attr>` masks over stored attributes.
+    pub attr_filter: crate::attrs::AttrFilter,
     /// Destination directory (unused by the stdout mode).
     pub dest: PathBuf,
     /// Flat extraction (basename only, like `e`).
@@ -1387,32 +1396,34 @@ fn extract_members(
     // `-n` / `-x` and their `@list` forms filter the *selected* members by the
     // path as stored, which is what WinRAR does; before this every mask was
     // ignored on extraction (verified against 7.23).
-    let wanted: Vec<EntryId> = if include_masks.is_empty() && exclude_masks.is_empty() {
-        wanted
-    } else {
-        let mut kept = Vec::with_capacity(wanted.len());
-        for id in wanted {
-            let Some(entry) = rar.entries().find(|entry| entry.id() == id) else {
-                continue;
-            };
-            if crate::name_policy::member_matches(
-                entry.metadata().name(),
-                include_masks,
-                exclude_masks,
-            ) {
-                kept.push(id);
+    let wanted: Vec<EntryId> =
+        if include_masks.is_empty() && exclude_masks.is_empty() && request.attr_filter.is_empty() {
+            wanted
+        } else {
+            let mut kept = Vec::with_capacity(wanted.len());
+            for id in wanted {
+                let Some(entry) = rar.entries().find(|entry| entry.id() == id) else {
+                    continue;
+                };
+                if crate::name_policy::member_matches(
+                    entry.metadata().name(),
+                    include_masks,
+                    exclude_masks,
+                ) && request.attr_filter.keeps(entry.attributes())
+                {
+                    kept.push(id);
+                }
             }
-        }
-        // Filtering every selected member away is "No files to extract" (10),
-        // exactly like a command-line mask that matched nothing (`x -nd1`
-        // measured against 7.23; UnRAR and Rar agree). An explicit `-o-`
-        // stays a success.
-        if kept.is_empty() && !explicit_overwrite_never {
-            crate::info!("No files to extract");
-            return Err(CliError::silent(crate::error::EXIT_NO_FILES));
-        }
-        kept
-    };
+            // Filtering every selected member away is "No files to extract" (10),
+            // exactly like a command-line mask that matched nothing (`x -nd1`
+            // measured against 7.23; UnRAR and Rar agree). An explicit `-o-`
+            // stays a success.
+            if kept.is_empty() && !explicit_overwrite_never {
+                crate::info!("No files to extract");
+                return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+            }
+            kept
+        };
 
     // `-mes`: encrypted members are skipped, not fatal. The filter runs after
     // name/mask selection so an all-encrypted selection is "No files to
@@ -1734,6 +1745,7 @@ mod tests {
             include_masks: Vec::new(),
             exclude_masks: Vec::new(),
             skip_encrypted: false,
+            attr_filter: Default::default(),
             dest: std::path::PathBuf::new(),
             flat: false,
             stdout: false,

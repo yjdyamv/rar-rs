@@ -287,9 +287,21 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   writes archive names (`A`), processed member names (`F`), appending with `P`
   and UTF-16LE output with `U` to a log file (default `rarinfo.log`)
 
+- `-e[+]<attr>` — DOS attribute mask over what is added and what `x`/`e`/`t`
+  select. `<attr>` is a decimal, octal (`0…`) or hex (`0x…`) number, or the
+  letters `D`(directory) `S`(system) `H`(hidden) `A`(archive) `R`(read-only)
+  `C`(compressed) `V`(device). `-e+<attr>` keeps only matching items; plain
+  `-e<attr>` drops them; the switch is repeatable and both forms combine.
+- `-ac` — clear the source's Archive bit after a successful add (Windows;
+  no-op elsewhere).
+- `-ao` — add only files whose Archive bit is set (Windows; files pass on
+  hosts without DOS attributes).
+- `-ai` — accepted as a no-op (see below): we never store fabricated
+  attributes and extraction already applies only the stored ones.
+
 **Accepted as no-ops** (Windows-only or interactive in WinRAR, like WinRAR's own
-parser): `-ac`, `-ai`, `-ao`, `-e[+]<attr>`, `-dh`, `-ieml`, `-ioff`, `-isnd`,
-`-ri`, `-mlp`, `-oc`, `-am[s,r]`, `-vp`, `-sc`. `-os` is a no-op off Windows.
+parser): `-ai`, `-dh`, `-ieml`, `-ioff`, `-isnd`, `-ri`, `-mlp`, `-oc`,
+`-am[s,r]`, `-vp`, `-sc`. `-os` is a no-op off Windows.
 **Rejected with an error** rather than silently ignored, because they would
 imply destructive changes: `-dr` (recycle bin), `-dw` (wipe), `-vd` (erase
 disk). A genuinely unknown switch is rejected too (exit 7), like WinRAR.

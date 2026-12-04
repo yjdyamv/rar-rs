@@ -331,6 +331,14 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
     )?;
     let missing_args = collection.missing_args;
     let mut collected = collection.members;
+    // `-e[+]<attr>` / `-ao`: attribute masks select what is added, before the
+    // name masks and directory pruning below run.
+    let attr_filter = crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?;
+    crate::attrs::retain_collected(&mut collected, attr_filter, misc.archive_attr);
+    if collected.is_empty() && missing_args.is_empty() && args.stdin_name.is_none() {
+        crate::info!("No files to add");
+        return Err(crate::error::CliError::silent(crate::error::EXIT_NO_FILES));
+    }
     // -ms<list>: files matching one of the listed types (extensions or
     // wildcard masks, semicolon-separated, repeatable) are stored without
     // compression (level 0), like WinRAR.
@@ -709,6 +717,11 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
             .map_err(|e| CliError::from(e).context("close"))?;
         guard.disarm();
         crate::progress::finish("Done", true);
+        if misc.clear_attr {
+            for item in collected.iter().filter(|item| !item.is_dir) {
+                crate::attrs::clear_archive_bit(&item.path);
+            }
+        }
         Ok(report)
     };
     // WinRAR `rar a` semantics on an existing archive: members with the

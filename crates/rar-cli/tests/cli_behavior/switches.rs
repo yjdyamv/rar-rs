@@ -1965,8 +1965,8 @@ fn cli_noop_switches_accepted_everywhere() {
     std::fs::write(dir.path().join("f1.txt"), b"one").unwrap();
     let archive = dir.path().join("noop.rar");
     let switches = [
-        "-ac", "-ai", "-ao", "-e+h", "-e-h", "-dh", "-oc", "-oni", "-ri1:1", "-vp", "-ioff",
-        "-isnd", "-ieml", "-mlp", "-ams", "-amr", "-scuc",
+        "-ac", "-ai", "-ao", "-dh", "-oc", "-oni", "-ri1:1", "-vp", "-ioff", "-isnd", "-ieml",
+        "-mlp", "-ams", "-amr", "-scuc",
     ];
 
     let status = std::process::Command::new(RAR_CLI)
