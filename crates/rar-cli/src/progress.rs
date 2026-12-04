@@ -342,6 +342,8 @@ pub(crate) fn begin(label: &'static str, operation: &str) {
     guard.label = label;
     let line = operation.to_string();
     guard.line(line.as_bytes());
+    // WinRAR leaves an empty line between the operation and the first member.
+    guard.line(b"");
 }
 
 /// Install the members that may be reported, keyed by the index the writer or

@@ -615,7 +615,11 @@ fn remove_files_leaving_dirs(dir: &std::path::Path) {
 
 /// Change archive parameters (like `rar ch`): member name case conversion
 /// with `-cl` / `-cu`.
-pub(crate) fn cmd_change(args: &ChangeArgs, misc: &common::MiscSwitches) -> CliResult<()> {
+pub(crate) fn cmd_change(
+    args: &ChangeArgs,
+    misc: &common::MiscSwitches,
+    assume_yes: bool,
+) -> CliResult<()> {
     use std::io::Read;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -659,6 +663,7 @@ pub(crate) fn cmd_change(args: &ChangeArgs, misc: &common::MiscSwitches) -> CliR
                 // stdin line decides, and EOF aborts (official exit 12).
                 match args.overwrite.as_deref() {
                     Some("never") => return Ok(()),
+                    _ if assume_yes => {}
                     Some("always") => {}
                     _ => match confirm_archive_overwrite(&saved_name)? {
                         OverwriteAnswer::Yes => {}

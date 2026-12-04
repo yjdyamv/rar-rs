@@ -2914,6 +2914,19 @@ fn ch_amr_respects_overwrite_modes_without_a_console() {
         )
     };
 
+    // `-y` answers the question up front, without reading stdin.
+    let work = make_temp_dir();
+    std::fs::write(work.path().join("saved.rar"), &base).unwrap();
+    std::fs::write(work.path().join("copy.rar"), &base).unwrap();
+    let out = std::process::Command::new(RAR_CLI)
+        .current_dir(work.path())
+        .args(["ch", "-amr", "-idq", "-y", "copy.rar"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(work.path().join("saved.rar").exists());
+    assert!(!work.path().join("copy.rar").exists());
     // `-o+` skips the question; without it the piped answer line decides.
     assert_eq!(run(None), (true, false));
     assert_eq!(run(Some("-o+")), (true, false));
