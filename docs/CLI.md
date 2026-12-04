@@ -321,10 +321,10 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   `-ver` writes every version as `name;N`, `-verN` writes only version `N` under
   the plain name, and a `name;N` selector picks that version alone. RAR5 stores
   the version in the VERSION extra record (RAR 1.5–4.x keeps `;N` in the name),
-  so WinRAR reads our archives the same way. One ordering difference remains:
-  WinRAR physically keeps old versions in ascending order (`;1`, `;2`, current),
-  while we shift version numbers in place, so `lb`/`l` may list `;2` before
-  `;1` (counts and extraction are unaffected)
+  so WinRAR reads our archives the same way. Each update renumbers the chain
+  oldest-first like WinRAR: the physically oldest member holds `;1`, the next
+  one `;2`, and the unversioned member is the current copy; a cap (`-verN`)
+  drops the oldest entries and renumbers what survives
 - `-ag[fmt]` — auto-name from the local time
 - `-y` / `-o±` — yes / overwrite mode. On a console (stdin is a terminal),
   extraction without `-y`/`-o±`/`-or` asks before replacing each existing file

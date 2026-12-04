@@ -78,16 +78,17 @@ fn cli_version_control_keeps_previous_versions() {
         assert_eq!(rar.read_entry(id).unwrap(), b"v1");
     }
 
-    // Second update: the chain shifts (version 1 becomes version 2).
+    // Second update renumbers the chain oldest-first, exactly like WinRAR
+    // (`;1` holds the oldest data, not the most recently retired copy).
     update(b"v3", 20, "-ver");
     {
         let mut rar = rar_rs::ArchiveReader::open(&archive).unwrap();
         let id = version_id(&rar, None);
         assert_eq!(rar.read_entry(id).unwrap(), b"v3");
         let id = version_id(&rar, Some(1));
-        assert_eq!(rar.read_entry(id).unwrap(), b"v2");
-        let id = version_id(&rar, Some(2));
         assert_eq!(rar.read_entry(id).unwrap(), b"v1");
+        let id = version_id(&rar, Some(2));
+        assert_eq!(rar.read_entry(id).unwrap(), b"v2");
     }
 
     // -ver1 caps the history at one previous version.

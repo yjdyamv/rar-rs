@@ -297,18 +297,27 @@ pub(crate) fn version_edits(
                 members.push((version, entry.id(), member.to_string()));
             }
         }
-        members.sort_by_key(|(version, _, _)| *version);
-        for (version, id, member) in members.iter().rev() {
-            let new_version = version
-                .checked_add(1)
-                .ok_or_else(|| format!("version number overflow for {member}"))?;
-            if max_versions.is_some_and(|limit| u64::from(limit) < new_version) {
+        // Stored members age from `;1` up; the unversioned member is the
+        // newest of the old chain (it is the one being replaced). WinRAR
+        // renumbers the surviving chain on every update, so the slot that
+        // holds the oldest data always carries `;1` (measured with 7.23:
+        // four updates under `-ver2` keep `;1`/`;2` and drop the oldest,
+        // where adding one to each member's number would rotate them).
+        members.sort_by_key(|(version, _, _)| if *version == 0 { u64::MAX } else { *version });
+        let total = members.len();
+        let dropped = max_versions.map_or(0, |limit| total.saturating_sub(limit as usize));
+        for (position, (_, id, member)) in members.iter().enumerate() {
+            if position < dropped {
                 if legacy {
                     drops.push(member.clone());
                 } else {
                     plan = plan.delete(*id);
                 }
-            } else if legacy {
+                continue;
+            }
+            let new_version = u64::try_from(position - dropped + 1)
+                .map_err(|_| format!("version number overflow for {member}"))?;
+            if legacy {
                 renames.push((member.clone(), format!("{name};{new_version}")));
             } else {
                 plan = plan.set_file_version(*id, new_version);
