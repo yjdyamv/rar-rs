@@ -302,7 +302,7 @@ skipping. With a terminal and no `-y`/`-o±`/`-or`/`-f`/`-u`, extraction asks
   restoring the stored ones.
 
 **Accepted as no-ops** (Windows-only or interactive in WinRAR, like WinRAR's own
-parser): `-dh`, `-ieml`, `-ioff`, `-isnd`, `-ri`, `-mlp`, `-oc`,
+parser): `-dh`, `-ieml`, `-ioff`, `-isnd`, `-ri`, `-mlp`,
 `-am[s,r]`, `-vp`, `-sc`. `-os` is a no-op off Windows.
 **Rejected with an error** rather than silently ignored, because they would
 imply destructive changes: `-dr` (recycle bin), `-dw` (wipe), `-vd` (erase
