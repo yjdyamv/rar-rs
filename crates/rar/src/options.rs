@@ -580,11 +580,6 @@ pub(crate) fn validate_combinations(rules: CombinationRules<'_>) -> RarResult<()
             "recovery percent and an exact recovery-sector count are mutually exclusive",
         ));
     }
-    if rules.recovery_sectors == Some(0) {
-        return Err(RarError::invalid_option(
-            "recovery sector count must be greater than zero",
-        ));
-    }
     if rules.recovery_volumes_percent.is_some() && rules.recovery_volume_count.is_some() {
         return Err(RarError::invalid_option(
             "recovery-volume percent and exact count are mutually exclusive",

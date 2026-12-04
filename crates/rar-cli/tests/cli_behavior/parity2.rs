@@ -3106,3 +3106,25 @@ fn rar4_recovery_volumes_match_winrar_and_stay_editable() {
         Some(b"kept\n".as_slice())
     );
 }
+
+#[test]
+fn rar4_exact_recovery_sectors_clamp_and_zero_disables() {
+    // WinRAR 6.23: `-rr1000` over a 1 KB member stores only the prefix's three
+    // sectors, and `-rr0` / `-rr0%` write no record at all.
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("tiny.bin"), vec![b'A'; 1000]).unwrap();
+    let create = |flag: &str| {
+        let _ = std::fs::remove_file(dir.path().join("r.rar"));
+        let status = std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args(["a", "-ma4", "-m0", "-idq", flag, "r.rar", "tiny.bin"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "{flag}");
+        std::fs::metadata(dir.path().join("r.rar")).unwrap().len()
+    };
+    assert_eq!(create("-rr3"), 2668);
+    assert_eq!(create("-rr1000"), 2668);
+    assert_eq!(create("-rr0"), 1072);
+    assert_eq!(create("-rr0%"), 1072);
+}

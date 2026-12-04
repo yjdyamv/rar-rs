@@ -1100,7 +1100,7 @@ impl RarArchive {
             // matching `scan_volume`).
             flags |= crate::format::rar4::MHD_PASSWORD;
         }
-        if self.recovery_percent.is_some() || self.recovery_sectors.is_some() {
+        if self.recovery_percent.is_some() || self.recovery_sectors.is_some_and(|count| count > 0) {
             // MHD_RECOVERY: the archive carries a recovery record (the
             // NEWSUB `RR` block written at close). WinRAR's repair looks
             // for this bit before scanning for the record.
@@ -1282,7 +1282,7 @@ impl RarArchive {
     /// carried over from the archive being rewritten).
     fn rar4_recovery_requested(&self) -> bool {
         self.recovery_percent.is_some()
-            || self.recovery_sectors.is_some()
+            || self.recovery_sectors.is_some_and(|count| count > 0)
             || self.write_ctx().rar4.rr_sectors.is_some()
     }
 
@@ -1356,7 +1356,15 @@ impl RarArchive {
             return None;
         }
         Some(match self.recovery_sectors.or(carried) {
-            Some(rec) => rec,
+            // WinRAR never writes more parity sectors than the prefix has
+            // sectors: `-rr1000` over a 1072-byte archive stores 3 (and
+            // `-rr0` turns the record off, measured on 6.23). The global
+            // 0x80000 cap matches the RE'd count function.
+            Some(0) => return None,
+            Some(rec) => {
+                let total_sectors = u32::try_from(prefix_len >> 9).unwrap_or(u32::MAX) + 1;
+                rec.min(total_sectors).min(0x8_0000)
+            }
             None => crate::recovery::legacy_rr::recovery_sector_count(
                 prefix_len,
                 self.recovery_percent.unwrap_or(0),
@@ -1574,7 +1582,7 @@ impl WriteOptionFlags {
             quick_open: options.quick_open || options.quick_open_auto,
             blake2: options.blake2,
             recovery_percent: options.recovery_percent,
-            recovery_sectors: options.recovery_sectors,
+            recovery_sectors: options.recovery_sectors.filter(|count| *count > 0),
             recovery_volumes_percent: options.recovery_volumes_percent,
             recovery_volume_count: options.recovery_volume_count,
             save_owner: options.save_owner,
@@ -1594,7 +1602,7 @@ impl WriteOptionFlags {
             // like WinRAR's `-rr0%`), so both write surfaces arrive here with
             // `Some(1..=100)` or `None`.
             recovery_percent: options.recovery_percent,
-            recovery_sectors: options.recovery_sectors,
+            recovery_sectors: options.recovery_sectors.filter(|count| *count > 0),
             recovery_volumes_percent: options.recovery_volumes_percent,
             recovery_volume_count: options.recovery_volume_count,
             save_owner: options.save_owner,
@@ -1640,7 +1648,7 @@ pub(super) fn validate_write_options(
                 quick_open: flags.quick_open,
                 blake2: flags.blake2,
                 recovery_percent: flags.recovery_percent,
-                recovery_sectors: flags.recovery_sectors,
+                recovery_sectors: flags.recovery_sectors.filter(|count| *count > 0),
                 recovery_volumes_percent: flags.recovery_volumes_percent,
                 recovery_volume_count: flags.recovery_volume_count,
                 save_owner: flags.save_owner,
@@ -1652,7 +1660,10 @@ pub(super) fn validate_write_options(
     }
     // Parity sectors are the legacy RAR4 record's native unit; a RAR5 record is
     // sized by percent, so an exact count would otherwise be dropped silently.
-    if flags.recovery_sectors.is_some() && !version.is_legacy() && !version.is_rar13() {
+    if flags.recovery_sectors.is_some_and(|count| count > 0)
+        && !version.is_legacy()
+        && !version.is_rar13()
+    {
         return Err(RarError::invalid_option(
             "an exact recovery-sector count is a legacy RAR4 option; a RAR5 recovery record is sized by percent",
         ));

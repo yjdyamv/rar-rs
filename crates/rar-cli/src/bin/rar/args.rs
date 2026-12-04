@@ -222,7 +222,7 @@ pub(crate) struct ChangeArgs {
     #[arg(
         long = "recovery-sectors",
         value_name = "N",
-        value_parser = clap::value_parser!(u32).range(1..)
+        value_parser = clap::value_parser!(u32)
     )]
     pub(crate) recovery_sectors: Option<u32>,
 }
@@ -472,7 +472,7 @@ pub(crate) struct RecoveryArgs {
     #[arg(
         long = "recovery-sectors",
         value_name = "N",
-        value_parser = clap::value_parser!(u32).range(1..)
+        value_parser = clap::value_parser!(u32)
     )]
     pub(crate) recovery_sectors: Option<u32>,
 }
@@ -577,7 +577,7 @@ pub(crate) struct CreateArgs {
     #[arg(
         long = "recovery-sectors",
         value_name = "N",
-        value_parser = clap::value_parser!(u32).range(1..)
+        value_parser = clap::value_parser!(u32)
     )]
     pub(crate) recovery_sectors: Option<u32>,
     /// Recovery volumes: count or percentage (`20` or `20%`); a bare `-rv`
