@@ -131,11 +131,11 @@ fn bad_archive_error(path: &Path, error: crate::error::CliError) -> crate::error
                 .and_then(|first| missing_volume_after(&first));
             if let Some(volume) = volume {
                 crate::conout::print_stderr(format_args!(
-                    "Cannot find volume {}\r\n",
+                    "\r\nCannot find volume {}\r\n",
                     volume.display()
                 ));
             }
-            crate::conout::print_stderr(format_args!("{member:<21}- checksum error"));
+            crate::conout::print_stderr(format_args!("{member:<21}- checksum error\r\n"));
         }
         return crate::error::CliError::silent(crate::error::EXIT_OPEN);
     }
@@ -1203,9 +1203,28 @@ pub fn missing_volume_exit(rar: &ArchiveReader) -> Option<i32> {
     }
     if !crate::output::silent() {
         crate::conout::print_stderr(format_args!(
-            "Cannot find volume {}\r\n",
+            "\r\nCannot find volume {}\r\n",
             expected.display()
         ));
+        // The strict catalog is empty when the set ends mid-volume, but the
+        // first volume still carries the member header. Official tools name
+        // the member that continues into the missing part, so salvage a
+        // catalog just to recover it.
+        let name = rar
+            .entries()
+            .next()
+            .map(|entry| entry.name().to_string())
+            .or_else(|| {
+                open_reader_quick(rar.path(), None).ok().and_then(|reader| {
+                    reader
+                        .entries()
+                        .next()
+                        .map(|entry| entry.name().to_string())
+                })
+            });
+        if let Some(name) = name {
+            crate::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
+        }
     }
     Some(crate::error::EXIT_OPEN)
 }

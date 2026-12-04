@@ -2733,3 +2733,31 @@ fn keep_broken_installs_the_readable_prefix_of_a_truncated_member() {
     assert_eq!(dropped.code(), Some(3), "plain run: {dropped:?}");
     assert!(!dir.path().join("dropped/b.bin").exists());
 }
+
+#[test]
+fn missing_rar5_volume_names_the_member_like_winrar() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("big.bin"), vec![0x5au8; 60_000]).unwrap();
+    let status = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["a", "-idq", "-m0", "-v20k", "mv.rar", "big.bin"])
+        .status()
+        .unwrap();
+    assert!(status.success(), "create: {status:?}");
+    std::fs::remove_file(dir.path().join("mv.part2.rar")).unwrap();
+
+    let output = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["t", "-idq", "mv.part1.rar"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(6), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+    assert!(
+        stderr.contains("Cannot find volume")
+            && stderr.contains("mv.part2.rar")
+            && stderr.contains("big.bin")
+            && stderr.contains("- checksum error"),
+        "unexpected diagnostics: {stderr:?}"
+    );
+}
