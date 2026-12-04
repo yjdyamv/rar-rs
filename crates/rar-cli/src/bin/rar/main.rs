@@ -23,6 +23,8 @@ mod ops;
 mod output;
 #[path = "../../password.rs"]
 mod password;
+#[path = "../../priority.rs"]
+mod priority;
 #[path = "../../progress.rs"]
 mod progress;
 #[path = "../../secret.rs"]
@@ -121,6 +123,12 @@ fn main() {
             eprintln!("rar: cannot set work directory {dir}: no such directory");
             process::exit(error::EXIT_BAD_COMMAND);
         }
+    }
+    if let Some(spec) = cli.misc.priority.as_deref()
+        && let Err(message) = priority::apply(spec)
+    {
+        eprintln!("rar: {message}");
+        process::exit(error::EXIT_BAD_COMMAND);
     }
     let log_errors = cli.misc.log_errors.clone();
     if let Some(seconds) = cli.misc.time_limit {

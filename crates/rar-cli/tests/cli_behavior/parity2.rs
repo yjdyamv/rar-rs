@@ -2257,3 +2257,24 @@ fn charset_switch_decodes_lists_encodes_messages_and_comments() {
     assert_eq!(run(&["l", "-scx", "s.rar"]).status.code(), Some(7));
     assert_eq!(run(&["l", "-sc", "s.rar"]).status.code(), Some(7));
 }
+
+#[test]
+fn priority_switch_applies_and_rejects_out_of_range_values() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    let out = run(&["a", "-idq", "-y", "-ri1:10", "p.rar", "a.txt"]);
+    assert!(out.status.success(), "{out:?}");
+    let out = run(&["a", "-idq", "-y", "-ri16", "p.rar", "a.txt"]);
+    assert_eq!(out.status.code(), Some(7), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("priority"));
+    let out = run(&["a", "-idq", "-y", "-ri1:2000", "p.rar", "a.txt"]);
+    assert_eq!(out.status.code(), Some(7), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("sleep"));
+}
