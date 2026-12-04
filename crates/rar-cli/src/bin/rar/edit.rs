@@ -603,6 +603,12 @@ pub(crate) fn cmd_change(args: &ChangeArgs, misc: &common::MiscSwitches) -> CliR
     use std::time::{Duration, UNIX_EPOCH};
 
     let archive_path = std::path::Path::new(&args.archive);
+    if archive_path.is_dir() {
+        // Official `ch` treats a directory argument as an archive mask that
+        // matched nothing: banner, `Done`, exit 0 (no "cannot open" error).
+        info!("Done");
+        return Ok(());
+    }
     let original_mtime = std::fs::metadata(archive_path)
         .and_then(|meta| meta.modified())
         .ok();
@@ -611,6 +617,7 @@ pub(crate) fn cmd_change(args: &ChangeArgs, misc: &common::MiscSwitches) -> CliR
         args.password.password.as_deref(),
         crate::error::EXIT_NO_FILES,
     )?;
+    info!("Processing archive {}", args.archive);
     if misc.restores_archive_metadata() {
         // `-amr` restores the saved name/time and ignores every other
         // archive modification switch (Rar.txt, `-am[s,r]`).

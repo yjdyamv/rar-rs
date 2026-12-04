@@ -2854,3 +2854,24 @@ fn wrong_password_names_each_member_like_winrar() {
     );
     assert!(!stderr.contains("e1.bin"), "{stderr:?}");
 }
+
+#[test]
+fn ch_on_a_directory_is_an_empty_mask_not_an_error() {
+    let dir = make_temp_dir();
+    std::fs::create_dir(dir.path().join("folder")).unwrap();
+    let quiet = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["ch", "-idq", "folder"])
+        .output()
+        .unwrap();
+    assert_eq!(quiet.status.code(), Some(0), "{quiet:?}");
+    assert!(quiet.stdout.is_empty() && quiet.stderr.is_empty(), "{quiet:?}");
+
+    let loud = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["ch", "folder"])
+        .output()
+        .unwrap();
+    assert_eq!(loud.status.code(), Some(0), "{loud:?}");
+    assert_eq!(String::from_utf8_lossy(&loud.stdout).trim(), "Done");
+}
