@@ -449,9 +449,9 @@ the CRC check is reported as `<name> - checksum error` on stderr (plus
 `Total errors: <n>` on stdout and exit 3, and `-idq` keeps the stderr half. An
 extraction whose volume set is missing a part leaves the member line at
 `100%` (no `OK`), prints `Cannot find volume <path>` and the member's
-checksum error on stderr, `Total errors: 2`, and exits 6; `p` reports the
-same but cannot stream the volume-1 prefix because the strict catalog is
-empty. A volume cut short *inside* a RAR5 member is reported as the member's
+checksum error on stderr, `Total errors: 2`, and exits 6. `p` streams the volume-1 prefix first (the
+quick catalog is used when the strict one comes back empty), then reports the
+same way. A volume cut short *inside* a RAR5 member is reported as the member's
 checksum error plus `Unexpected end of archive` (exit 3) like WinRAR. Only
 the extra `Truncated at the service block: quick open information` line is
 missing: our reader notices the short data area but not the truncated

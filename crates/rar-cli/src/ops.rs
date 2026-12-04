@@ -1188,6 +1188,83 @@ fn missing_volume_after(first: &std::path::Path) -> Option<std::path::PathBuf> {
 
 /// Report a missing continuation volume the way WinRAR does and return the
 /// exit code to use (`6`), or `None` when the set looks complete.
+/// The next volume of a set whose strict catalog came back empty, when that
+/// file really is absent.
+fn missing_volume_path(rar: &ArchiveReader) -> Option<std::path::PathBuf> {
+    let discovered = rar_rs::discover_volumes(rar.path());
+    if discovered.len() > 1 {
+        return None;
+    }
+    let expected = missing_volume_after(discovered.first()?)?;
+    (!expected.exists()).then_some(expected)
+}
+
+/// `p` on a set that lost a volume: stream what volume 1 still holds and then
+/// report the missing part, matching the official tools' partial output.
+fn print_missing_volume_prefix(
+    rar: &ArchiveReader,
+    files: &[String],
+    max_dict_size: Option<u64>,
+) -> CliResult<()> {
+    let Some(expected) = missing_volume_path(rar) else {
+        unreachable!("caller checked the missing volume");
+    };
+    let options = ExtractOptions {
+        max_unpacked_bytes: None,
+        max_total_unpacked_bytes: None,
+        max_dict_size: max_dict_size.or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)),
+        ..Default::default()
+    };
+    let mut quick = open_reader_quick(rar.path(), None).map_err(|error| error.context("open"))?;
+    let wanted: Vec<_> = crate::selector::select_entries(
+        quick
+            .entries()
+            .filter(|entry| !entry.is_dir())
+            .map(|entry| (entry.id(), entry.metadata().name())),
+        files,
+    );
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let mut last_name = String::new();
+    for id in wanted {
+        let name = quick
+            .entry(id)
+            .map_err(|error| CliError::from(error).context("resolve archive member"))?
+            .name()
+            .to_string();
+        last_name = name.clone();
+        if quick
+            .copy_entry_to_with_options(id, &mut out, options.clone())
+            .is_err()
+        {
+            // The strict catalog refused the set, so the quick reader stops
+            // exactly where the missing volume begins; that is the report
+            // below, not an error for the caller to re-wrap.
+            break;
+        }
+    }
+    let member = if last_name.is_empty() {
+        quick
+            .entries()
+            .next()
+            .map(|entry| entry.name().to_string())
+            .unwrap_or_default()
+    } else {
+        last_name
+    };
+    start_diagnostics();
+    if !member.is_empty() {
+        crate::progress::abandon_member(&member);
+        crate::conout::print_stderr(format_args!(
+            "Cannot find volume {}     \r\n",
+            expected.display()
+        ));
+        crate::conout::print_stderr(format_args!("{member:<21}- checksum error\r\n"));
+        crate::info!("Total errors: 2");
+    }
+    Err(CliError::silent(crate::error::EXIT_OPEN))
+}
+
 pub fn missing_volume_exit(rar: &ArchiveReader) -> Option<i32> {
     if !rar.entries().next().is_none() {
         return None;
@@ -2009,6 +2086,9 @@ pub fn print_members(
             .map(|entry| (entry.id(), entry.metadata().name())),
         files,
     );
+    if rar.entries().next().is_none() && missing_volume_path(rar).is_some() {
+        return print_missing_volume_prefix(rar, files, max_dict_size);
+    }
     if rar.entries().next().is_none()
         && let Some(code) = missing_volume_exit(rar)
     {
