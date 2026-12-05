@@ -193,6 +193,10 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
     }
     match cli.command {
         Command::Create(args) => {
+            if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Create)
+            {
+                return refused;
+            }
             // `-f` / `-u` turn `a` into the freshen/update commands, like
             // WinRAR's "a -f is equivalent to f".
             if misc.freshen {
@@ -206,23 +210,80 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
                 as_create_error(create::cmd_create(&args, misc))
             }
         }
-        Command::Update(args) => as_create_error(update::cmd_update(&args, misc)),
-        Command::Freshen(args) => as_create_error(update::cmd_freshen(&args, misc)),
-        Command::Move(args) => edit::cmd_move(&args, misc, false),
-        Command::MoveFiles(args) => edit::cmd_move(&args, misc, true),
-        Command::Delete(args) => edit::cmd_delete(&args, misc),
-        Command::Rename(args) => edit::cmd_rename(&args),
-        Command::Change(args) => edit::cmd_change(&args, misc, cli.yes),
+        Command::Update(args) => {
+            if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Create)
+            {
+                return refused;
+            }
+            as_create_error(update::cmd_update(&args, misc))
+        }
+        Command::Freshen(args) => {
+            if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Create)
+            {
+                return refused;
+            }
+            as_create_error(update::cmd_freshen(&args, misc))
+        }
+        Command::Move(args) => {
+            if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Open) {
+                return refused;
+            }
+            edit::cmd_move(&args, misc, false)
+        }
+        Command::MoveFiles(args) => {
+            if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Open) {
+                return refused;
+            }
+            edit::cmd_move(&args, misc, true)
+        }
+        Command::Delete(args) => {
+            if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Open) {
+                return refused;
+            }
+            edit::cmd_delete(&args, misc)
+        }
+        Command::Rename(args) => {
+            if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Open) {
+                return refused;
+            }
+            edit::cmd_rename(&args)
+        }
+        Command::Change(args) => {
+            if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Warn) {
+                return refused;
+            }
+            edit::cmd_change(&args, misc, cli.yes)
+        }
         Command::Lock(args) => recovery::cmd_lock(&args),
-        Command::Recovery(args) => recovery::cmd_rr(&args),
+        Command::Recovery(args) => {
+            if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Warn) {
+                return refused;
+            }
+            recovery::cmd_rr(&args)
+        }
         Command::RecoveryVolumes(args) => recovery::cmd_recovery_volumes(&args),
         Command::Repair(args) => recovery::cmd_repair(&args),
         Command::RebuildVolumes(args) => recovery::cmd_rebuild_volumes(&args),
         Command::Sfx(args) => sfx::cmd_sfx(&args, cli.yes),
         Command::SfxStrip(args) => sfx::cmd_sfx_strip(&args),
-        Command::CommentSet(args) => comment::cmd_comment_set(&args, misc),
-        Command::CommentWrite(args) => comment::cmd_comment_write(&args),
-        Command::CommentFileSet(args) => comment::cmd_file_comment_set(&args, misc),
+        Command::CommentSet(args) => {
+            if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Warn) {
+                return refused;
+            }
+            comment::cmd_comment_set(&args, misc)
+        }
+        Command::CommentWrite(args) => {
+            if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Warn) {
+                return refused;
+            }
+            comment::cmd_comment_write(&args)
+        }
+        Command::CommentFileSet(args) => {
+            if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Warn) {
+                return refused;
+            }
+            comment::cmd_file_comment_set(&args, misc)
+        }
         Command::Print(args) => ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();

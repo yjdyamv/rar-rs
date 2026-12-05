@@ -173,6 +173,51 @@ pub(crate) fn open_reader_for_print(
     }
 }
 
+/// How a command answers a write-protected archive (official 7.23, measured):
+/// `a`/`u` report `Cannot create <name>` and exit 9, `d` refuses to open it
+/// (`<name> is read-only`, `Cannot open <name>`, exit 6), and `ch`/`c`/`rr`
+/// print `<name> is read-only` and leave the file alone (exit 0).
+#[allow(dead_code)] // the `unrar` binary shares this module and never writes
+pub(crate) enum ReadOnlyFamily {
+    Create,
+    Open,
+    Warn,
+}
+
+/// Refuse to touch a read-only archive before the command stages anything.
+///
+/// `None` means "go ahead": the path is not an existing file (a mask, or a
+/// missing archive, which the command reports itself) or the attribute is not
+/// set. Without this `d` deleted the archive outright on Windows - unlinking
+/// ignores the attribute that `replace_file` respects.
+#[allow(dead_code)]
+pub(crate) fn read_only_guard(
+    path: impl AsRef<Path>,
+    family: ReadOnlyFamily,
+) -> Option<CliResult<()>> {
+    let path = path.as_ref();
+    let metadata = std::fs::metadata(path).ok()?;
+    if !path.is_file() || !metadata.permissions().readonly() {
+        return None;
+    }
+    if !crate::output::silent() {
+        crate::conout::print_stderr(format_args!("{} is read-only\r\n", path.display()));
+        if matches!(family, ReadOnlyFamily::Create | ReadOnlyFamily::Open) {
+            let verb = if matches!(family, ReadOnlyFamily::Create) {
+                "Cannot create"
+            } else {
+                "Cannot open"
+            };
+            crate::conout::print_stderr(format_args!("{verb} {}\r\n", path.display()));
+        }
+    }
+    Some(match family {
+        ReadOnlyFamily::Warn => Ok(()),
+        ReadOnlyFamily::Open => Err(CliError::silent(crate::error::EXIT_OPEN)),
+        ReadOnlyFamily::Create => Err(CliError::silent(crate::error::EXIT_CREATE)),
+    })
+}
+
 /// Refuse a write on a volume set, in official's words: `ch` and `rr` on a set
 /// that lost a part exit 0 for the official tools because they rewrite that one
 /// volume, while every set-level command here repacks the whole set, so an

@@ -456,6 +456,15 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   另：容错目录为空时 `p` 只能报卷名，拿不到成员名（官方因为保留了成员头会多打一行
   成员），这是已知差异，记在 `docs/issues/cli-parity/01-incomplete-volume-set.md`。
 
+- **只读归档：任何写命令都不许碰，退出码按命令分**：Windows 上 `create_new` 探针对已存在的
+  目录给 5，`ReplaceFileW` 对只读目标给 5，而 `unlink` **无视**只读属性——所以"归档变空就删掉
+  归档"的路径会把用户 `k` 锁过（或光盘拷来）的只读归档直接删了，退出 0。官方 7.23 对只读归档：
+  `a`/`u` 打 `Cannot create <名字>` + 原因、退 9；`d` 打 `<名字> is read-only` 与
+  `Cannot open <名字>`、退 6（归档原样保留）；`ch`/`c`/`rr` 打一行 `<名字> is read-only` 后
+  **退出 0 且不改动**。因此写命令在暂存之前统一过 `ops::read_only_guard`（`ReadOnlyFamily::
+  Create`/`Open`/`Warn`），`lock` 本身要设只读所以不过闸。回归用例在
+  `crates/rar-cli/tests/cli_behavior/parity2.rs`（`deleting_from_a_read_only_archive_leaves_it_untouched` 等三个）。
+
 ## 恢复与编辑
 
 - **跨多条固态链的删除要收集全部受影响链**：只按最低被删序号取一条，会漏掉链外的被删成员，其后的幸存者逐字拷贝却引用已消失的窗口（产出损坏但
