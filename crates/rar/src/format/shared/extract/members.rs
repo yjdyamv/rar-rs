@@ -295,28 +295,36 @@ fn materialize_member_file<F>(dest_path: &Path, keep_broken: bool, produce: F) -
 where
     F: FnOnce(&mut File) -> RarResult<()>,
 {
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dest_path)
-    {
-        Ok(mut file) => {
-            let result = (|| -> RarResult<()> {
-                produce(&mut file)?;
-                file.flush()?;
-                Ok(())
-            })();
-            drop(file);
-            if let Err(e) = result {
-                if !keep_broken {
-                    let _ = fs::remove_file(dest_path);
+    // A directory where the file belongs cannot be opened at all: Windows
+    // answers `ERROR_ACCESS_DENIED` (not `ERROR_ALREADY_EXISTS`) for
+    // `CREATE_NEW` on an existing directory, so probing unconditionally
+    // turned the empty-directory-in-the-way case into a fatal I/O error and
+    // skipped the staging path that swaps it for the file. Directories go
+    // straight to staging.
+    if !dest_path.is_dir() {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dest_path)
+        {
+            Ok(mut file) => {
+                let result = (|| -> RarResult<()> {
+                    produce(&mut file)?;
+                    file.flush()?;
+                    Ok(())
+                })();
+                drop(file);
+                if let Err(e) = result {
+                    if !keep_broken {
+                        let _ = fs::remove_file(dest_path);
+                    }
+                    return Err(e);
                 }
-                return Err(e);
+                return Ok(());
             }
-            return Ok(());
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(RarError::Io(error)),
         }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(RarError::Io(error)),
     }
     let (tmp_path, mut file) = create_temp(dest_path)?;
     let result = (|| -> RarResult<()> {
