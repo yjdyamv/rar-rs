@@ -97,8 +97,10 @@ fn max_block_size() -> usize {
 /// being a 10-40x jump over `-m1`.
 ///
 /// It changes the packed bytes by design, so it can only ever be opt-in.
-/// Promote it to a documented option (or delete it) once the numbers in
-/// `docs/issues/compression-perf/15-fl2-zstd-parser-tiers.md` settle.
+/// Kept as a measurement knob: `PLAN.md` closed the question of a public
+/// `-m1.5` on 2026-12-05 (a level the official tools do not have), and
+/// `docs/adr/0011-official-shaped-matcher.md` plus `docs/testing.md` keep
+/// using it to measure the collector floor and the `-m` ladder.
 fn price_tier_cut() -> Option<usize> {
     #[cfg(test)]
     {

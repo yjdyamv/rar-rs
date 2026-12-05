@@ -87,8 +87,7 @@
 
 ### 待办总览（未完成项）
 
-- **性能**：issue 09（DLL 单线程解析）、issue 15（价格驱动解析中间档 `-m1.5`?
-  待决策）、issue 04（MT 窗口级不可压缩跳过）。
+- **性能**：issue 09（DLL 单线程解析）、issue 04（MT 窗口级不可压缩跳过）。
 
 ### 已知差异（已量化；`-qo`/`-rr` 分卷已对齐）
 
@@ -151,15 +150,7 @@
 - [ ] **issue 09 — DLL 单线程解析速度**：真实 DLL 上 m3 `-mt1` 落后 WinRAR 约
       5.9x，瓶颈是 BT4
       下降步数（结构锁定：`HASH_BITS`、dict-log、提交阈值、近/远带宽四个旋钮已验证弹回）。
-- [ ] **issue 15 — 价格驱动解析提速**（2026-09-18
-      立项）：目标是**压缩速度**——给解析器补中间档，把每位置代价从更深的搜索换成更省的价格计算。杠杆
-      3 的「DP 块顺延价格表」已落地（第 17 项，MT 比率白送 0.1–0.8pp）；seq 的
-      `-m1`/`-m2` 断崖已于 2026-11-01
-      定位并做完（结论：断崖在**收集器预算**上，不在定价上；中间档 = 小 cut +
-      一次定价，梯度光滑，开关 `RAR_RS_SEQ_PRICE_TIER`
-      默认关闭）。**待决策：是否提升为文档化档（`-m1.5`
-      ?）**。四个杠杆、上游事实、验收判据与全部实测数字见
-      [`docs/issues/compression-perf/15-fl2-zstd-parser-tiers.md`](docs/issues/compression-perf/15-fl2-zstd-parser-tiers.md)。
+- [x] **issue 15 — 价格驱动解析提速（2026-12-05 结案：不新增公开档 `-m1.5`）**：目标是**压缩速度**——给解析器补中间档，把每位置代价从更深的搜索换成更省的价格计算。MT 那半边已落地（第 17 项「DP 块顺延价格表」+ MT 低步数层的行索引定价）；seq 的 `-m1`/`-m2` 断崖 2026-11-01 定位为**收集器预算**而非定价，中间档（小 cut + 一次定价）已验证梯度光滑：`ntoskrnl` m1 54.40%/747 ms、cut4 48.87%/3472 ms、cut8 47.82%/4575 ms、m2 46.87%/6621 ms。**决定：不做成公开档**——`-m` 档位与官方 0–5 一一对应，加一个官方没有的 `-m1.5` 会让同一命令行在两套工具里含义不同，且公开档要附带解析值、文档与对齐说明；中间点只对需要精确折中的人有意义，留作测量开关 `RAR_RS_SEQ_PRICE_TIER=<cut>`（默认关，ADR 0011 与 `docs/testing.md` 的 collect 地板/性能阶梯仍用它）。默认档字节从未改动。
 - [ ] **issue 04 — MT 随机数据窗口级不可压缩跳过**：成员级 STORE
       兜底已让随机数据领先 WinRAR 10–80x；窗口级跳过有把边界成员从压缩翻成 STORE
       的比率风险，需先有边界语料量化。
@@ -417,8 +408,7 @@ DP 阶段的成本结构（第 22 项调查时用临时 stage 计时器 +
 
 - [`compression-perf/`](docs/issues/compression-perf/) —
   04（[窗口级不可压缩跳过](docs/issues/compression-perf/04-window-incompressible-skip.md)）、
-  09（[DLL 解析速度](docs/issues/compression-perf/09-dll-parse-speed.md)）、
-  15（[价格驱动解析](docs/issues/compression-perf/15-fl2-zstd-parser-tiers.md)），均对应
+  09（[DLL 解析速度](docs/issues/compression-perf/09-dll-parse-speed.md)），均对应
   上面「性能」段的清单项。
 - [`rar5-decode/`](docs/issues/rar5-decode/) —
   [`FUN_14007ab9c` 的距离码 → 槽位解析与轮转、记录类型 4 的语义](docs/issues/rar5-decode/official-decode-path.md)。
