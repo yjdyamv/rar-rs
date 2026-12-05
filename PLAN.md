@@ -87,7 +87,9 @@
 
 ### 待办总览（未完成项）
 
-- **性能**：issue 09（DLL 单线程解析）、issue 04（窗口级不可压缩跳过，2026-12-05 关闭）。
+- **性能**：无未完成项——issue 09（DLL 单线程解析）与 issue 04（窗口级不可压缩跳过）
+  均于 2026-12-05 结案，结论见上面「性能」段与 [`docs/PITFALLS.md`](docs/PITFALLS.md)
+  「压缩内核」段。
 
 ### 已知差异（已量化；`-qo`/`-rr` 分卷已对齐）
 
@@ -154,7 +156,7 @@
       `ParseBuffers`/`DpArrays`，再省约 2%；字节结果与复用前完全一致。 `-m3`
       现在 41.90% / 4711 ms，对官方 7.23（42.30% / 1466 ms）还差 3.2x 时间。
 
-- [ ] **issue 09 — DLL 单线程解析速度**：真实 DLL 上 m3 `-mt1` 落后 WinRAR 约
+- [x] **issue 09 — DLL 单线程解析速度（2026-12-05 结案：三条杠杆都量完）**：真实 DLL 上 m3 `-mt1` 落后 WinRAR 约
       5.9x，瓶颈是 BT4
       下降步数（结构锁定：`HASH_BITS`、dict-log、提交阈值、近/远带宽四个旋钮已验证弹回）。
       2026-12-05 补测：两级近邻 finder 已实现并量完（`RAR_RS_HASH4` / `RAR_RS_CHAIN`，
@@ -169,8 +171,8 @@
       降到 653 ms，39 MiB 混合从 2772 降到 517 ms，`ntoskrnl` 等真实语料逐字节不变。
       比率风险的真正来源不是阈值而是**"随机数据的拷贝"**：成员级 1 MiB 采样重复判据
       （`member_has_repeats`）+ 长程表 32 点探测（`chunk_repeats_history`）双闸——没有后两者，
-      16 MiB 随机 + 16 MiB 拷贝的成员会从 17 MB 变成 34 MB。细节见 issue 04 文档与
-      `docs/PITFALLS.md`。
+      16 MiB 随机 + 16 MiB 拷贝的成员会从 17 MB 变成 34 MB。细节见
+      [`docs/PITFALLS.md`](docs/PITFALLS.md)「压缩内核」段的「不可压缩」条。
 
 **压缩性能契约（动解析器之前先读）**
 
