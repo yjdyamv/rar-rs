@@ -167,6 +167,23 @@ fn main() {
     }
 }
 
+/// Map the "Open error" a create/update command hits onto WinRAR's create
+/// error: official 7.23 answers 9 for `a`/`u` on an archive it may not open
+/// for writing (a locked or ACL-blocked file), while `d`/`ch`/`rr` and the
+/// readers answer 6 for the same file.
+fn as_create_error(result: CliResult<()>) -> CliResult<()> {
+    result.map_err(|error| {
+        if error.exit_code() == crate::error::EXIT_OPEN {
+            crate::error::CliError::with_code(
+                error.message().to_string(),
+                crate::error::EXIT_CREATE,
+            )
+        } else {
+            error
+        }
+    })
+}
+
 fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
     let misc = &cli.misc;
     // WinRAR's `a` list modifier (`la`/`va`/`lba`/`vba`/`lta`/`vta`).
@@ -179,15 +196,18 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
             // `-f` / `-u` turn `a` into the freshen/update commands, like
             // WinRAR's "a -f is equivalent to f".
             if misc.freshen {
-                update::cmd_freshen(&crate::args::as_files_args(&args), misc)
+                as_create_error(update::cmd_freshen(
+                    &crate::args::as_files_args(&args),
+                    misc,
+                ))
             } else if misc.update_files {
-                update::cmd_update(&crate::args::as_files_args(&args), misc)
+                as_create_error(update::cmd_update(&crate::args::as_files_args(&args), misc))
             } else {
-                create::cmd_create(&args, misc)
+                as_create_error(create::cmd_create(&args, misc))
             }
         }
-        Command::Update(args) => update::cmd_update(&args, misc),
-        Command::Freshen(args) => update::cmd_freshen(&args, misc),
+        Command::Update(args) => as_create_error(update::cmd_update(&args, misc)),
+        Command::Freshen(args) => as_create_error(update::cmd_freshen(&args, misc)),
         Command::Move(args) => edit::cmd_move(&args, misc, false),
         Command::MoveFiles(args) => edit::cmd_move(&args, misc, true),
         Command::Delete(args) => edit::cmd_delete(&args, misc),

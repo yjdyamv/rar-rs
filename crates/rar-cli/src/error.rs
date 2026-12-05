@@ -139,6 +139,16 @@ impl From<RarError> for CliError {
         {
             return Self::silent(0);
         }
+        // An archive another program holds, or an ACL that denies access, is
+        // "Open error" (6) for the commands that rewrite or read an existing
+        // archive (`d`/`ch`/`rr`, reads); the create/update commands answer
+        // 9 for the same failure instead, see `run` in `main.rs`. Both were
+        // measured against 7.23 on a file held with share mode 0.
+        if let RarError::Io(io) = &error
+            && open_denied(io)
+        {
+            return Self::with_code(error.to_string(), EXIT_OPEN);
+        }
         Self {
             exit_code: exit_code_for(error.code()),
             message: error.to_string(),
@@ -174,17 +184,33 @@ pub fn exit_code_for(code: ErrorCode) -> i32 {
 
 /// Map a failed archive open onto WinRAR's exit codes: a genuinely missing
 /// archive (an I/O `NotFound`) is "no files found" (10); a file that is not
-/// a RAR archive at all is "Bad archive" (13); any other failure keeps its
-/// library category. Official 7.23 exits 10 for a missing archive and 13 for
-/// a non-archive (`x junk.rar` measured on both counts).
+/// a RAR archive at all is "Bad archive" (13); an archive this process may
+/// not open — read-only ACLs, or another program holding it without read
+/// sharing — is "Open error" (6); any other failure keeps its library
+/// category. Official 7.23 exits 10 for a missing archive, 13 for a
+/// non-archive, and 6 for a locked one (`x`/`t` on a file held with share
+/// mode 0, measured on all three); it reserves 9 for a failure to open the
+/// archive for *writing*, which append reaches through a different path.
 pub fn open_error(error: RarError) -> CliError {
     if matches!(&error, RarError::Io(e) if e.kind() == std::io::ErrorKind::NotFound) {
         return CliError::with_code(error.to_string(), EXIT_NO_FILES);
+    }
+    if matches!(&error, RarError::Io(e) if open_denied(e)) {
+        return CliError::with_code(error.to_string(), EXIT_OPEN);
     }
     if matches!(error, RarError::Format(_)) {
         return CliError::with_code(error.to_string(), EXIT_BAD_ARCHIVE);
     }
     CliError::from(error)
+}
+
+/// Whether an open failed because this process may not touch the archive:
+/// a denied ACL (`PermissionDenied`) or another program holding it without
+/// read sharing. Windows reports the latter as `ERROR_SHARING_VIOLATION`
+/// (32), whose `ErrorKind` is not `PermissionDenied`, so the raw code is
+/// checked too.
+fn open_denied(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(32)
 }
 
 /// Parse a clap command line, matching WinRAR's exit codes: help and version
@@ -233,17 +259,25 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_archive_is_no_files_but_other_io_stays_fatal() {
+    fn a_missing_archive_is_no_files_and_a_denied_one_is_open_error() {
         let missing = RarError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "no such file",
         ));
         assert_eq!(open_error(missing).exit_code(), EXIT_NO_FILES);
 
-        let denied = RarError::Io(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "denied",
-        ));
-        assert_eq!(open_error(denied).exit_code(), EXIT_FATAL);
+        // A locked or ACL-blocked archive: official answers "Open error" (6)
+        // for reads, so the generic fatal code would be wrong here. The
+        // sharing violation arrives as raw code 32, not as a permission kind.
+        for denied in [
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+            std::io::Error::from_raw_os_error(32),
+        ] {
+            assert_eq!(open_error(RarError::Io(denied)).exit_code(), EXIT_OPEN);
+        }
+
+        // Anything else keeps the generic fatal code.
+        let other = RarError::Io(std::io::Error::other("boom"));
+        assert_eq!(open_error(other).exit_code(), EXIT_FATAL);
     }
 }

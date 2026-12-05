@@ -457,10 +457,10 @@ CRC failure or a locked archive instead of seeing every failure as exit 1.
 | 3    | CRC / hash mismatch | A member that fails CRC32 or BLAKE2sp verification; also `rar r` when members were dropped or nothing was produced               |
 | 4    | Archive locked      | A write attempt on a `-k`-locked archive                                                                                         |
 | 5    | Write error         | Reserved by the WinRAR table; no current path distinguishes it (see the note below)                                              |
-| 6    | Open error          | `d` on a missing archive (`Program aborted` in 6.23)                                                                             |
+| 6    | Open error          | `d` on a missing archive (`Program aborted` in 6.23); an archive another program holds open or an ACL denies — for `t`/`l`/`x`/`p`/`d`/`ch`/`rr`/`c` (official 7.23 answers 6 there) |
 | 7    | Bad command line    | Unknown command, unknown switch, a switch missing its value                                                                      |
 | 8    | Not enough memory   | `ErrorCode::LimitExceeded` (an enforced size/catalog/chunk cap)                                                                  |
-| 9    | Create error        | Extraction could not create a destination: a non-empty directory in the way, a hostile name that cannot be corrected             |
+| 9    | Create error        | Extraction could not create a destination: a non-empty directory in the way, a hostile name that cannot be corrected, a parent path held by a file; also `a`/`u`/`f` on an archive they may not open for writing (official 7.23 answers 9 there, where `d`/`ch` answer 6) |
 | 10   | No files found      | Missing archive, a selector that matched nothing, or an extraction that wrote nothing because `-f`/`-u` filtered every destination out, or `-o-` skipped every existing file (`Rar.exe`/`UnRAR.exe` 6.23 and 7.23 all exit 10) |
 | 11   | Wrong password      | `ErrorCode::WrongPassword`/`Encrypted` — RAR4 cannot tell a wrong password from a damaged header, so both land here              |
 | 13   | Bad archive         | The file is not a RAR archive at all (the signature does not match): official 7.23 exits 13 for `x junk.rar`, we used to exit 2   |
