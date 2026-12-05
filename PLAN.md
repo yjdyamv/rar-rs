@@ -432,8 +432,6 @@ DP 阶段的成本结构（第 22 项调查时用临时 stage 计时器 +
   04（[窗口级不可压缩跳过](docs/issues/compression-perf/04-window-incompressible-skip.md)）、
   09（[DLL 解析速度](docs/issues/compression-perf/09-dll-parse-speed.md)），均对应
   上面「性能」段的清单项。
-- [`rar5-decode/`](docs/issues/rar5-decode/) —
-  [`FUN_14007ab9c` 的距离码 → 槽位解析与轮转、记录类型 4 的语义](docs/issues/rar5-decode/official-decode-path.md)。
 - [`cli-parity/`](docs/issues/cli-parity/) —
   [卷集缺一卷时的读写：静默成功与退出码](docs/issues/cli-parity/01-incomplete-volume-set.md)。
 
