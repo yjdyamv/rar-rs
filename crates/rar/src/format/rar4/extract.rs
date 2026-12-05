@@ -78,7 +78,7 @@ fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
     let damaged = scan.damaged;
     let saw_main = scan.saw_main;
     let saw_endarc = scan.saw_endarc;
-    scan.finish()?;
+    scan.finish(&mut out, salvage)?;
     // A stream that never carried a main header (signature only, or truncated
     // before it) is corrupt: report it instead of publishing an empty catalog
     // that makes `t`/`l` look successful. Salvage tolerates it by design.

@@ -405,8 +405,21 @@ impl Rar4VolumeScan {
 
     /// Finish: any member still pending is truncated (its last volume is
     /// missing).
-    pub(crate) fn finish(self) -> RarResult<()> {
-        self.merge.finish().map_err(map_rar4_split_error)
+    ///
+    /// Strict scans report it; salvaged ones publish the entry so `l` can list
+    /// what the present volumes carry (official does that and exits 0, while
+    /// `t`/`x` refuse through the CLI's missing-volume check).
+    pub(crate) fn finish(self, out: &mut Vec<ArchiveEntry>, salvage: bool) -> RarResult<()> {
+        match self.merge.take_pending() {
+            Some(entry) if salvage => {
+                out.push(entry);
+                Ok(())
+            }
+            Some(entry) => Err(map_rar4_split_error(SplitMergeError::MissingFinal {
+                pending: entry.header.name,
+            })),
+            None => Ok(()),
+        }
     }
 }
 

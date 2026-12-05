@@ -455,6 +455,10 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   遇洞即停，丢最后一卷时它仍返回全部在场卷），用第一个会报成 `part2`。
   另：容错目录为空时 `p` 只能报卷名，拿不到成员名（官方因为保留了成员头会多打一行
   成员），这是已知差异，记在 `docs/issues/cli-parity/01-incomplete-volume-set.md`。
+  分卷扫描的 `finish` 也要分严格/容错：严格扫描把仍挂起的成员报成 `split member …
+  is missing its final volume`，容错扫描则把这个截断成员**发布**进目录——官方 `l` 正是
+  照成员头里的名字与大小列出一行、退 0，而 `t`/`x` 在 CLI 层因缺卷拒绝（RAR4 与 RAR5
+  一致，7.23 实测）。
 
 - **只读归档：任何写命令都不许碰，退出码按命令分**：Windows 上 `create_new` 探针对已存在的
   目录给 5，`ReplaceFileW` 对只读目标给 5，而 `unlink` **无视**只读属性——所以"归档变空就删掉

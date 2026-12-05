@@ -121,6 +121,14 @@ impl SplitMerge {
         self.pending.as_mut()
     }
 
+    /// Take the member whose final volume never arrived. The salvage scans
+    /// publish it truncated (its header still carries the name, size and
+    /// time), which is how official `l` lists an incomplete set instead of
+    /// printing an error and nothing else.
+    pub(crate) fn take_pending(mut self) -> Option<ArchiveEntry> {
+        self.pending.take()
+    }
+
     /// End of scan: a still-pending member is truncated.
     pub(crate) fn finish(self) -> Result<(), SplitMergeError> {
         match self.pending {

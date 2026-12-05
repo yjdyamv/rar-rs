@@ -3867,3 +3867,49 @@ fn comment_and_recovery_skip_a_read_only_archive_without_failing() {
         assert_eq!(std::fs::read(&archive).unwrap(), before);
     }
 }
+
+#[test]
+fn listing_an_incomplete_rar4_set_lists_what_the_volumes_carry() {
+    let dir = make_temp_dir();
+    let payload: Vec<u8> = (0..300_000u32)
+        .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+        .collect();
+    std::fs::write(dir.path().join("big.bin"), &payload).unwrap();
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-idq", "-m0", "-ma4", "-v100k", "vol.rar", "big.bin"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let parts: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|entry| {
+            entry
+                .ok()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+        })
+        .filter(|name| name.starts_with("vol.part"))
+        .collect();
+    assert!(parts.len() > 1, "{parts:?}");
+    std::fs::remove_file(dir.path().join("vol.part2.rar")).unwrap();
+
+    let output = std::process::Command::new(RAR_CLI)
+        .args(["l", "vol.part1.rar"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    // Official 7.23 lists the member from its header and exits 0; we used to
+    // print `ERROR: RAR format error: RAR4: split member …` and nothing else.
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+    assert!(stdout.contains("big.bin"), "{stdout:?}");
+    assert!(!stderr.contains("split member"), "{stderr:?}");
+
+    let tested = std::process::Command::new(RAR_CLI)
+        .args(["t", "vol.part1.rar"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(tested.status.code(), Some(6), "{tested:?}");
+}

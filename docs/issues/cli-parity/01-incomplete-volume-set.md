@@ -1,9 +1,9 @@
 # 卷集缺一卷：读写各该退几
 
 Type: task
-Status: fixed (2026-12-05) — reads and `a`/`d` now match 6.23/7.23; `ch`/`rr` refuse
-where official rewrites the single volume, and `p` cannot name the member when the
-tolerant catalog is empty.
+Status: fixed (2026-12-05) — `t`/`x`/`l`/`d`/`a` match 7.23 on both formats (RAR4
+lists what the present volumes carry); `p` (RAR4), `ch` and `rr` still differ and are
+listed under 剩余差异.
 
 ## 现象
 
@@ -22,18 +22,29 @@ tolerant catalog is empty.
 处停下后，容错（salvage）扫描把该成员丢掉，目录为空——`t` 于是 "No files" 退
 10，`x` 看出没有成员可写、退 0。脚本因此无法区分"读完了"和"集是坏的"。
 
-## 官方语义（6.23 与 7.23 实测一致）
+## 官方语义
 
-以 `part1` 定位、随机 200 000 字节、`-v40k`（5 卷）为例，删最后一卷或删中间任何一卷：
+以 `part1` 定位、随机 300 000 字节、`-v100k`（4 卷），删最后一卷或中间任一卷。下表是
+**删最后一卷**、显式给 `part1` 的实测（7.23 为准，6.23 附注）：
 
-- `t` / `x` / `p` → **6**，stderr 两行：`Cannot find volume vol.part5.rar`
-  （或实际缺的那一卷）与 `big.bin              - checksum error`；`p` 先把在场卷里能解的
-  数据流到 stdout，再打这两行。
-- `l` → **0**，照常列出在场卷里读得到的成员（官方不把缺卷当列目录的失败）。
-- `a` / `d` → **4**，`ERROR: Cannot modify volume`。
-- `ch` / `rr` → **0**：它们只重写被给到的那一卷，缺卷不影响。
-- 基名（`vol.rar` 这个文件本身不存在）→ `t`/`l` 是 **10** `Cannot open vol.rar`：
-  这是"没有这个文件"，与缺卷无关。
+| 命令 | 7.23 | 6.23 | 修后我们 |
+| --- | --- | --- | --- |
+| `t` | 6 | 3（先流一遍再报 `Total errors: 1`） | 6 |
+| `x` | 6 | 3（同上） | 6 |
+| `p` | 6 | 3 | 6（RAR5）/ 2（RAR4，见剩余差异） |
+| `l` | **0**，正常列出在场卷的成员 | 0 | 0 |
+| `d` | 4 `Cannot modify volume` | 4 | 4 |
+| `ch` | 6 | 6 | 4 |
+| `rr` | 0 | 0 | 4 |
+
+`t`/`x`/`p` 的诊断是两行：`Cannot find volume vol.partN.rar` 与
+`big.bin              - checksum error`。`l` 完全不报错——官方拿成员头里的名字、大小、
+时间正常列一行，这就是这条议题最后修掉的那处（我们此前打一行
+`ERROR: RAR format error: RAR4: split member …` 然后什么都不列）。
+
+基名寻址是另一件事：`vol.rar` 本身不存在时，7.23 对 `t`/`l` 都是 10
+`Cannot open vol.rar`（“没有这个文件”），与缺卷无关；我们按设计把基名解析成在场分卷，
+因此走的是缺卷那条路（6 + 缺卷名）。
 
 ## 修法
 
@@ -53,14 +64,18 @@ tolerant catalog is empty.
 
 ## 剩余差异
 
-- `p`：容错目录为空时拿不到成员名，所以只打 `Cannot find volume <卷>`，不流数据、也没有
-  成员行；官方保留了成员头，会先流一段再打两行。
-- `ch` / `rr`：官方 0（只改一卷），我们 4（集级命令是整集重打包，缺卷无法重打包）。这是
-  `PLAN.md` 的"一致拒绝"决定，不是回归。
-- 基名：官方 10 `Cannot open vol.rar`（文件不存在），我们按设计把基名解析成在场卷并报缺卷
-  （6 + 缺卷名）。基名寻址是我们有意保留的便利。
-- `l`（RAR4，缺卷）：我们打一行 `ERROR: RAR format error: RAR4: split member …` 后退出 0，
-  官方静默列出。RAR4 的 `SplitMerge` 没有容错目录，暂时列不出成员。
+- `ch`（两种格式）与 `rr`（两种格式）：我们退 4 `Cannot modify volume`，7.23 退 6 / 0。
+  这不是缺陷而是策略：集级命令按 `PLAN.md` 的「一致拒绝」整集重打包，缺卷无法重打包。
+  要对齐得先决定是否允许 `ch`/`rr` 只改被给到的那一卷（7.23 在 RAR4 上确实这么干，
+  打印 `Done` 却仍退 6）。
+- `p`（RAR4）：我们退 2 并打 `ERROR: big.bin: RAR format error: RAR4: big.bin: STORE
+  packed size 204632 does not match unpacked size 300000`，官方把在场卷的字节直接流出来、
+  打两行诊断、退 6。原因是 RAR4 的容错目录现在会发布截断成员（`l` 需要它），而 `p` 走
+  STORE 解码器时会校验 packed/unpacked 尺寸。修它要给 `p` 一条"允许截断流"的路径。
+- `p`（RAR5/RAR4 的成员行）：容错目录为空时只能打 `Cannot find volume <卷>`，没有成员行。
+- RAR4 `l` 在缺**中间**卷时，头部仍是 `Details: RAR 4`（缺 `, volume`）且表尾卷号列为空，
+  因为 `discover_volumes` 遇洞即停、目录只认得第 1 卷；成员行本身与官方一致。
+- 基名寻址见上：我们 6 + 缺卷名，7.23 为 10 `Cannot open`。
 
 ## 复现
 
