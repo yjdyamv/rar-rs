@@ -110,11 +110,18 @@
       探针仍能选中）。回归：
       `rar5_edge_cases::rar5_solid_filters::solid_archive_filters_are_applied_and_roundtrip`。
 
-- [ ] **`-mt` 的 solid 体积差主要是 walk 解析档**（非 solid 同样存在）：`-m3
+- [x] **`-mt` 的 solid 体积差主要是 walk 解析档**（非 solid 同样存在）：`-m3
       -s -mt24` 41.4 MB vs `-mt1` 37.8 MB（官方 mt24 37.2 MB）。MT 各档走
       walk（`-m3` 位置链深度 8），顺序档走定价 DP，二者在 DLL 语料上差约 9%；
       `RAR_RS_MT_DP=1` 可把 MT 拉回 DP：`-m5 -s -mt24` 36.75 MB（官方 36.86 MB，
       代价 1.6–2.1x 时间）。这是 issue 09/15 的已知权衡，不是 solid 特有。
+      **2026-12-05 把 DP 的候选收集改成按位置懒取**（`LazySources`：DP 走到哪儿
+      才问哪儿，`parse/optimal.rs`）：99.2 MB DLL 语料上重新量到 `-m5 -s -mt24`
+      25.70 MB / 6.98 s（walk 27.37 MB / 3.08 s，官方 24.86 MB / 2.6 s），
+      同名同档比改成懒取前快约 10%。DP 的 83% CPU 花在逐位收集上，而
+      `committed_through` 只跳过 24% 的位置（要长度 ≥64 才生效），所以懒取只是
+      削掉一部分，**DP 仍是官方的 2.7 倍时间，不默认开**，`RAR_RS_MT_DP=1`
+      留作追求比率的出口。
 
 ### 性能（进行中，未关闭议题）
 

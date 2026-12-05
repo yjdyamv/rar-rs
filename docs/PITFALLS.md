@@ -775,6 +775,7 @@ candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64
   已存在（`has_long_range()`）才允许跳——没有表就无从判断。跳过的 chunk 必须把该 chunk 的
   filter 记录带进首块（流式写入者会把记录交给 chunk，丢了就成了块头缺记录），并且
   `absorb_skipped()` 要把这批字节塞进长程表、保留近窗尾巴、丢掉无法重基的近邻 finder 帧。
+- **长程探针的锚点和切片的起点必须是同一个位置**：定价 DP 的候选收集按块懒取时，`find_from` 拿到的是**切片**起点的绝对位置（`anchor`），而传进去的字节 `combined[block_start..]` 从**块**起点开始（MT 的 `MT_DP_BLOCK_SIZE` 是 48 KiB），两者差 `block_start - span.start`。漏掉这个偏移，探针就把查询位置放早一个块，产出的每个长程距离都少一个块起点（实测少 49,152）。距离仍在窗口内，所以**不会**报 `match distance … exceeds the … window`，而是写出校验和错的档——我们和官方 `UnRAR` 都判 `checksum error`。回归：`windowed_priced_parse_probes_long_range_with_an_absolute_anchor`（去掉 `origin` 偏移必失败）。
 - **宁可做判据，不要做试验**：forced-combined 一开始是「每 64 KiB 块
   plain/delta/E8/E8E9 各压一遍取最小」，在 ntoskrnl m3 上 5,828,867 → 5,789,172
   B，代价是 3 份 13.9 MB 的 m1 编码、约 1.2 s。改成贪婪哈希覆盖判据后**又小

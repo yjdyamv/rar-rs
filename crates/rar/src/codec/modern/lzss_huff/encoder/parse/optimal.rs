@@ -25,8 +25,9 @@ use super::super::emit::{
 };
 use super::super::profile;
 use super::collect::{
-    BlockMatches, DISABLE_MATCHLESS_FAST_PATH, FAST_RECOVER_INTERVAL, NICE_MATCH_LENGTH,
-    RELAXED_MATCHLESS_MAX_LEN, SearchState, ShortFinder, collect_block_matches, match_length_at,
+    BlockMatches, BlockSource, DISABLE_MATCHLESS_FAST_PATH, FAST_RECOVER_INTERVAL,
+    NICE_MATCH_LENGTH, RELAXED_MATCHLESS_MAX_LEN, SearchState, ShortFinder, collect_block_matches,
+    match_length_at,
 };
 #[cfg(feature = "parallel")]
 use crate::codec::common::huffman::build_code_lengths_from_freqs;
@@ -113,10 +114,132 @@ pub(crate) fn find_matches_with_tail(
     symbols
 }
 
+/// The windowed priced parse's candidate source, filled one position at a time.
+///
+/// Collecting a whole block up front costs far more than the DP itself
+/// (measured at 83% of the parse's CPU on a 99 MB DLL corpus at `-m5`), and the
+/// DP never asks about the positions it steps over after committing to a long
+/// match (`committed_through`). Candidates depend only on the position — every
+/// source is read against the block's *entry* distance cache, not the DP state
+/// — so filling on demand produces exactly the candidates the eager pass did.
+#[cfg(feature = "parallel")]
+struct LazySources<'a, F> {
+    matches: BlockMatches,
+    combined: &'a [u8],
+    /// First byte of the slice (the DP's `span.start`); `anchor` is absolute
+    /// for this position, so the block range below needs it to place a probe.
+    origin: usize,
+    start: usize,
+    end: usize,
+    max_match: usize,
+    lr: Option<(&'a match_finder::LongRange, usize, usize)>,
+    probe_cache: &'a [u32; DIST_CACHE_SIZE],
+    emit: F,
+    heads: Option<ShortHeads>,
+    inserted: usize,
+    short: Vec<(u32, u32)>,
+    filled: usize,
+}
+
+#[cfg(feature = "parallel")]
+impl<F> LazySources<'_, F>
+where
+    F: FnMut(usize, &[u32; DIST_CACHE_SIZE], &mut Vec<(u32, u32)>),
+{
+    fn reset(&mut self, start: usize, end: usize, span: usize) {
+        self.matches.reset(span);
+        self.start = start;
+        self.end = end;
+        self.filled = 0;
+    }
+
+    /// Record the positions between the last filled one and `index` without
+    /// querying them: the DP committed to a match that covers them.
+    fn skip_to(&mut self, index: usize) {
+        while self.filled < index {
+            self.matches.starts.push(self.matches.runs.len() as u32);
+            self.filled += 1;
+        }
+    }
+}
+
+#[cfg(feature = "parallel")]
+impl<F> BlockSource for LazySources<'_, F>
+where
+    F: FnMut(usize, &[u32; DIST_CACHE_SIZE], &mut Vec<(u32, u32)>),
+{
+    fn at(&mut self, index: usize) -> &[(u32, u32)] {
+        // The lazy driver writes one `starts` entry per position as it fills,
+        // so the terminator for the newest position is the live run count
+        // rather than a stored `starts[index + 1]`.
+        let start = self.matches.starts[index] as usize;
+        let end = match self.matches.starts.get(index + 1) {
+            Some(&next) => next as usize,
+            None => self.matches.runs.len(),
+        };
+        &self.matches.runs[start..end]
+    }
+
+    /// Query this position's candidates. Positions are filled in ascending
+    /// order and `index` is the first unfilled one.
+    fn fill(&mut self, index: usize) {
+        self.skip_to(index);
+        let pos = self.start + index;
+        if let Some(heads) = self.heads.as_mut() {
+            while self.inserted < pos {
+                heads.insert(self.combined, self.inserted);
+                self.inserted += 1;
+            }
+            heads.candidates(self.combined, pos, &mut self.short);
+        } else {
+            self.short.clear();
+        }
+        self.matches.starts.push(self.matches.runs.len() as u32);
+        let before = self.matches.runs.len();
+        (self.emit)(pos, self.probe_cache, &mut self.matches.runs);
+        // The short candidates go in front of this position's run range so it
+        // stays ascending in length, which is what the DP's "each report that
+        // beats the longest so far owns one run" reading expects.
+        for candidate in self.short.iter().rev() {
+            self.matches.runs.insert(before, *candidate);
+        }
+        let mut length = 0usize;
+        for &(run_length, _) in &self.matches.runs[before..] {
+            length = length.max(run_length as usize);
+        }
+        // The shared long-range table is the only source of matches into
+        // history before this buffer (a solid chain's earlier members, or an
+        // earlier MT window), so probe it where the greedy tier does: a good
+        // near match is never worse than a far one.
+        if let Some((long_range, near_reach, anchor)) = self.lr
+            && length < 64
+            && pos + 4 <= self.end
+        {
+            let chunk_off = pos - self.start;
+            // `anchor` is absolute for `origin`, not for this block: without
+            // the shift the probe places the query one block early and every
+            // distance it reports is short by that block's offset (the MT DP
+            // then emits matches that decode to the wrong bytes).
+            let block_anchor = anchor + (self.start - self.origin);
+            if let Some((long_dist, long_length)) = long_range.find_from(
+                &self.combined[self.start..self.end],
+                chunk_off,
+                block_anchor,
+                near_reach + chunk_off + 1,
+                self.max_match,
+            ) && long_length > length
+            {
+                self.matches.runs.push((long_length as u32, long_dist));
+            }
+        }
+        self.filled += 1;
+    }
+}
+
+/// `emit(pos, cache, runs)` reports the candidates worth starting at `pos` as
 /// The priced tier's driver: a block-global DP (the sequential path's
 /// `optimal_parse_tokens`) over candidates supplied by `emit`.
 ///
-/// `emit(pos, cache, runs)` reports the candidates worth starting at `pos` as
 /// `(length, distance)` pairs with **increasing** length, nearest distance
 /// first — the same shape and order the sequential collector produces, so the
 /// DP's "each report that improves on the longest so far owns one run of
@@ -145,7 +268,7 @@ pub(crate) fn windowed_priced_parse<F>(
     // return no symbols, so the caller can re-adjudicate distances against a
     // continuous repeat cache after every slice has been parsed (ADR 0012).
     mut defer: Option<&mut Vec<(u32, u32)>>,
-    mut emit: F,
+    emit: F,
 ) -> Vec<Symbol>
 where
     F: FnMut(usize, &[u32; DIST_CACHE_SIZE], &mut Vec<(u32, u32)>),
@@ -181,7 +304,7 @@ where
     let mut carried: Option<TokenPrices> = None;
     // Re-used across the slice's blocks: a `BlockMatches` costs a `starts`
     // entry per position and the DP tables 32 bytes per position.
-    let mut matches = BlockMatches {
+    let matches = BlockMatches {
         runs: Vec::new(),
         starts: Vec::new(),
     };
@@ -194,104 +317,62 @@ where
     } else {
         None
     };
-    let mut inserted = start;
+    let inserted = start;
     if let Some(heads) = heads.as_mut() {
         for p in start.saturating_sub(ShortHeads::BACK)..start {
             heads.insert(combined, p);
         }
     }
-    let mut short_buf: Vec<(u32, u32)> = Vec::new();
+    let mut sources = LazySources {
+        matches,
+        combined,
+        origin: start,
+        start,
+        end,
+        max_match,
+        lr,
+        probe_cache: &probe_cache,
+        emit,
+        heads,
+        inserted,
+        short: Vec::new(),
+        filled: 0,
+    };
     let mut block_start = start;
     while block_start < end {
         let block_end = (block_start + block_size).min(end);
-        let span = block_end - block_start;
-        matches.reset(span);
-        let mut longest = 0usize;
-        for pos in block_start..block_end {
-            if let Some(heads) = heads.as_mut() {
-                while inserted < pos {
-                    heads.insert(combined, inserted);
-                    inserted += 1;
-                }
-                heads.candidates(combined, pos, &mut short_buf);
-            } else {
-                short_buf.clear();
-            }
-            matches.starts.push(matches.runs.len() as u32);
-            let before = matches.runs.len();
-            emit(pos, &probe_cache, &mut matches.runs);
-            // The short candidates go in front of this position's run range so
-            // it stays ascending in length, which is what the collector's
-            // "beats the best so far" ordering means to the parser.
-            for candidate in short_buf.iter().rev() {
-                matches.runs.insert(before, *candidate);
-            }
-            let mut length = 0usize;
-            for &(run_length, _) in &matches.runs[before..] {
-                length = length.max(run_length as usize);
-            }
-            // The shared long-range table is the only source of matches into
-            // history before this buffer (a solid chain's earlier members, or an
-            // earlier MT window), so probe it where the greedy tier does: a good
-            // near match is never worse than a far one.
-            if let Some((long_range, near_reach, anchor)) = lr
-                && length < 64
-                && pos + 4 <= end
-            {
-                let chunk_off = pos - start;
-                if let Some((long_dist, long_length)) = long_range.find_from(
-                    &combined[start..end],
-                    chunk_off,
-                    anchor,
-                    near_reach + chunk_off + 1,
-                    max_match,
-                ) && long_length > length
-                {
-                    matches.runs.push((long_length as u32, long_dist));
-                    length = long_length;
-                }
-            }
-            longest = longest.max(length);
-        }
-        matches.starts.push(matches.runs.len() as u32);
-
-        let live_repeat = state.reps.iter().any(|&distance| distance != 0);
-        if longest <= RELAXED_MATCHLESS_MAX_LEN && !live_repeat {
-            if defer.is_none() {
-                symbols.extend(
-                    combined[block_start..block_end]
-                        .iter()
-                        .map(|&byte| Symbol::Literal(byte)),
-                );
-            }
+        sources.reset(block_start, block_end, block_end - block_start);
+        let tokens = optimal_parse_tokens(
+            combined,
+            block_start..block_end,
+            limits,
+            carried.as_ref(),
+            &mut sources,
+            state,
+            &mut arrays,
+        );
+        // A block whose parse chose only literals leaves the last-length
+        // memory where the deleted matchless fast path put it, so the following
+        // block prices the same way.
+        if tokens.iter().all(|&(length, _)| length == 0) {
             state.last_length = 0;
-        } else {
-            let tokens = optimal_parse_tokens(
-                combined,
-                block_start..block_end,
-                limits,
-                carried.as_ref(),
-                &matches,
-                state,
-                &mut arrays,
-            );
-            if let Some(out) = defer.as_deref_mut() {
-                out.extend_from_slice(&tokens);
-            }
-            let (block_symbols, (nc, dc, ldc, rc)) = convert_tokens(
-                &tokens,
-                combined,
-                block_start..block_end,
-                &mut state,
-                variant,
-            );
-            if carry {
-                let (nc_l, dc_l, ldc_l, rc_l) = prices_from_frequencies(&nc, &dc, &ldc, &rc);
-                carried = Some(TokenPrices::new(&nc_l, &dc_l, &ldc_l, &rc_l));
-            }
-            if defer.is_none() {
-                symbols.extend(block_symbols);
-            }
+        }
+        if let Some(out) = defer.as_deref_mut() {
+            out.extend_from_slice(&tokens);
+        }
+        let (block_symbols, (nc, dc, ldc, rc)) = convert_tokens(
+            &tokens,
+            combined,
+            block_start..block_end,
+            &mut state,
+            variant,
+        );
+        if carry {
+            let (nc_l, dc_l, ldc_l, rc_l) = prices_from_frequencies(&nc, &dc, &ldc, &rc);
+            carried = Some(TokenPrices::new(&nc_l, &dc_l, &ldc_l, &rc_l));
+        }
+        if defer.is_none() {
+            symbols.extend(block_symbols);
         }
         block_start = block_end;
     }
@@ -1617,7 +1698,7 @@ fn optimal_parse_tokens(
     block: std::ops::Range<usize>,
     limits: super::MatchLimits,
     prices: Option<&TokenPrices>,
-    matches: &BlockMatches,
+    sources: &mut impl BlockSource,
     initial: EncoderMatchState,
     arrays: &mut DpArrays,
 ) -> Vec<(u32, u32)> {
@@ -1702,10 +1783,14 @@ fn optimal_parse_tokens(
             }
         }
 
+        // The windowed driver collects on demand: the DP has reached this
+        // position, so pull its candidates now. Positions stepped over by
+        // `committed_through` were never queried at all.
+        sources.fill(index);
         // The collector reports nearest first, so the first distance to
         // reach a length is the cheapest one that can. Each report that
         // improves on the longest so far owns one run of lengths.
-        for &(length, distance) in matches.at(index) {
+        for &(length, distance) in sources.at(index) {
             let length = length.min(max_length as u32);
             if length > longest {
                 reaches.push((longest + 1, length, distance));
@@ -3614,4 +3699,77 @@ fn prev4_candidates_match_the_row_index() {
     }
     eprintln!("checked {count} positions, {mismatched} mismatched");
     assert_eq!(mismatched, 0, "the two candidate sources must agree");
+}
+
+#[cfg(all(test, feature = "parallel"))]
+mod long_range_anchor_tests {
+    use super::*;
+    use crate::codec::lzss_huff::encoder::parse::MatchLimits;
+    use crate::version::ArchiveVersion;
+
+    fn noise(len: usize) -> Vec<u8> {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 32) as u8
+            })
+            .collect()
+    }
+
+    /// A block after the first one must place its long-range probe at that
+    /// block's own offset. The eager driver always queried `[span.start..]`
+    /// with a slice-absolute anchor; the lazy driver slices the buffer at
+    /// `block_start`, so it needs `anchor + (block_start - span.start)`.
+    /// Getting this wrong makes every distance short by the block start, and
+    /// the archives decode to the wrong bytes (checksum error rather than a
+    /// distance error, because the short distance is still in range).
+    #[test]
+    fn windowed_priced_parse_probes_long_range_with_an_absolute_anchor() {
+        const HISTORY: usize = 150 * 1024;
+        const COPY_AT: usize = 200 * 1024;
+        const SOURCE_AT: usize = 10 * 1024;
+        const RUN: usize = 4096;
+        let mut data = noise(300 * 1024);
+        let source: Vec<u8> = data[SOURCE_AT..SOURCE_AT + RUN].to_vec();
+        data[COPY_AT..COPY_AT + RUN].copy_from_slice(&source);
+
+        let mut lr = match_finder::LongRange::new(1 << 20);
+        lr.push(&data[..HISTORY]);
+        let entry = lr.total_pushed();
+
+        let slice = &data[HISTORY..];
+        let mut dist_cache = [0u32; DIST_CACHE_SIZE];
+        let mut last_length = 0u32;
+        let mut runs = Vec::new();
+        let _symbols = windowed_priced_parse(
+            slice,
+            0..slice.len(),
+            &mut dist_cache,
+            &mut last_length,
+            MatchLimits {
+                max_match: 64,
+                window: 1 << 20,
+                variant: ArchiveVersion::V50,
+            },
+            Some((&lr, 0, entry)),
+            Some(&mut runs),
+            |_pos, _cache, _runs| {},
+        );
+
+        // The copy sits in the second 48 KiB DP block (`MT_DP_BLOCK_SIZE`), so
+        // a block-relative anchor reports `COPY_AT - SOURCE_AT - 48 KiB`.
+        let want = (COPY_AT - SOURCE_AT) as u32;
+        assert!(
+            runs.iter()
+                .any(|&(length, distance)| distance == want && length >= 32),
+            "no token reached the copied {RUN} bytes at distance {want}: {:?}",
+            runs.iter()
+                .filter(|&(length, _)| *length >= 32)
+                .take(4)
+                .collect::<Vec<_>>()
+        );
+    }
 }

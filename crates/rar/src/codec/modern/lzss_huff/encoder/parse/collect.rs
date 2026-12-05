@@ -462,6 +462,25 @@ impl BlockMatches {
     }
 }
 
+/// The priced parse's candidate source for one block, pulled per position.
+///
+/// [`BlockMatches`] collects the whole block up front; the windowed driver's
+/// `LazySources` queries the finder only at the positions the DP visits.
+pub(super) trait BlockSource {
+    fn at(&mut self, index: usize) -> &[(u32, u32)];
+
+    /// Prepare `index` before [`BlockSource::at`] is asked for it. Positions
+    /// are pulled in ascending order; a source collected up front has nothing
+    /// left to do here.
+    fn fill(&mut self, _index: usize) {}
+}
+
+impl BlockSource for BlockMatches {
+    fn at(&mut self, index: usize) -> &[(u32, u32)] {
+        BlockMatches::at(self, index)
+    }
+}
+
 /// Collect the matches the optimal parse will price at each position of a
 /// block, taking the positions into the shared tree finder as it goes
 /// (blocks must arrive in order, each exactly once).
