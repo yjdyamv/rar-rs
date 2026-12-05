@@ -2,6 +2,7 @@
 
 use crate::args::{ArchiveArgs, RecoveryArgs, RecoveryVolumesArgs};
 use crate::edit::open_editor;
+use crate::edit::open_editor_or;
 use crate::error;
 use crate::error::CliError;
 use crate::error::CliResult;
@@ -64,7 +65,13 @@ pub(crate) fn cmd_rr(args: &RecoveryArgs) -> CliResult<()> {
             rar_rs::EditPlan::new().set_recovery(percent),
         ),
     };
-    let mut editor = open_editor(&args.archive, args.password.password.as_deref())?;
+    // A set with a missing part cannot be repacked, and official answers 10
+    // (`Cannot open <name>`) rather than the generic 2.
+    let mut editor = open_editor_or(
+        &args.archive,
+        args.password.password.as_deref(),
+        crate::error::EXIT_NO_FILES,
+    )?;
     editor
         .apply(plan)
         .map_err(|e| CliError::from(e).context("rr"))?;

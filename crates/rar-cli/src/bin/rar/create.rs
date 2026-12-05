@@ -816,7 +816,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                 staged_path.with_file_name(format!("{stem}.rar"))
             };
             let (original_version, original_solid, headers_encrypted, archive_comment, recovery) = {
-                let mut source = ops::open_reader(staged_path, password.as_deref())
+                let mut source = ops::open_reader_for_write(staged_path, password.as_deref())
                     .map_err(|e| e.context("replace"))?;
                 // Appending to a damaged archive would rewrite members whose
                 // headers could not be verified: official prints the damage

@@ -329,6 +329,32 @@ fn hex32(bytes: &[u8; 32]) -> String {
     out
 }
 
+/// The member whose data needs a volume that is not there, when `message` is a
+/// missing-volume failure.
+///
+/// A volume set with a missing part is not damage to recover from: the block
+/// walk stops at the gap, so a tolerant rescan publishes the members that fit
+/// in the volumes that are present as if that were the whole archive. The
+/// producers' wording is the contract read here — the RAR5 catalog walk
+/// (`… member '<name>' continues past the last volume` / `'<name>' starts
+/// before the first volume`) and the RAR4 split merger (`RAR4: split member
+/// <name> is missing its final volume`); a caller uses it to refuse instead of
+/// retrying with a salvage scan. Context prefixes (`open: `) are tolerated
+/// because the message may already carry one.
+#[must_use]
+pub fn missing_volume_member(message: &str) -> Option<&str> {
+    if let Some((_, rest)) = message.split_once("member '")
+        && let Some((member, tail)) = rest.split_once('\'')
+        && (tail.starts_with(" continues past the last volume")
+            || tail.starts_with(" starts before the first volume"))
+    {
+        return Some(member);
+    }
+    let (_, rest) = message.split_once("split member ")?;
+    rest.split_once(" is missing its final volume")
+        .map(|(member, _)| member)
+}
+
 impl std::error::Error for RarError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {

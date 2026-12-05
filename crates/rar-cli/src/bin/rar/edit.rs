@@ -32,6 +32,13 @@ pub(crate) fn open_editor_or(
         if matches!(&error, rar_rs::RarError::Io(e) if e.kind() == std::io::ErrorKind::NotFound) {
             return CliError::silent(missing_code);
         }
+        // A set with a missing part cannot be edited: the whole set is repacked,
+        // so the gap is not damage to work around. `d` answers 6 (Program
+        // aborted) and `ch`/`cw`/`c`/`rn` 10, matching official 6.23/7.23.
+        let message = error.to_string();
+        if crate::ops::missing_volume_member(&message).is_some() {
+            return crate::ops::cannot_modify_volume();
+        }
         CliError::from(error).context("open")
     };
     let mut editor = match password {

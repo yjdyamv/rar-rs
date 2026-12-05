@@ -9,7 +9,7 @@ use crate::ops;
 /// Print a member to stdout (like `rar p`).
 pub(crate) fn cmd_print(args: &PrintArgs) -> CliResult<()> {
     let max_dict_size = dict_cap(args.dict_extract.as_deref())?;
-    let mut rar = ops::open_reader(&args.archive, args.password.password.as_deref())?;
+    let mut rar = ops::open_reader_for_print(&args.archive, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);
     ops::print_members(&mut rar, &args.files, max_dict_size)?;
     ops::finish_read(damaged)

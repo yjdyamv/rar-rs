@@ -107,7 +107,7 @@ fn cmd_update_freshen(
     .members;
     let attr_filter = crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?;
     crate::attrs::retain_collected(&mut collected, attr_filter, misc.archive_attr);
-    let archive = ops::open_reader(archive_path, password.as_deref())
+    let archive = ops::open_reader_for_write(archive_path, password.as_deref())
         .map_err(|error| error.context("open"))?;
     // Official refuses to rewrite an archive whose header checksum failed:
     // the damage report first, then the "use Repair" advisory (exit 3).
@@ -594,7 +594,7 @@ fn cmd_update_freshen(
     let _ = misc.ts_preserve;
     // `-t`: test the updated archive before `-df` removes the sources.
     if args.test_after {
-        let mut ar = ops::open_reader(archive_path, password.as_deref())
+        let mut ar = ops::open_reader_for_write(archive_path, password.as_deref())
             .map_err(|error| error.context("open"))?;
         let report: rar_rs::VerificationReport = ar
             .verify_with_options(ops::verify_options())

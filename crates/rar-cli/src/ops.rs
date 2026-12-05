@@ -106,6 +106,14 @@ pub fn open_reader(path: impl AsRef<Path>, password: Option<&str>) -> CliResult<
     let path = path.as_ref();
     match open_reader_with_strategy(path, password, ScanStrategy::Full) {
         Ok(reader) => Ok(reader),
+        // A missing volume is not damage to salvage from: the tolerant scan
+        // drops the member whose data continues past the last volume, and an
+        // empty catalog then made `t` exit 10 without a word while `x` exited 0
+        // (measured with the last part deleted). Official names the absent
+        // part and the member it breaks, and exits 6 - see `bad_archive_error`.
+        Err(strict) if missing_volume_member(strict.message()).is_some() => {
+            Err(bad_archive_error(path, strict))
+        }
         Err(strict) => match open_reader_salvage(path, password) {
             Ok(reader) => Ok(reader),
             Err(_) => Err(bad_archive_error(path, strict)),
@@ -113,22 +121,91 @@ pub fn open_reader(path: impl AsRef<Path>, password: Option<&str>) -> CliResult<
     }
 }
 
+/// Like [`open_reader`], but a set with a missing part is reported against
+/// `report` - the path the user typed - with `exit_code`.
+///
+/// The write commands open a staged copy of the archive (`.vol.tmp`), so the
+/// staged name must never reach the output: the RAR4 path used to answer
+/// `Cannot find volume …\.vol.tmp\vol.part2.rar` plus a `checksum error`.
+/// Official answers 4 (`Cannot modify volume`) for these; we refuse the whole
+/// set rather than fork a new archive the way official does when the base name
+/// is given (see the `一致拒绝` entries in `PLAN.md`).
+#[allow(dead_code)] // only the `rar` binary writes; `unrar` shares this module
+pub(crate) fn open_reader_for_write(
+    path: impl AsRef<Path>,
+    password: Option<&str>,
+) -> CliResult<ArchiveReader> {
+    let path = path.as_ref();
+    match open_reader_with_strategy(path, password, ScanStrategy::Full) {
+        Ok(reader) => Ok(reader),
+        Err(strict) if missing_volume_member(strict.message()).is_some() => {
+            Err(crate::ops::cannot_modify_volume())
+        }
+        Err(strict) => match open_reader_salvage(path, password) {
+            Ok(reader) => Ok(reader),
+            Err(_) => Err(bad_archive_error(path, strict)),
+        },
+    }
+}
+
+/// Open for `p`: a set with a missing part keeps the tolerant catalog so the
+/// payload of the present volumes can still be streamed before the report -
+/// official prints volume 1's bytes, then `Cannot find volume <part>` and
+/// exits 6 (measured on 7.23).
+#[allow(dead_code)] // only the `rar` binary prints members
+pub(crate) fn open_reader_for_print(
+    path: impl AsRef<Path>,
+    password: Option<&str>,
+) -> CliResult<ArchiveReader> {
+    let path = path.as_ref();
+    match open_reader_with_strategy(path, password, ScanStrategy::Full) {
+        Ok(reader) => Ok(reader),
+        Err(strict) if missing_volume_member(strict.message()).is_some() => {
+            match open_reader_salvage(path, password) {
+                Ok(reader) => Ok(reader),
+                Err(_) => Err(bad_archive_error(path, strict)),
+            }
+        }
+        Err(strict) => match open_reader_salvage(path, password) {
+            Ok(reader) => Ok(reader),
+            Err(_) => Err(bad_archive_error(path, strict)),
+        },
+    }
+}
+
+/// Refuse a write on a volume set, in official's words: `ch` and `rr` on a set
+/// that lost a part exit 0 for the official tools because they rewrite that one
+/// volume, while every set-level command here repacks the whole set, so an
+/// incomplete set has to be refused instead.
+pub(crate) fn cannot_modify_volume() -> crate::error::CliError {
+    crate::error::CliError::with_code("Cannot modify volume", crate::error::EXIT_LOCKED)
+}
+
+/// The member whose data needs a volume that is not there, when `message` is a
+/// missing-volume failure.
+///
+/// Thin delegate: the parsers live with the errors that carry the wording
+/// ([`rar_rs::error::missing_volume_member`]).
+pub(crate) fn missing_volume_member(message: &str) -> Option<&str> {
+    rar_rs::error::missing_volume_member(message)
+}
+
 /// Format failures read `Bad archive <name>` like WinRAR; everything else
 /// keeps the library's message and its own exit code.
 fn bad_archive_error(path: &Path, error: crate::error::CliError) -> crate::error::CliError {
-    // A legacy split member whose next volume is absent is not a bad archive:
-    // official tools name the missing volume, the member it breaks and exit 6.
-    if let Some(member) = error
-        .message()
-        .split_once("split member ")
-        .and_then(|(_, rest)| rest.split_once(" is missing its final volume"))
-        .map(|(member, _)| member.to_string())
-    {
+    // A member whose data needs a volume that is not there is not a bad
+    // archive: official tools name the absent part, the member it breaks, and
+    // exit 6 (measured on 6.23 and 7.23 for RAR5 and RAR4, last part and
+    // middle part missing). The name comes from the same parser the library
+    // uses to refuse such a set.
+    if let Some(member) = rar_rs::error::missing_volume_member(error.message()) {
         if !crate::output::silent() {
+            // The discovery stops at the first gap, so the part after the last
+            // one found is the one official names (`part5` for a five-part set
+            // whose last file was deleted, `part2` when the hole is earlier).
             let volume = rar_rs::discover_volumes(path)
-                .first()
-                .cloned()
-                .and_then(|first| missing_volume_after(&first));
+                .last()
+                .and_then(|last| missing_volume_after(last));
             if let Some(volume) = volume {
                 start_diagnostics();
                 crate::conout::print_stderr(format_args!(
@@ -177,6 +254,10 @@ pub fn open_reader_quick(
     password: Option<&str>,
 ) -> CliResult<ArchiveReader> {
     let path = path.as_ref();
+    // The quick opener deliberately keeps the salvage retry for a set with a
+    // missing part: official `l` still lists what the present volumes carry and
+    // exits 0 (measured on 6.23 and 7.23), so a strict refusal here would break
+    // the listing to fix a test/extract problem.
     match open_reader_with_strategy(path, password, ScanStrategy::QuickOpenComplete) {
         Ok(reader) => Ok(reader),
         Err(strict) => match open_reader_salvage(path, password) {
@@ -1255,11 +1336,12 @@ pub(crate) fn recovery_volumes_of(first: &std::path::Path) -> Vec<std::path::Pat
 /// The next volume of a set whose strict catalog came back empty, when that
 /// file really is absent.
 fn missing_volume_path(rar: &ArchiveReader) -> Option<std::path::PathBuf> {
+    // The part after the last one on disk is the one the set needs: discovery
+    // stops at the first gap, so a set that lost its *last* file still reports
+    // every present part and the hole is after them (official names that part:
+    // `part5` for a five-part set whose last file was deleted).
     let discovered = rar_rs::discover_volumes(rar.path());
-    if discovered.len() > 1 {
-        return None;
-    }
-    let expected = missing_volume_after(discovered.first()?)?;
+    let expected = missing_volume_after(discovered.last()?)?;
     (!expected.exists()).then_some(expected)
 }
 
@@ -1317,12 +1399,17 @@ fn print_missing_volume_prefix(
         last_name
     };
     start_diagnostics();
+    // The volume line does not depend on knowing the member: the tolerant
+    // catalog holds no entry when the present volumes end inside a member, and
+    // reporting nothing at all would look like success.
     if !member.is_empty() {
         crate::progress::abandon_member(&member);
-        crate::conout::print_stderr(format_args!(
-            "Cannot find volume {}     \r\n",
-            expected.display()
-        ));
+    }
+    crate::conout::print_stderr(format_args!(
+        "Cannot find volume {}     \r\n",
+        expected.display()
+    ));
+    if !member.is_empty() {
         crate::conout::print_stderr(format_args!("{member:<21}- checksum error\r\n"));
         crate::info!("Total errors: 2");
     }
@@ -1334,10 +1421,7 @@ pub fn missing_volume_exit(rar: &ArchiveReader) -> Option<i32> {
         return None;
     }
     let discovered = rar_rs::discover_volumes(rar.path());
-    if discovered.len() > 1 {
-        return None;
-    }
-    let expected = missing_volume_after(discovered.first()?)?;
+    let expected = missing_volume_after(discovered.last()?)?;
     if expected.exists() {
         return None;
     }

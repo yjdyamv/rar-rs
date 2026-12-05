@@ -568,6 +568,11 @@ pub(crate) fn ensure_complete_catalog(cx: &mut dyn Engine) -> RarResult<()> {
         // listing. Header-encrypted archives never carry a record
         // (`CombinationRules` rejects the pair), so no password error is
         // masked here.
+        //
+        // A set with a missing part lands here too, and listing it is right:
+        // official `l` prints the members the present volumes carry and exits 0
+        // while `t`/`x` report the absent part and exit 6 (measured on 6.23 and
+        // 7.23). The refusal lives in the CLI's strict opener, not here.
         Err(_) if cx.read_ctx().quick_open_catalog => Ok(()),
         Err(error) => Err(error),
     }
