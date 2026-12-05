@@ -1,6 +1,6 @@
 # rar-rs 计划
 
-> 最后核对：2026-12-03 @ `0688022a`；实现细节以源码为准。
+> 最后核对：2026-12-05 @ `3e206ee5`；实现细节以源码为准。
 
 本文件只留**下一步**与**当前判断**。规则、契约与「别改回去」的地雷在
 [`docs/PITFALLS.md`](docs/PITFALLS.md)；模块地图与设计不变量在
@@ -11,10 +11,7 @@
 
 ## 现状
 
-- **RAR5 / RAR7**：创建与读取全功能对齐 WinRAR 7.23——压缩（m0–m5、DP
-  最优解析）、 `-hp` 头加密、分卷、solid、内联恢复记录、`.rev`
-  恢复卷、quick-open（默认按官方的自动阀值写，`-qo` / `-qo-` / `-qo+` 三档）、
-  NTFS ADS、三时间戳、owner、`-mt` 多线程、长距离匹配、v70 大字典。
+- **RAR5 / RAR7**：创建与读取全功能对齐 WinRAR 7.23——压缩（m0–m5、DP 最优解析）、`-hp` 头加密、分卷（小写后缀按 1024、大写按 1000，裸数字按千字节，`-v1.5m` 接受分数，重复 `-v` 逐卷定尺寸，`-v0` 单卷，`-v-` 取消；已有档上 `-v` 被忽略，与 6.23/7.23 一致）、solid、内联恢复记录（`-rr0` 关闭）、`.rev` 恢复卷、quick-open（默认按官方的自动阀值写，`-qo` / `-qo-` / `-qo+` 三档，`-hp` 下随档一起加密）、NTFS ADS 与压缩流（`-os`，`compInfo` method 3）、三时间戳、owner、`-mt` 多线程、长距离匹配、v70 大字典。
 - **老容器族读取（RAR 1.3–4.x）**：三代解码器（RAR29/20/15）+ PPMd + 五大标准 VM
   过滤器 + 通用 RARVM 解释器，solid 链、分卷、`-hp`、各代数据解密。
 - **RAR4 创建全能力**：LZSS m1–m5 + PPMd + 六大标准 VM 过滤器 + `-hp` + 多卷 +
@@ -29,8 +26,8 @@
 - **RAR4 编辑全补**（ADR 0005）：头/块级操作 + 非 solid 块拷贝 + solid 整档
   repack； `-hp` 与分卷（`rn`/`ch`/`k`/注释/`d` 整集重打包）均已支持；
   PROTECT_HEAD（0x78）与 stored 成员混代的边角也已解除。
-- **命令面**：官方 `rar` 全部命令（含 `rv` 补恢复卷、`lb/lt/vb/vt`
-  列表变体）；官方 7.30 新增的 `la`/`va`/`lba`/`vba` 与服务块列表已接。
+- **命令面**：官方 `rar` 全部命令（含 `rv` 补恢复卷、`lb/lt/vb/vt` 列表变体）；官方 7.30 新增的 `la`/`va`/`lba`/`vba` 与服务块列表已接；`i` 成员内容搜索（裸 `i` = 空标记命中全部、`ic`/`ih`/`it` 限定、`info` 扩展名）已接。
+- **CLI 开关面**：`-si` 从 stdin 读成员、`-sc<charset>` 名字字符集、`-oc` 提取时给落盘成员打 NTFS 压缩属性、`-ri<p>` 优先级、`-am[s,r]`/`-amr` 元数据保留、`-mes` 跳过加密成员、`-vp` 卷提示（`Create next volume? [Y]es, [N]o, [A]ll`；n/q 退 255、关闭的 stdin = `Read error in the file stdin` 退 12、管道输入不提示）、`-dr` 入回收站、`-ver` 由旧到新重编号、`ch` 参数修改、`d` 无成员时删除全部并删空档、`u` 对缺失档建档、损坏/截断/缺卷诊断与退出码、SFX 裸模块识别（无覆盖 = 用法、退 0）。
 - **成员顺序与目录形状对齐官方**：solid 归档按官方的分组规则排序（扩展名 →
   基本名 → 大小 → 全名，目录条目排最后且深度降序），`update`/`freshen` 追加的
   成员同样排序（`-m0`/`-ds` 保持收集顺序），目录成员不带尾分隔符（RAR5
@@ -45,17 +42,14 @@
   87 MB 语料 `-m3 -s -mt1` 38,681,741 → 37,761,273 B（−2.4%，且优于官方固实的
   37,222,347 与自己的非固实 37,518,912）。回归
   `rar50_roundtrip::solid_multivolume_roundtrips_with_exact_volumes`。
-- **对外两组 API**：Rust 库是角色门面（`ArchiveReader` / `ArchiveWriter` /
-  `ArchiveEditor`）；Node 绑定（`crates/rar-napi`）**手写入口 `rar-rs.js` +
-  `rar-rs.d.ts`**，生成物只叫 `binding.*`，`tsc --noEmit` 在 CI
-  把关。错误类别一路传到消费者（`ErrorCode` → CLI 退出码 /
-  `RarError.rarCode`），提取可选逐成员容错（`ExtractErrorPolicy`）并带进度。
-- **工程**：workspace 三 crate；CI 做 actionlint（workflow 文件本身）+
+- **对外两组 API**：Rust 库是角色门面（`ArchiveReader` / `ArchiveWriter` / `ArchiveEditor`）；Node 绑定（`crates/rar-napi`）**手写入口 `rar-rs.js` + `rar-rs.d.ts`**，生成物只叫 `binding.*`，`tsc --noEmit` 在 CI 把关。错误类别一路传到消费者（`ErrorCode` → CLI 退出码 / `RarError.rarCode`），提取可选逐成员容错（`ExtractErrorPolicy`）并带进度。密码走 `Password`（`Zeroizing<String>`，Debug 打 `<redacted>`，相等用常时比较）；KDF 迭代数可调（写侧 `kdf_strength`、读侧 `max_kdf_strength`，0–24）；创建/提取都有进度回调。`simd` feature 已在 0.18.0 移除（0.17 起它已是空开关：真正的 SIMD 路径只按 `cfg(target_arch)` 编译），分支上还用 `--features simd` 的构建会直接失败。
+- **工程**：workspace 三 crate（`rar-cli` 产出 `rar`/`unrar`/`rar-sfx` 三个二进制）；CI 做 actionlint（workflow 文件本身）+
   shellcheck （`scripts/**/*.sh`）/ fmt / 路径分隔符守卫 / clippy `-D warnings`
   与 rar-rs 各 feature 组合 / wasm 目标 `cargo check` / 确定性测试 smoke /
   版本一致性 / cargo deny / rustdoc / 声明的 MSRV（`rust-version = 1.95`， 用
   1.95 真跑 `cargo check`），绑定侧的类型闸门 `tsc --noEmit` 在 build
-  矩阵里跑一次；另有两条 Windows job（`check-windows` = clippy 全目标，`test-windows` = WinRAR 开关契约 + 绑定单元测试），cargo deny 每周定时重跑一次以接住新的 RustSec 公告；七目标
+  矩阵里跑一次（`test-napi` job 另在每次 push 上构建 debug addon、跑
+  `__test__.mjs` 与 `tsc`）；另有两条 Windows job（`check-windows` = clippy 全目标，`test-windows` = WinRAR 开关契约 + 绑定单元测试），cargo deny 每周定时重跑一次以接住新的 RustSec 公告；七目标
   fuzz；取消钩子；QO 快路径；流式修复； 零填充分卷。**发布路径不再只在打 tag
   时才第一次执行**：资产收集与 release notes 已抽成
   `scripts/ci/collect-release-assets.sh` / `scripts/ci/release-notes.sh` 并由
@@ -98,7 +92,7 @@
 
 ### 已知差异（已量化；`-qo`/`-rr` 分卷已对齐）
 
-- [x] **`-qo`/`-rr` + 分卷的「卷尾补零 / 每卷预留量」**（**已实现并对拍**）：布局早已追平（每卷 QO 服务块 + 主头 `LOCATOR`、条目 `rel` 重算，有官方 `UnRAR` 对拍）；唯一差异是每卷尾部 trailer 的预留与补零。旧记录里的「末卷差 ~20–22 字节」「`-rr` 松弛量不规则」都是下面这套规则的副产物。
+- [x] **`-qo`/`-rr` + 分卷的「卷尾补零 / 每卷预留量」**（**已实现并对拍**）：布局早已追平（每卷 QO 服务块 + 主头 `LOCATOR`、条目 `rel` 重算，有官方 `UnRAR` 对拍）；卷尾 trailer 的预留与补零也已逐卷一致。旧记录里的「末卷差 ~20–22 字节」「`-rr` 松弛量不规则」都是下面这套规则的副产物。
       **机制（`Rar7.exe` 7-23）**：`FUN_14003631c(stream,size)` = `seek`+`SetEndOfFile`，把每个非末卷预分配到计划大小，扩出来的零就是卷尾；多卷驱动 `FUN_14005be6c` 在 L428 对每卷调用它，大小取自 `[base+vol*0x40+0x30]`。每卷数据预算在 `FUN_14007de58(ctx,volume_size)`；`FUN_14007d704` 是前缀搜索；`FUN_140054100(type=3,pct,prefix)` = `plan_inline_recovery(prefix,pct).payload_size() + 0x16`（官方按**固定 22 字节**估 RR 服务头，实际头是 19/23/25，差额落在零尾）；`FUN_140054dfc` 是 RR 计划（data_shards 上限 200、`(2*pct*ds)/200`、group_count 取偶、header_size=`ds*8+0x48`、shard=`blocks*header+gc`，与我们 `plan_inline_recovery` 逐项一致）；`FUN_1400542cc` 发射 `{RB}` 块（magic `7b52427d`、64 KiB 分块）。
       **完整预算模型**（设 `V = volume_size`）：① `bound = V − 8`（8 = RAR5 END；`-hp` 时 32）。② 无 `-rr` 时 `term = bound`；有 `-rr` 时取满足 `u + plan_inline_recovery(u,pct).payload_size() + 0x16 ≤ bound` 的**最大前缀** `u`，再 `term = u − 8`（`FUN_14007de58` 里 `ctx[0x1f80] = lVar3 − lVar6` 的 `−8`）。③ `QO 预留 = 有 QO ? quick_open::entry_len_upper(V, header_len) + 8 : 0`（我们现在只到 `+0`）。④ 成员数据预算 `data = term − QO预留 − (8 签名 + 主头 + 文件头)`。⑤ **补零规则**：`content = 8 + 主头 + 文件头 + data + QO实际 + RR实际 + END`；非末卷**当且仅当 `V − content ≤ max(V/128, 1024)`** 时补零到 `V`，否则停在 `content`（末卷永不补）。
       **对拍**（`-m0` STORE，`-v{32k…512k} × -rr{1..100}%`，取每例的非末卷）：实现后**卷文件大小 / 成员 `data` / `content` 全部 1000/1000**。`-qo-` 无 RR 时本就逐字节相同。
@@ -406,7 +400,7 @@ DP 阶段的成本结构（第 22 项调查时用临时 stage 计时器 +
 
 ## 已完成
 
-已发布 `0.15.1`–`0.16.1`（GitHub Releases、crates.io、npm `@yjdyamv/rar-rs`）。
+已发布 `0.15.1`–`0.19.0`（GitHub Releases、crates.io、npm `@yjdyamv/rar-rs`；docs.rs 三个 crate 同步）。0.18.0 是 minor（移除 `simd` feature），0.17.0 与 0.19.0 走同一套流水线。
 **发布链路已端到端验证**（`v0.16.1`，2026-11-23）：31 个资产（9 个平台
 `.node` + 7 个 CLI tarball + WASI 三件套与 loader + 许可 + `SHA-256SUMS`），
 `crates.io` 与 npm 的 0.16.1 均已上架；main 上 push / schedule /
@@ -432,11 +426,7 @@ DP 阶段的成本结构（第 22 项调查时用临时 stage 计时器 +
 ## 一致拒绝（别"修"）
 
 - **分卷 append**：官方 `rar` 拒绝（`Cannot modify volume`），我们**故意不跟**——
-  RAR4 与 RAR5 的 `a` / `u` / `f` 都与分卷删除共用整集重打包（原卷大小、编号、
-  固实、注释、逐卷 RR、`.rev` 比例全部保留，暂存整集后换卷），因此卷集可以增长
-  而不变形；追加的成员另起一条非固实链。显式改卷大小（对已有档 `-v<size>`）也
-  **故意不跟**官方：官方一律 `Cannot modify volume`，我们按新大小整集重切（单文件
-  档则切成该大小的卷集，见 [`docs/CLI.md`](docs/CLI.md)）。
+  RAR4 与 RAR5 的 `a` / `u` / `f` 都与分卷删除共用整集重打包（原卷大小、编号、固实、注释、逐卷 RR、`.rev` 比例全部保留，暂存整集后换卷），因此卷集可以增长而不变形；追加的成员另起一条非固实链。对已有档 **`-v<size>` 被忽略**，与官方 6.23/7.23 相同：单文件档保持单文件，卷集保持原卷大小与编号（`-v0` 同样只是「不切」；旧记录里「按新大小整集重切」是已修掉的偏差，见 [`docs/CLI.md`](docs/CLI.md)）。
   分卷的 `rn` / `ch`、`k`、归档注释 **不是**拒绝项：官方支持，我们也支持。
 - **分卷删除**：官方 `rar` 拒绝（`Cannot modify volume`），我们**故意不跟**——
   `d` 走整集重打包（原卷大小/编号/固实/注释/逐卷 RR 保留，暂存后整体换卷），

@@ -1,6 +1,6 @@
 # rar-rs
 
-> Last verified: 2026-11-25 @ `f1504615`; implementation details are
+> Last verified: 2026-12-05 @ `3e206ee5`; implementation details are
 > authoritative in the source.
 
 **Pure-Rust RAR archive library and command-line tools.** Create, read, extract,
