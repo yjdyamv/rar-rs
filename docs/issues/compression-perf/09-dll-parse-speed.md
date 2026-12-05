@@ -1,7 +1,10 @@
 # 09 — DLL single-thread parse speed (m3): measurements & levers
 
-Type: task Status: open — measured; one micro-opt landed (dd2d01c), the big
-lever (a cache-resident near finder) is designed but not implemented
+Type: task Status: open — measured. Candidate-source levers (near finder,
+chains, short tables) are implemented behind env knobs and measured closed; the
+next sections record where the frontier stands, and the one lever left (a
+per-step descent scheduler, byte-identical by construction) is designed but
+never built.
 
 ## Where the time goes (13 MB ntoskrnl, m3 seq, this machine)
 
@@ -33,18 +36,26 @@ descent is latency-bound, not compute-bound. Depth histogram: spike at depth 0
 | prefetch son/input (T0)              | regression ~+15%  | identical                    | rejected (cache pollution)             |
 | mid-range via LR (cap + LR min_dist) | not built         | —                            | LR full-cadence probes would cost ~4 s |
 
-## The remaining lever: cache-resident near finder (two-tier)
+## Closed: cache-resident near finder (two-tier)
 
-The 32 MiB son array cannot fit the 16 MiB L3 (shared with input etc.). A
-separate small hash-chain over the recent ~1-2 MiB (prev ring + head, ~8 MiB
-total, L3-resident) consulted FIRST; the big tree only as the far fallback.
-Consistency analysis: every position must stay reachable for far matches, so
-tree insertions cannot simply be skipped for chain-resolved positions (a far
-match's source may be a chain-resolved position). Options to explore: (a) keep
-the tree insertion but only on the fallback path and measure the far-match loss;
-(b) batched re-insertion of chain-expired positions (no net gain — same descent
-cost); (c) accept the sampled LR for the mid-range (probe cadence must be gated
-hard).
+The idea (a small L3-resident chain consulted first, the big tree as the far
+fallback) was implemented in two shapes and measured on 2026-12-05; the
+results are in `docs/adr/0011-official-shaped-matcher.md` ("试过：四字节表当主
+候选") and `docs/PITFALLS.md` ("四字节表当主候选只买到比例"):
+
+- `RAR_RS_HASH4=1` (`ShortFinder::head4`, 4 Mi slots, 16 MiB, first use) gives
+  one O(1) candidate per position and descends only when the candidate is
+  shorter than `RAR_RS_HASH4_TAPER` (default 24). Every shape loses: table+tree
+  is slower for the same ratio, table alone is fast but 4-5 pp worse.
+- `RAR_RS_CHAIN=<depth>` (official-shaped 3/4/5-byte chains, `Chains::probe`)
+  is not cheaper either: the chains need `link_through` on every position,
+  covered ones included, and every candidate pays a full-length
+  `match_length_at` where one tree step compares one byte and tightens the
+  bound.
+
+Single-candidate feeding cannot satisfy the priced DP: it needs several
+distances and lengths at the same position. That is a parse-form question, not
+a candidate-source one — see the ADR's "真实瓶颈" paragraph.
 
 ## Note
 
@@ -304,3 +315,58 @@ split/multi-chunk stale-link guard) and unchanged packed ratios validate it.
 `decode OK (byte-identical)`. Slowdown vs WinRAR mt1 drops from ~2.6x to ~1.9x
 on this corpus; the DRAM-bound descent remains the ceiling for the rest
 (per-step scheduler still unbuilt).
+
+## 2026-12-05: step-cap frontier re-measured (`RAR_RS_CUT`), near finder closed
+
+The candidate-source levers were re-measured on the shipped default (ntoskrnl
+13.3 MiB, m3, dict 32 MiB, seq) and the near finder is confirmed closed:
+
+| config                                | steps     | collect | seq    | ratio  |
+| ------------------------------------- | --------- | ------- | ------ | ------ |
+| default (tree only)                   | 72.82 M   | 3052 ms | 4461   | 44.56% |
+| `RAR_RS_HASH4=1` (taper 24)           | —         | —       | 4416   | 44.50% |
+| `RAR_RS_HASH4=1 RAR_RS_HASH4_TAPER=0` | —         | 771 ms  | 1856   | 49.28% |
+| `RAR_RS_CHAIN=45`                     | —         | —       | 4189   | 45.63% |
+
+The table-only row is the fastest configuration measured on this corpus and it
+costs 4.7 pp; adding the tree back costs the time it saved. Nothing in between
+beats simply spending fewer tree steps, so the frontier question is now only
+"how many steps per byte".
+
+New measurement knob `RAR_RS_CUT=<steps>` clamps one descent's budget below the
+level's own (`stall_cut(...).min(cut)` in
+`crates/rar/src/codec/modern/lzss_huff/encoder/parse/collect.rs`; absent or 0 =
+no cap, the shipped path). Unlike the stall tier it does not wait for a miss
+run; the cap applies at every position, including the ones that find matches.
+
+| config                    | steps    | vs default | collect | seq    | ratio  |
+| ------------------------- | -------- | ---------- | ------- | ------ | ------ |
+| `RAR_RS_STALL=4`          | 71.20 M  | −2.2%      | 2953 ms | 4338   | 44.63% |
+| `RAR_RS_CUT=16`           | 64.32 M  | −11.7%     | 2760 ms | 4145   | 44.76% |
+| `RAR_RS_CUT=8`            | 46.04 M  | −36.8%     | 2169 ms | 3496   | 45.40% |
+| `RAR_RS_CUT=4`            | 29.31 M  | −59.7%     | 1551 ms | 2791   | 46.27% |
+| `RAR_RS_COMMIT=16`        | 46.75 M  | −35.8%     | 2990 ms | 4255   | 45.09% |
+| `RAR_RS_COMMIT=24`        | 56.91 M  | −21.8%     | 3426 ms | 4748   | 44.80% |
+| `RAR_RS_COMMIT=32`        | 64.83 M  | −11.0%     | 3319 ms | 4717   | 44.66% |
+
+Read: the price of steps is ~0.2 pp per 12% of steps in the gentle range
+(`CUT=16`), and ~0.8 pp per third of the steps in the aggressive one (`CUT=8`).
+`COMMIT` reaches the same step count as `CUT=8` at the same ratio cost but a
+*worse* collect time (2990 vs 2169 ms): skipping whole positions concentrates
+the remaining searches on the expensive ones, while capping every descent
+spreads the loss. `COMMIT=24`/`32` keep a slightly better ratio than `CUT=16`
+but at 3.3–3.4 s of collect for two thirds of the steps — the same point on the
+frontier costs more wall time.
+
+Also worth stating for anyone re-measuring: wall time on this host drifted by
+±30% between identical runs of the same binary (base 3857–5600 ms over four
+interleaved rounds), so single-sample timings here are noise. Step counts are
+deterministic and track the collect phase linearly (~42 ns/step on this
+machine); ratios are deterministic too. A/B claims need the step counter
+(`RAR_RS_PROFILE=1`) plus interleaved rounds, not two timings.
+
+What is left is unchanged and is *not* a knob: per-step latency. The descent is
+one dependent DRAM read per step into a 32 MiB `son` array. The only design that
+attacks it without touching the output is the per-step scheduler above
+(interleave W independent descents, same-hash ones kept ordered); every
+prefetch-only variant and the probe-ring prototype were regressions.

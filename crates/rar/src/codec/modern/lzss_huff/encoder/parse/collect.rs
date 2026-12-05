@@ -353,6 +353,24 @@ fn stall_config() -> Option<(usize, usize)> {
     })
 }
 
+/// Hard cap on one descent's step budget (`RAR_RS_CUT`; 0 or absent = no
+/// cap).
+///
+/// Measurement knob for the near/far split: with a table candidate in front
+/// (`RAR_RS_HASH4`) a short descent interpolates between "skip the tree" and
+/// "walk it to the floor", and the descent both searches and inserts, so the
+/// cap trades candidate reach for steps without a second pass.
+fn cut_cap() -> usize {
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        std::env::var("RAR_RS_CUT")
+            .ok()
+            .and_then(|raw| raw.parse().ok())
+            .filter(|&cap| cap > 0)
+            .unwrap_or(usize::MAX)
+    })
+}
+
 /// Full-search cadence inside fast mode (power of two): every this many
 /// literal positions a real long-range probe runs, so the mode recovers
 /// when compressible data returns (without it the first 64 KiB
@@ -675,6 +693,7 @@ pub(super) fn collect_block_matches(
     let tree_misses = &mut search.tree_misses;
     let stall = &mut search.stall;
     let stall_tier = stall_config();
+    let cut_cap = cut_cap();
     let hash4 = hash4_mode() && chain_depth() == 0;
     let hash4_taper = hash4_taper();
     let depth = chain_depth();
@@ -767,7 +786,7 @@ pub(super) fn collect_block_matches(
                 finder.prefetch_head_for(combined, pos + PREFETCH_AHEAD);
             }
             super::super::profile::count(super::super::profile::SEARCH, 1);
-            let cut = stall_cut(stall_tier, *stall, chain_len);
+            let cut = stall_cut(stall_tier, *stall, chain_len).min(cut_cap);
             let avail = combined.len() - pos;
             let len_limit = avail.min(verify_cap());
             scratch.clear();
