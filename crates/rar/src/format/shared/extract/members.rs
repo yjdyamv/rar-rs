@@ -282,10 +282,42 @@ fn materialize_directory(dest_path: &Path) -> RarResult<()> {
 /// [`crate::fs::atomic::StagedFile`]: extraction never fsyncs a member, and
 /// the failure path needs install-on-error rather than unconditional
 /// cleanup.
+///
+/// A destination that does not exist yet is created in place instead of
+/// through the temp sibling. The rename that installs a staged file is not
+/// free: on Windows a filter driver (Defender) re-reads the file under its
+/// new name, measured at ~1.7 ms/MiB, which for a 13 MiB member is the whole
+/// gap between this crate and official UnRAR. Writing the destination
+/// directly keeps the observable outcome for a fresh path — a failed member
+/// still leaves no file — and the staged sibling stays for the case that
+/// actually needs an atomic replace: a destination that already exists.
 fn materialize_member_file<F>(dest_path: &Path, keep_broken: bool, produce: F) -> RarResult<()>
 where
     F: FnOnce(&mut File) -> RarResult<()>,
 {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest_path)
+    {
+        Ok(mut file) => {
+            let result = (|| -> RarResult<()> {
+                produce(&mut file)?;
+                file.flush()?;
+                Ok(())
+            })();
+            drop(file);
+            if let Err(e) = result {
+                if !keep_broken {
+                    let _ = fs::remove_file(dest_path);
+                }
+                return Err(e);
+            }
+            return Ok(());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(RarError::Io(error)),
+    }
     let (tmp_path, mut file) = create_temp(dest_path)?;
     let result = (|| -> RarResult<()> {
         produce(&mut file)?;

@@ -266,9 +266,7 @@ lib 测试 + `decode OK` 全过。详见
 **解压基线**（`cargo run --release --example decode_bench`，自建语料，packed
 比例 29%/41%/35%）：text 8 MiB 80 MB/s、mixed 4 MiB 91 MB/s、code-ish 4 MiB 74
 MB/s， 总体约 81 MB/s。同一批归档交给官方 `UnRAR.exe` 并扣掉其 0.10 s 进程启动：
-150 / 340 / 165 MB/s——即**纯解码**我们落后 1.9–3.7×。端到端的 `x`/`t`
-对比没有意义 （官方那 0.10 s 常数比 8 MiB
-的解码时间还长），看进度只能看这个进程内基线。当前本机（第 1–24 项落地后）：
+150 / 340 / 165 MB/s——即**纯解码**我们落后 1.9–3.7×。端到端要用 python 的 `perf_counter` 计时（git-bash 起进程自带 40–60 ms，官方 `UnRAR -idq` 会被量成 84 ms 启动，python 下 39 ms）：21.33 MiB 真实档（`ntoskrnl`+`ntdll`+5.7 MB 源码+250 KB 文档，官方 7.23 压成 `-m3`/`-m0`）`t` 96.9 / 44.3 ms 对官方 112.3 / 51.7 ms（**我们更快**）；`x` 143.8 / 90.1 ms 对官方 117.9 / 55.8 ms，差距全在落盘，见 PITFALLS「落盘别对新建目标做暂存+改名」，修后 107.9 / 55.2 ms。当前本机（第 1–24 项落地后）：
 text 315 / mixed 336 / code-ish 266 MB/s，总体约 300
 MB/s（同上三语料、release）。
 

@@ -1032,6 +1032,7 @@ candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64
   语义与串行完全一致；重排窗由通道容量限制，不会攒下整档。写失败时先丢弃接收端，
   工作线程的 `send` 失败即退出，`scope` 不会死锁。`chunks.len() == 1` 的限制已
   取消：RAR5 多块/多卷成员按整成员预读，RAR4 由工作线程按 chunk 读卷。
+- **落盘别对新建目标做"暂存+改名"**：`materialize_member_file` 早先对所有成员先写 `.name.N.tmp` 再 `rename` 到目标；Windows 上改名要过一遍过滤驱动（Defender），实测 13.3 MiB 文件 `MoveFileEx` 本身就要 **23 ms**（约 1.7 ms/MiB，写同样字节只要 3 ms），21.33 MiB 的 STORE 档 `x` 因此比官方 UnRAR 慢 34 ms（90 vs 56 ms）。目标不存在时直接 `create_new` 写目标、失败再删，只有**要替换已存在文件**时才走暂存 + `replace_file`（那一步的原子性正是它存在的理由）。改后同机 python 交替计时（各 5 次取最小/中位）：`-m3` 真实档 `x` **143.8 → 107.9 ms**（官方 118.3），STORE 档 **90.1 → 55.2 ms**（官方 56.4）；`t` 本来就快（96.9 vs 112.3），别把端到端差距记到解码器头上。覆盖场景仍有该代价（STORE 档覆盖写 108 ms vs 官方 56 ms），要收就得放弃"失败时旧文件完好"这条。计时也别再用 git-bash 的 `date +%s%N`：MSYS 起进程自带 40–60 ms，官方 `UnRAR -idq` 的"启动"会被量成 84 ms（python `perf_counter` 下 39 ms）。
 - **RAR4 的 0x78/0x7a 恢复记录不是唯一的"跨卷"陷阱**：`is_rar4_solid_member` 对
   pre-RAR3 的 codec 依赖 `MHD_SOLID`（这些版本不写 `FHD_SOLID`），并行路径
   必须用同一个判定，否则会把固实链拆到多个线程、解码出垃圾。两种格式的判定统一
