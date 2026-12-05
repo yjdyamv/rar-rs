@@ -34,7 +34,7 @@ version`，`crates/rar-napi/package.json` 的 `version`，以及根 `Cargo.toml`
 
 改版本号还要刷新 `Cargo.lock` 与 `fuzz/Cargo.lock`（两个 CI 检查都带
 `--locked`）。五者一致由 `check` job 的 "Workspace versions agree"
-步骤守住。**当前同为 `0.19.0`。**
+步骤守住。**当前同为 `0.19.1`。**
 
 ## 2 · 模块地图
 

@@ -413,7 +413,7 @@ DP 阶段的成本结构（第 22 项调查时用临时 stage 计时器 +
 
 ## 已完成
 
-已发布 `0.15.1`–`0.19.0`（GitHub Releases、crates.io、npm `@yjdyamv/rar-rs`；docs.rs 三个 crate 同步）。0.18.0 是 minor（移除 `simd` feature），0.17.0 与 0.19.0 走同一套流水线。
+已发布 `0.15.1`–`0.19.1`（GitHub Releases、crates.io、npm `@yjdyamv/rar-rs`；docs.rs 三个 crate 同步）。0.18.0 是 minor（移除 `simd` feature），0.17.0 与 0.19.0 走同一套流水线。
 **发布链路已端到端验证**（`v0.16.1`，2026-11-23）：31 个资产（9 个平台
 `.node` + 7 个 CLI tarball + WASI 三件套与 loader + 许可 + `SHA-256SUMS`），
 `crates.io` 与 npm 的 0.16.1 均已上架；main 上 push / schedule /
