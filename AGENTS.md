@@ -16,6 +16,13 @@ job 能证明什么）与 [`docs/testing.md`](docs/testing.md)（测试分层）
   `^(docs|style|chore|test)` 只计数不列出，其余（如无 type 前缀的 `rar4:`/`rar5:`）落进
   "Other changes"。
 
+## 提交内容
+
+- **禁止批量暂存**：`git add -A`、`git add .`、`git add --all`、`git add -u`、`git commit -a`、`git commit -am` 一律不许用，也不许把目录当作 `git add` 的参数。只允许显式写出每个文件名，例如 `git add crates/rar/src/detect.rs docs/CLI.md`。
+- **提交前必须核对暂存区**：先看 `git status --short`，暂存后再看 `git diff --cached --name-status` 与 `git diff --cached --stat`；出现非预期文件就停下查来源，确认删除或登记后再继续。
+- **残留物不许进历史**：0 字节文件、shell 重定向产物（如 `> foo.bin`）、构建/测试临时文件、编辑器或 MCP 握手留下的文件、`*.fixed.*.rar` 一类副产物，提交前必须删除。来源不明的文件按残留物处理，不要"先提交再说"。`lbu.bin` 就是 0 字节重定向产物被带进 v0.19.0 的先例。
+- **二进制/字节语料另受登记规则约束**：必须先写进 `THIRD_PARTY_LICENSES.md` 的 `## Test data`（来源、授权、生成方式）；未登记的二进制不提交。
+
 ## 推之前
 
 - `bash scripts/ci-lint.sh`（`--no-tests` 只跑静态部分；完整跑与 CI 的 `test`
