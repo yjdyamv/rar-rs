@@ -977,6 +977,30 @@ fn create_temp_re_rolls_a_taken_name() {
     );
 }
 
+/// A *directory* holding the staging name is equally taken. POSIX reports
+/// `EEXIST`; Windows reports `ACCESS_DENIED` for `create_new` on a directory,
+/// which used to escape as a hard error instead of re-rolling. The directory is
+/// not ours to reuse, so it must survive untouched.
+#[test]
+fn create_temp_re_rolls_a_directory_holding_the_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("archive.rar");
+    let blocked = dir.path().join(super::temp_name("archive.rar", 0, ""));
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("kept"), b"x").unwrap();
+
+    let (path, file) = super::create_temp(&dest).unwrap();
+    drop(file);
+
+    assert_ne!(path, blocked);
+    assert_eq!(
+        path.file_name().unwrap().to_string_lossy(),
+        super::temp_name("archive.rar", 1, "")
+    );
+    assert!(blocked.is_dir(), "the occupying directory must survive");
+    assert_eq!(std::fs::read(blocked.join("kept")).unwrap(), b"x");
+}
+
 /// Temp names must not end in a digit run: `recovery::rev3` parses the tail of
 /// a `.rev` name as a volume counter, and a hex run of 11+ digits used to
 /// overflow a 32-bit `usize`. See `docs/PITFALLS.md` ("临时文件名只保证唯一性").

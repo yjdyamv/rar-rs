@@ -121,11 +121,27 @@ pub(crate) fn temp_sibling_named(dest_path: &Path, name: &str) -> PathBuf {
     dest_path.with_file_name(name)
 }
 
-/// Whether a failed creation of `temp_name(base, attempt, _)` should move on
-/// to the next counter. Only a name another writer already owns is retried: a
-/// missing directory or a permission failure is reported on the first try.
-fn retryable(error: &io::Error, attempt: usize) -> bool {
-    error.kind() == io::ErrorKind::AlreadyExists && attempt < MAX_TEMP_COUNTER
+/// Whether a failed creation of `temp_name(base, attempt, _)` at `path` should
+/// move on to the next counter. Only a name another writer already owns is
+/// retried: a missing directory or a permission failure on a free name is
+/// reported on the first try.
+///
+/// A *directory* holding the name counts as taken too. Windows answers
+/// `ERROR_ACCESS_DENIED` for `create_new` on an existing directory rather than
+/// `ERROR_ALREADY_EXISTS` (POSIX answers `EEXIST`), so branching on the kind
+/// alone would turn a leftover `.name.N.tmp` directory — or any directory that
+/// happens to carry the staging name — into a hard failure instead of the next
+/// counter. `path.is_dir()` is false for the ordinary permission-denied case,
+/// where the name is free and the caller should hear about it.
+fn retryable(error: &io::Error, attempt: usize, path: &Path) -> bool {
+    if attempt >= MAX_TEMP_COUNTER {
+        return false;
+    }
+    match error.kind() {
+        io::ErrorKind::AlreadyExists => true,
+        io::ErrorKind::PermissionDenied => path.is_dir(),
+        _ => false,
+    }
 }
 
 /// Create the staged sibling of `dest` and return it with its open handle.
@@ -139,7 +155,7 @@ pub(crate) fn create_temp(dest: &Path) -> io::Result<(PathBuf, File)> {
         let path = temp_sibling_named(dest, &temp_name(&base, attempt, ""));
         match read_write_create(&path) {
             Ok(file) => return Ok((path, file)),
-            Err(error) if retryable(&error, attempt) => attempt += 1,
+            Err(error) if retryable(&error, attempt, &path) => attempt += 1,
             Err(error) => return Err(error),
         }
     }
@@ -159,9 +175,10 @@ pub(crate) fn create_staged_volume(
     let mut attempt = 0;
     loop {
         let staged = temp_name(base, attempt, VOLUME_TAIL);
-        match read_write_create(&volume_path(&staged)) {
+        let path = volume_path(&staged);
+        match read_write_create(&path) {
             Ok(file) => return Ok((staged, file)),
-            Err(error) if retryable(&error, attempt) => attempt += 1,
+            Err(error) if retryable(&error, attempt, &path) => attempt += 1,
             Err(error) => return Err(error),
         }
     }
@@ -177,7 +194,7 @@ pub(crate) fn create_dir_temp(dir: &Path, base: &str) -> io::Result<PathBuf> {
         let path = dir.join(temp_name(base, attempt, VOLUME_TAIL));
         match fs::create_dir(&path) {
             Ok(()) => return Ok(path),
-            Err(error) if retryable(&error, attempt) => attempt += 1,
+            Err(error) if retryable(&error, attempt, &path) => attempt += 1,
             Err(error) => return Err(error),
         }
     }
