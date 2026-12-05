@@ -395,7 +395,17 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   不抑制，由 `ExtractionReport::corrected` 携带。
 - **目的地类型冲突两个方向都要成功**：文件压同名空目录 → 删空目录再装；
   目录压同名文件 → 删文件再建；**非空目录**才报 `Cannot create` + exit
-  9（`ErrorCode::Create`）。安装失败一律清掉暂存文件。
+  9（`ErrorCode::Create`）。安装失败一律清掉暂存文件。Windows 上有三处
+  `ACCESS_DENIED` 会冒充"别的原因"，都得单独处理：`create_new` 撞**已存在的目录**
+  报 5 而不是 `AlreadyExists`（`materialize_member_file` 的探测因此要先
+  `!dest_path.is_dir()`，否则模型冲突路径根本走不到安装那步）；`ReplaceFileW`
+  不肯盖**只读**文件（POSIX `rename` 可以），覆盖前要先 `clear_readonly`——只在
+  Windows 做，Unix 上 `rename` 本来就能盖，而写只读**归档**必须仍然报错（官方
+  `rar a` 就是 9）；成员父路径被只读文件占住时 `create_dir_all` 报 183，要按
+  `RarError::create` 报 exit 9，落成 `I/O error` + 2 就和官方不一致。契约
+  `extract_type_mismatch::{an_empty_directory_is_replaced_by_the_file,
+  a_read_only_destination_is_overwritten,
+  a_read_only_file_blocking_a_parent_directory_is_a_create_error}`。
 - **先校验后建目录**：路径包含性校验必须在 `create_dir_all` 之前。
 - **重定向成员重复抽取要先删既有非目录目标**（普通成员走原子替换，两者行为要一致），
   目录挡路则明确拒绝。
@@ -1068,14 +1078,18 @@ candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64
   候选被丢弃，`rar a -vn -rv2` 报 `not a recovery-volume name`（约 1/28 的 CI
   作业）。因此：需要「名字里有几段数字/是否为零」时用 `trailing_digits`（不转数
   值），确实要计数时用 `u64` 解析并显式限界；临时名自己不承载任何语义。
-  进程内唯一性靠 `create_temp` 的 `AlreadyExists` 重试（最多 999），跨进程靠文件
+  进程内唯一性靠 `create_temp` 的重试（最多 999），跨进程靠文件
   系统本身——名字里不再放 pid/时钟，**「看起来唯一」不等于唯一，只有 `create_new`
-  成功才算**。
+  成功才算**。撞名的判定**不能只看错误种类**：POSIX 是 `AlreadyExists`，Windows
+  若占住名字的是**目录**则报 `PermissionDenied`（本机只读文件连 `remove_file`
+  都报 5），所以 `retryable` 要带路径判断（`path.is_dir()`）才换下一个序号——
+  否则残留的 `*.tmp` 目录或只读同名文件会让整次写盘直接失败。
   「没有残留暂存文件」之类的断言必须用 `rar_rs::is_staging_name(name)` 判形
   （`.tmp`/`.bak` 扩展名、`.commit.` 子串），不要再写 `contains("rar5tmp")`：
   改名之后那种过滤条件匹配不到任何东西，断言会静默变成永真。回归：
   `fs::atomic::tests::temp_names_do_not_end_in_a_digit_run`、
   `fs::atomic::tests::create_temp_re_rolls_a_taken_name`、
+  `fs::atomic::tests::create_temp_re_rolls_a_directory_holding_the_name`、
   `fs::atomic::tests::temp_names_fit_a_component_next_to_a_long_name`、
   `fs::atomic::tests::temp_name_truncation_is_char_boundary_safe`。
 - **`create_temp` 返回的句柄必须先关闭再安装**：Windows 上 `replace_file` 移动

@@ -1136,6 +1136,70 @@ mod extract_type_mismatch {
         assert!(!staged_temp_left(&out), "no staged temp may survive");
     }
 
+    /// A read-only file in the way is overwritten once the policy allowed the
+    /// write (`-o+`), like official Rar: the attribute belonged to the entry
+    /// being replaced. `ReplaceFileW` refuses it with `ERROR_ACCESS_DENIED`,
+    /// so the install path clears the bit first on Windows.
+    #[test]
+    fn a_read_only_destination_is_overwritten() {
+        let dir = make_temp_dir();
+        let archive = dir.path().join("archive.rar");
+        archive_with(&archive);
+
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let dest = out.join("f.txt");
+        std::fs::write(&dest, b"old").unwrap();
+        let mut permissions = std::fs::metadata(&dest).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&dest, permissions).unwrap();
+
+        let mut reader = ArchiveReader::open(&archive).unwrap();
+        reader.extract_all(&out).unwrap();
+
+        assert_eq!(std::fs::read(&dest).unwrap(), b"payload");
+        assert!(
+            !std::fs::metadata(&dest).unwrap().permissions().readonly(),
+            "the replaced entry must not keep the old read-only flag"
+        );
+    }
+
+    /// A read-only *file* holding the parent path of a member cannot be
+    /// removed or replaced, so the member cannot be created: WinRAR answers 9
+    /// with `Cannot create ...: Access denied`, not a fatal I/O error that
+    /// aborts the run.
+    #[test]
+    fn a_read_only_file_blocking_a_parent_directory_is_a_create_error() {
+        let dir = make_temp_dir();
+        let archive = dir.path().join("archive.rar");
+        let mut writer = ArchiveWriter::create(&archive).unwrap();
+        writer
+            .add_bytes("sub/inner.txt", b"payload", EntryWriteOptions::new())
+            .unwrap();
+        writer.finish().unwrap();
+
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let blocker = out.join("sub");
+        std::fs::write(&blocker, b"old").unwrap();
+        let mut permissions = std::fs::metadata(&blocker).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&blocker, permissions).unwrap();
+
+        let mut reader = ArchiveReader::open(&archive).unwrap();
+        let error = reader.extract_all(&out).unwrap_err();
+        let mut cleanup = std::fs::metadata(&blocker).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        cleanup.set_readonly(false);
+        let _ = std::fs::set_permissions(&blocker, cleanup);
+        assert!(
+            matches!(error, rar_rs::RarError::Create(_)),
+            "a blocked parent path must be a create error, got {error:?}"
+        );
+    }
+
     #[test]
     fn a_non_empty_directory_is_refused_and_the_run_continues() {
         let dir = make_temp_dir();

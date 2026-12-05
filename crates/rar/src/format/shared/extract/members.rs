@@ -217,6 +217,33 @@ fn member_mtime(hdr: &crate::model::FileHeader) -> Option<std::time::SystemTime>
     )
 }
 
+/// Clear the read-only attribute of a destination being overwritten.
+///
+/// `ReplaceFileW` refuses a read-only destination with
+/// `ERROR_ACCESS_DENIED`, while official Rar/UnRAR overwrite it once the
+/// overwrite policy allowed the write (the file keeps no read-only flag
+/// afterwards — the attribute belongs to the entry that was replaced). On Unix
+/// `rename(2)` already replaces a read-only file when the directory is
+/// writable, and clearing the bit there would mean `chmod`, which is a
+/// different promise, so this is Windows-only.
+///
+/// Only the extraction install path calls it: rewriting a read-only *archive*
+/// stays an error, the way official `rar a` answers 9 for it.
+#[cfg(windows)]
+fn clear_readonly(path: &Path) {
+    if let Ok(metadata) = fs::metadata(path) {
+        let mut permissions = metadata.permissions();
+        if permissions.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            let _ = fs::set_permissions(path, permissions);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn clear_readonly(_path: &Path) {}
+
 /// Install a staged member temp over its destination.
 ///
 /// Regular files take the atomic [`replace_file`] path. A directory in the
@@ -242,6 +269,7 @@ fn install_member_file(tmp_path: &Path, dest_path: &Path) -> RarResult<()> {
             )),
         }
     } else {
+        clear_readonly(dest_path);
         replace_file(tmp_path, dest_path)
     };
     if result.is_err() {
@@ -260,10 +288,16 @@ fn install_member_file(tmp_path: &Path, dest_path: &Path) -> RarResult<()> {
 /// destination is removed first.
 fn materialize_directory(dest_path: &Path) -> RarResult<()> {
     match fs::symlink_metadata(dest_path) {
-        Ok(meta) if !meta.is_dir() => fs::remove_file(dest_path)?,
+        // Removing the file in the way is part of creating the directory, so
+        // its failure is a create error (exit 9), the way official reports
+        // `Cannot create <name>: Access denied` for a read-only file and for a
+        // locked one. Raw I/O would end the run as a fatal error (2).
+        Ok(meta) if !meta.is_dir() => fs::remove_file(dest_path)
+            .map_err(|error| RarError::create(dest_path, error.to_string()))?,
         _ => {}
     }
-    fs::create_dir_all(dest_path)?;
+    fs::create_dir_all(dest_path)
+        .map_err(|error| RarError::create(dest_path, error.to_string()))?;
     Ok(())
 }
 
@@ -1573,7 +1607,12 @@ fn resolve_member_target(
     }
 
     if let Some(parent) = dest_path.parent() {
-        fs::create_dir_all(parent)?;
+        // The member cannot be created when its parent path is held by a
+        // file (or is otherwise unusable); official reports that per member
+        // as `Cannot create <name>` and ends with exit 9, not as a fatal
+        // I/O error.
+        fs::create_dir_all(parent)
+            .map_err(|error| RarError::create(&dest_path, error.to_string()))?;
     }
     Ok(MemberTarget::File(dest_path))
 }
