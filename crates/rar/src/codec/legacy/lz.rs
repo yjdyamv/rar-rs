@@ -67,26 +67,68 @@ impl BitReader {
         self.bit_pos = (self.bit_pos + 7) & !7;
     }
 
+    #[inline(always)]
     pub(super) fn peek_bit(&self) -> Res<u8> {
         self.peek_bits(1).map(|value| value as u8)
     }
 
+    #[inline(always)]
     pub(super) fn read_bit(&mut self) -> Res<u8> {
         self.read_bits(1).map(|value| value as u8)
     }
 
+    #[inline(always)]
     pub(super) fn read_bits(&mut self, count: u8) -> Res<u32> {
         let value = self.peek_bits(count)?;
         self.bit_pos += count as usize;
         Ok(value)
     }
 
+    /// Drop `count` bits that the caller already peeked.
+    #[inline(always)]
+    pub(super) fn skip_bits(&mut self, count: u8) {
+        self.bit_pos += count as usize;
+    }
+
+    /// Read up to 24 bits, MSB first, without consuming them.
+    ///
+    /// The window is assembled with one unaligned 4-byte read instead of a
+    /// bit-at-a-time loop: the old loop divided and took the remainder per
+    /// bit (`bit_index / 8`, `bit_index % 8`) and bounds-checked every bit,
+    /// which cost more than the Huffman walk it fed — the legacy families
+    /// ran at half of the RAR5 decode rate because of it. A stream that ends
+    /// inside the window still reports [`Error::Truncated`] from the slow
+    /// path, so the error boundary is unchanged.
+    #[inline(always)]
     pub(super) fn peek_bits(&self, count: u8) -> Res<u32> {
         if count > 24 {
             return Err(Error::Bad("bit read is too wide"));
         }
+        if count == 0 {
+            return Ok(0);
+        }
+        let count = usize::from(count);
+        let byte = self.bit_pos >> 3;
+        let shift = self.bit_pos & 7;
+        // `shift + count <= 31`, so the window never needs a fifth byte.
+        let width = (shift + count).div_ceil(8);
+        if byte + width > self.input.len() {
+            return self.peek_bits_short(count);
+        }
+        let window = &self.input[byte..byte + width];
+        let mut word = 0u32;
+        for &value in window {
+            word = (word << 8) | u32::from(value);
+        }
+        word <<= 32 - 8 * width as u32;
+        Ok((word << shift) >> (32 - count as u32))
+    }
+
+    /// Bit-at-a-time fallback for the last bytes of the stream.
+    #[cold]
+    fn peek_bits_short(&self, count: usize) -> Res<u32> {
         let mut value = 0u32;
-        for i in 0..count as usize {
+        for i in 0..count {
             let bit_index = self.bit_pos + i;
             let byte = *self.input.get(bit_index / 8).ok_or(Error::Truncated)?;
             let bit = (byte >> (7 - (bit_index % 8))) & 1;
@@ -145,12 +187,23 @@ struct HuffmanSymbol {
     symbol: usize,
 }
 
+/// Width of the flat prefix table in [`Huffman::quick`].
+///
+/// Ten bits covers the bulk of every legacy table's codes, so most symbols
+/// land in one indexed load; the rest fall back to the bit-at-a-time walk in
+/// [`Huffman::decode_slow`].
+const QUICK_BITS: usize = 10;
+const QUICK_SIZE: usize = 1 << QUICK_BITS;
+
 #[derive(Debug, Clone)]
 pub(super) struct Huffman {
     symbols: Vec<HuffmanSymbol>,
     first_code: [u16; 16],
     first_index: [usize; 16],
     counts: [u16; 16],
+    /// `(length << 16) | symbol` for the codes that fit in `QUICK_BITS` bits,
+    /// indexed by their top `QUICK_BITS` bits; zero means "walk the table".
+    quick: Vec<u32>,
 }
 
 impl Huffman {
@@ -160,6 +213,7 @@ impl Huffman {
             first_code: [0; 16],
             first_index: [0; 16],
             counts: [0; 16],
+            quick: Vec::new(),
         }
     }
 
@@ -204,19 +258,50 @@ impl Huffman {
             symbols.push(HuffmanSymbol { code, len, symbol });
         }
         symbols.sort_by_key(|item| (item.len, item.code, item.symbol));
+
+        let mut quick = vec![0u32; QUICK_SIZE];
+        for item in &symbols {
+            let len = usize::from(item.len);
+            if len > QUICK_BITS {
+                continue;
+            }
+            let base = usize::from(item.code) << (QUICK_BITS - len);
+            let entry = (u32::from(item.len) << 16) | item.symbol as u32;
+            let span = 1usize << (QUICK_BITS - len);
+            quick[base..base + span].fill(entry);
+        }
+
         Ok(Self {
             symbols,
             first_code,
             first_index,
             counts: count,
+            quick,
         })
     }
 
+    #[inline(always)]
     pub(super) fn decode(&self, bits: &mut BitReader) -> Res<usize> {
-        let mut code = 0u16;
         if self.symbols.is_empty() {
             return Err(Error::Bad("empty Huffman table"));
         }
+        // One indexed load covers the common code; a stream whose last bytes
+        // cannot fill the window takes the walking path, which owns the
+        // truncation check.
+        if let Ok(prefix) = bits.peek_bits(QUICK_BITS as u8) {
+            let entry = self.quick[prefix as usize];
+            if entry != 0 {
+                bits.skip_bits((entry >> 16) as u8);
+                return Ok((entry & 0xffff) as usize);
+            }
+        }
+        self.decode_slow(bits)
+    }
+
+    /// Codes longer than `QUICK_BITS`: walk one bit at a time.
+    #[cold]
+    fn decode_slow(&self, bits: &mut BitReader) -> Res<usize> {
+        let mut code = 0u16;
         for len in 1..=15 {
             code = (code << 1) | u16::from(bits.read_bit()?);
             let count = self.counts[len];
@@ -291,6 +376,7 @@ impl History {
         self.base_offset + self.output.len()
     }
 
+    #[cfg(test)]
     fn raw_byte(&self, position: usize) -> Option<&u8> {
         self.output.get(position.checked_sub(self.base_offset)?)
     }
@@ -346,20 +432,31 @@ impl History {
     ) -> Res<()> {
         let offset = if offset == 0 { 1 } else { offset };
         let before_window = offset > self.current_pos();
-        for index in 0..length {
-            if self.current_pos() >= output_size {
-                self.pending_match = Some((length - index, offset));
-                break;
+        // Bytes this call may still write before the member ends; the rest is
+        // parked for the next flush.
+        let room = output_size.saturating_sub(self.current_pos()).min(length);
+        if before_window {
+            self.output.resize(self.output.len() + room, 0);
+        } else if room > 0 {
+            let src = self.current_pos() - offset;
+            if src < self.base_offset {
+                return Err(Error::Bad("match distance is out of range"));
             }
-            let byte = if before_window {
-                0
-            } else {
-                let src = self.current_pos() - offset;
-                *self
-                    .raw_byte(src)
-                    .ok_or(Error::Bad("match distance is out of range"))?
-            };
-            self.push(byte);
+            // Doubling copy: each round appends the bytes just produced after
+            // the source run, so an overlapping match repeats its pattern and
+            // a long match costs a handful of `memcpy`s instead of one
+            // bounds-checked byte read and push per byte.
+            let mut copied = 0;
+            while copied < room {
+                let len = self.output.len();
+                let step = offset.min(room - copied);
+                self.output
+                    .extend_from_within(len - offset..len - offset + step);
+                copied += step;
+            }
+        }
+        if room < length {
+            self.pending_match = Some((length - room, offset));
         }
         Ok(())
     }
