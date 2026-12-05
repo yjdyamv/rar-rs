@@ -821,35 +821,58 @@ fn block_delta_channel(block: &[u8]) -> Option<u8> {
 /// the m3 trial is 10x this cost. Greedy 4-byte hashing understates what the
 /// optimal parse finds, but the comparison across the (at most four) candidate
 /// streams of one block only needs the ordering to hold.
-fn match_cover(bytes: &[u8]) -> u64 {
-    const HLOG: u32 = 16;
-    if bytes.len() < 8 {
-        return 0;
-    }
-    let mask = (1usize << HLOG) - 1;
-    let mut table = vec![u32::MAX; 1 << HLOG];
-    let mut covered = 0u64;
-    let mut i = 0usize;
-    while i + 4 <= bytes.len() {
-        let slot = u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
-        let hash = (slot.wrapping_mul(0x9E37_79B1) >> (32 - HLOG)) as usize & mask;
-        let prev = table[hash];
-        table[hash] = i as u32;
-        if prev != u32::MAX {
-            let p = prev as usize;
-            if bytes[p..p + 4] == bytes[i..i + 4] {
-                let mut len = 4usize;
-                while i + len < bytes.len() && bytes[p + len] == bytes[i + len] {
-                    len += 1;
-                }
-                covered += len as u64;
-                i += len;
-                continue;
-            }
+/// One reusable 4-byte-hash table for the coverage sweep.
+///
+/// The first version allocated and filled a 64 Ki-entry table per call and
+/// called it three times per block; on ntoskrnl that was 160 MB of table
+/// initialisation per member and the largest single item in the filter sweep.
+/// Entries carry a generation tag instead, so a fresh call costs nothing beyond
+/// advancing the tag.
+#[derive(Default)]
+struct CoverTable {
+    cells: Vec<u64>,
+    generation: u32,
+}
+
+impl CoverTable {
+    fn cover(&mut self, bytes: &[u8]) -> u64 {
+        const HLOG: u32 = 16;
+        if bytes.len() < 8 {
+            return 0;
         }
-        i += 1;
+        if self.cells.is_empty() {
+            self.cells = vec![0u64; 1 << HLOG];
+        } else if self.generation == u32::MAX {
+            // Tags wrap after 4 G calls; clearing here keeps them unambiguous.
+            self.cells.fill(0);
+            self.generation = 0;
+        }
+        self.generation += 1;
+        let tag = u64::from(self.generation) << 32;
+        let mask = (1usize << HLOG) - 1;
+        let mut covered = 0u64;
+        let mut i = 0usize;
+        while i + 4 <= bytes.len() {
+            let slot = u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+            let hash = (slot.wrapping_mul(0x9E37_79B1) >> (32 - HLOG)) as usize & mask;
+            let prev = self.cells[hash];
+            self.cells[hash] = tag | i as u64;
+            if prev >> 32 == u64::from(self.generation) {
+                let p = (prev & 0xFFFF_FFFF) as usize;
+                if bytes[p..p + 4] == bytes[i..i + 4] {
+                    let mut len = 4usize;
+                    while i + len < bytes.len() && bytes[p + len] == bytes[i + len] {
+                        len += 1;
+                    }
+                    covered += len as u64;
+                    i += len;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        covered
     }
-    covered
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -950,6 +973,8 @@ fn block_stats(
     // walked with a stride instead of `i % channels` so the loop carries no
     // integer division — the modulo cost 153 M divisions on a 13.9 MB member
     // and made this the largest serial block in front of the encoder.
+    let mut cover = CoverTable::default();
+    let mut scratch: Vec<u8> = Vec::new();
     let mut best: Option<(u8, u64)> = None;
     for &ch in BLOCK_DELTA_CHANNELS {
         let ch_usize = ch as usize;
@@ -980,12 +1005,9 @@ fn block_stats(
             .filter(|(ch, _)| *ch == channels)
             .map(|(_, near_zero)| near_zero)
             .unwrap_or(0);
-        let delta_stream = apply_filter_encode(
-            FILTER_DELTA,
-            &mut block.to_vec(),
-            channels,
-            u64::from(start),
-        );
+        // `delta_encode` reads its input and allocates the output itself, so
+        // the mutable copy the generic entry point needs was pure overhead.
+        let delta_stream = crate::codec::common::filters::delta_encode(block, channels);
         if want_h1 {
             stats.h1_raw = order1_entropy_bits(block);
             stats.h1_delta = order1_entropy_bits(&delta_stream);
@@ -997,11 +1019,15 @@ fn block_stats(
         // measured). `RAR_RS_HEUR_SAMPLE` sets the prefix size.
         let sample = heur_sample_len(block.len());
         let head = &block[..sample];
-        stats.cover_raw = match_cover(head);
-        stats.cover_delta = match_cover(&delta_stream[..sample.min(delta_stream.len())]);
+        stats.cover_raw = cover.cover(head);
+        stats.cover_delta = cover.cover(&delta_stream[..sample.min(delta_stream.len())]);
         for &ty in x86_types {
-            let stream = apply_filter_encode(ty, &mut block.to_vec(), 0, u64::from(start));
-            stats.cover_x86[ty as usize] = match_cover(&stream[..sample.min(stream.len())]);
+            // `e8_encode` transforms in place and returns a copy, so hand it
+            // one scratch buffer for the whole block instead of a fresh `to_vec`.
+            scratch.clear();
+            scratch.extend_from_slice(block);
+            let stream = apply_filter_encode(ty, &mut scratch, 0, u64::from(start));
+            stats.cover_x86[ty as usize] = cover.cover(&stream[..sample.min(stream.len())]);
             if want_h1 {
                 stats.h1_x86 = order1_entropy_bits(&stream);
             }
@@ -1175,7 +1201,7 @@ fn heuristic_spec(
 /// each chunk a delta record, an x86 record, or nothing at all. Chunks that
 /// stay plain emit no record and are left untransformed.
 ///
-/// The default picker is trial-free (`block_stats` + `match_cover`): per block
+/// The default picker is trial-free (`block_stats` + the coverage sweep): per block
 /// it compares the greedy LZ match coverage of the plain, delta-transformed
 /// and x86-transformed bytes and keeps a filter only when it clears a margin;
 /// the x86 opcode set (`E8` vs `E8E9`) is decided once per member, because
@@ -1251,7 +1277,7 @@ pub fn best_combined_specs(
     let allow_plain = !env_flag("RAR_RS_TRIAL_NO_PLAIN");
     // The trial-free pick: the same geometry, but the decision comes from
     // `block_stats` instead of three trial encodes.
-    // Default: decide by `block_stats`/`match_cover` (no trial encodes). The
+    // Default: decide by `block_stats`/coverage (no trial encodes). The
     // trial path stays available for experiments (`RAR_RS_FILTER_TRIAL=1`).
     let heur = std::env::var("RAR_RS_FILTER_TRIAL").map_or_else(
         |_| std::env::var("RAR_RS_FILTER_HEUR").map_or(true, |v| v != "0"),

@@ -223,6 +223,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   id、不是盘面语义**，也没有任何工具能产出带 4–7 的档供对拍。解码遇到 4–7 必须
   `Err`（`apply_filter_decode_in_place`）——当"无过滤"返回只会解出坏字节，以 CRC
   不匹配这种难查的方式炸。写入端同样拒写（`is_supported_filter_type`）。
+- **逐块滤镜选型的成本在表的分配上，不在扫描上**：`match_cover`（4 字节哈希的贪心覆盖量）原先每次调用都 `vec![u32::MAX; 1<<16]`——64 KiB 的表、每块调用 3 次（原块、delta、x86），13.9 MB 的 `ntoskrnl` 就是 160 MB 的表初始化，实测占 `-m3` 滤镜扫描 CPU 的 72%（943 ms 里的 680 ms）。改成复用一张带**代际标记**的表（`CoverTable`：条目高 32 位存 generation，新一次调用只递增标记、不清表）后同一份语料降到 260 ms，选型逐块完全不变（四份语料归档字节一致）。另外 `delta_encode` 只读输入、自己分配输出，走通用入口 `apply_filter_encode(..., &mut block.to_vec(), ...)` 多拷贝一遍 64 KiB；x86 的 `e8_encode` 是原地变换再返回副本，用一块复用的 `scratch` 喂它即可。`-m3 -mt24` 在 `ntoskrnl` 上 340 → 321 ms、十 DLL 固实语料 1901 → 1842 ms，比率完全不变。
 
 ## 有意不追平官方
 
