@@ -140,6 +140,113 @@ pub(super) fn encode_block(symbols: &[Symbol], is_last: bool, variant: ArchiveVe
     build_block_header(&block_data, total_bits, is_last, true)
 }
 
+/// Encode `data` as a literal-only stream: every byte is a literal symbol,
+/// split into blocks at the usual emitted-block cap.
+///
+/// Used when a chunk is screened as incompressible (issue 04). The parse spends
+/// its whole collect/DP budget finding nothing on such a chunk and the block it
+/// finally emits is this literal stream anyway, so the screen can only remove
+/// work.
+pub(super) fn encode_literal_blocks(
+    data: &[u8],
+    lead: &[Symbol],
+    is_last: bool,
+    variant: ArchiveVersion,
+) -> Vec<u8> {
+    if data.is_empty() && lead.is_empty() {
+        return encode_empty_block(variant);
+    }
+    let cap = super::parse::emitted_block_cap().max(1);
+    let mut output = Vec::with_capacity(data.len() + data.len() / 16 + 64);
+    let mut start = 0usize;
+    let mut lead = lead;
+    loop {
+        let end = (start + cap).min(data.len());
+        let last = is_last && end >= data.len();
+        // The records lead the first block, exactly as they lead the chunk's
+        // symbol stream in the parsed path.
+        output.extend(encode_literal_block(&data[start..end], lead, last, variant));
+        lead = &[];
+        start = end;
+        if start >= data.len() {
+            break;
+        }
+    }
+    output
+}
+
+fn encode_literal_block(
+    data: &[u8],
+    lead: &[Symbol],
+    is_last: bool,
+    variant: ArchiveVersion,
+) -> Vec<u8> {
+    let dc_count = if variant.uses_extra_dist() {
+        HUFF_DCX
+    } else {
+        HUFF_DC
+    };
+    let mut nc_freq = vec![0u32; HUFF_NC];
+    for &byte in data {
+        nc_freq[byte as usize] += 1;
+    }
+    for sym in lead {
+        if let Symbol::Filter { .. } = sym {
+            nc_freq[SYM_FILTER] += 1;
+        }
+    }
+    let mut dc_freq = vec![0u32; dc_count];
+    let mut ldc_freq = vec![0u32; HUFF_LDC];
+    let mut rc_freq = vec![0u32; HUFF_RC];
+    ensure_nonzero(&mut nc_freq);
+    ensure_nonzero(&mut dc_freq);
+    ensure_nonzero(&mut ldc_freq);
+    ensure_nonzero(&mut rc_freq);
+
+    let nc_lengths = build_code_lengths_from_freqs(&nc_freq, MAX_CODE_LENGTH);
+    let dc_lengths = build_code_lengths_from_freqs(&dc_freq, MAX_CODE_LENGTH);
+    let ldc_lengths = build_code_lengths_from_freqs(&ldc_freq, MAX_CODE_LENGTH);
+    let rc_lengths = build_code_lengths_from_freqs(&rc_freq, MAX_CODE_LENGTH);
+    let enc_nc = EncodeTable::new(&nc_lengths);
+
+    let mut writer = BitWriter::new();
+    write_tables(
+        &mut writer,
+        &nc_lengths,
+        &dc_lengths,
+        &ldc_lengths,
+        &rc_lengths,
+    );
+    for sym in lead {
+        if let Symbol::Filter {
+            block_start,
+            block_length,
+            filter_type,
+            channels,
+        } = sym
+        {
+            encode_symbol(&enc_nc, &mut writer, SYM_FILTER);
+            write_filter_data(&mut writer, *block_start);
+            write_filter_data(&mut writer, *block_length);
+            writer.write_bits(*filter_type as u32, 3);
+            if *filter_type == FILTER_DELTA {
+                writer.write_bits(channels.saturating_sub(1) as u32, 5);
+            }
+        }
+    }
+    for &byte in data {
+        encode_symbol(&enc_nc, &mut writer, byte as usize);
+    }
+    let total_bits = writer.bit_count();
+    let block_data = writer.into_bytes();
+    let (total_bits, block_data) = if total_bits == 0 {
+        (8, vec![0u8])
+    } else {
+        (total_bits, block_data)
+    };
+    build_block_header(&block_data, total_bits, is_last, true)
+}
+
 pub(super) fn encode_empty_block(variant: ArchiveVersion) -> Vec<u8> {
     let mut writer = BitWriter::new();
     let nc_lengths = {

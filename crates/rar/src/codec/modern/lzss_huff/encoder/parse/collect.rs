@@ -408,9 +408,22 @@ pub(crate) const COLLECT_MISS_THRESHOLD: [usize; 6] = [0, 256, 256, 256, 1024, 4
 /// prove the matchless fast path is byte-identical.
 pub(super) static DISABLE_MATCHLESS_FAST_PATH: AtomicBool = AtomicBool::new(false);
 
+/// Whether a test has driven the seam above. The incompressible screen stands
+/// down once it has, so the fast path's byte-identity test still exercises the
+/// fast path instead of the screen that would otherwise fire first on the same
+/// corpus.
+#[cfg(test)]
+pub(super) static FAST_PATH_SEAM_USED: AtomicBool = AtomicBool::new(false);
+
 #[cfg(test)]
 pub(crate) fn set_fast_path_enabled(enabled: bool) {
+    FAST_PATH_SEAM_USED.store(true, Ordering::Relaxed);
     DISABLE_MATCHLESS_FAST_PATH.store(!enabled, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn fast_path_seam_used() -> bool {
+    FAST_PATH_SEAM_USED.load(Ordering::Relaxed)
 }
 
 /// Relaxed matchless fast path: a block whose longest candidate match is at

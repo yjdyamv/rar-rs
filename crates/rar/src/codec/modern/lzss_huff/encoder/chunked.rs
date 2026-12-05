@@ -13,7 +13,7 @@ use super::*;
 use std::sync::atomic::Ordering;
 
 use super::FilterSpec;
-use super::emit::{encode_block, encode_empty_block};
+use super::emit::{encode_block, encode_empty_block, encode_literal_blocks};
 #[cfg(feature = "parallel")]
 use super::parse::find_matches_in_range;
 #[cfg(feature = "parallel")]
@@ -259,6 +259,84 @@ pub(crate) fn encode_chunked_raw_with_lead(
 // travels in `spec` (see [`EncodeSpec`]); only the progress callback and the
 // carried encoder state stay separate (the callback is not `Copy`, and the
 // state is borrowed mutably).
+/// Coarse probe of a long-range history: whether any sampled 4-byte window of
+/// `chunk` already occurs there (see `EncoderState::chunk_repeats_history`).
+#[cfg(feature = "parallel")]
+fn repeats_history(lr: &match_finder::LongRange, chunk: &[u8]) -> bool {
+    const SAMPLES: usize = 32;
+    let stride = (chunk.len() / SAMPLES).max(1);
+    let mut pos = 0usize;
+    while pos + 4 <= chunk.len() {
+        if lr.find(chunk, pos, 0, 8).is_some() {
+            return true;
+        }
+        pos += stride;
+    }
+    false
+}
+
+/// Share of distinct sampled 4-byte windows above which a chunk is treated as
+/// incompressible and its parse is skipped (issue 04). `0` disables the screen
+/// entirely; `RAR_RS_SKIP_PCT` overrides it for measurements.
+fn skip_percent() -> usize {
+    static PCT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *PCT.get_or_init(|| {
+        std::env::var("RAR_RS_SKIP_PCT")
+            .ok()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(99)
+            .min(100)
+    })
+}
+
+/// Whether `chunk` is incompressible enough that parsing it cannot pay off.
+///
+/// Measured with the same sampler the member-level probe uses (see
+/// `codec::common::incompressible::distinct_window_percent`): random and
+/// already-compressed data keep ~every sampled window distinct, text/code/
+/// structured binary sit far below. A chunk too short to judge never skips.
+fn chunk_is_incompressible(chunk: &[u8]) -> bool {
+    #[cfg(test)]
+    if super::parse::fast_path_seam_used() {
+        return false;
+    }
+    let percent = skip_percent();
+    percent > 0
+        && crate::codec::common::incompressible::distinct_window_percent(chunk)
+            .is_some_and(|distinct| distinct >= percent)
+}
+
+/// Whether coarse samples of `data` contain byte-identical blocks, i.e. the
+/// member copies bytes it already contained.
+///
+/// The per-chunk screen judges a chunk by the distinctness of its own windows,
+/// and the long-range table only covers the current window — so a copy of an
+/// earlier random region (or an MT slice whose source sits in another window)
+/// passes both. This global check keeps such members out of the skip: it is
+/// what separates "random" from "a copy of random", the two cases a
+/// distinctness probe cannot tell apart.
+fn member_has_repeats(data: &[u8]) -> bool {
+    const BLOCK: usize = 64;
+    const STRIDE: usize = 1 << 20;
+    if data.len() < 2 * STRIDE {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut off = 0usize;
+    while off + BLOCK <= data.len() {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for &byte in &data[off..off + BLOCK] {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100_0000_01b3);
+        }
+        if !seen.insert(hash) {
+            return true;
+        }
+        off += STRIDE;
+    }
+    false
+}
+
 fn encode_chunked_raw_inner(
     data: &[u8],
     spec: EncodeSpec<'_>,
@@ -335,12 +413,54 @@ fn encode_chunked_raw_inner(
     let mut chunk_start = 0usize;
     // Cursor into `records`: they are sorted by `block_start`, so one pass
     // over the chunks hands each record to the chunk that owns its region.
+    // Issue 04: a member that copies its own earlier bytes must never be
+    // screened out — its "incompressible" windows are exactly the matches.
+    let member_repeats = member_has_repeats(data);
     let mut spec_idx = 0usize;
     let mut next_report = 0u64;
 
     while chunk_start < data.len() {
         let chunk_end = (chunk_start + chunk_size).min(data.len());
         let chunk = &data[chunk_start..chunk_end];
+        // Issue 04: a chunk whose sampled 4-byte windows are (almost) all
+        // distinct cannot be improved by the parse — the collector finds
+        // nothing and the block it emits is the literal stream — so skip the
+        // parse and emit the literals directly. A chunk carrying a filter
+        // record must be parsed normally: the record has to land in that
+        // chunk's symbol stream.
+        // Only skip where a long-range table already exists: without one the
+        // chunk cannot be checked for copies of earlier random bytes, and that
+        // is exactly the streaming path's situation (its state does not carry
+        // history between the per-window calls).
+        let may_skip = !member_repeats
+            && chunk_is_incompressible(chunk)
+            && state.has_long_range()
+            && !state.chunk_repeats_history(chunk);
+        if may_skip {
+            let emit_started = std::time::Instant::now();
+            let is_last = is_final && chunk_end >= data.len();
+            // A chunk that owns filter records still has to carry them: the
+            // data was forward-transformed before the parse, so dropping the
+            // records would decode to the transformed bytes. Only the parse
+            // itself is skipped. The records lead the chunk's stream, as in
+            // the parsed path.
+            let lead = slice_records(records, chunk_start, chunk_end);
+            spec_idx += lead.len();
+            output.extend(encode_literal_blocks(chunk, &lead, is_last, variant));
+            state.absorb_skipped(chunk, dict_size, long_range);
+            super::profile::add(super::profile::EMIT, emit_started);
+            if output.len() > data.len() {
+                break;
+            }
+            chunk_start = chunk_end;
+            if let Some(cb) = progress.as_deref_mut()
+                && chunk_end as u64 >= next_report
+            {
+                cb(chunk_end as u64, data.len() as u64);
+                next_report = chunk_end as u64 + 0x10000;
+            }
+            continue;
+        }
         // Levels 2-5 use the optimal (shortest-path) parse; level 1 keeps
         // the greedy+lazy matcher (it exists to be quick, like WinRAR's
         // own fastest rung).
@@ -821,6 +941,25 @@ pub(crate) fn encode_chunked_mt_with_progress(
                 .map(|_| None::<SliceOut>)
                 .collect::<Vec<_>>(),
         );
+        // A member that copies its own earlier bytes keeps every slice: the
+        // screen cannot tell a copy from random, and the slices' sources may
+        // live outside this window's long-range table.
+        let member_repeats = member_has_repeats(data);
+        // Issue 04: slices the screen calls incompressible are emitted as
+        // literal blocks in place, without dispatching a parse for them; the
+        // slice's filter records ride along with the literals. Only the
+        // single-phase path can do that — the two-phase path returns tokens
+        // that a serial pass converts in slice order, and a skipped slice
+        // contributes none.
+        let skip_mask: Vec<bool> = (first..last)
+            .map(|k| {
+                let (s0, e0) = (bounds[k], bounds[k + 1]);
+                !two_phase
+                    && !member_repeats
+                    && chunk_is_incompressible(&data[s0..e0])
+                    && !repeats_history(&lr_shared, &data[s0..e0])
+            })
+            .collect();
         {
             // Shared read-only handles for the worker closures.
             let tail_ref = &seed_tail;
@@ -833,6 +972,17 @@ pub(crate) fn encode_chunked_mt_with_progress(
                 for (i, state) in wave.iter_mut().enumerate() {
                     let k = first + i;
                     let (s0, e0) = (bounds[k], bounds[k + 1]);
+                    if skip_mask[i] {
+                        let lead = slice_records(records, s0, e0);
+                        let bytes = encode_literal_blocks(
+                            &data[s0..e0],
+                            &lead,
+                            is_final && k + 1 == n,
+                            variant,
+                        );
+                        results_ref.lock().unwrap()[i] = Some(SliceOut::Bytes(bytes));
+                        continue;
+                    }
                     scope.spawn(move |_| {
                         let blocks = encode_mt_slice(
                             MtSlice {
@@ -1327,7 +1477,6 @@ fn mt_slice_symbols_prev4(
 /// transforms, which the reader requires: it resolves `BlockStart` modulo the
 /// window from the current produced position, so front-loading the member's
 /// records at offset zero only works while the dictionary covers the member.
-#[cfg(feature = "parallel")]
 fn slice_records(records: &[FilterSpec], from: usize, to: usize) -> Vec<Symbol> {
     records
         .iter()

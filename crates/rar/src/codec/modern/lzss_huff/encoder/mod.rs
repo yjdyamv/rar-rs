@@ -311,6 +311,77 @@ impl EncoderState {
         self.combined_len = 0;
     }
 
+    /// Whether a long-range table exists that [`Self::chunk_repeats_history`]
+    /// could consult. Skipping a chunk is only sound when it does.
+    pub(crate) fn has_long_range(&self) -> bool {
+        self.long_range.is_some()
+    }
+
+    /// Whether a coarse sample of `chunk` already occurs in the long-range
+    /// history, i.e. the chunk repeats bytes the chain has seen.
+    ///
+    /// The screen judges a chunk by the distinctness of its own windows, which
+    /// cannot tell a random chunk from a copy of an earlier random chunk. This
+    /// probe is what keeps a repeated block compressible: skipping it would
+    /// drop the very matches the long-range table exists to find.
+    pub(crate) fn chunk_repeats_history(&self, chunk: &[u8]) -> bool {
+        let Some(lr) = self.long_range.as_ref() else {
+            return false;
+        };
+        const SAMPLES: usize = 32;
+        let stride = (chunk.len() / SAMPLES).max(1);
+        let mut pos = 0usize;
+        while pos + 4 <= chunk.len() {
+            if lr.find(chunk, pos, 0, 8).is_some() {
+                return true;
+            }
+            pos += stride;
+        }
+        false
+    }
+
+    /// Absorb a chunk that was emitted without a parse (the incompressible
+    /// screen in `encoder::chunked`).
+    ///
+    /// The bytes still belong to the window — a later chunk or member may match
+    /// into them — but nothing was searched, so the finder frame is dropped
+    /// instead of rebased: its links are frame offsets into a `combined` frame
+    /// that no longer exists, and rebasing them across the missing chunk would
+    /// silently produce wrong distances. The next parse rebuilds and re-seeds.
+    ///
+    /// The skipped bytes do enter the long-range index: they cost one sampled
+    /// insert per window stride, and without them a later chunk that repeats
+    /// this one loses the match entirely — the screen only looks inside the
+    /// chunk it screens.
+    pub(crate) fn absorb_skipped(&mut self, chunk: &[u8], window: usize, long_range: bool) {
+        if long_range {
+            // A chunk skipped before any parse ran still has to create the
+            // table: the first parsed chunk allocates it lazily, and a skipped
+            // one must leave the same history behind.
+            let window = window.max(1);
+            let lr = self
+                .long_range
+                .get_or_insert_with(|| match_finder::LongRange::new(window));
+            lr.push(chunk);
+            self.pending_skipped = 0;
+        }
+        let keep = window
+            .min(near_window_max())
+            .min(self.tail.len() + chunk.len());
+        if chunk.len() >= keep {
+            self.tail.clear();
+            self.tail.extend_from_slice(&chunk[chunk.len() - keep..]);
+        } else {
+            let drop = (self.tail.len() + chunk.len()).saturating_sub(keep);
+            self.tail.drain(..drop);
+            self.tail.extend_from_slice(chunk);
+        }
+        self.tree = None;
+        self.combined_len = 0;
+        self.short.clear();
+        self.search.clear();
+    }
+
     /// Whether this state carries no history yet — i.e. nothing precedes
     /// the data about to be encoded. Only then may a call STORE the data
     /// wholesale: once a window exists, skipping the encode would silently
