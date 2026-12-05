@@ -1,10 +1,11 @@
 # 09 — DLL single-thread parse speed (m3): measurements & levers
 
-Type: task Status: open — measured. Candidate-source levers (near finder,
-chains, short tables) are implemented behind env knobs and measured closed; the
-next sections record where the frontier stands, and the one lever left (a
-per-step descent scheduler, byte-identical by construction) is designed but
-never built.
+Type: task Status: closed 2026-12-05 — every lever on this issue is measured.
+Candidate-source levers (near finder, chains, short tables) are implemented
+behind env knobs and measured closed; the step budget has a measured frontier
+(`RAR_RS_CUT`); the last lever, a per-step descent scheduler, was measured via
+its ceiling — interleaving independent descents — and buys nothing. The sections
+below record where the frontier stands and why each door closed.
 
 ## Where the time goes (13 MB ntoskrnl, m3 seq, this machine)
 
@@ -369,4 +370,70 @@ What is left is unchanged and is *not* a knob: per-step latency. The descent is
 one dependent DRAM read per step into a 32 MiB `son` array. The only design that
 attacks it without touching the output is the per-step scheduler above
 (interleave W independent descents, same-hash ones kept ordered); every
-prefetch-only variant and the probe-ring prototype were regressions.
+prefetch-only variant and the probe-ring prototype were regressions. That was
+measured directly on 2026-12-05 and is closed below.
+
+## 2026-12-05: per-step scheduler measured, not worth building
+
+The scheduler was the last open lever, so its ceiling was measured before a day
+of plumbing. The descent is now a resumable state machine —
+`TreeMatchFinder::start` links the position into its bucket and returns a
+`Descent` suspended before its first node, `step` advances it by one node, and
+the serial `matches`/`matches_seeded` drive exactly those two functions. That
+refactor is behaviour-identical: same 72,817,889 steps, same 44.56 % ratio, same
+bytes, on ntoskrnl m3 seq.
+
+The probe is `walk_cost_interleaved` in
+`crates/rar/src/codec/common/match_finder.rs`: `lanes` independent descents
+advanced round robin, each walking its own slice of the file, against one lane
+running the same work. Interleaving independent descents *is* the scheduler's
+whole idea, so whatever gap it shows is all the scheduler could ever collect.
+
+Marginal step cost first (`walk_cost_breakdown`, ntoskrnl 13.3 MiB, 32 MiB
+window, one lane):
+
+| cut | ns/pos | steps/pos | ns/step |
+| --- | ------ | --------- | ------- |
+| 4   | 95.6   | 2.21      | 43.3    |
+| 16  | 166.9  | 4.83      | 34.6    |
+| 48  | 173.7  | 5.48      | 31.7    |
+| 96  | 172.9  | 5.51      | 31.4    |
+| 192 | 173.8  | 5.51      | 31.5    |
+
+The slope between `cut=4` and `cut=96` is 23.5 ns/step against a 43.6 ns/position
+intercept, and a dependent DRAM read is 80–100 ns here. The steps are not
+latency-bound any more: `prefetch_children` plus the hardware prefetcher already
+cover most of the miss, and steps/pos saturates at 5.5 well before `cut=48`,
+which is why a larger budget buys nothing. (These are single quiet-run numbers;
+the same host drifts ±30 % between runs, so re-measure interleaved before
+quoting them — the numbers on this machine are now 20–40 % higher than this
+run.)
+
+Interleaving then says the same thing in ns/step:
+
+| lanes | ntoskrnl | src.rs | ntdll.dll | docs.md |
+| ----- | -------- | ------ | --------- | ------- |
+| 1     | 33.2     | 16.9   | 17.6      | 27.0    |
+| 2     | 31.3     | 21.0   | 22.3      | 39.6    |
+| 4     | 33.4     | 22.6   | 28.6      | 65.4    |
+| 8     | 38.6     | 25.2   | 36.0      | 83.7    |
+
+(Lane slices differ in length, so the step totals differ; the ns/step column is
+the comparison.) No corpus gains anything, and past two lanes the round-robin
+bookkeeping and the extra cache pressure make it worse. The premise of the
+scheduler — "5.5 steps/query, each a dependent 85–100 ns miss" — described the
+2026-09 code, not this one.
+
+Where the collect phase's 2.4 s goes now, by the same decomposition:
+23.5 ns × 72.8 M steps ≈ 1.7 s, plus 43.6 ns × 13.9 M positions ≈ 0.6 s. Both
+terms are instruction and bandwidth work; neither is a stall to hide. The
+levers left in this phase are therefore *fewer* instructions per step or per
+position, not more concurrency — and the DP phase (0.96 s) is the other half of
+seq time. Both are separate problems from this issue, which is now closed.
+
+### Why the serial form is still the default
+
+`RAR_RS_PIPE` was never wired up: with a zero ceiling there is nothing to gate.
+The `start`/`step` split stays because it is behaviour-identical, it is what the
+probe drives, and it is the seam any future attempt needs. `Descent` is
+`pub(crate)`; nothing outside the module can start one.

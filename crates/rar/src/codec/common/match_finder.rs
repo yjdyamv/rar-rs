@@ -931,6 +931,47 @@ pub(crate) struct MatchQuery<'a> {
     pub out: &'a mut Vec<(u32, u32)>,
 }
 
+/// A descent suspended between two nodes: every local [`TreeMatchFinder::step`]
+/// carries from one node to the next.
+///
+/// The serial form ([`TreeMatchFinder::matches`]) drives this straight through
+/// in a loop; a caller may instead hold several of them and advance them round
+/// robin, which would be the only way to overlap the tree's dependent DRAM
+/// loads (each step waits on the child pair it just loaded). Measured 2026-12-05
+/// (`walk_cost_interleaved`): there is nothing to win, because the steps are not
+/// latency-bound — see the 2026-12-05 section of
+/// `docs/issues/compression-perf/09-dll-parse-speed.md`. Interleaving would also
+/// only be byte-identical for descents whose four-byte hashes differ: same-hash
+/// positions share one tree and must stay ordered.
+pub(crate) struct Descent {
+    pos: usize,
+    len_limit: usize,
+    max_distance: usize,
+    /// Comparable bytes at `pos`; the walk never reports past it.
+    bound: usize,
+    /// Nodes still allowed; a spent budget seals the attachment points.
+    budget: usize,
+    /// Newest node already compared, so a reused or wrapped link ends the walk.
+    floor: usize,
+    current: usize,
+    ptr0: usize,
+    ptr1: usize,
+    len0: usize,
+    len1: usize,
+    longest: usize,
+    seed: Option<(u32, u32)>,
+    done: bool,
+}
+
+/// The position and the three limits a descent walks, without the buffers.
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    pub pos: usize,
+    pub len_limit: usize,
+    pub max_distance: usize,
+    pub cut: usize,
+}
+
 /// A binary-tree match finder, after LZMA's BT4 (ported from the `rars`
 /// project `codec/match_finder.rs`, Apache-2.0).
 ///
@@ -1201,24 +1242,42 @@ impl TreeMatchFinder {
             cut,
             out,
         } = q;
-        if pos + Self::MIN_MATCH > input.len() {
+        let Some(mut descent) = self.start(input, pos, len_limit, max_distance, cut) else {
             return;
+        };
+        while !self.step(&mut descent, input, out) {}
+    }
+
+    /// Resolves `pos`'s bucket head, links `pos` in as the new head, and
+    /// returns the descent suspended before its first node — the serial
+    /// [`Self::matches`] runs it straight through, a scheduler holds several of
+    /// them. `None` when `pos` is too near the end of `input` to hash four
+    /// bytes.
+    pub(crate) fn start(
+        &mut self,
+        input: &[u8],
+        pos: usize,
+        len_limit: usize,
+        max_distance: usize,
+        cut: usize,
+    ) -> Option<Descent> {
+        if pos + Self::MIN_MATCH > input.len() {
+            return None;
         }
         let hash = self.hash4(input, pos);
         let current = resolve(pos, self.head_link(hash));
         self.head[hash] = pos as u32 + 1;
-        self.descent(
-            MatchQuery {
-                input,
+        Some(self.begin(
+            input,
+            Limits {
                 pos,
                 len_limit,
                 max_distance,
                 cut,
-                out,
             },
             current,
             None,
-        );
+        ))
     }
 
     /// Like [`Self::matches`], but the first step's loads are supplied
@@ -1249,18 +1308,18 @@ impl TreeMatchFinder {
         }
         let hash = self.hash4(input, pos);
         self.head[hash] = pos as u32 + 1;
-        self.descent(
-            MatchQuery {
-                input,
+        let mut descent = self.begin(
+            input,
+            Limits {
                 pos,
                 len_limit,
                 max_distance,
                 cut,
-                out,
             },
             current,
             Some((son_less, son_greater)),
         );
+        while !self.step(&mut descent, input, out) {}
     }
 
     /// The values [`Self::matches_seeded`] needs for `pos`, read up to one
@@ -1352,29 +1411,36 @@ impl TreeMatchFinder {
     /// written only after it is read (attachment points and the current
     /// node never alias inside a window-sized walk), so no write sits
     /// between the load and its uses.
-    #[inline]
-    fn descent(&mut self, q: MatchQuery<'_>, mut current: usize, mut seed: Option<(u32, u32)>) {
-        let MatchQuery {
-            input,
+    /// The shared descent of [`Self::matches`] and [`Self::matches_seeded`],
+    /// set up but not run: [`Self::step`] advances it one node at a time.
+    ///
+    /// `seed=Some(...)` supplies the first step's child links (so that step
+    /// carries no load); afterwards, and for `None`, both child links of the
+    /// current node are loaded at the top of each step. The two links live in
+    /// one 8-byte pair so loading both is a single line, and moving the load
+    /// ahead of the byte compare is equivalent: within one descent every node
+    /// the walk compares is written only after it is read (attachment points
+    /// and the current node never alias inside a window-sized walk), so no
+    /// write sits between the load and its uses.
+    // `inline(always)` on both halves is load-bearing: the suspended state is a
+    // plain struct, and when LLVM cannot inline `step` it spills every field to
+    // the stack on each of the ~5.5 steps per position — measured 3–4% slower
+    // collect phase. Inlined, the state stays in registers and the split costs
+    // nothing.
+    #[inline(always)]
+    fn begin(
+        &mut self,
+        input: &[u8],
+        limits: Limits,
+        current: usize,
+        seed: Option<(u32, u32)>,
+    ) -> Descent {
+        let Limits {
             pos,
             len_limit,
             max_distance,
             cut,
-            out,
-        } = q;
-        // The two attachment points still waiting for a subtree, starting
-        // as the new position's own child slots. Each step down hangs the
-        // node just compared on one of them and moves that side into the
-        // node's matching child slot.
-        let mut ptr0 = ((pos & self.mask) << 1) + 1;
-        let mut ptr1 = (pos & self.mask) << 1;
-        // How much of the prefix is proven to match on each side of the
-        // descent. Everything below a node compares the same way the node
-        // did up to its recorded length, so bytes before the smaller of the
-        // two never need reading again.
-        let mut len0 = 0usize;
-        let mut len1 = 0usize;
-        let mut longest = Self::MIN_MATCH - 1;
+        } = limits;
         // Bytes past the end of `input` cannot be compared, so a position near
         // the end inserts with a truncated prefix. Such a node must never adopt
         // a subtree: adoption claims the node's whole comparable prefix
@@ -1385,103 +1451,140 @@ impl TreeMatchFinder {
         // because callers pass a limit within the input. It does not: the
         // collector passes `avail.min(verify_cap())`, i.e. the frame's last
         // bytes get a truncated limit.
-        let bound = len_limit.min(input.len() - pos);
-        let mut budget = cut;
-        let mut floor = pos;
-        loop {
-            // A candidate that does not step back is a reused slot or the
-            // sentinel; one further back than the window has fallen out of
-            // it. Either ends the descent, sealing both attachment points
-            // so no stale link survives below them. A spent budget ends it
-            // the same way, dropping whatever subtree the budget could not
-            // reach.
-            if current >= floor || pos - current > self.mask || budget == 0 {
-                self.son[ptr0] = NO_LINK;
-                self.son[ptr1] = NO_LINK;
-                return;
+        Descent {
+            pos,
+            len_limit,
+            max_distance,
+            bound: len_limit.min(input.len() - pos),
+            budget: cut,
+            floor: pos,
+            current,
+            // The two attachment points still waiting for a subtree, starting
+            // as the new position's own child slots. Each step down hangs the
+            // node just compared on one of them and moves that side into the
+            // node's matching child slot.
+            ptr0: ((pos & self.mask) << 1) + 1,
+            ptr1: (pos & self.mask) << 1,
+            // How much of the prefix is proven to match on each side of the
+            // descent. Everything below a node compares the same way the node
+            // did up to its recorded length, so bytes before the smaller of the
+            // two never need reading again.
+            len0: 0,
+            len1: 0,
+            longest: Self::MIN_MATCH - 1,
+            seed,
+            done: pos + Self::MIN_MATCH > input.len(),
+        }
+    }
+
+    /// Advances a suspended descent by one node, appending any improving
+    /// `(length, distance)` pair to `out`; `true` once the walk has ended.
+    ///
+    /// The early exits of the serial walk become `done` here: sealing the two
+    /// attachment points, adopting a node's children, or running into the end
+    /// of the input all end the walk after writing `son` exactly where the
+    /// serial form writes it, so a descent driven one step at a time through
+    /// [`Self::matches`] is the same descent.
+    #[inline(always)]
+    fn step(&mut self, d: &mut Descent, input: &[u8], out: &mut Vec<(u32, u32)>) -> bool {
+        debug_assert!(!d.done, "stepping a finished descent");
+        let pos = d.pos;
+        // A candidate that does not step back is a reused slot or the
+        // sentinel; one further back than the window has fallen out of it.
+        // Either ends the descent, sealing both attachment points so no stale
+        // link survives below them. A spent budget ends it the same way,
+        // dropping whatever subtree the budget could not reach.
+        if d.current >= d.floor || pos - d.current > self.mask || d.budget == 0 {
+            self.son[d.ptr0] = NO_LINK;
+            self.son[d.ptr1] = NO_LINK;
+            d.done = true;
+            return true;
+        }
+        d.budget -= 1;
+        profile::count(profile::STEPS, 1);
+        d.floor = d.current;
+        let current = d.current;
+        let pair = (current & self.mask) << 1;
+        let (child_less, child_greater) = match d.seed.take() {
+            Some((less, greater)) => (less, greater),
+            None => (self.son[pair], self.son[pair + 1]),
+        };
+        // Both child links were just read, so the next node's address is
+        // known *before* the compare that picks which child the walk
+        // takes. Warming both sides turns the step's two serial misses
+        // (pair load, then the input byte of the node it points at) into
+        // one: whichever child the compare chooses, its pair and its
+        // input byte are already in flight.
+        self.prefetch_children(input, pos, d.len0.min(d.len1), child_less, child_greater);
+        let mut len = d.len0.min(d.len1);
+        if input[current + len] == input[pos + len] {
+            len += 1;
+            // Compare in 8-byte words: the candidate byte range is a
+            // random access (the tree walks scattered history), so a
+            // word compare fetches the same cache lines but with a
+            // fraction of the loop iterations; the trailing_zeros
+            // finds the exact divergence inside the word.
+            while len + 8 <= d.bound {
+                let a =
+                    u64::from_le_bytes(input[current + len..current + len + 8].try_into().unwrap());
+                let b = u64::from_le_bytes(input[pos + len..pos + len + 8].try_into().unwrap());
+                if a != b {
+                    len += ((a ^ b).trailing_zeros() / 8) as usize;
+                    break;
+                }
+                len += 8;
             }
-            budget -= 1;
-            profile::count(profile::STEPS, 1);
-            floor = current;
-            let pair = (current & self.mask) << 1;
-            let (child_less, child_greater) = match seed.take() {
-                Some((less, greater)) => (less, greater),
-                None => (self.son[pair], self.son[pair + 1]),
-            };
-            // Both child links were just read, so the next node's address is
-            // known *before* the compare that picks which child the walk
-            // takes. Warming both sides turns the step's two serial misses
-            // (pair load, then the input byte of the node it points at) into
-            // one: whichever child the compare chooses, its pair and its
-            // input byte are already in flight.
-            self.prefetch_children(input, pos, len0.min(len1), child_less, child_greater);
-            let mut len = len0.min(len1);
-            if input[current + len] == input[pos + len] {
+            while len < d.bound && input[current + len] == input[pos + len] {
                 len += 1;
-                // Compare in 8-byte words: the candidate byte range is a
-                // random access (the tree walks scattered history), so a
-                // word compare fetches the same cache lines but with a
-                // fraction of the loop iterations; the trailing_zeros
-                // finds the exact divergence inside the word.
-                while len + 8 <= bound {
-                    let a = u64::from_le_bytes(
-                        input[current + len..current + len + 8].try_into().unwrap(),
-                    );
-                    let b = u64::from_le_bytes(input[pos + len..pos + len + 8].try_into().unwrap());
-                    if a != b {
-                        len += ((a ^ b).trailing_zeros() / 8) as usize;
-                        break;
-                    }
-                    len += 8;
+            }
+            if len > d.longest {
+                if pos - current <= d.max_distance {
+                    out.push((len as u32, (pos - current) as u32));
                 }
-                while len < bound && input[current + len] == input[pos + len] {
-                    len += 1;
-                }
-                if len > longest {
-                    if pos - current <= max_distance {
-                        out.push((len as u32, (pos - current) as u32));
-                    }
-                    longest = len;
-                    if len == len_limit {
-                        // The node's whole comparable prefix is the new
-                        // position's prefix, so the new position adopts its
-                        // children and the node drops out as the farther of
-                        // two interchangeable candidates.
-                        self.son[ptr1] = child_less;
-                        self.son[ptr0] = child_greater;
-                        return;
-                    }
-                }
-                if len >= bound {
-                    // The comparison ran into the end of the input, so this
-                    // subtree's order relative to `pos` is unknown: seal the
-                    // attachment points instead of guessing a side.
-                    self.son[ptr0] = NO_LINK;
-                    self.son[ptr1] = NO_LINK;
-                    return;
-                }
-                if longest >= self.stop {
-                    // A candidate this long is good enough: whatever the rest
-                    // of the walk would find is at most a few bytes longer,
-                    // and the parse has cheaper ways to spend a byte. Seal the
-                    // attachment points so the tree stays ordered.
-                    self.son[ptr0] = NO_LINK;
-                    self.son[ptr1] = NO_LINK;
-                    return;
+                d.longest = len;
+                if len == d.len_limit {
+                    // The node's whole comparable prefix is the new
+                    // position's prefix, so the new position adopts its
+                    // children and the node drops out as the farther of
+                    // two interchangeable candidates.
+                    self.son[d.ptr1] = child_less;
+                    self.son[d.ptr0] = child_greater;
+                    d.done = true;
+                    return true;
                 }
             }
-            if input[current + len] < input[pos + len] {
-                self.son[ptr1] = current as u32;
-                ptr1 = pair + 1;
-                len1 = len;
-                current = resolve(pos, child_greater);
-            } else {
-                self.son[ptr0] = current as u32;
-                ptr0 = pair;
-                len0 = len;
-                current = resolve(pos, child_less);
+            if len >= d.bound {
+                // The comparison ran into the end of the input, so this
+                // subtree's order relative to `pos` is unknown: seal the
+                // attachment points instead of guessing a side.
+                self.son[d.ptr0] = NO_LINK;
+                self.son[d.ptr1] = NO_LINK;
+                d.done = true;
+                return true;
+            }
+            if d.longest >= self.stop {
+                // A candidate this long is good enough: whatever the rest
+                // of the walk would find is at most a few bytes longer,
+                // and the parse has cheaper ways to spend a byte. Seal the
+                // attachment points so the tree stays ordered.
+                self.son[d.ptr0] = NO_LINK;
+                self.son[d.ptr1] = NO_LINK;
+                d.done = true;
+                return true;
             }
         }
+        if input[current + len] < input[pos + len] {
+            self.son[d.ptr1] = current as u32;
+            d.ptr1 = pair + 1;
+            d.len1 = len;
+            d.current = resolve(pos, child_greater);
+        } else {
+            self.son[d.ptr0] = current as u32;
+            d.ptr0 = pair;
+            d.len0 = len;
+            d.current = resolve(pos, child_less);
+        }
+        false
     }
 }
 
@@ -1537,6 +1640,79 @@ mod tests {
                 elapsed * 1e3,
                 elapsed * 1e9 / positions as f64,
                 steps / positions as f64,
+                elapsed * 1e9 / steps.max(1.0),
+            );
+        }
+    }
+
+    /// Micro-benchmark: the same walk, but with `lanes` independent descents
+    /// advanced round robin instead of one at a time. Each lane walks its own
+    /// slice of the file, so the descents share no tree state — the same
+    /// independence the collector has between positions whose four-byte hashes
+    /// differ. The gap between `lanes=1` and `lanes=8` ns/step is what a
+    /// per-step scheduler can win by overlapping the dependent DRAM loads.
+    ///
+    /// Measured 2026-12-05 on this host: nothing, and past two lanes it is
+    /// worse on every corpus (ntoskrnl 33.2 → 38.6 ns/step, docs.md 27.0 →
+    /// 83.7). The steps are not latency-bound, so there is no stall to overlap
+    /// — see the 2026-12-05 section of
+    /// `docs/issues/compression-perf/09-dll-parse-speed.md`. The test is kept
+    /// because it is cheap and it is the seam's whole justification.
+    ///
+    /// ```text
+    /// WALKBENCH_FILE=/path/to/file RAR_RS_PROFILE=1 \
+    ///   cargo test --release -p rar-rs --features parallel --lib \
+    ///   walk_cost_interleaved -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "micro-benchmark: needs WALKBENCH_FILE and a release build"]
+    fn walk_cost_interleaved() {
+        let Ok(path) = std::env::var("WALKBENCH_FILE") else {
+            return;
+        };
+        let data = std::fs::read(&path).expect("read WALKBENCH_FILE");
+        let window = 32 * 1024 * 1024usize;
+        let limit = 64usize;
+        let cut = 96usize;
+        for lanes in [1usize, 2, 4, 8] {
+            let chunk = data.len() / lanes;
+            let mut finders: Vec<TreeMatchFinder> =
+                (0..lanes).map(|_| TreeMatchFinder::new(window)).collect();
+            let slices: Vec<&[u8]> = (0..lanes)
+                .map(|i| &data[i * chunk..(i + 1) * chunk])
+                .collect();
+            let mut next: Vec<usize> = vec![0; lanes];
+            let mut live: Vec<Option<Descent>> = (0..lanes).map(|_| None).collect();
+            let mut out: Vec<(u32, u32)> = Vec::new();
+            let mut steps = 0f64;
+            let started = std::time::Instant::now();
+            loop {
+                let mut progressed = false;
+                for lane in 0..lanes {
+                    let input = slices[lane];
+                    if live[lane].is_none() && next[lane] + limit + 1 < input.len() {
+                        let pos = next[lane];
+                        next[lane] = pos + 1;
+                        live[lane] = finders[lane].start(input, pos, limit, pos.min(window), cut);
+                    }
+                    if let Some(d) = live[lane].as_mut() {
+                        steps += 1.0;
+                        if finders[lane].step(d, input, &mut out) {
+                            live[lane] = None;
+                            out.clear();
+                        }
+                        progressed = true;
+                    }
+                }
+                if !progressed {
+                    break;
+                }
+            }
+            let elapsed = started.elapsed().as_secs_f64();
+            println!(
+                "lanes {lanes}: {:8.1} ms  steps {:.1}M  {:5.1} ns/step",
+                elapsed * 1e3,
+                steps / 1e6,
                 elapsed * 1e9 / steps.max(1.0),
             );
         }
