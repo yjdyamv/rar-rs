@@ -16,7 +16,7 @@
 | 路径                | 作用                                                                        |
 | ------------------- | --------------------------------------------------------------------------- |
 | `crates/rar`        | 库 crate `rar-rs`                                                           |
-| `crates/rar-cli`    | binary crate：`rar` + `unrar`                                               |
+| `crates/rar-cli`    | binary crate：`rar` / `unrar` / `rar-sfx`                                   |
 | `crates/rar-napi`   | napi-rs 绑定（原生 `.node` + `wasm32-wasip1-threads`）；不发 npm，CI 把产物 |
 | `fuzz/`             | cargo-fuzz 目标，独立 crate（不是 workspace 成员）                          |
 | `crates/rar/tests/` | 集成测试；归档现场生成（`support/generate.rs`），`data/` 放原始载荷         |
@@ -300,14 +300,15 @@ committed 标记，进程在 rename 序列中途被 kill
 
 ## 4 · CLI 与测试布局
 
-CLI crate `crates/rar-cli` 产出 `rar` 与 `unrar`：
+CLI crate `crates/rar-cli` 产出 `rar`、`unrar` 与 `rar-sfx`：
 
 - `common.rs` — WinRAR 开关/配置兼容核心。
 - `input.rs` / `password.rs` / `output.rs` / `time.rs` / `conout.rs` /
   `error.rs` / `listfile.rs` — 输入、口令、输出、时间、控制台、错误、`@listfile`
   展开。
 - `selector.rs`（成员选择）、`name_policy.rs`（路径收集与掩码）、`ops.rs`
-  （两二进制共享的打开/提取/列表/打印编排，`l` / `v` / `lt` 按 WinRAR 表形态）。
+  （`rar` / `unrar` 共享的打开/提取/列表/打印编排，`l` / `v` / `lt` 按 WinRAR
+  表形态）。
 - `bin/rar/` — 按角色拆分（`main` / `args` / `create` / `edit` / `update` /
   `list` / `extract` / `comment` / `recovery` / `sfx` / `filters` / `links` /
   `log` / `transaction`）；`bin/unrar.rs` 是 `unrar` 入口，`bin/rar_sfx.rs` 是

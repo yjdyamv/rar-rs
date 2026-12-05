@@ -4,10 +4,11 @@
 > clap surface, behavior against the tests and the official WinRAR 7.23 tools,
 > and the exit-code table against `src/error.rs`.
 
-rar-rs ships two binaries, `rar` and `unrar`, modelled on the WinRAR 7.x console
-tools. Every official command is implemented. Switches follow WinRAR 7.23
-semantics; unsupported switches are either rejected or accepted as no-ops where
-WinRAR does the same. This page is the usage reference.
+rar-rs ships three binaries: `rar` and `unrar`, modelled on the WinRAR 7.x
+console tools, plus the bundled console self-extractor stub `rar-sfx`. Every
+official command is implemented. Switches follow WinRAR 7.23 semantics;
+unsupported switches are either rejected or accepted as no-ops where WinRAR
+does the same. This page is the usage reference.
 
 ---
 
