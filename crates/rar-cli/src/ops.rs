@@ -2279,7 +2279,10 @@ pub fn print_members(
             .map(|entry| (entry.id(), entry.metadata().name())),
         files,
     );
-    if rar.entries().next().is_none() && missing_volume_path(rar).is_some() {
+    // A set that lost a part streams what the present volumes carry and then
+    // reports the missing part, whether or not the catalog kept an entry for the
+    // truncated member (RAR4 publishes it for `l`, RAR5 does not).
+    if missing_volume_path(rar).is_some() {
         return print_missing_volume_prefix(rar, files, max_dict_size);
     }
     if rar.entries().next().is_none()

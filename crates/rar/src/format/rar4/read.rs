@@ -113,7 +113,18 @@ pub(crate) fn decode_member_bytes_to(
         let writer: &mut dyn std::io::Write = &mut crc_writer;
         decode_member_bytes_to_inner(stream, volume_paths, chunks, hdr, options, writer)?;
     }
-    validate_output_size(hdr, crc_writer.count)?;
+    // A truncated stored member (see `decode_member_bytes_to_inner`) cannot reach
+    // the declared size; the checksum comparison that follows reports it.
+    let stored = super::is_stored(hdr.comp_method) && hdr.flags & super::FHD_PASSWORD as u64 == 0;
+    let truncated = stored
+        && hdr.packed_size < hdr.unpacked_size
+        && chunks
+            .iter()
+            .fold(0u64, |total, chunk| total.saturating_add(chunk.packed_size))
+            == hdr.packed_size;
+    if !truncated {
+        validate_output_size(hdr, crc_writer.count)?;
+    }
     Ok((
         crc_writer.count,
         crc_writer.hasher.clone().finalize(),
@@ -148,7 +159,13 @@ fn decode_member_bytes_to_inner(
     }
 
     if streams_store {
-        if hdr.packed_size != hdr.unpacked_size {
+        // A split member whose final volume is gone keeps only the fragments the
+        // present volumes carry: `packed_size` is their sum, while `unpacked_size`
+        // is the whole member. Streaming those bytes and letting the checksum
+        // report the shortfall is what the official tools do for `p`; refusing
+        // the member there would turn a missing volume into a format error.
+        let truncated = hdr.packed_size < hdr.unpacked_size && packed_size == hdr.packed_size;
+        if hdr.packed_size != hdr.unpacked_size && !truncated {
             return Err(RarError::format(format!(
                 "RAR4: {}: STORE packed size {} does not match unpacked size {}",
                 hdr.name, hdr.packed_size, hdr.unpacked_size

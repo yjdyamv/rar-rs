@@ -3912,4 +3912,22 @@ fn listing_an_incomplete_rar4_set_lists_what_the_volumes_carry() {
         .output()
         .unwrap();
     assert_eq!(tested.status.code(), Some(6), "{tested:?}");
+
+    // `p` streams the bytes the present volumes carry and then reports the
+    // missing part, like official: the truncated member used to die in the
+    // STORE size check with exit 2 and not a single byte on stdout.
+    let printed = std::process::Command::new(RAR_CLI)
+        .args(["p", "vol.part1.rar"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(printed.status.code(), Some(6), "{printed:?}");
+    assert!(
+        printed.stdout.len() > 100_000,
+        "printed {} bytes",
+        printed.stdout.len()
+    );
+    let stderr = String::from_utf8_lossy(&printed.stderr).replace("\r\n", "\n");
+    assert!(stderr.contains("Cannot find volume"), "{stderr:?}");
+    assert!(stderr.contains("- checksum error"), "{stderr:?}");
 }

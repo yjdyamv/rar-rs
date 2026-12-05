@@ -56,6 +56,10 @@ listed under 剩余差异.
    最后一卷时它仍返回全部在场卷，用第一个会错报成 `part2`。
 2. `l` 与 `p` 仍走容错目录：前者要列出、后者要先流出一段（官方正是这么做的）。
    `ensure_complete_catalog` 因此继续吞掉快速目录重建的失败——它现在只服务"列出"。
+   缺卷时 `p` 一律走「流一段 + 报缺卷」那条路径（不再只在目录为空时走），RAR4 的截断
+   成员由 `read.rs` 允许短流（`packed_size < unpacked_size` 且分片和等于 `packed_size`
+   时跳过尺寸校验，让 CRC 报出短缺）——此前它死在 STORE 等长校验上、退 2、一个字节也
+   没输出。
 3. 写命令开暂存副本时遇到缺卷，报官方措辞 `Cannot modify volume`、退 4（不再漏
    `.vol.tmp` 路径），`a`/`u`/`f`/`d`/`ch`/`rr` 一致。
 4. 回归测试沿用 `crates/rar-cli/tests/cli_behavior/parity2.rs` 里的四个用例（它们原本就
@@ -68,11 +72,11 @@ listed under 剩余差异.
   这不是缺陷而是策略：集级命令按 `PLAN.md` 的「一致拒绝」整集重打包，缺卷无法重打包。
   要对齐得先决定是否允许 `ch`/`rr` 只改被给到的那一卷（7.23 在 RAR4 上确实这么干，
   打印 `Done` 却仍退 6）。
-- `p`（RAR4）：我们退 2 并打 `ERROR: big.bin: RAR format error: RAR4: big.bin: STORE
-  packed size 204632 does not match unpacked size 300000`，官方把在场卷的字节直接流出来、
-  打两行诊断、退 6。原因是 RAR4 的容错目录现在会发布截断成员（`l` 需要它），而 `p` 走
-  STORE 解码器时会校验 packed/unpacked 尺寸。修它要给 `p` 一条"允许截断流"的路径。
-- `p`（RAR5/RAR4 的成员行）：容错目录为空时只能打 `Cannot find volume <卷>`，没有成员行。
+- `p`（RAR5）：我们退 6、只打卷名那行、stdout 为空；7.23 会先流出在场卷解出的
+  204 491 字节再打成员行。RAR4 已经流了（见下），RAR5 还差一点：RAR5 的容错目录不发布
+  截断成员（只靠快速目录列出），所以 `p` 没有可复制的东西。要补的是让 RAR5 的分卷合并
+  也发布截断成员。
+- stdout 字节数：RAR4 `p` 我们 204 731 B、官方 204 632 B（差 99 字节，未查）。
 - RAR4 `l` 在缺**中间**卷时，头部仍是 `Details: RAR 4`（缺 `, volume`）且表尾卷号列为空，
   因为 `discover_volumes` 遇洞即停、目录只认得第 1 卷；成员行本身与官方一致。
 - 基名寻址见上：我们 6 + 缺卷名，7.23 为 10 `Cannot open`。
