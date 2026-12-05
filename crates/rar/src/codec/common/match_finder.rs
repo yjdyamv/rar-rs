@@ -939,8 +939,8 @@ pub(crate) struct MatchQuery<'a> {
 /// robin, which would be the only way to overlap the tree's dependent DRAM
 /// loads (each step waits on the child pair it just loaded). Measured 2026-12-05
 /// (`walk_cost_interleaved`): there is nothing to win, because the steps are not
-/// latency-bound — see the 2026-12-05 section of
-/// `docs/issues/compression-perf/09-dll-parse-speed.md`. Interleaving would also
+/// latency-bound — see the "逐节点调度器" bullet in `docs/PITFALLS.md`'s
+/// 压缩内核 section. Interleaving would also
 /// only be byte-identical for descents whose four-byte hashes differ: same-hash
 /// positions share one tree and must stay ordered.
 pub(crate) struct Descent {
@@ -1655,8 +1655,8 @@ mod tests {
     /// Measured 2026-12-05 on this host: nothing, and past two lanes it is
     /// worse on every corpus (ntoskrnl 33.2 → 38.6 ns/step, docs.md 27.0 →
     /// 83.7). The steps are not latency-bound, so there is no stall to overlap
-    /// — see the 2026-12-05 section of
-    /// `docs/issues/compression-perf/09-dll-parse-speed.md`. The test is kept
+    /// — see the "逐节点调度器" bullet in `docs/PITFALLS.md`'s 压缩内核
+    /// section. The test is kept
     /// because it is cheap and it is the seam's whole justification.
     ///
     /// ```text

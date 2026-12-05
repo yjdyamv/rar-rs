@@ -161,8 +161,7 @@
       只表 49.28 %/1.9 s、表+树更慢），候选来源这条路封闭；步数上限 `RAR_RS_CUT`
       给出干净前沿（cut16 44.76 %/−12 % 步、cut8 45.40 %/−37 % 步）。同日把下降拆成
       可交错的 `start`/`step` 并量了天花板：边际步成本只有 23.5 ns，2/4/8 通道交错
-      不降反升，逐节点调度器**无油水可收**，封闭；collect 现在是吞吐受限。详见
-      [`docs/issues/compression-perf/09-dll-parse-speed.md`](docs/issues/compression-perf/09-dll-parse-speed.md)。
+      不降反升，逐节点调度器**无油水可收**，封闭；collect 现在是吞吐受限。
 - [x] **issue 15 — 价格驱动解析提速（2026-12-05 结案：不新增公开档 `-m1.5`）**：目标是**压缩速度**——给解析器补中间档，把每位置代价从更深的搜索换成更省的价格计算。MT 那半边已落地（第 17 项「DP 块顺延价格表」+ MT 低步数层的行索引定价）；seq 的 `-m1`/`-m2` 断崖 2026-11-01 定位为**收集器预算**而非定价，中间档（小 cut + 一次定价）已验证梯度光滑：`ntoskrnl` m1 54.40%/747 ms、cut4 48.87%/3472 ms、cut8 47.82%/4575 ms、m2 46.87%/6621 ms。**决定：不做成公开档**——`-m` 档位与官方 0–5 一一对应，加一个官方没有的 `-m1.5` 会让同一命令行在两套工具里含义不同，且公开档要附带解析值、文档与对齐说明；中间点只对需要精确折中的人有意义，留作测量开关 `RAR_RS_SEQ_PRICE_TIER=<cut>`（默认关，ADR 0011 与 `docs/testing.md` 的 collect 地板/性能阶梯仍用它）。默认档字节从未改动。
 - [x] **issue 04 — 窗口级不可压缩跳过（2026-12-05 关闭）**：`RAR_RS_SKIP_PCT`
       （默认 99）判定 99 % 唯一的 chunk 后直接发字面量块，跳过解析；MT 切片同判。纯净随机
@@ -272,8 +271,7 @@ System32 DLL、`-m3`：`-s` 26,918,320 → 24,631,445 B（−8.5%），同语料
 从不滑动，report 已精确。加 `TreeMatchFinder::frame_slid`，在 `links_are_exact()`
 时只推 desc 的长度、不再复测（滑动时照旧复核）。字节不变；`collectbench`
 ntoskrnl 13.3 MiB m3 seq **4604 → 3502 ms（−24%）**，ratio 44.59% 不变，602 个
-lib 测试 + `decode OK` 全过。详见
-[`docs/issues/compression-perf/09-dll-parse-speed.md`](docs/issues/compression-perf/09-dll-parse-speed.md)。
+lib 测试 + `decode OK` 全过。
 
 **解压基线**（`cargo run --release --example decode_bench`，自建语料，packed
 比例 29%/41%/35%）：text 8 MiB 80 MB/s、mixed 4 MiB 91 MB/s、code-ish 4 MiB 74
@@ -428,10 +426,6 @@ DP 阶段的成本结构（第 22 项调查时用临时 stage 计时器 +
 `docs/issues/<feature>/` 只留**未关闭**议题；关闭时判决并入本文件或
 [`docs/PITFALLS.md`](docs/PITFALLS.md)，并删掉文件。
 
-- [`compression-perf/`](docs/issues/compression-perf/) —
-  04（[窗口级不可压缩跳过](docs/issues/compression-perf/04-window-incompressible-skip.md)）、
-  09（[DLL 解析速度](docs/issues/compression-perf/09-dll-parse-speed.md)），均对应
-  上面「性能」段的清单项。
 - [`cli-parity/`](docs/issues/cli-parity/) —
   [卷集缺一卷时的读写：静默成功与退出码](docs/issues/cli-parity/01-incomplete-volume-set.md)。
 

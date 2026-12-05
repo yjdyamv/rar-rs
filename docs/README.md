@@ -30,7 +30,7 @@
 | 下一步 / 现状 / 开放议题 / 已知小差异         | [`../PLAN.md`](../PLAN.md)                                                                                             |
 | 磁盘格式（字节级）                            | [`FORMAT_RAR5_RAR7.html`](FORMAT_RAR5_RAR7.html)                                                                       |
 | 架构决策                                      | [`adr/`](adr/)                                                                                                         |
-| 压缩性能议题、契约与已否决方向                | [`../PLAN.md`](../PLAN.md)「性能」段 + [`issues/compression-perf/`](issues/compression-perf/)                          |
+| 压缩性能契约与已否决方向                      | [`../PLAN.md`](../PLAN.md)「性能」段                                                                                    |
 | 测试怎么跑 / 耗时                             | [`testing.md`](testing.md)                                                                                             |
 | fuzz 目标                                     | [`../fuzz/README.md`](../fuzz/README.md)                                                                               |
 | 跨层依赖边界（自动生成快照）                  | [`dependency-matrix.txt`](dependency-matrix.txt)（由 `tests/dependency_matrix.rs` 校验）                               |
@@ -56,7 +56,6 @@ CI 的 job 图、每个 job 的职责与成本见 [`ci.md`](ci.md)（`.github/wo
 - **议题**（`docs/issues/<feature>/`，只留未关闭的）：判决留在议题文件里；议题**关闭时**把结论并进
   [`../PLAN.md`](../PLAN.md)（下一步 / 已知小差异）或
   [`PITFALLS.md`](PITFALLS.md)（长期规则）并删文件。
-  [`compression-perf/`](issues/compression-perf/)（未关闭：04、09）、
   [`cli-parity/`](issues/cli-parity/)（未关闭：01）。
 - **规格**：[`rar4-creation-spec.md`](rar4-creation-spec.md) — RAR4
   创建行为与格式。
