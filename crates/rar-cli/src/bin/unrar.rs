@@ -416,8 +416,9 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
                 let names = listfile::expand(&args.names, cli.misc.list_files.as_deref())
                     .map_err(error::CliError::from)?;
                 let mut rar = ops::open_reader_quick(&args.archive, password)?;
-                let damaged = ops::report_damage(&rar);
-                ops::report_truncated_service(&rar, true);
+                let mut damaged = ops::report_damage(&rar);
+                damaged += ops::report_truncated_service(&rar, true);
+                damaged += ops::report_truncated_catalog(&rar);
                 ops::list_entries(
                     &mut rar,
                     &args.archive,

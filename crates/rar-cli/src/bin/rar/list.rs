@@ -36,6 +36,7 @@ where
         let mut rar = ops::open_reader_quick(&args.archive, args.password.password.as_deref())?;
         damaged += ops::report_damage(&rar);
         damaged += ops::report_truncated_service(&rar, true);
+        damaged += ops::report_truncated_catalog(&rar);
         list(&mut rar, &args.archive, &names)?;
         write_list_logs(misc, &rar, &args.archive, &names)?;
         return crate::ops::finish_read(damaged);
@@ -57,6 +58,7 @@ where
         let mut rar = ops::open_reader_quick(&path, args.password.password.as_deref())?;
         damaged += ops::report_damage(&rar);
         damaged += ops::report_truncated_service(&rar, true);
+        damaged += ops::report_truncated_catalog(&rar);
         list(&mut rar, &name, &names)?;
         write_list_logs(misc, &rar, &name, &names)?;
     }
@@ -280,6 +282,12 @@ pub(crate) fn cmd_test(args: &ListArgs, misc: &common::MiscSwitches) -> CliResul
         return Err(error::CliError::silent(error::EXIT_WARNING));
     }
     if report.failed() == 0 {
+        // Every member verified, but the archive still stopped before its end
+        // block: official warns and exits 1 (the members carry no error of
+        // their own, so nothing else would report it).
+        if ops::report_truncated_catalog(&rar) > 0 {
+            return Err(error::CliError::silent(error::EXIT_WARNING));
+        }
         // Every member verified, but a header had to be trusted anyway:
         // official reports 2 extra "errors" per damaged header.
         crate::ops::finish_test(damaged)

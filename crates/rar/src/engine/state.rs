@@ -130,6 +130,14 @@ pub(crate) struct ReadState {
     /// (see `ensure_complete_catalog`): `t`/`x` already force a full scan,
     /// but `l`/`lb`/`lt` report the catalog as-is.
     pub catalog_complete: bool,
+    /// True when the full scan ran out of bytes before the end-of-archive
+    /// block, so `entries` holds only the members whose headers came before
+    /// the cut. Distinct from [`ReadState::truncated_service`] (the file ends
+    /// inside a service block, which the writer pads) and from a missing
+    /// volume (the scan refuses that outright): this is a single source that
+    /// simply stops. WinRAR prints `Unexpected end of archive` for it on `l`
+    /// and exits 1, where exit 0 would read as a complete listing.
+    pub catalog_truncated: bool,
     /// Identity token of the current entry catalog (`0` until the first
     /// catalog is built). [`EntryId`](crate::EntryId) values embed this
     /// token plus the member's payload offset; each `open` mints a fresh
@@ -168,6 +176,7 @@ impl Default for ReadState {
             streams: Vec::new(),
             quick_open_catalog: false,
             catalog_complete: false,
+            catalog_truncated: false,
             catalog_token: 0,
             overwrite_prompt: None,
             salvage_damaged: false,

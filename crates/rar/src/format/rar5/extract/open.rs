@@ -44,6 +44,12 @@ struct CatalogBuilder {
     /// Service record the scan could not finish because the file ended
     /// inside it.
     truncated_service: Option<String>,
+    /// Set when the walk ran into the end of the source *inside* a block:
+    /// a header cut short, or a declared data area past the file. A source
+    /// that simply ends between two blocks is fine (WinRAR accepts a file
+    /// whose end-of-archive block is missing entirely), so this can only be
+    /// set where bytes were still expected.
+    truncated_mid_block: bool,
     /// Set once a main archive header has been seen. A stream that never
     /// carries one (e.g. a file holding only the 8-byte signature) is not a
     /// valid archive; without this check it scanned to an empty catalog and
@@ -65,6 +71,7 @@ impl CatalogBuilder {
             damaged: false,
             main_damaged: false,
             truncated_service: None,
+            truncated_mid_block: false,
             saw_main: false,
         }
     }
@@ -115,10 +122,20 @@ impl CatalogBuilder {
                         && let Some(name) = classify_service_at(stream, block_start, volume_len)?
                     {
                         self.truncated_service = Some(name);
+                    } else if block_start < volume_len {
+                        // Bytes remain but no block header starts here: the
+                        // file stops inside a block.
+                        self.truncated_mid_block = true;
                     }
                     return Ok(false);
                 }
                 Err(error) => {
+                    // A header that ran out of bytes means the file ends
+                    // inside a block (WinRAR's "Unexpected end of archive"),
+                    // which is not the same as a corrupt block mid-file.
+                    if stream.stream_position().unwrap_or(block_start) >= volume_len {
+                        self.truncated_mid_block = true;
+                    }
                     let salvageable =
                         salvage && encr_key.is_none() && !matches!(error, RarError::Io(_));
                     if !salvageable {
@@ -266,6 +283,10 @@ impl CatalogBuilder {
             if raw.data_size > 0
                 && !crate::format::shared::seek_past_data_area(stream, meta.data_end, volume_len)?
             {
+                // The declared data area runs past the file: the member's
+                // payload was cut, which WinRAR reports as a truncated
+                // archive rather than a corrupt one.
+                self.truncated_mid_block = true;
                 return Ok(false);
             }
         }
@@ -714,14 +735,23 @@ fn rebuild_catalog_capped(
             // end block, so the walk stops early and the flag goes back to
             // false. Every volume's walk therefore has to report its own
             // verdict instead of the set keeping an earlier `true`.
-            saw_end_block = builder.scan_source(
+            let scanned = builder.scan_source(
                 &mut stream,
                 vol_idx,
                 volume_len,
                 cx.password(),
                 cx.cancel_flag(),
                 salvage,
-            )?;
+            );
+            saw_end_block = match scanned {
+                Ok(saw) => saw,
+                Err(error) => {
+                    if builder.truncated_mid_block {
+                        cx.read_ctx_mut().catalog_truncated = true;
+                    }
+                    return Err(error);
+                }
+            };
         }
         // Keep the first volume open as the default stream.
         let primary = cx.volume_paths()[0].clone();
@@ -737,14 +767,29 @@ fn rebuild_catalog_capped(
         let cancel = cx.cancel_token();
         let start = cx.sfx_offset() + RAR5_SIGNATURE.len() as u64;
         cx.stream_mut()?.seek(SeekFrom::Start(start))?;
-        saw_end_block = builder.scan_source(
-            cx.stream_mut()?,
-            0,
-            volume_len,
-            password.as_deref(),
-            cancel.as_deref(),
-            salvage,
-        )?;
+        saw_end_block = {
+            let scanned = builder.scan_source(
+                cx.stream_mut()?,
+                0,
+                volume_len,
+                password.as_deref(),
+                cancel.as_deref(),
+                salvage,
+            );
+            match scanned {
+                Ok(saw) => saw,
+                Err(error) => {
+                    // The quick-open record may still list the members, so the
+                    // CLI has to be able to warn instead of reporting success
+                    // (see `ensure_complete_catalog`, which keeps the cached
+                    // catalog on this error path).
+                    if builder.truncated_mid_block {
+                        cx.read_ctx_mut().catalog_truncated = true;
+                    }
+                    return Err(error);
+                }
+            }
+        };
     }
 
     // A stream that never carried a main archive header (signature only, or
@@ -781,6 +826,16 @@ fn rebuild_catalog_capped(
     if builder.truncated_service.is_none() {
         builder.truncated_service = detect_qo_truncation(cx)?;
     }
+    // A scan that ran out of bytes without reaching the end block parsed only
+    // the members whose headers came before the cut, so the catalog is a
+    // prefix rather than a listing. WinRAR reports that on `l` and exits 1,
+    // while a missing part (refused above) and a truncated service block (its
+    // own report) both have their own diagnostics; a bare `-v` listing walks
+    // non-final volumes on their own, which never carry the end block.
+    cx.read_ctx_mut().catalog_truncated = builder.truncated_mid_block
+        && builder.truncated_service.is_none()
+        && builder.pending.is_none()
+        && cx.volume_paths().len() <= 1;
     cx.read_ctx_mut().salvage_damaged = builder.damaged;
     cx.read_ctx_mut().main_header_damaged = builder.main_damaged;
     cx.read_ctx_mut().truncated_service = builder.truncated_service;

@@ -88,6 +88,11 @@ fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
     cx.set_archive_solid(archive_solid);
     cx.read_ctx_mut().legacy.new_numbering = new_numbering;
     cx.read_ctx_mut().legacy.saw_endarc = saw_endarc;
+    // Same rule as RAR5: a scan that never reached ENDARC ended before the
+    // archive did, so the catalog is a prefix. Salvage ends early by design
+    // (it resyncs past damage) and a bare `-v` listing walks each volume on
+    // its own, so neither counts.
+    cx.read_ctx_mut().catalog_truncated = !saw_endarc && cx.volume_paths().len() <= 1;
     cx.read_ctx_mut().salvage_damaged = damaged;
     cx.replace_catalog(out);
     Ok(())

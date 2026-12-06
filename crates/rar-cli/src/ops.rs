@@ -353,6 +353,39 @@ pub fn report_truncated_service(rar: &ArchiveReader, final_notice: bool) -> usiz
     1
 }
 
+/// Set when the archive's last full scan stopped before the end-of-archive
+/// block, so the member list is a prefix of the archive. Listing reports it
+/// and exits 1, like the service-block notice above.
+pub static TRUNCATED_CATALOG: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Print WinRAR's `Unexpected end of archive` notice for a truncated catalog
+/// and remember it for the exit code. Returns 1 when a notice was printed (or
+/// suppressed by `-inul`).
+///
+/// The official tool prints it on stderr, once for RAR4 and twice for RAR5
+/// (the scan and the final pass each report it), always with a leading blank
+/// line and without a trailing newline on the last copy.
+pub fn report_truncated_catalog(rar: &ArchiveReader) -> usize {
+    if !rar.catalog_truncated() {
+        return 0;
+    }
+    TRUNCATED_CATALOG.store(true, std::sync::atomic::Ordering::Relaxed);
+    if crate::output::SILENT.load(std::sync::atomic::Ordering::Relaxed) {
+        return 1;
+    }
+    start_diagnostics();
+    match rar.family() {
+        rar_rs::detect::ArchiveFamily::Rar50Plus => {
+            crate::conout::print_stderr(format_args!(
+                "Unexpected end of archive\r\nUnexpected end of archive"
+            ));
+        }
+        _ => crate::conout::print_stderr(format_args!("Unexpected end of archive")),
+    }
+    1
+}
+
 #[must_use]
 pub fn report_damage(rar: &ArchiveReader) -> usize {
     let family = rar.family();
@@ -394,7 +427,8 @@ pub fn report_damage(rar: &ArchiveReader) -> usize {
 /// is a warning, so the members are still listed/extracted and only the exit
 /// code says something was wrong.
 pub fn finish_read(damaged: usize) -> CliResult<()> {
-    if TRUNCATED_SERVICE.load(std::sync::atomic::Ordering::Relaxed) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if TRUNCATED_SERVICE.load(Relaxed) || TRUNCATED_CATALOG.load(Relaxed) {
         return Err(CliError::silent(crate::error::EXIT_WARNING));
     }
     if damaged == 0 {

@@ -536,6 +536,14 @@ impl ArchiveReader {
         self.archive.read_ctx().salvage_damaged
     }
 
+    /// Whether the last full scan ended before the end-of-archive block, so
+    /// [`ArchiveReader::entries`] holds only the members declared before the
+    /// cut. WinRAR prints `Unexpected end of archive` for such an archive on
+    /// `l` and exits 1 (warning), the same shape as a truncated service block.
+    pub fn catalog_truncated(&self) -> bool {
+        self.archive.read_ctx().catalog_truncated
+    }
+
     /// Whether the main archive header failed its CRC (WinRAR still lists and
     /// extracts the members but exits 3).
     pub fn main_header_damaged(&self) -> bool {

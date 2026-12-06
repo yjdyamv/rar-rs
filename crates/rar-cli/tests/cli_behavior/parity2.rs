@@ -3931,3 +3931,56 @@ fn listing_an_incomplete_rar4_set_lists_what_the_volumes_carry() {
     assert!(stderr.contains("Cannot find volume"), "{stderr:?}");
     assert!(stderr.contains("- checksum error"), "{stderr:?}");
 }
+
+/// An archive cut inside a member still lists the members before the cut, but
+/// official `l` warns and exits 1 instead of reporting success — the listing
+/// is a prefix, not the archive. The notice goes to stderr, once for RAR4 and
+/// twice for RAR5 (scan and final pass each report it), with no trailing
+/// newline on the last copy.
+#[test]
+fn listing_a_truncated_archive_warns_instead_of_reporting_success() {
+    for (label, extra) in [("rar5", None), ("rar4", Some("-ma4"))] {
+        let dir = make_temp_dir();
+        let data: Vec<u8> = (0..300_000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        std::fs::write(dir.path().join("big.bin"), &data).unwrap();
+        let archive = dir.path().join("t.rar");
+        let mut command = std::process::Command::new(RAR_CLI);
+        command.args(["a", "-idq", "-m0"]);
+        if let Some(extra) = extra {
+            command.arg(extra);
+        }
+        let status = command
+            .arg(&archive)
+            .arg("big.bin")
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{label}: create");
+        let full = std::fs::read(&archive).unwrap();
+        std::fs::write(&archive, &full[..full.len() - 50_000]).unwrap();
+
+        let out = std::process::Command::new(RAR_CLI)
+            .arg("l")
+            .arg(&archive)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{label}: stdout={stdout} stderr={stderr}"
+        );
+        assert!(
+            stdout.contains("big.bin"),
+            "{label}: members before the cut still list: {stdout}"
+        );
+        assert!(
+            stderr.contains("Unexpected end of archive"),
+            "{label}: {stderr}"
+        );
+    }
+}

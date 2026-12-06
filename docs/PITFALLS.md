@@ -490,6 +490,19 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   照成员头里的名字与大小列出一行、退 0，而 `t`/`x` 在 CLI 层因缺卷拒绝（RAR4 与 RAR5
   一致，7.23 实测）。
 
+- **截断的归档要报告，不能报成功**：文件在成员数据中间断掉时，旧代码的
+  `l`/`lt`/`lb` 与 `t` 一律退 0——目录只是归档的一个前缀，脚本无法区分"列完了"和
+  "只列到断点"。官方 7.23 在 stderr 打 `Unexpected end of archive`（RAR4 一次，RAR5
+  两次：扫描与最后一遍各报一次，末行不带换行）并退 1。判据不能用"没看到 ENDARC"：
+  官方接受**正好在两个块之间结束**的文件（缺整块 ENDARC 不报），只在"还应有字节却
+  没了"时报——所以 RAR5 记在 `scan_source` 两处（头解析跑到 EOF：
+  `stream_position() >= volume_len`；或声明的数据区越过文件末尾），RAR4 用
+  `!saw_endarc`，两者都只认单一来源（分卷缺卷走 6 的那条路，裸 `-v` 会单独打开非末卷）。
+  RAR5 的 QO 目录还会让这个错误被 `ensure_complete_catalog` 吞掉（它要让 `-qo` 坏头
+  归档仍能列出），所以错误路径先把 `catalog_truncated` 写进 `ReadState`，CLI 再报；
+  `t` 只在该成员全部校验通过时才打这条通知（有 CRC 错时按 3 走）。回归用例：
+  `crates/rar-cli/tests/cli_behavior/parity2.rs::listing_a_truncated_archive_warns_instead_of_reporting_success`。
+
 - **只读归档：任何写命令都不许碰，退出码按命令分**：Windows 上 `create_new` 探针对已存在的
   目录给 5，`ReplaceFileW` 对只读目标给 5，而 `unlink` **无视**只读属性——所以"归档变空就删掉
   归档"的路径会把用户 `k` 锁过（或光盘拷来）的只读归档直接删了，退出 0。官方 7.23 对只读归档：

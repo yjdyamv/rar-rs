@@ -452,7 +452,7 @@ CRC failure or a locked archive instead of seeing every failure as exit 1.
 | Code | Meaning             | Emitted for                                                                                                                      |
 | ---- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | 0    | Success             | Also `--help`/`--version`, and a command line with no arguments                                                                  |
-| 1    | Warning             | Non-fatal complaints: skipped members, an unsafe link target, archive members not found by a pattern that otherwise matched      |
+| 1    | Warning             | Non-fatal complaints: skipped members, an unsafe link target, archive members not found by a pattern that otherwise matched; also `l`/`t` on an archive that ends inside a member (`Unexpected end of archive` on stderr, matching official 6.23/7.23) |
 | 2    | Fatal error         | Unclassified failure, including `Format`/`InvalidState`/`Unsupported`/`Security`/`Io` (a genuinely missing archive is 10, not 2) |
 | 3    | CRC / hash mismatch | A member that fails CRC32 or BLAKE2sp verification; also `rar r` when members were dropped or nothing was produced               |
 | 4    | Archive locked      | A write attempt on a `-k`-locked archive; also `a`/`u`/`f`/`d`/`ch`/`rr` on a volume set that lost a part (`ERROR: Cannot modify volume`, official 6.23/7.23 answer 4 for `a`/`d` and 0 for `ch`/`rr`, which rewrite only the volume they were given) |
