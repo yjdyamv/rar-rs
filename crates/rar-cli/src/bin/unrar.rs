@@ -501,8 +501,9 @@ fn cmd_list_technical(
     let names =
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
     let mut rar = ops::open_reader_quick(&args.archive, password)?;
-    let damaged = ops::report_damage(&rar);
+    let mut damaged = ops::report_damage(&rar);
     ops::report_truncated_service(&rar, true);
+    damaged += ops::report_truncated_catalog(&rar);
     ops::list_technical(&mut rar, &args.archive, &names, service);
     ops::finish_read(damaged)
 }
@@ -600,7 +601,60 @@ fn extract_one(
         crate::info!("No files to extract");
         return Err(error::CliError::silent(error::EXIT_WARNING));
     }
-    if let Some(report) = ops::extract(&mut rar, request)? {
+    let extracted = match ops::extract(&mut rar, request) {
+        Ok(extracted) => extracted,
+        Err(error) => {
+            // Same mapping as the `rar` binary: a wrong password is 11 with
+            // one line per member, a checksum failure is 3 with the member
+            // line and (when the payload was cut short) the truncation line.
+            // Without it `unrar x` answered 2 with a raw library message.
+            if error
+                .message()
+                .to_ascii_lowercase()
+                .contains("wrong password")
+            {
+                crate::ops::start_diagnostics();
+                if !crate::output::silent() {
+                    let names: Vec<String> = rar
+                        .entries()
+                        .filter(|entry| {
+                            !entry.is_dir()
+                                && (request.names.is_empty()
+                                    || crate::name_policy::member_matches(
+                                        entry.name(),
+                                        &request.names,
+                                        &[],
+                                    ))
+                        })
+                        .map(|entry| entry.name().to_string())
+                        .collect();
+                    for name in names
+                        .iter()
+                        .map(String::as_str)
+                        .chain(names.is_empty().then_some(archive))
+                    {
+                        crate::conout::print_stderr(format_args!(
+                            "Incorrect password for {name}\r\n"
+                        ));
+                    }
+                }
+                return Err(error::CliError::silent(error::EXIT_WRONG_PASSWORD));
+            }
+            if let Some((name, truncated)) = ops::checksum_failure(&error) {
+                if !crate::output::silent() {
+                    crate::ops::start_diagnostics();
+                    crate::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
+                    if truncated {
+                        crate::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
+                    }
+                }
+                info!("Total errors: {}", if truncated { 2 } else { 1 });
+                return Err(error::CliError::silent(error::EXIT_CRC));
+            }
+            return Err(error);
+        }
+    };
+    if let Some(report) = extracted {
         if misc.ntfs_compressed {
             crate::attrs::compress_extracted(report.written());
         }
@@ -696,8 +750,9 @@ fn cmd_list(
     let names =
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
     let mut rar = ops::open_reader_quick(&args.archive, password)?;
-    let damaged = ops::report_damage(&rar);
+    let mut damaged = ops::report_damage(&rar);
     ops::report_truncated_service(&rar, true);
+    damaged += ops::report_truncated_catalog(&rar);
     ops::list_entries(&mut rar, &args.archive, &names, false, service);
     ops::finish_read(damaged)
 }

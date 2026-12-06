@@ -135,6 +135,29 @@ impl CatalogBuilder {
                     return Ok(false);
                 }
                 Err(error) => {
+                    // A corrupt end-of-archive block is damage to report, not
+                    // a reason to fall back to the salvage scan: official
+                    // lists the archive and answers `Corrupt header is found`
+                    // (3), while the salvage rescan would call it a truncated
+                    // file (1). The strict reader rejects a bad CRC, so peek
+                    // again tolerantly at the same offset.
+                    if !salvage {
+                        stream.seek(SeekFrom::Start(block_start))?;
+                        let damaged_end = matches!(
+                            crate::format::rar5::headers::read_block_tolerant(
+                                stream,
+                                encr_key.as_ref()
+                            ),
+                            Ok(Some(meta))
+                                if meta.damaged && meta.block_type == BLOCK_TYPE_END_ARCHIVE
+                        );
+                        stream.seek(SeekFrom::Start(block_start))?;
+                        if damaged_end {
+                            self.damaged = true;
+                            self.end_damaged = true;
+                            return Ok(true);
+                        }
+                    }
                     // A header that ran out of bytes means the file ends
                     // inside a block (WinRAR's "Unexpected end of archive"),
                     // which is not the same as a corrupt block mid-file.
