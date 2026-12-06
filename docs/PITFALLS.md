@@ -441,6 +441,13 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **不安全链接目标只跳过该链接、不中止整轮**（记进
   `ExtractionReport::refused`，与 `-o-` 的 `skipped` 分开，exit 1）；
   链接目标的校验在删除既有目标**之前**。
+- **`-ap` 的前缀按官方归一，别把原名直接拼上去**：官方把 `-ap..\esc\` 存成
+  `..\esc\a.txt`、`-apC:\win\` 存成 `C_\win\a.txt`（`:` 变 `_`），分隔符统一成
+  `\`、首尾与重复分隔符去掉；`..` 保留（解压侧夹紧）。我们原先直接
+  `format!("{prefix}/{name}")`，于是存出 `..\esc\\a.txt`、`C:\win\\a.txt` 这种
+  只有本平台能寻址的名字（Linux 上解会造出带冒号的目录）。归一在
+  `crates/rar-cli/src/name_policy.rs::normalize_path_prefix`，契约
+  `archive_path_prefix_is_normalized_like_official`。
 - **Windows 保留/歧义成员名改成可用名字**，不是拒绝：`:` → `_`，组件最后一字节是
   `.`/空格 → `_`，组件整体等于保留设备名 → 前加 `_`，带扩展名的
   `aux.txt`/`NUL.log`

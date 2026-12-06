@@ -119,7 +119,10 @@ impl NamePolicy {
             };
         }
         match &self.path_prefix {
-            Some(prefix) => format!("{prefix}/{name}"),
+            Some(prefix) => match normalize_path_prefix(prefix) {
+                Some(prefix) => format!("{prefix}\\{name}"),
+                None => name,
+            },
             None => name,
         }
     }
@@ -133,6 +136,26 @@ impl NamePolicy {
             Mode::Default
         }
     }
+}
+
+/// Normalize `-ap` the way official stores it: separators collapsed to `\`,
+/// leading/trailing and repeated separators dropped, `.` components dropped,
+/// and on Windows `:` replaced by `_` (the archive would otherwise carry a
+/// member name like `C:\win\a.txt` that only this platform can address).
+/// `..` is deliberately kept — official stores `-ap..\esc\\` as
+/// `..\esc\a.txt`, and the extractor clamps it away.
+fn normalize_path_prefix(prefix: &str) -> Option<String> {
+    let mut out: Vec<String> = Vec::new();
+    for component in prefix.replace('\\', "/").split('/') {
+        if component.is_empty() || component == "." {
+            continue;
+        }
+        #[cfg(windows)]
+        out.push(component.replace(':', "_"));
+        #[cfg(not(windows))]
+        out.push(component.to_string());
+    }
+    (!out.is_empty()).then(|| out.join("\\"))
 }
 
 /// One collected add target, ready to convert into a [`rar_rs::BatchEntry`].

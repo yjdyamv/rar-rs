@@ -4265,3 +4265,40 @@ fn extracting_without_a_console_skips_an_existing_file() {
         b"from-archive\n"
     );
 }
+
+/// `-ap` is stored the way official stores it: separators collapsed to `\`,
+/// leading/trailing ones dropped, and a drive colon mapped to `_` (Windows
+/// cannot address `C:\win\a.txt` as a name, so it must not go into the
+/// archive verbatim). `..` stays, as official keeps it; extraction clamps it.
+#[test]
+fn archive_path_prefix_is_normalized_like_official() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"alpha\n").unwrap();
+    let stored = |prefix: &str| {
+        let archive = dir.path().join("p.rar");
+        let _ = std::fs::remove_file(&archive);
+        let status = std::process::Command::new(RAR_CLI)
+            .args(["a", "-idq", &format!("-ap{prefix}")])
+            .arg(&archive)
+            .arg("a.txt")
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let out = std::process::Command::new(RAR_CLI)
+            .arg("lb")
+            .arg(&archive)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    // Official writes `\` on Windows and `/` on the Unix ports, and so do we:
+    // the prefix is joined with the platform separator by the writer.
+    let sep = std::path::MAIN_SEPARATOR;
+    assert_eq!(stored("out\\"), format!("out{sep}a.txt"));
+    assert_eq!(stored("..\\esc\\"), format!("..{sep}esc{sep}a.txt"));
+    assert_eq!(stored("sub\\..\\"), format!("sub{sep}..{sep}a.txt"));
+    #[cfg(windows)]
+    assert_eq!(stored("C:\\win\\"), "C_\\win\\a.txt");
+}
