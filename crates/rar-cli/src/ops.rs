@@ -2312,6 +2312,10 @@ fn extract_to_stdout(
         max_unpacked_bytes: None,
         max_total_unpacked_bytes: None,
         max_dict_size: max_dict_size.or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)),
+        // `p`/`x -so` send the payload to stdout, so the readable prefix of a
+        // cut member belongs there too — official streams it and then reports.
+        // Only the volume-cut case is affected; nothing is left on disk.
+        keep_broken: true,
         ..Default::default()
     };
     let stdout = std::io::stdout();
@@ -2363,6 +2367,10 @@ pub fn print_members(
         max_unpacked_bytes: None,
         max_total_unpacked_bytes: None,
         max_dict_size: max_dict_size.or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)),
+        // `p`/`x -so` send the payload to stdout, so the readable prefix of a
+        // cut member belongs there too — official streams it and then reports.
+        // Only the volume-cut case is affected; nothing is left on disk.
+        keep_broken: true,
         ..Default::default()
     };
     let stdout = std::io::stdout();

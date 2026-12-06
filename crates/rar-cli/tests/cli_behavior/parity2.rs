@@ -4166,6 +4166,43 @@ fn extracting_a_truncated_archive_reports_it() {
     }
 }
 
+/// `p` streams the readable prefix of a cut member before reporting it, like
+/// official UnRAR: the payload read stops at the end of the file, and the
+/// bytes decoded up to that point still belong on stdout.
+#[test]
+fn printing_a_truncated_member_streams_the_readable_prefix() {
+    let dir = make_temp_dir();
+    let data: Vec<u8> = (0..300_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    std::fs::write(dir.path().join("big.bin"), &data).unwrap();
+    let archive = dir.path().join("p.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-idq", "-m0"])
+        .arg(&archive)
+        .arg("big.bin")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "create");
+    let full = std::fs::read(&archive).unwrap();
+    std::fs::write(&archive, &full[..full.len() - 50_000]).unwrap();
+
+    let out = std::process::Command::new(RAR_CLI)
+        .args(["p", "-idq"])
+        .arg(&archive)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert!(
+        out.stdout.len() >= 240_000,
+        "the readable prefix must reach stdout, got {}",
+        out.stdout.len()
+    );
+    assert!(stderr.contains("Unexpected end of archive"), "{stderr}");
+}
+
 /// WinRAR never writes a member's bytes through a link: a junction standing
 /// where the member's parent directory belongs is replaced by a real
 /// directory and the file lands inside the destination. Before that rule we

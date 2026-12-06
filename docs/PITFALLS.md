@@ -580,10 +580,10 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `ops::report_truncated_catalog`，`extract_one` 复刻 `rar` 的错误映射（错密码 11 +
   `Incorrect password for <成员>`，校验失败 3 + `<成员> - checksum error`（截断时再
   加 `Unexpected end of archive`）+ `Total errors: n`）。改动任何一个二进制的报告
-  路径，都要回 `unrar.rs` 对照一遍。实测仍差一处：**`p` 不吐残件字节**——截断归档上
-  官方先把能解出的 30079 B 写到 stdout 再报 3，我们直接报 3、stdout 空（`x -kb`
-  两边都写出同样的 30079 B 残件，所以不是解码问题，是 `p` 的流式路径在
-  `read_entry` 整体失败时不回吐已解码部分）。诊断两行的先后也不同：官方
+  路径，都要回 `unrar.rs` 对照一遍。`p` 与 `x -so` 的 `ExtractOptions` 必须带 `keep_broken: true`：读路径用它放开
+  "载荷超出卷尾"的早期报错（`payload.rs` 的 `allow_truncated`），否则解码器连一个
+  字节都拿不到（曾出现 `p` 退 3、stdout 空，而官方先写 30079 B 残件再报 3）。两条
+  stdout 路径没有落盘文件，所以"残件"语义只会让字节到达消费者。诊断两行的先后也不同：官方
   `Unexpected end of archive` 在前，我们 `<成员> - checksum error` 在前（退出码一致）。
 - **ENDARC 的 CRC 也要校验**：容错读（`read_block_tolerant`）对坏 CRC 返回
   `BlockMeta { damaged: true }` 而不报错，`scan_source` 的 `BLOCK_TYPE_END_ARCHIVE`
