@@ -76,6 +76,8 @@ fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
     let archive_solid = scan.archive_solid;
     let new_numbering = scan.new_numbering;
     let damaged = scan.damaged;
+    let scan_main_damaged = scan.main_damaged;
+    let scan_end_damaged = scan.end_damaged;
     let saw_main = scan.saw_main;
     let saw_endarc = scan.saw_endarc;
     scan.finish(&mut out, salvage)?;
@@ -94,6 +96,8 @@ fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
     // its own, so neither counts.
     cx.read_ctx_mut().catalog_truncated = !saw_endarc && cx.volume_paths().len() <= 1;
     cx.read_ctx_mut().salvage_damaged = damaged;
+    cx.read_ctx_mut().main_header_damaged |= scan_main_damaged;
+    cx.read_ctx_mut().end_header_damaged |= scan_end_damaged;
     cx.replace_catalog(out);
     Ok(())
 }

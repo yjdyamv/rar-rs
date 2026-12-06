@@ -146,6 +146,12 @@ pub(crate) struct Rar4VolumeScan {
     pub new_numbering: bool,
     /// Set when a salvage scan had to resync past a corrupt block.
     pub damaged: bool,
+    /// Set when the main header's CRC16 failed but its body parsed: official
+    /// answers 3 with `Main archive header is corrupt`.
+    pub main_damaged: bool,
+    /// Set when the end-of-archive block's CRC16 failed: official answers 3
+    /// with no message at all.
+    pub end_damaged: bool,
     /// Set when a RAR 3.x/4.x end-of-archive block terminated a volume.
     pub saw_endarc: bool,
     /// Set once a main header has been seen. A stream carrying only the
@@ -233,6 +239,12 @@ impl Rar4VolumeScan {
                 MARK_HEAD | MAIN_HEAD => {
                     if block.head_type == MAIN_HEAD {
                         self.saw_main = true;
+                        if block.damaged {
+                            // The header parsed, so the walk can continue, but
+                            // official reports the damage and exits 3.
+                            self.main_damaged = true;
+                            self.damaged = true;
+                        }
                     }
                     // A header that failed its own checksum cannot be trusted
                     // to switch the walk into encrypted mode: flipped bits in
@@ -288,6 +300,11 @@ impl Rar4VolumeScan {
                 }
                 ENDARC_HEAD => {
                     self.saw_endarc = true;
+                    if block.damaged {
+                        // No message for this one — official only sets exit 3.
+                        self.end_damaged = true;
+                        self.damaged = true;
+                    }
                     break;
                 }
                 COMM_HEAD => {

@@ -41,6 +41,10 @@ struct CatalogBuilder {
     damaged: bool,
     /// Set when the main archive header's CRC failed but its body parsed.
     main_damaged: bool,
+    /// Set when the end-of-archive block's CRC failed. The body still parses,
+    /// so the walk stops normally; WinRAR reports `Corrupt header is found`
+    /// and exits 3 instead of accepting the file.
+    end_damaged: bool,
     /// Service record the scan could not finish because the file ended
     /// inside it.
     truncated_service: Option<String>,
@@ -70,6 +74,7 @@ impl CatalogBuilder {
             max_kdf_strength,
             damaged: false,
             main_damaged: false,
+            end_damaged: false,
             truncated_service: None,
             truncated_mid_block: false,
             saw_main: false,
@@ -268,6 +273,14 @@ impl CatalogBuilder {
                     // Parsed for validation, like the volume-set walker
                     // always did; the walker stops at the end block.
                     let _ = crate::format::rar5::headers::EndOfArchiveHeader::from_raw(raw)?;
+                    if meta.damaged {
+                        // The end block is read tolerantly like every other
+                        // header, so a CRC failure only shows up here. WinRAR
+                        // answers `Corrupt header is found` (3) rather than
+                        // listing the archive silently.
+                        self.damaged = true;
+                        self.end_damaged = true;
+                    }
                     return Ok(true);
                 }
                 BLOCK_TYPE_ENCRYPT_HEADER => {
@@ -841,6 +854,7 @@ fn rebuild_catalog_capped(
         && cx.volume_paths().len() <= 1;
     cx.read_ctx_mut().salvage_damaged = builder.damaged;
     cx.read_ctx_mut().main_header_damaged = builder.main_damaged;
+    cx.read_ctx_mut().end_header_damaged = builder.end_damaged;
     cx.read_ctx_mut().truncated_service = builder.truncated_service;
     let solid = cx.archive_solid() || builder.archive_solid;
     cx.set_archive_solid(solid);

@@ -534,6 +534,22 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `extracting_a_truncated_archive_reports_it`。方法论：把每种写法的归档按 1/8、1/4…n−4
   等十个切点各试 `l`/`t`/`x`，两工具逐项对比退出码——比盯单个样例容易发现问题。
 
+- **ENDARC 的 CRC 也要校验**：容错读（`read_block_tolerant`）对坏 CRC 返回
+  `BlockMeta { damaged: true }` 而不报错，`scan_source` 的 `BLOCK_TYPE_END_ARCHIVE`
+  分支只做了 `let _ = EndOfArchiveHeader::from_raw(raw)?`，把 `damaged` 丢了——于是把
+  ENDARC 的四个 CRC 字节之一翻掉，我们 `l`/`t`/`x` 全退 0、stderr 空，官方退 3 打
+  `Corrupt header is found`。现在 ENDARC 分支记 `self.damaged` 与 `end_damaged`，
+  `ReadState` 多一个 `end_header_damaged`，`ops::report_damage` 按官方字节输出：RAR5
+  只打一行 `Corrupt header is found`（有成员或主头损坏时后面还有换行），RAR4 的
+  ENDARC 损坏**不出声**、只把退出码变成 3（主头损坏才打
+  `Main archive header is corrupt`）。判据陷阱：大块 STORE 归档里同一个翻转常常先被
+  容错重扫接住、报成"归档被截断"退 1——仍然非零，但不是官方的码；回归用例用
+  **小成员**（几 KB）才能走到 ENDARC 那条路：
+  `crates/rar-cli/tests/cli_behavior/parity2.rs::listing_reports_a_corrupt_end_block`。
+  仍存的差异：RAR5 主头本身坏掉（body 解析失败）时我们打一行
+  `CRC mismatch in block header: …` 退 3，官方会继续列出成员并打
+  `Corrupt header is found`、`Unexpected end of archive`、`Main archive header is corrupt`。
+
 - **只读归档：任何写命令都不许碰，退出码按命令分**：Windows 上 `create_new` 探针对已存在的
   目录给 5，`ReplaceFileW` 对只读目标给 5，而 `unlink` **无视**只读属性——所以"归档变空就删掉
   归档"的路径会把用户 `k` 锁过（或光盘拷来）的只读归档直接删了，退出 0。官方 7.23 对只读归档：

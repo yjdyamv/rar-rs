@@ -4058,6 +4058,64 @@ fn listing_a_truncated_solid_archive_warns() {
     assert!(stderr.contains("Unexpected end of archive"), "{stderr}");
 }
 
+/// Flipping a bit inside the end-of-archive block's CRC turns the file into a
+/// corrupt archive; both formats report it (exit 3) instead of listing it as
+/// if nothing had happened.
+#[test]
+fn listing_reports_a_corrupt_end_block() {
+    // Small members on purpose: a corrupt end block is caught by the
+    // tolerant rescan, while a large stored payload makes the rescan land
+    // in member data and report the archive as cut instead (`Unexpected end
+    // of archive`, still a non-zero exit). Both are diagnostics; this test
+    // pins the end-block one.
+    for (label, format) in [("rar5", None), ("rar4", Some("-ma4"))] {
+        let dir = make_temp_dir();
+        std::fs::write(dir.path().join("a.txt"), b"alpha\n".repeat(200)).unwrap();
+        std::fs::write(dir.path().join("b.txt"), b"beta\n".repeat(200)).unwrap();
+        let archive = dir.path().join(format!("{label}.rar"));
+        let mut cmd = std::process::Command::new(RAR_CLI);
+        cmd.args(["a", "-idq", "-m3"]);
+        if let Some(format) = format {
+            cmd.arg(format);
+        }
+        let status = cmd
+            .arg(&archive)
+            .arg("a.txt")
+            .arg("b.txt")
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{label}");
+
+        let mut blob = std::fs::read(&archive).unwrap();
+        // Both end blocks are CRC + type + flags (+ size for RAR4) = 7 bytes,
+        // so byte `len - 6` sits inside the stored checksum.
+        let len = blob.len();
+        blob[len - 6] ^= 0xFF;
+        std::fs::write(&archive, &blob).unwrap();
+
+        let out = std::process::Command::new(RAR_CLI)
+            .arg("l")
+            .arg(&archive)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(3), "{label}: {stderr}");
+        if format.is_none() {
+            assert!(
+                stderr.contains("Corrupt header is found"),
+                "{label}: {stderr}"
+            );
+        } else {
+            assert!(
+                stderr.is_empty(),
+                "{label}: official is silent here: {stderr}"
+            );
+        }
+    }
+}
+
 /// Extraction reports a truncated archive too: RAR5 exits 1 when the file
 /// ends after the member's payload (nothing failed, but the archive is cut),
 /// RAR4 exits 3 because the stored payload the header declares is missing.

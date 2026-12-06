@@ -550,6 +550,12 @@ impl ArchiveReader {
         self.archive.read_ctx().main_header_damaged
     }
 
+    /// True when the end-of-archive block's CRC failed while its body still
+    /// parsed. Commands report it like any other damaged header.
+    pub fn end_header_damaged(&self) -> bool {
+        self.archive.read_ctx().end_header_damaged
+    }
+
     /// Name of the service block the file ends inside, if the scan stopped
     /// mid-record. WinRAR reports `Truncated at the service block: <name>`
     /// and treats such an archive as damaged even with every member intact.

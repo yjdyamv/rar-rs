@@ -478,6 +478,11 @@ A corrupt main archive header does not hide the catalog: `l`/`t`/`x` still
 work, print `Corrupt header is found` + `Main archive header is corrupt` on
 stderr and exit 3.
 
+A corrupt end block is damage too: RAR5 prints `Corrupt header is found` on
+stderr and exits 3, RAR4 stays silent and exits 3 (official prints nothing for
+that block either), and the member list is still complete because the end
+block's body parses.
+
 A damaged but readable archive follows the official report: `l`/`lt`/`lb`/`v`/`t`/`x`/`p` still list, verify and extract every member whose header CRC failed but whose body parsed, print `Corrupt header is found` (RAR5 only) plus `<name> - the file header is corrupt` on stderr, and exit 3; `t` counts two extra errors per damaged header, `-inul` still silences both streams but keeps exit 3. `a`/`u`/`f` refuse to rewrite such an archive (`Corrupt archive - use 'Repair' command`, exit 3) and leave it untouched, and `rar r` rebuilds without the damaged member. A member whose payload fails
 the CRC check is reported as `<name> - checksum error` on stderr (plus
 `Unexpected end of archive` when the file was cut short) with

@@ -403,7 +403,9 @@ pub fn report_damage(rar: &ArchiveReader) -> usize {
         .filter(|entry| entry.damaged())
         .map(|entry| entry.name().to_string())
         .collect();
-    if damaged.is_empty() && !rar.main_header_damaged() {
+    let main_damaged = rar.main_header_damaged();
+    let end_damaged = rar.end_header_damaged();
+    if damaged.is_empty() && !main_damaged && !end_damaged {
         return 0;
     }
     if crate::output::SILENT.load(std::sync::atomic::Ordering::Relaxed) {
@@ -411,25 +413,39 @@ pub fn report_damage(rar: &ArchiveReader) -> usize {
         // the damage.
         return damaged.len().max(1);
     }
+    let rar5 = family == rar_rs::detect::ArchiveFamily::Rar50Plus;
+    if damaged.is_empty() && !main_damaged && !rar5 {
+        // A corrupt RAR4 end-of-archive block: official only sets exit 3 and
+        // prints nothing at all. RAR5 does print `Corrupt header is found`.
+        return 1;
+    }
     // The report opens a new line first, like the official tool, so the
     // notice never continues the line the command was writing.
-    eprint!("\n");
-    if family == rar_rs::detect::ArchiveFamily::Rar50Plus {
-        eprintln!("Corrupt header is found");
-    }
-    if rar.main_header_damaged() {
-        eprint!("Main archive header is corrupt");
-        return damaged.len().max(1);
-    }
-    let last = damaged.len() - 1;
-    for (index, name) in damaged.iter().enumerate() {
-        if index < last {
-            eprintln!("{name} - the file header is corrupt");
+    crate::conout::print_stderr(format_args!("\r\n"));
+    if rar5 {
+        // The end-of-archive case prints this line alone, with no trailing
+        // newline, exactly like official.
+        if damaged.is_empty() && !main_damaged {
+            crate::conout::print_stderr(format_args!("Corrupt header is found"));
         } else {
-            eprint!("{name} - the file header is corrupt");
+            crate::conout::print_stderr(format_args!("Corrupt header is found\r\n"));
         }
     }
-    damaged.len()
+    if main_damaged {
+        crate::conout::print_stderr(format_args!("Main archive header is corrupt"));
+        return damaged.len().max(1);
+    }
+    // An empty list reaches here only for a corrupt RAR5 end-of-archive block,
+    // whose notice is the `Corrupt header is found` line printed above.
+    let last = damaged.len().saturating_sub(1);
+    for (index, name) in damaged.iter().enumerate() {
+        if index < last {
+            crate::conout::print_stderr(format_args!("{name} - the file header is corrupt\r\n"));
+        } else {
+            crate::conout::print_stderr(format_args!("{name} - the file header is corrupt"));
+        }
+    }
+    damaged.len().max(1)
 }
 
 /// Finish a read command that already printed its results: a damaged catalog
