@@ -4022,3 +4022,38 @@ fn deleting_from_a_truncated_archive_warns_and_repairs_it() {
         "deleting the last member erases the archive"
     );
 }
+
+/// A solid member whose compressed data runs past the end of a single-volume
+/// file leaves the member pending, exactly like a volume set that lost its
+/// next part — but the file itself is truncated, so `l` must warn (official
+/// answers 1 here, while a set that lost a part still lists and exits 0).
+#[test]
+fn listing_a_truncated_solid_archive_warns() {
+    let dir = make_temp_dir();
+    let data: Vec<u8> = (0..300_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    std::fs::write(dir.path().join("big.bin"), &data).unwrap();
+    let archive = dir.path().join("t.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-idq", "-s", "-m3"])
+        .arg(&archive)
+        .arg("big.bin")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let full = std::fs::read(&archive).unwrap();
+    // The solid stream is tiny, so cut a fraction rather than a byte count.
+    std::fs::write(&archive, &full[..full.len() / 2]).unwrap();
+
+    let out = std::process::Command::new(RAR_CLI)
+        .arg("l")
+        .arg(&archive)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("Unexpected end of archive"), "{stderr}");
+}
