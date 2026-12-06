@@ -11,6 +11,7 @@ pub(crate) fn cmd_print(args: &PrintArgs) -> CliResult<()> {
     let max_dict_size = dict_cap(args.dict_extract.as_deref())?;
     let mut rar = ops::open_reader_for_print(&args.archive, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);
+    ops::report_truncated_catalog(&rar);
     ops::print_members(&mut rar, &args.files, max_dict_size)?;
     ops::finish_read(damaged)
 }
@@ -94,6 +95,7 @@ pub(crate) fn cmd_extract(
     );
     let mut rar = ops::open_reader(&source, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);
+    ops::report_truncated_catalog(&rar);
     let service_truncated = ops::report_truncated_service(&rar, false) > 0;
     if !args.stdout {
         crate::progress::begin("Extracting", &format!("Extracting from {}", args.archive));
@@ -311,6 +313,7 @@ pub(crate) fn cmd_extract_flat(
     );
     let mut rar = ops::open_reader(&source, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);
+    ops::report_truncated_catalog(&rar);
     let service_truncated = ops::report_truncated_service(&rar, false) > 0;
     if !args.stdout {
         crate::progress::begin("Extracting", &format!("Extracting from {}", args.archive));

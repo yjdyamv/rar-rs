@@ -4057,3 +4057,53 @@ fn listing_a_truncated_solid_archive_warns() {
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("Unexpected end of archive"), "{stderr}");
 }
+
+/// Extraction reports a truncated archive too: RAR5 exits 1 when the file
+/// ends after the member's payload (nothing failed, but the archive is cut),
+/// RAR4 exits 3 because the stored payload the header declares is missing.
+#[test]
+fn extracting_a_truncated_archive_reports_it() {
+    for (label, extra, cut, code) in [
+        ("rar5", None, 4usize, 1),
+        ("rar4", Some("-ma4"), 120_000usize, 3),
+    ] {
+        let dir = make_temp_dir();
+        let data: Vec<u8> = (0..300_000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        std::fs::write(dir.path().join("big.bin"), &data).unwrap();
+        let archive = dir.path().join("t.rar");
+        let mut command = std::process::Command::new(RAR_CLI);
+        command.args(["a", "-idq", "-m0"]);
+        if let Some(extra) = extra {
+            command.arg(extra);
+        }
+        let status = command
+            .arg(&archive)
+            .arg("big.bin")
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{label}: create");
+        let full = std::fs::read(&archive).unwrap();
+        std::fs::write(&archive, &full[..full.len() - cut]).unwrap();
+        let out_dir = dir.path().join("out");
+        std::fs::create_dir(&out_dir).unwrap();
+
+        let out = std::process::Command::new(RAR_CLI)
+            .args(["x", "-o+", "-idq"])
+            .arg(&archive)
+            .current_dir(&out_dir)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{label}: {stderr}");
+        assert!(
+            stderr.contains("Unexpected end of archive"),
+            "{label}: {stderr}"
+        );
+        if code == 3 {
+            assert!(stderr.contains("- checksum error"), "{label}: {stderr}");
+        }
+    }
+}

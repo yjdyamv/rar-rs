@@ -511,6 +511,22 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   并退 1；而 `a`/`u`（以及 `f`/`m`）遇到截断归档我们**拒绝**（打开即 2），官方则照旧
   追加到断点之后、退 1，结果仍是一份截断归档——这是有意保留的差异，写在
   `docs/CLI.md` 的退出码说明里。
+  解压侧也要报：`x`/`e`/`p` 原来只报截断的 service 块，所以"末 4 字节被削"的归档能解出
+  正确内容、退 0，而官方打两句通知退 1——现在开档后同样调
+  `ops::report_truncated_catalog`，`finish_read` 据此回 1（有成员失败时仍是 3）。
+  RAR4 还有一处：声明的 packed 数据越过文件末尾时，`read_exact` 原先直接包成
+  `RarError::Io`，CLI 打 `I/O error: failed to fill whole buffer` 并退 2，官方是
+  `<成员> - checksum error` + `Unexpected end of archive` 退 3；现在 `read.rs` 的
+  `packed_read_error` 把 `UnexpectedEof` 换成
+  `Format("RAR4: <名字>: packed payload is truncated")`，正好命中 CLI 已有的
+  `checksum_failure` 识别。剩下唯一已知差异：RAR4 归档被削到只剩最后一截 ENDARC 头
+  （实测 n−4 字节）时我们报截断退 1，官方报 `Corrupt header is found` 退 3。
+  回归用例同在 `crates/rar-cli/tests/cli_behavior/parity2.rs`：
+  `listing_a_truncated_archive_warns_instead_of_reporting_success`、
+  `listing_a_truncated_solid_archive_warns`、
+  `deleting_from_a_truncated_archive_warns_and_repairs_it`、
+  `extracting_a_truncated_archive_reports_it`。方法论：把每种写法的归档按 1/8、1/4…n−4
+  等十个切点各试 `l`/`t`/`x`，两工具逐项对比退出码——比盯单个样例容易发现问题。
 
 - **只读归档：任何写命令都不许碰，退出码按命令分**：Windows 上 `create_new` 探针对已存在的
   目录给 5，`ReplaceFileW` 对只读目标给 5，而 `unlink` **无视**只读属性——所以"归档变空就删掉

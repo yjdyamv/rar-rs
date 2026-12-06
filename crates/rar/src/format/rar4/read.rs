@@ -191,7 +191,7 @@ fn decode_member_bytes_to_inner(
                     .map_err(|_| RarError::format("RAR4: packed chunk size overflows usize"))?;
                 source
                     .read_exact(&mut buffer[..take])
-                    .map_err(RarError::Io)?;
+                    .map_err(|error| packed_read_error(&hdr.name, error))?;
                 writer.write_all(&buffer[..take]).map_err(RarError::Io)?;
                 remaining -= take as u64;
             }
@@ -362,7 +362,7 @@ fn read_packed_payload(
             stream.seek(SeekFrom::Start(chunk.data_offset))?;
             stream
                 .read_exact(&mut packed[start..end])
-                .map_err(RarError::Io)?;
+                .map_err(|error| packed_read_error(&hdr.name, error))?;
         } else {
             let mut file = std::fs::File::open(
                 volume_paths
@@ -371,10 +371,21 @@ fn read_packed_payload(
             )?;
             file.seek(SeekFrom::Start(chunk.data_offset))?;
             file.read_exact(&mut packed[start..end])
-                .map_err(RarError::Io)?;
+                .map_err(|error| packed_read_error(&hdr.name, error))?;
         }
     }
     Ok(packed)
+}
+
+/// A chunk that runs past the end of its file is a truncated payload, not an
+/// I/O failure: WinRAR prints `<member> - checksum error` + `Unexpected end of
+/// archive` and exits 3, so the message has to carry `packed payload is
+/// truncated` for the CLI's diagnostics to word it the same way.
+fn packed_read_error(name: &str, error: std::io::Error) -> RarError {
+    if error.kind() == std::io::ErrorKind::UnexpectedEof {
+        return RarError::format(format!("RAR4: {name}: packed payload is truncated"));
+    }
+    RarError::Io(error)
 }
 
 fn validate_output_size(hdr: &FileHeader, actual: u64) -> RarResult<()> {
@@ -689,8 +700,11 @@ mod tests {
         )
         .unwrap_err();
 
+        // The allocation guard is bypassed, so the read reaches the empty
+        // stream and reports the payload as truncated (a checksum error for
+        // the CLI), not as an I/O failure.
         assert!(
-            matches!(error, RarError::Io(_)),
+            matches!(&error, RarError::Format(message) if message.contains("packed payload is truncated")),
             "unexpected error: {error}"
         );
         assert!(output.is_empty());
