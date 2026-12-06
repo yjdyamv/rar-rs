@@ -72,6 +72,17 @@ impl ArchiveEditor {
         Entries::new(self.archive.catalog_token(), &self.archive.entries)
     }
 
+    /// The container family when the scan stopped before the archive's
+    /// declared end, i.e. the file is cut. `d`/`rn` still rewrite the
+    /// archive — the result is valid — but official reports the truncation
+    /// and exits 1, so the CLI needs the family to word the notice.
+    pub fn truncated_family(&self) -> Option<crate::detect::ArchiveFamily> {
+        self.archive
+            .read_ctx()
+            .catalog_truncated
+            .then_some(self.archive.family)
+    }
+
     /// Resolve an entry ID to metadata.
     ///
     /// Returns [`RarError::StaleEntryId`] when the ID came from another

@@ -502,6 +502,12 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   归档仍能列出），所以错误路径先把 `catalog_truncated` 写进 `ReadState`，CLI 再报；
   `t` 只在该成员全部校验通过时才打这条通知（有 CRC 错时按 3 走）。回归用例：
   `crates/rar-cli/tests/cli_behavior/parity2.rs::listing_a_truncated_archive_warns_instead_of_reporting_success`。
+  读写两边的口径不同：`d`/`rn` 把截断归档改写成合法文件后**仍退 1**（官方同样先报
+  `Unexpected end of archive` 再删，空归档照样抹掉），所以编辑路径在 `apply` 之前取
+  `ArchiveEditor::truncated_family()`、成功后经 `ops::report_truncated_notice` 报一声
+  并退 1；而 `a`/`u`（以及 `f`/`m`）遇到截断归档我们**拒绝**（打开即 2），官方则照旧
+  追加到断点之后、退 1，结果仍是一份截断归档——这是有意保留的差异，写在
+  `docs/CLI.md` 的退出码说明里。
 
 - **只读归档：任何写命令都不许碰，退出码按命令分**：Windows 上 `create_new` 探针对已存在的
   目录给 5，`ReplaceFileW` 对只读目标给 5，而 `unlink` **无视**只读属性——所以"归档变空就删掉

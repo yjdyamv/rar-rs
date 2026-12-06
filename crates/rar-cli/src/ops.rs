@@ -370,12 +370,21 @@ pub fn report_truncated_catalog(rar: &ArchiveReader) -> usize {
     if !rar.catalog_truncated() {
         return 0;
     }
+    report_truncated_notice(rar.family())
+}
+
+/// The notice alone, for callers that hold an editor rather than a reader.
+///
+/// `d`/`rn` rewrite the archive, so the result is a valid file, but official
+/// still tells the user that the archive it read was cut (exit 1) and the
+/// script needs the same signal.
+pub fn report_truncated_notice(family: rar_rs::detect::ArchiveFamily) -> usize {
     TRUNCATED_CATALOG.store(true, std::sync::atomic::Ordering::Relaxed);
     if crate::output::SILENT.load(std::sync::atomic::Ordering::Relaxed) {
         return 1;
     }
     start_diagnostics();
-    match rar.family() {
+    match family {
         rar_rs::detect::ArchiveFamily::Rar50Plus => {
             crate::conout::print_stderr(format_args!(
                 "Unexpected end of archive\r\nUnexpected end of archive"

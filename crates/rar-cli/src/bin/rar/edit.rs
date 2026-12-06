@@ -378,6 +378,16 @@ pub(crate) fn apply_version_edits(
 }
 
 /// Delete members from an archive without rebuilding it (mirrors `rar d`).
+/// Report that the archive the edit read was cut, and turn a successful edit
+/// into exit 1 like official does (`d`/`rn` still rewrite the file).
+fn warn_if_truncated(family: Option<rar_rs::detect::ArchiveFamily>) -> CliResult<()> {
+    let Some(family) = family else {
+        return Ok(());
+    };
+    crate::ops::report_truncated_notice(family);
+    Err(crate::error::CliError::silent(crate::error::EXIT_WARNING))
+}
+
 pub(crate) fn cmd_delete(args: &DeleteArgs, misc: &common::MiscSwitches) -> CliResult<()> {
     let archive_path = &args.archive;
     let logs = crate::log::specs_from(misc)?;
@@ -400,6 +410,9 @@ pub(crate) fn cmd_delete(args: &DeleteArgs, misc: &common::MiscSwitches) -> CliR
         editor_delete_selector_plan(&editor, &names)
             .map_err(|e| crate::error::CliError::from(e).context("delete"))?
     };
+    // A truncated archive is rewritten into a valid one, but official still
+    // warns that the input was cut and exits 1.
+    let truncated = editor.truncated_family();
     let deleted = editor
         .apply(plan)
         .map_err(|e| crate::error::CliError::from(e).context("delete"))?
@@ -408,6 +421,7 @@ pub(crate) fn cmd_delete(args: &DeleteArgs, misc: &common::MiscSwitches) -> CliR
     if !logs.is_empty() {
         crate::log::write_logs(&logs, &[std::path::PathBuf::from(archive_path)], &expanded)?;
     }
+    warn_if_truncated(truncated)?;
     Ok(())
 }
 
@@ -437,11 +451,13 @@ pub(crate) fn cmd_rename(args: &RenameArgs) -> CliResult<()> {
         info!("Renamed 0 file(s) in {archive_path}");
         return Ok(());
     }
+    let truncated = editor.truncated_family();
     let renamed = editor
         .apply(plan)
         .map_err(|e| crate::error::CliError::from(e).context("rename"))?
         .renamed();
     info!("Renamed {renamed} file(s) in {archive_path}");
+    warn_if_truncated(truncated)?;
     Ok(())
 }
 

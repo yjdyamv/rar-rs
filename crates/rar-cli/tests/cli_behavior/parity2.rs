@@ -3984,3 +3984,41 @@ fn listing_a_truncated_archive_warns_instead_of_reporting_success() {
         );
     }
 }
+
+/// `d` on a truncated archive rewrites it into a valid file — here deleting
+/// the only member erases the archive — but official still reports that the
+/// input was cut and exits 1, and a script must not read that as success.
+#[test]
+fn deleting_from_a_truncated_archive_warns_and_repairs_it() {
+    let dir = make_temp_dir();
+    let data: Vec<u8> = (0..300_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    std::fs::write(dir.path().join("big.bin"), &data).unwrap();
+    let archive = dir.path().join("t.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-idq", "-m0"])
+        .arg(&archive)
+        .arg("big.bin")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let full = std::fs::read(&archive).unwrap();
+    std::fs::write(&archive, &full[..full.len() - 50_000]).unwrap();
+
+    let out = std::process::Command::new(RAR_CLI)
+        .args(["d", "-y"])
+        .arg(&archive)
+        .arg("big.bin")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("Unexpected end of archive"), "{stderr}");
+    assert!(
+        !archive.exists(),
+        "deleting the last member erases the archive"
+    );
+}
