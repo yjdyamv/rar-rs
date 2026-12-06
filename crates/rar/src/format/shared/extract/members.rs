@@ -4,6 +4,8 @@
 //! when the memory budget allows, otherwise streams member by member;
 //! [`extract_entry`] is the shared per-member body.
 
+use super::dest;
+
 #[cfg(feature = "parallel")]
 use crate::format::rar5::extract::{capped_dict_bytes, verify_integrity_for};
 
@@ -288,6 +290,11 @@ fn install_member_file(tmp_path: &Path, dest_path: &Path) -> RarResult<()> {
 /// destination is removed first.
 fn materialize_directory(dest_path: &Path) -> RarResult<()> {
     match fs::symlink_metadata(dest_path) {
+        // A junction or symlink standing in for the directory is replaced the
+        // way WinRAR does it: the link goes, a real directory takes its
+        // place, and nothing is written through it.
+        Ok(_) if dest::is_directory_link(dest_path) => dest::remove_directory_link(dest_path)
+            .map_err(|error| RarError::create(dest_path, error.to_string()))?,
         // Removing the file in the way is part of creating the directory, so
         // its failure is a create error (exit 9), the way official reports
         // `Cannot create <name>: Access denied` for a read-only file and for a

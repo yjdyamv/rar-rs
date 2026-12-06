@@ -4165,3 +4165,57 @@ fn extracting_a_truncated_archive_reports_it() {
         }
     }
 }
+
+/// WinRAR never writes a member's bytes through a link: a junction standing
+/// where the member's parent directory belongs is replaced by a real
+/// directory and the file lands inside the destination. Before that rule we
+/// refused the whole run with `security: entry ... resolves outside the
+/// destination directory` (exit 2), and when the link pointed inside the
+/// destination we wrote through it.
+#[cfg(windows)]
+#[test]
+fn extracting_through_a_directory_junction_replaces_the_link() {
+    let dir = make_temp_dir();
+    let payload = b"payload\n";
+    std::fs::create_dir_all(dir.path().join("src/sub")).unwrap();
+    std::fs::write(dir.path().join("src/sub/c.txt"), payload).unwrap();
+    let archive = dir.path().join("j.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-idq"])
+        .arg(&archive)
+        .arg("sub/c.txt")
+        .current_dir(dir.path().join("src"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let dest = dir.path().join("out");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let link = dest.join("sub");
+    let status = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(&link)
+        .arg(&outside)
+        .status()
+        .unwrap();
+    assert!(status.success(), "mklink /J");
+
+    let out = std::process::Command::new(RAR_CLI)
+        .args(["x", "-o+", "-idq"])
+        .arg(&archive)
+        .current_dir(&dest)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read(link.join("c.txt")).unwrap(), payload);
+    assert!(
+        std::fs::read_dir(&outside).unwrap().next().is_none(),
+        "the link target must stay untouched"
+    );
+}

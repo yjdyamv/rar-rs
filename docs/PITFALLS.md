@@ -412,6 +412,20 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `RAR 2.9 bitstream is truncated`。契约
   `rar4_create::create_rar4_solid_empty_member_keeps_the_chain_readable`。
 
+- **成员路径上的链接一律换成真目录/真文件，绝不穿过去写**：官方 7.23 解
+  `sub/c.txt` 到目标目录时，若 `sub` 是 junction/symlink（指向目标外或目标内都一样），
+  它删掉链接、建真目录、文件落在目标里；我们原先对"指向外"的那种直接
+  `security: entry ... resolves outside the destination directory` 退 2、整轮中止，
+  对"指向内"的则穿过链接写进链接目标——两条都与官方不一致。现在
+  `dest::replace_linked_ancestors` 在包含性检查之前把父链上的目录链接换成真目录
+  （Windows 用 `FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT` 判目录链接，
+  **不能**用 `is_dir()`——reparse 位会压过目录位，`symlink_metadata().is_dir()` 对它
+  返回 false；再用 `fs::read_link` 成功与否排除云客户端那种"目录形状但不是链接"的
+  reparse 点，否则会把用户的同步目录删掉），目录成员也走
+  `members::materialize_directory` 的同一条替换。硬链接是反向差异：官方会**穿过硬
+  链接**改到外部原件，我们按"替换"处理，外部原件不动——这条保留，因为我们更安全。
+  契约 `crates/rar-cli/tests/cli_behavior/parity2.rs::extracting_through_a_directory_junction_replaces_the_link`。
+
 - **不安全链接目标只跳过该链接、不中止整轮**（记进
   `ExtractionReport::refused`，与 `-o-` 的 `skipped` 分开，exit 1）；
   链接目标的校验在删除既有目标**之前**。

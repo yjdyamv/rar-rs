@@ -668,6 +668,11 @@ pub(crate) fn safe_dest_path_with_correction(
         // ancestor is canonicalized (resolving any symlink on the way)
         // and the remaining plain components are appended verbatim.
         fs::create_dir_all(dest_dir)?;
+        // WinRAR replaces a link standing in for the member's parent
+        // directory instead of writing through it (and instead of refusing
+        // when it points outside), so do that before the containment check
+        // below canonicalizes the parent.
+        replace_linked_ancestors(dest_dir, parent);
         let canon_dest = dest_dir.canonicalize()?;
         let canon_parent = canonicalize_with_tail(parent, dest_dir);
         if !canon_parent.starts_with(&canon_dest) {
@@ -677,6 +682,74 @@ pub(crate) fn safe_dest_path_with_correction(
         }
     }
     Ok((dest_path, corrected))
+}
+
+/// Whether `path` is a link that stands for a directory (a Windows junction,
+/// a mount point or a directory symlink, a Unix directory symlink).
+pub(crate) fn is_directory_link(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return false;
+        };
+        let attributes = meta.file_attributes();
+        // A directory symlink or junction carries both bits, and `is_dir()`
+        // reads false for them because the reparse point wins. `read_link`
+        // rules out directory-shaped reparse points that are not links (the
+        // ones a cloud client leaves behind), which must not be deleted.
+        attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+            && attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            && fs::read_link(path).is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+    }
+}
+
+/// Remove a directory link without touching what it points at: `remove_dir`
+/// drops a junction or a directory symlink on Windows, `remove_file` drops a
+/// symlink on Unix.
+pub(crate) fn remove_directory_link(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        fs::remove_dir(path)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::remove_file(path)
+    }
+}
+
+/// Drop the links an entry's parent chain runs through.
+///
+/// WinRAR never writes a member's bytes through a link: when a junction or
+/// symlink stands where the member's parent directory has to be, it removes
+/// the link, creates a real directory and extracts there — so `sub/c.txt`
+/// lands inside the destination even if `sub` was a junction somewhere else.
+/// Doing the same keeps the containment check below meaningful (it would
+/// otherwise reject the escaping link, which official does not) and stops a
+/// link inside the destination from redirecting the bytes.
+///
+/// Only components strictly inside `dest_dir` are considered, and only the
+/// link itself is removed; the directory it points at is left alone.
+fn replace_linked_ancestors(dest_dir: &Path, parent: &Path) {
+    let Ok(relative) = parent.strip_prefix(dest_dir) else {
+        return;
+    };
+    let mut current = dest_dir.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        if !is_directory_link(&current) {
+            continue;
+        }
+        if remove_directory_link(&current).is_ok() {
+            let _ = fs::create_dir(&current);
+        }
+    }
 }
 
 /// The archive-relative, slash-separated directory that holds a link
