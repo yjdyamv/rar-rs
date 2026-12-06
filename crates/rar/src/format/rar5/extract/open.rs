@@ -832,9 +832,12 @@ fn rebuild_catalog_capped(
     // while a missing part (refused above) and a truncated service block (its
     // own report) both have their own diagnostics; a bare `-v` listing walks
     // non-final volumes on their own, which never carry the end block.
+    //
+    // `pending` deliberately does not gate this: a solid member whose data
+    // area runs past the end of a single-volume file leaves the member
+    // pending too, and that is exactly the truncation official reports.
     cx.read_ctx_mut().catalog_truncated = builder.truncated_mid_block
         && builder.truncated_service.is_none()
-        && builder.pending.is_none()
         && cx.volume_paths().len() <= 1;
     cx.read_ctx_mut().salvage_damaged = builder.damaged;
     cx.read_ctx_mut().main_header_damaged = builder.main_damaged;

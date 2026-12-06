@@ -500,7 +500,10 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `!saw_endarc`，两者都只认单一来源（分卷缺卷走 6 的那条路，裸 `-v` 会单独打开非末卷）。
   RAR5 的 QO 目录还会让这个错误被 `ensure_complete_catalog` 吞掉（它要让 `-qo` 坏头
   归档仍能列出），所以错误路径先把 `catalog_truncated` 写进 `ReadState`，CLI 再报；
-  `t` 只在该成员全部校验通过时才打这条通知（有 CRC 错时按 3 走）。回归用例：
+  `t` 只在该成员全部校验通过时才打这条通知（有 CRC 错时按 3 走）。判据不能顺手带上
+  "`pending` 为空"：solid 成员的压缩数据越过单卷文件末尾也会留下 `pending`，而那正是
+  官方报 1 的情形；真正要排除的是分卷集（`volume_paths().len() > 1`）与自带诊断的
+  截断 service 块。回归用例：
   `crates/rar-cli/tests/cli_behavior/parity2.rs::listing_a_truncated_archive_warns_instead_of_reporting_success`。
   读写两边的口径不同：`d`/`rn` 把截断归档改写成合法文件后**仍退 1**（官方同样先报
   `Unexpected end of archive` 再删，空归档照样抹掉），所以编辑路径在 `apply` 之前取
