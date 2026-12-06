@@ -484,8 +484,9 @@ fn cmd_list_bare(
     let names =
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
     let rar = ops::open_reader_quick(&args.archive, password)?;
-    let damaged = ops::report_damage(&rar);
+    let mut damaged = ops::report_damage(&rar);
     ops::report_truncated_service(&rar, true);
+    damaged += ops::report_truncated_catalog(&rar);
     ops::list_bare(&rar, &args.archive, &names, service);
     ops::finish_read(damaged)
 }
