@@ -12,6 +12,9 @@ pub(crate) fn cmd_print(args: &PrintArgs) -> CliResult<()> {
     let mut rar = ops::open_reader_for_print(&args.archive, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);
     ops::report_truncated_catalog(&rar);
+    // A cut service block still leaves the member's bytes intact, so `p`
+    // prints them and then reports the truncation like extraction does.
+    ops::report_truncated_service(&rar, true);
     ops::print_members(&mut rar, &args.files, max_dict_size)?;
     ops::finish_read(damaged)
 }

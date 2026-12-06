@@ -521,6 +521,12 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `Format("RAR4: <名字>: packed payload is truncated")`，正好命中 CLI 已有的
   `checksum_failure` 识别。剩下唯一已知差异：RAR4 归档被削到只剩最后一截 ENDARC 头
   （实测 n−4 字节）时我们报截断退 1，官方报 `Corrupt header is found` 退 3。
+  `p` 另有一条：成员字节完好但 service 块被截断时，`p` 原先照样输出、退 0，官方退 1；
+  现在 `cmd_print` 也调 `ops::report_truncated_service`，`finish_read` 给出 1。
+  仍存的两处已知差异：RAR4 被削到只剩最后 4 字节（ENDARC 头）时我们退 1、官方退 3
+  `Corrupt header is found`；RAR 1.3/1.4（`-ma13`）的成员数据越过卷尾时我们的
+  `open` 直接失败，`t`/`x` 打 `Bad archive` 退 13，官方按成员报 checksum error 退 3
+  （该格式没有容错目录，`l` 仍能列出、退 0 并打一行诊断）。
   回归用例同在 `crates/rar-cli/tests/cli_behavior/parity2.rs`：
   `listing_a_truncated_archive_warns_instead_of_reporting_success`、
   `listing_a_truncated_solid_archive_warns`、
