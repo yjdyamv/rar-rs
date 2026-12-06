@@ -1865,6 +1865,12 @@ pub fn extract(
             rar.set_overwrite_prompt(Some(std::sync::Arc::new(move |path: &std::path::Path| {
                 output::prompt_overwrite(path, &all)
             })));
+        } else {
+            // No console and no `-y`/`-o+`: WinRAR prints the question and
+            // then dies on the unanswerable read; we skip instead, so a
+            // script never replaces a file it did not ask about (`-o+`
+            // clears `skip_existing` again and keeps overwriting).
+            options.skip_existing = true;
         }
     }
     let report = extract_members(rar, request, options)?;

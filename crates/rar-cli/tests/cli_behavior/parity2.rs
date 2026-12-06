@@ -4219,3 +4219,49 @@ fn extracting_through_a_directory_junction_replaces_the_link() {
         "the link target must stay untouched"
     );
 }
+
+/// Without a console and without `-y`/`-o+`, an existing destination is
+/// skipped (and the run reports it as "nothing extracted", exit 10). It used
+/// to be replaced silently, which no script asked for; official asks and dies
+/// on the unanswerable read instead.
+#[test]
+fn extracting_without_a_console_skips_an_existing_file() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"from-archive\n").unwrap();
+    let archive = dir.path().join("s.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-idq"])
+        .arg(&archive)
+        .arg("a.txt")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let dest = dir.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("a.txt"), b"existing\n").unwrap();
+    let run = |extra: &[&str]| {
+        std::process::Command::new(RAR_CLI)
+            .arg("x")
+            .args(extra)
+            .arg(&archive)
+            .current_dir(&dest)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let skipped = run(&[]);
+    assert_eq!(skipped.status.code(), Some(10));
+    assert_eq!(
+        std::fs::read(dest.join("a.txt")).unwrap(),
+        b"existing\n",
+        "the file must stay untouched"
+    );
+    let replaced = run(&["-o+"]);
+    assert_eq!(replaced.status.code(), Some(0));
+    assert_eq!(
+        std::fs::read(dest.join("a.txt")).unwrap(),
+        b"from-archive\n"
+    );
+}

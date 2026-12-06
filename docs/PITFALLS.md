@@ -270,7 +270,12 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   组与官方一致，差别只在**只写回落在前缀里的字节、记录自身永不改写**，故能逐字节修复同样损坏。互操作测试因此用伪随机成员数据。
 - **无控制台且非静默时的覆盖询问**：官方先打印再读 stdin 失败并
   `Program aborted`；我们直接按跳过处理（不询问、继续、全跳则 exit 10）。同一
-  TTY 场景与官方一致。
+  TTY 场景与官方一致。判据在 `ops::extract` 的 `wants_prompt()` 分支里，**必须有
+  非交互的 else 分支**（`options.skip_existing = true`）：漏了它 `skip_existing`
+  保持默认 false，脚本里一句 `rar x arc` 就会**静默覆盖**已存在的文件（实测退 0、
+  内容被换掉），正好是"没让我覆盖却覆盖了"的坏事。`-idq` 仍按"静默即回答 Yes"
+  覆盖，`-o+`/`-y` 照旧覆盖。契约
+  `crates/rar-cli/tests/cli_behavior/parity2.rs::extracting_without_a_console_skips_an_existing_file`。
 - **RAR4 成员注释（`cf`）是 `CMT` 子块，不是 `COMM_HEAD`**：member 数据之后是一个
   `NEWSUB`（0x7a）`CMT` 块，`attr` 最高位（`0x80000000`）标记「属于成员」
   （归档注释同形但该位为 0），flag 上带 `FHD_SOLID`（0x0010），payload 用 `0x33`
