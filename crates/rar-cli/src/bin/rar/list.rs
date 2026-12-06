@@ -121,9 +121,16 @@ pub(crate) fn cmd_find(cmd: &str, args: &[String], password: Option<&str>) -> Cl
         .filter(|entry| crate::name_policy::member_matches(entry.name(), masks, &[]))
         .map(|entry| (entry.id(), entry.name().to_string()))
         .collect();
+    // A member whose payload cannot be read (truncated archive, CRC mismatch)
+    // is a failure to report and exit 3, not a member to skip silently.
+    let mut failures: Vec<(String, rar_rs::RarError)> = Vec::new();
     for (id, name) in entries {
-        let Ok(data) = rar.read_entry(id) else {
-            continue;
+        let data = match rar.read_entry(id) {
+            Ok(data) => data,
+            Err(error) => {
+                failures.push((name, error));
+                continue;
+            }
         };
         let haystack = folded(&data);
         let mut hit = if needle.is_empty() {
@@ -158,6 +165,11 @@ pub(crate) fn cmd_find(cmd: &str, args: &[String], password: Option<&str>) -> Cl
         crate::info!("  {context}");
     }
     crate::info!("Done");
+    if !failures.is_empty() {
+        let code =
+            ops::report_member_failures(failures.iter().map(|(name, error)| (name.clone(), error)));
+        return Err(error::CliError::silent(code));
+    }
     ops::finish_read(damaged)
 }
 
@@ -361,6 +373,9 @@ pub(crate) fn cmd_info(args: &ArchiveArgs) -> CliResult<()> {
     let rar = ops::open_reader_quick(&args.archive, args.password.password.as_deref())?;
     let damaged = ops::report_damage(&rar);
     ops::report_truncated_service(&rar, true);
+    // `rar i` reads the members to report its sums, so a truncated archive is
+    // an error (exit 3), not a listing warning.
+    let truncated = ops::report_truncated_catalog(&rar);
 
     let files: Vec<_> = rar.entries().filter(|e| !e.is_dir()).collect();
     let dirs: Vec<_> = rar.entries().filter(|e| e.is_dir()).collect();
@@ -379,6 +394,9 @@ pub(crate) fn cmd_info(args: &ArchiveArgs) -> CliResult<()> {
         );
     }
 
+    if truncated > 0 {
+        return Err(error::CliError::silent(error::EXIT_CRC));
+    }
     crate::ops::finish_read(damaged)
 }
 
