@@ -2375,6 +2375,10 @@ pub fn print_members(
             .to_string();
         if let Err(error) = rar.copy_entry_to_with_options(id, &mut out, options.clone()) {
             let error = CliError::from(error).context(name);
+            // What the decoder managed to produce before failing still belongs
+            // on stdout (official streams the readable prefix, then reports),
+            // and the buffered writer would drop it on the way out.
+            let _ = out.flush();
             // `p` streams payload to stdout, so diagnostics go to stderr with
             // the blank line official tools put before them.
             if let Some((member, truncated)) = checksum_failure(&error) {
