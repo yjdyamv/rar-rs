@@ -573,7 +573,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "rar-cli"
-version = "0.19.1"
+version = "0.19.2"
 dependencies = [
  "clap",
  "crc32fast",
@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "rar-rs"
-version = "0.19.1"
+version = "0.19.2"
 dependencies = [
  "aes",
  "crc32fast",
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "rar-rs-napi"
-version = "0.19.1"
+version = "0.19.2"
 dependencies = [
  "napi",
  "napi-build",
