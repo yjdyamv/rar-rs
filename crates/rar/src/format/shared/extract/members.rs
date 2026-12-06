@@ -364,10 +364,18 @@ where
                 return Ok(());
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(RarError::Io(error)),
+            // The destination cannot be created (a directory that denies
+            // writes, a read-only parent): official names the member and
+            // exits 9, not the raw I/O error (exit 6) this used to be.
+            Err(error) => return Err(RarError::create(dest_path, error.to_string())),
         }
     }
-    let (tmp_path, mut file) = create_temp(dest_path)?;
+    // A destination we cannot create the staging name in is a create
+    // failure (exit 9) with the member named, the way official reports
+    // `Cannot create <name>` for a directory that denies writes — not a raw
+    // I/O error (exit 6, the code for a failed open).
+    let (tmp_path, mut file) =
+        create_temp(dest_path).map_err(|error| RarError::create(dest_path, error.to_string()))?;
     let result = (|| -> RarResult<()> {
         produce(&mut file)?;
         file.flush()?;

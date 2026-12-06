@@ -667,13 +667,20 @@ pub(crate) fn safe_dest_path_with_correction(
         // parent usually does not exist yet, so its nearest existing
         // ancestor is canonicalized (resolving any symlink on the way)
         // and the remaining plain components are appended verbatim.
-        fs::create_dir_all(dest_dir)?;
+        // Both the destination directory and its canonical form are part of
+        // creating the member: a destination that denies writes must surface
+        // as `cannot create <member>` (exit 9), the way official names it,
+        // not as a raw I/O error (exit 6).
+        fs::create_dir_all(dest_dir)
+            .map_err(|error| RarError::create(&dest_path, error.to_string()))?;
         // WinRAR replaces a link standing in for the member's parent
         // directory instead of writing through it (and instead of refusing
         // when it points outside), so do that before the containment check
         // below canonicalizes the parent.
         replace_linked_ancestors(dest_dir, parent);
-        let canon_dest = dest_dir.canonicalize()?;
+        let canon_dest = dest_dir
+            .canonicalize()
+            .map_err(|error| RarError::create(&dest_path, error.to_string()))?;
         let canon_parent = canonicalize_with_tail(parent, dest_dir);
         if !canon_parent.starts_with(&canon_dest) {
             return Err(RarError::security(format!(

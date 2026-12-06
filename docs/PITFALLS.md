@@ -412,6 +412,13 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `RAR 2.9 bitstream is truncated`。契约
   `rar4_create::create_rar4_solid_empty_member_keeps_the_chain_readable`。
 
+- **解压写不进去是 create 错（9），不是 I/O 错（6）**：目标目录拒绝写入时，
+  旧代码把 `create_dir_all`/`canonicalize`/`create_new` 探针/`create_temp` 的错误
+  原样冒成 `RarError::Io`，CLI 打 `I/O error: 拒绝访问。 (os error 5)` 退 6；官方打
+  `Cannot create <成员>` + 原因退 9。这四处现在都包成 `RarError::create(dest_path, …)`，
+  消息里带成员名。别顺手把它做成"任意 `PermissionDenied` 都算 9"：打开归档被拒是 6
+  （`open_denied` 那条），两类错误的差别是"读不到归档"与"写不进目标"。
+
 - **成员路径上的链接一律换成真目录/真文件，绝不穿过去写**：官方 7.23 解
   `sub/c.txt` 到目标目录时，若 `sub` 是 junction/symlink（指向目标外或目标内都一样），
   它删掉链接、建真目录、文件落在目标里；我们原先对"指向外"的那种直接
