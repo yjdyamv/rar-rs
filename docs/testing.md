@@ -1,6 +1,6 @@
 # Testing
 
-> Last verified: 2026-12-05 @ `3e206ee5`; every timing number here is a
+> Last verified: 2026-12-06 @ `e849c14b`; every timing number here is a
 > host-specific snapshot, not a contract.
 
 How the suite is organized, what it costs, and the traps to know before changing

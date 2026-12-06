@@ -5,7 +5,7 @@ the map: the job graph, what each job is allowed to prove, what it costs, and
 what was deliberately left out. The workflow file stays the source of truth —
 when the two disagree, fix one of them in the same commit.
 
-> Last verified: 2026-12-05 @ `3e206ee5`; implementation details are
+> Last verified: 2026-12-06 @ `e849c14b`; implementation details are
 > authoritative in the workflow file.
 
 ## The graph
