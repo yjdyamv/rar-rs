@@ -369,11 +369,10 @@ fn cli_extraction_count_uses_library_destination_resolution() {
     }
 }
 
-/// A hostile stored name fails extraction with the library's security error
-/// and never escapes the destination; the count resolves through the same
-/// policy, so the member cannot be reported as written.
+/// A hostile stored name is clamped (WinRAR's rule: `..` pops, a leading
+/// separator is dropped) so it lands inside the destination and never escapes.
 #[test]
-fn cli_extraction_rejects_unsafe_member_names() {
+fn cli_extraction_clamps_unsafe_member_names() {
     let dir = make_temp_dir();
     let archive = dir.path().join("evil.rar");
     {
@@ -388,14 +387,15 @@ fn cli_extraction_rejects_unsafe_member_names() {
     }
 
     let out = run(RAR_CLI, &["x", "--dest", "out", "evil.rar"], dir.path());
-    assert!(!out.status.success(), "unsafe member must fail extraction");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("security"), "{stderr}");
+    assert!(out.status.success(), "{out:?}");
     assert!(
         !dir.path().join("escape.txt").exists(),
         "traversal member escaped the destination"
     );
-    assert!(!dir.path().join("out").join("escape.txt").exists());
+    assert_eq!(
+        std::fs::read(dir.path().join("out").join("escape.txt")).unwrap(),
+        b"nope"
+    );
 }
 
 /// Repeated directory arguments store every directory and file once, like

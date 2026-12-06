@@ -446,7 +446,12 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `aux.txt`/`NUL.log`
   不动。`-oni`（`ExtractOptions::allow_incompatible_names`）跳过设备名前缀，但
   `:` 与尾部点/空格仍归一（我们选不丢名字的安全处理）。
-  护栏不变：空名/绝对路径/`..`/NUL 仍拒。官方的
+  空名与 NUL 仍拒。**`..` 与开头的分隔符不是拒绝而是"夹紧"**：官方解
+  `/abs/a.txt` 落 `abs/a.txt`、`../../a.txt` 落 `a.txt`、`sub/../a.txt` 落
+  `a.txt`（`..` 弹掉上一级，在根上直接丢），我们原先整轮
+  `security: … contains a '..' traversal component` 退 2、一个文件都不出——官方
+  用 `-ap..\` 造的归档我们根本解不出来。现在 `sanitize_archive_path_corrected`
+  同样夹紧（弹栈实现，永远不会越过根），空路径仍拒。官方的
   `WARNING: Attempting to correct the invalid ... name` 走 stderr 且 `-idq`
   不抑制，由 `ExtractionReport::corrected` 携带。
 - **目的地类型冲突两个方向都要成功**：文件压同名空目录 → 删空目录再装；

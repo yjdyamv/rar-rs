@@ -5,15 +5,19 @@ use crate::error::{RarError, RarResult};
 
 /// Sanitize an archive member name for safe extraction.
 ///
-/// Rejects empty names, absolute paths, `..` traversal components and NUL
-/// bytes. Backslashes are treated as separators and redundant `.`/empty
-/// components are dropped.
+/// Rejects empty names, names that normalize to nothing and NUL bytes.
+/// Backslashes are treated as separators; redundant `.`/empty components are
+/// dropped; `..` pops the component before it and is dropped at the root, and
+/// leading separators are dropped — the same clamping WinRAR does when it
+/// extracts `-ap..\`-built archives, so no name can leave the destination.
+/// (Refusing instead used to abort a whole extraction that official completes.)
 ///
 /// Windows-only name hazards are **corrected** the way WinRAR does rather
 /// than rejected (see [`sanitize_component`]): `:` becomes `_`, a trailing
 /// dot/space becomes `_`, and an exact reserved device name gets a leading
 /// `_`. With `allow_incompatible` (WinRAR's `-oni`) the name is kept as
 /// written apart from `:`.
+///
 /// Test-only convenience wrapper: the production paths use
 /// [`sanitize_archive_path_corrected`] so they can report a device-name
 /// correction.
@@ -37,29 +41,25 @@ pub(crate) fn sanitize_archive_path_corrected(
         return Err(RarError::security("entry name contains a NUL byte"));
     }
     let normalized = name.replace('\\', "/");
-    if normalized.starts_with('/') {
-        return Err(RarError::security(format!(
-            "absolute entry name {name:?} rejected"
-        )));
-    }
-    let mut out = String::new();
+    // Clamp instead of refusing: dropping the leading separator and popping a
+    // `..` (dropping it at the root) keeps every name inside the destination,
+    // and it is what WinRAR 7.23 does — it extracts `/abs/a.txt` to
+    // `abs/a.txt` and `../../a.txt` to `a.txt`. See `safe_path` tests.
+    let mut out: Vec<String> = Vec::new();
     let mut corrected = false;
     for comp in normalized.split('/') {
         if comp.is_empty() || comp == "." {
             continue;
         }
         if comp == ".." {
-            return Err(RarError::security(format!(
-                "entry name {name:?} contains a '..' traversal component"
-            )));
+            out.pop();
+            continue;
         }
         let (comp, fixed) = sanitize_component(comp, allow_incompatible);
         corrected |= fixed;
-        if !out.is_empty() {
-            out.push('/');
-        }
-        out.push_str(&comp);
+        out.push(comp);
     }
+    let out = out.join("/");
     if out.is_empty() {
         return Err(RarError::security(format!(
             "entry name {name:?} resolves to an empty path"
@@ -249,8 +249,12 @@ mod tests {
         assert!(sanitize_archive_path("a/b.txt", false).is_ok());
         assert!(sanitize_archive_path("", false).is_err());
         assert!(sanitize_archive_path("a\0b", false).is_err());
-        assert!(sanitize_archive_path("/etc/passwd", false).is_err());
-        assert!(sanitize_archive_path("a/../b", false).is_err());
+        // Clamped, not refused — WinRAR extracts both of these.
+        assert_eq!(
+            sanitize_archive_path("/etc/passwd", false).unwrap(),
+            "etc/passwd"
+        );
+        assert_eq!(sanitize_archive_path("a/../b", false).unwrap(), "b");
         // Redundant components are dropped, not rejected.
         assert_eq!(sanitize_archive_path("a/./b//c", false).unwrap(), "a/b/c");
     }
@@ -301,10 +305,10 @@ mod tests {
                 "{input:?} under -oni"
             );
         }
-        // `.. ` is corrected to `.._`, so it can never walk out; the exact
-        // `..` component is still rejected.
+        // `.. ` is corrected to `.._`, so it can never walk out; an exact
+        // `..` component pops its parent and is dropped at the root.
         assert_eq!(sanitize_archive_path(".. ", false).unwrap(), ".._");
-        assert!(sanitize_archive_path("../x", false).is_err());
+        assert_eq!(sanitize_archive_path("../x", false).unwrap(), "x");
     }
 
     /// POSIX has neither device names, trailing-dot normalization nor ADS

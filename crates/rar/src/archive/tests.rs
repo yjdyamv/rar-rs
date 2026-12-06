@@ -1298,21 +1298,24 @@ fn multivolume_open_from_any_part() {
 
 #[test]
 fn sanitize_archive_path_rejects_unsafe_names() {
-    for bad in [
-        "",
-        "../evil",
-        "a/../../b",
-        "/etc/passwd",
-        "//server/share",
-        "file.txt\0",
-        ".",
-        "./",
-    ] {
+    for bad in ["", "file.txt\0", ".", "./"] {
         assert!(
             sanitize_archive_path(bad, false).is_err(),
             "{bad:?} should be rejected"
         );
     }
+    // `..` and leading separators are clamped, not refused: WinRAR extracts
+    // these and clamping keeps them inside the destination.
+    assert_eq!(sanitize_archive_path("../evil", false).unwrap(), "evil");
+    assert_eq!(sanitize_archive_path("a/../../b", false).unwrap(), "b");
+    assert_eq!(
+        sanitize_archive_path("/etc/passwd", false).unwrap(),
+        "etc/passwd"
+    );
+    assert_eq!(
+        sanitize_archive_path("//server/share", false).unwrap(),
+        "server/share"
+    );
     // Drive/ADS names no longer reject: on Windows they are corrected the way
     // WinRAR does (`:` becomes `_`), and POSIX extracts them literally.
     #[cfg(windows)]
