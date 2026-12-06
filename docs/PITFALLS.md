@@ -584,9 +584,15 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   容错重扫接住、报成"归档被截断"退 1——仍然非零，但不是官方的码；回归用例用
   **小成员**（几 KB）才能走到 ENDARC 那条路：
   `crates/rar-cli/tests/cli_behavior/parity2.rs::listing_reports_a_corrupt_end_block`。
-  仍存的差异：RAR5 主头本身坏掉（body 解析失败）时我们打一行
-  `CRC mismatch in block header: …` 退 3，官方会继续列出成员并打
-  `Corrupt header is found`、`Unexpected end of archive`、`Main archive header is corrupt`。
+  仍存的差异（都只是措辞，退出码一致）：RAR5 主头本身坏掉（body 解析失败）时我们打
+  一行 `CRC mismatch in block header: …` 退 3，官方会继续列出成员并打
+  `Corrupt header is found`、`Unexpected end of archive`、`Main archive header is corrupt`；
+  `-hp -qo` 归档里翻 ENCR/QO 头区的字节（实测偏移 40）我们同样只打那一行，官方打
+  `Corrupt header is found` + `Main archive header is corrupt`；翻成员头区（偏移
+  60/80）我们先过 header 解密、报 `Main archive header is corrupt`
+  /`a.txt - the file header is corrupt`，官方报的是
+  `Checksum error in the encrypted file hp.rar`。要对齐这几句得仿官方的"加密头校验"
+  路径，收益仅是文案，暂不做。
 
 - **只读归档：任何写命令都不许碰，退出码按命令分**：Windows 上 `create_new` 探针对已存在的
   目录给 5，`ReplaceFileW` 对只读目标给 5，而 `unlink` **无视**只读属性——所以"归档变空就删掉
