@@ -572,6 +572,15 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `extracting_a_truncated_archive_reports_it`。方法论：把每种写法的归档按 1/8、1/4…n−4
   等十个切点各试 `l`/`t`/`x`，两工具逐项对比退出码——比盯单个样例容易发现问题。
 
+- **`unrar` 不是 `rar` 的别名，报表要各接一遍**：两个二进制共用 `ops`，但列表/解压
+  各自的入口函数是分开写的。`rar` 侧补了"截断/损坏/校验失败"的报告后，`unrar` 仍在
+  静默（`l` 退 0）、把 ENDARC 损坏报成截断（1）、把被截断的载荷报成 `RAR format
+  error … packed payload is truncated`（2）。现在 `crates/rar-cli/src/bin/unrar.rs`
+  的 `cmd_list`/`cmd_list_bare`/`cmd_list_technical` 都加
+  `ops::report_truncated_catalog`，`extract_one` 复刻 `rar` 的错误映射（错密码 11 +
+  `Incorrect password for <成员>`，校验失败 3 + `<成员> - checksum error`（截断时再
+  加 `Unexpected end of archive`）+ `Total errors: n`）。改动任何一个二进制的报告
+  路径，都要回 `unrar.rs` 对照一遍。
 - **ENDARC 的 CRC 也要校验**：容错读（`read_block_tolerant`）对坏 CRC 返回
   `BlockMeta { damaged: true }` 而不报错，`scan_source` 的 `BLOCK_TYPE_END_ARCHIVE`
   分支只做了 `let _ = EndOfArchiveHeader::from_raw(raw)?`，把 `damaged` 丢了——于是把
