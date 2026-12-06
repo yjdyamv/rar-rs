@@ -204,9 +204,15 @@ fn extract_rejects_unsafe_entry_names() {
     let dir = make_temp_dir();
     let out = dir.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
-    // Names that escape on any host are refused; a drive/ADS colon is a
-    // Windows host hazard that is *corrected* (`:` -> `_`), not refused.
-    for bad in ["../evil.txt", "/etc/passwd", "a/../../b"] {
+    // Names that escape are clamped into the destination, which is what
+    // WinRAR does: refusing aborted the whole run where official completes it
+    // with the file inside `out`. A drive/ADS colon is a Windows host hazard
+    // that is *corrected* (`:` -> `_`) instead.
+    for (bad, landed) in [
+        ("../evil.txt", "evil.txt"),
+        ("/etc/passwd", "etc/passwd"),
+        ("a/../../b", "b"),
+    ] {
         let path = dir
             .path()
             .join(format!("evil-{}.rar", bad.replace(['/', ':'], "_")));
@@ -216,13 +222,14 @@ fn extract_rejects_unsafe_entry_names() {
             rar.finish().unwrap();
         }
         let mut rar = ArchiveReader::open(&path).unwrap();
-        let err = rar
+        let report = rar
             .extract_all_with_options(&out, rar_rs::ExtractOptions::default())
-            .unwrap_err();
-        assert!(err.to_string().contains("security"), "{bad}: {err}");
+            .unwrap();
+        assert!(report.failures().is_empty(), "{bad}: {report:?}");
+        assert!(out.join(landed).is_file(), "{bad} must land at {landed}");
     }
-    assert!(!out.join("evil.txt").exists());
     assert!(!dir.path().join("evil.txt").exists());
+    assert!(!dir.path().join("etc").exists());
 
     // A drive-looking name is an ordinary relative path on POSIX and a
     // sanitized one on Windows.
