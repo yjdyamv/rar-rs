@@ -491,6 +491,7 @@ pub(crate) fn add_rar4_data(
                 false,
                 member_unp_ver,
                 level,
+                is_dir,
             )?;
             push_rar4_entry(
                 cx,
@@ -539,6 +540,7 @@ pub(crate) fn add_rar4_data(
                     comment: comment.clone(),
                     unp_ver: member_unp_ver,
                     level,
+                    directory: is_dir,
                 };
                 emit_rar4_split(cx, &params, volume_size, packed_size, |_, offset, len| {
                     Ok(Cow::Borrowed(
