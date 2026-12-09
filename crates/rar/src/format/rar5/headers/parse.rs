@@ -1215,8 +1215,20 @@ pub(crate) fn main_header_locator_fields(
 /// archive start (after the 8-byte signature), matching how the writer
 /// patches the field at close time.
 pub(crate) fn locator_quick_open_offset(extra: &[u8]) -> Option<u64> {
+    locator_offsets(extra).0
+}
+
+/// Read both locator offsets from a main archive header's extra area. The
+/// fields are present only when their flag bit is set, and a record may carry
+/// either or both of them.
+pub(crate) fn locator_offsets(extra: &[u8]) -> (Option<u64>, Option<u64>) {
+    locator_offsets_inner(extra).unwrap_or((None, None))
+}
+
+fn locator_offsets_inner(extra: &[u8]) -> Option<(Option<u64>, Option<u64>)> {
     const LOCATOR_TYPE: u64 = 0x01;
     const LOCATOR_FLAG_QUICK_OPEN: u64 = 0x0001;
+    const LOCATOR_FLAG_RECOVERY: u64 = 0x0002;
     let mut e = 0usize;
     while e < extra.len() {
         let (rec_size, n) = vint::decode_from_slice(extra, e).ok()?;
@@ -1231,11 +1243,18 @@ pub(crate) fn locator_quick_open_offset(extra: &[u8]) -> Option<u64> {
         if rec_type == LOCATOR_TYPE {
             let (flags, fn_) = vint::decode_from_slice(extra, e).ok()?;
             e += fn_;
+            let mut quick_open = None;
+            let mut recovery = None;
             if flags & LOCATOR_FLAG_QUICK_OPEN != 0 {
-                let (qo, _) = vint::decode_from_slice(extra, e).ok()?;
-                return Some(qo);
+                let (value, vn) = vint::decode_from_slice(extra, e).ok()?;
+                e += vn;
+                quick_open = Some(value);
             }
-            return None;
+            if flags & LOCATOR_FLAG_RECOVERY != 0 {
+                let (value, _) = vint::decode_from_slice(extra, e).ok()?;
+                recovery = Some(value);
+            }
+            return Some((quick_open, recovery));
         }
         e = rec_end;
     }

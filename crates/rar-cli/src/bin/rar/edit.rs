@@ -28,27 +28,60 @@ pub(crate) fn open_editor_or(
     password: Option<&str>,
     missing_code: i32,
 ) -> CliResult<rar_rs::ArchiveEditor> {
-    let map = |error: rar_rs::RarError| {
-        if matches!(&error, rar_rs::RarError::Io(e) if e.kind() == std::io::ErrorKind::NotFound) {
-            return CliError::silent(missing_code);
-        }
-        // A set with a missing part cannot be edited: the whole set is repacked,
-        // so the gap is not damage to work around. `d` answers 6 (Program
-        // aborted) and `ch`/`cw`/`c`/`rn` 10, matching official 6.23/7.23.
-        let message = error.to_string();
-        if crate::ops::missing_volume_member(&message).is_some() {
-            return crate::ops::cannot_modify_volume();
-        }
-        CliError::from(error).context("open")
-    };
-    let mut editor = match password {
-        Some(pw) if !pw.is_empty() => {
-            rar_rs::ArchiveEditor::open_with_password(path, pw).map_err(map)?
-        }
-        _ => rar_rs::ArchiveEditor::open(path).map_err(map)?,
-    };
+    let mut editor = try_open_editor(path.as_ref(), password)
+        .map_err(|error| map_open_error(error, missing_code))?;
     editor.set_cancel_flag(crate::ops::time_limit_flag());
     Ok(editor)
+}
+
+/// Map a raw open failure onto the CLI's exit codes: a missing archive exits
+/// with `missing_code` (6 for `d`, 10 for `ch`/`cw`/`c`/`rn`), and a set with
+/// a missing part is refused as "cannot modify volume" because the rebuild
+/// paths need every part.
+fn map_open_error(error: rar_rs::RarError, missing_code: i32) -> CliError {
+    if matches!(&error, rar_rs::RarError::Io(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return CliError::silent(missing_code);
+    }
+    // A set with a missing part cannot be edited: the whole set is repacked,
+    // so the gap is not damage to work around. `d` answers 6 (Program
+    // aborted) and `ch`/`cw`/`c`/`rn` 10, matching official 6.23/7.23.
+    let message = error.to_string();
+    if crate::ops::missing_volume_member(&message).is_some() {
+        return crate::ops::cannot_modify_volume();
+    }
+    CliError::from(error).context("open")
+}
+
+/// Open an editor without the CLI's error mapping: `ch -rr` needs the raw
+/// error to tell a set with a missing part (which the volume surgery can still
+/// handle) from a real open failure.
+fn try_open_editor(
+    path: &std::path::Path,
+    password: Option<&str>,
+) -> Result<rar_rs::ArchiveEditor, rar_rs::RarError> {
+    match password {
+        Some(pw) if !pw.is_empty() => rar_rs::ArchiveEditor::open_with_password(path, pw),
+        _ => rar_rs::ArchiveEditor::open(path),
+    }
+}
+
+/// Read the `-z` comment input: a bare `-z` reads stdin, `-z<file>` reads the
+/// named file (the same rule `rar c` follows). The bytes stay unencoded; the
+/// caller runs WinRAR's charset conversion.
+fn read_comment_switch(misc: &common::MiscSwitches) -> CliResult<Vec<u8>> {
+    use std::io::Read;
+    let file = misc.comment_file.as_deref().unwrap_or_default();
+    let mut comment = Vec::new();
+    if file.is_empty() {
+        std::io::stdin()
+            .read_to_end(&mut comment)
+            .map_err(|e| format!("stdin: {e}"))?;
+    } else {
+        std::fs::File::open(file)
+            .and_then(|mut handle| handle.read_to_end(&mut comment))
+            .map_err(|e| format!("read comment file {file}: {e}"))?;
+    }
+    Ok(comment)
 }
 
 /// Resolve delete names onto an [`rar_rs::EditPlan`] by exact stored name.
@@ -665,11 +698,72 @@ pub(crate) fn cmd_change(
     let original_mtime = std::fs::metadata(archive_path)
         .and_then(|meta| meta.modified())
         .ok();
-    let mut editor = open_editor_or(
-        &args.archive,
-        args.password.password.as_deref(),
-        crate::error::EXIT_NO_FILES,
-    )?;
+    // `ch -rr` only ever rewrites the volume it is given: the record is
+    // spliced in front of that volume's end block and the set's other volumes
+    // stay byte-identical. A missing part therefore does not block it, and
+    // `Rar.exe` rewrites the opened volume even when the set is incomplete.
+    let recovery_only = !args.lowercase
+        && !args.uppercase
+        && misc.comment_file.is_none()
+        && args.recovery_percent.is_some()
+        && args.recovery_sectors.is_none()
+        && !misc.restores_archive_metadata();
+    // `ch -z` rewrites the comment the same way: the `CMT` block lives in one
+    // volume, so a set with a missing part is still editable (official 6.23/
+    // 7.23 rewrite the given volume and exit 0). Combining it with `-rr` falls
+    // through to the whole-set rebuild, which owns the record rebuild.
+    let comment_only = !args.lowercase
+        && !args.uppercase
+        && misc.comment_file.is_some()
+        && args.recovery_percent.is_none()
+        && args.recovery_sectors.is_none()
+        && !misc.restores_archive_metadata();
+    let mut editor = match try_open_editor(archive_path, args.password.password.as_deref()) {
+        Ok(mut editor) => {
+            editor.set_cancel_flag(crate::ops::time_limit_flag());
+            editor
+        }
+        Err(error)
+            if comment_only && crate::ops::missing_volume_member(&error.to_string()).is_some() =>
+        {
+            info!("Processing archive {}", args.archive);
+            let comment = read_comment_switch(misc)?;
+            rar_rs::set_volume_comment(
+                archive_path,
+                &crate::charset::comment_input(comment),
+                args.password.password.as_deref(),
+            )
+            .map_err(|error| match error {
+                rar_rs::RarError::Unsupported(_) => crate::ops::cannot_modify_volume(),
+                other => CliError::from(other).context("ch"),
+            })?;
+            info!("Done");
+            return Ok(());
+        }
+        Err(error)
+            if recovery_only && crate::ops::missing_volume_member(&error.to_string()).is_some() =>
+        {
+            info!("Processing archive {}", args.archive);
+            let percent = args.recovery_percent.unwrap_or(0);
+            let inserted = if crate::ops::volume_is_rar5(archive_path) {
+                rar_rs::insert_volume_recovery_record(
+                    archive_path,
+                    percent,
+                    args.password.password.as_deref(),
+                )
+            } else {
+                rar_rs::insert_legacy_volume_recovery_record(archive_path, percent)
+            };
+            match inserted {
+                Ok(()) => info!("Done"),
+                Err(_) => return Err(crate::ops::cannot_modify_volume()),
+            };
+            return Ok(());
+        }
+        Err(error) => {
+            return Err(map_open_error(error, crate::error::EXIT_NO_FILES));
+        }
+    };
     info!("Processing archive {}", args.archive);
     if misc.restores_archive_metadata() {
         // `-amr` restores the saved name/time and ignores every other

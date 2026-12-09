@@ -134,6 +134,68 @@ pub(crate) fn volume_path_padded(
     parent.join(format!("{base}.part{part_num:0width$}.rar"))
 }
 
+/// Part number encoded in a volume file name of the set based at `base`, or
+/// `None` when the name does not belong to that set.
+///
+/// Both naming families are covered: `{base}.partN.rar` (WinRAR's default)
+/// and the RAR 1.5–4.x `{base}.rar` / `{base}.rNN` scheme.
+fn volume_part_number(name: &str, base: &str) -> Option<u64> {
+    if let Some((candidate, _width)) = extract_volume_base(name)
+        && candidate == base
+    {
+        let lower = name.to_ascii_lowercase();
+        let tail = lower.rsplit_once(".part")?.1;
+        let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+        return digits.parse().ok();
+    }
+    if legacy_volume_base(name).as_deref() != Some(base) {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".rar") {
+        return Some(1);
+    }
+    // `{base}.rNN` … `{base}.zNN`: one extension letter per hundred volumes.
+    let bytes = lower.as_bytes();
+    let letter = *bytes.get(bytes.len().checked_sub(3)?)?;
+    if !(b'r'..=b'z').contains(&letter) {
+        return None;
+    }
+    let num: u64 = lower.get(lower.len() - 2..)?.parse().ok()?;
+    Some(2 + u64::from(letter - b'r') * 100 + num)
+}
+
+/// Every volume of the set that is currently on disk, in part order.
+///
+/// Volume *discovery* stops at the first gap, which is right for reading — the
+/// scan cannot continue past a missing part — but wrong for an edit that
+/// rewrites volumes in place: the volumes after the gap belong to the set and
+/// must neither be left out of the rewrite nor be treated as stale leftovers.
+pub(crate) fn present_volume_paths(path: &Path) -> Vec<PathBuf> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let dir = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let base = volume_base_of(path);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let candidate = entry.path();
+        let Some(name) = candidate.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if let Some(number) = volume_part_number(name, &base) {
+            found.push((number, candidate));
+        }
+    }
+    found.sort_by_key(|(number, _)| *number);
+    found.into_iter().map(|(_, path)| path).collect()
+}
+
 /// Base name of a `{base}.partN.rar` / SFX `.part1.exe` (Windows) or
 /// `.part1.sfx` (elsewhere) volume file, if the name parses as one.
 fn part_volume_base(name: &str) -> Option<&str> {

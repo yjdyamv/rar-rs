@@ -1,0 +1,76 @@
+//! Setting the archive comment on one volume of a set without rebuilding it.
+//!
+//! WinRAR's `ch -z` (and `cw`) rewrites only the volume it was given: the
+//! comment is a `CMT` service block, so no member payload is recompressed and
+//! the set is never re-split. That also means a set with a missing part is
+//! still editable — exactly the case [`ArchiveEditor`] refuses, because its
+//! rewrite paths need every volume.
+//!
+//! RAR5 splices the block in place (see [`crate::format::rar5::splice`]); RAR4
+//! reuses the per-volume header edit engine, which already copies every block
+//! of every present volume verbatim and inserts the `CMT` block right after
+//! the first volume's main header.
+
+use std::path::Path;
+
+use crate::archive::RarArchive;
+use crate::error::{RarError, RarResult};
+use crate::format::rar5::RAR5_SIGNATURE;
+
+/// Replace (or, with an empty slice, remove) the archive comment of the volume
+/// at `path`, leaving the set's other volumes untouched.
+///
+/// `comment` is the encoded comment payload — the CLI applies WinRAR's charset
+/// conversion before calling in. The volume must belong to a RAR 4.x/5.x
+/// archive; header-encrypted RAR5 volumes are refused (the caller rebuilds
+/// those instead).
+pub fn set_volume_comment(path: &Path, comment: &[u8], password: Option<&str>) -> RarResult<()> {
+    let head = std::fs::read(path)?;
+    let sfx =
+        crate::detect::sfx_offset_of(&head).ok_or_else(|| RarError::format("not a RAR archive"))?;
+    let after = &head[sfx.min(head.len())..];
+    if after.starts_with(RAR5_SIGNATURE) {
+        return crate::format::rar5::splice::insert_volume_comment(path, comment);
+    }
+    if !after.starts_with(crate::detect::RAR4_SIGNATURE) {
+        return Err(RarError::unsupported(
+            "changing the archive comment is only supported for RAR 4.x/5.x volumes",
+        ));
+    }
+    // A salvage scan tolerates the missing parts: the catalog then holds the
+    // members the present volumes carry, which is all the per-volume header
+    // edit needs (it copies block streams, it never decodes a member). The
+    // post-commit re-scan is skipped: it would decode the set and fail on the
+    // missing part after the volumes were already written.
+    let mut archive = RarArchive::open_salvage(path, password)?;
+    // Discovery stops at the missing part, but the volumes after the gap are
+    // still part of the set: the per-volume rewrite uses the list both to
+    // rewrite and to tell siblings from stale leftovers, so hand it every
+    // volume that is on disk.
+    let present = crate::fs::volume::present_volume_paths(path);
+    if present.len() > archive.volume_paths.len() {
+        archive.volume_paths = present;
+    }
+    crate::archive::rar4_edit::apply_multivolume_edits(
+        &mut archive,
+        &std::collections::HashMap::new(),
+        Some(comment),
+        false,
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A missing archive keeps the library's `NotFound` category so the CLI
+    /// can answer with its own exit code.
+    #[test]
+    fn missing_volume_is_an_io_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("absent.rar");
+        let error = set_volume_comment(&path, b"x", None).unwrap_err();
+        assert!(matches!(error, RarError::Io(_)));
+    }
+}

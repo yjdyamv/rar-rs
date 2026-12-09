@@ -1,9 +1,9 @@
 # 卷集缺一卷：读写各该退几
 
 Type: task
-Status: fixed (2026-12-05) — `t`/`x`/`l`/`d`/`a`/`p` match 7.23 on both formats
-(each lists/streams what the present volumes carry); `ch` and `rr` still differ and are
-listed under 剩余差异.
+Status: fixed (2026-12-09) — `t`/`x`/`l`/`d`/`a`/`p`/`ch`/`rr`/`cw` match 7.23 on both
+formats: read commands list/stream what the present volumes carry, `ch`/`rr` rewrite only
+the volume they are given, and the remaining differences are listed under 剩余差异.
 
 ## 现象
 
@@ -34,8 +34,11 @@ listed under 剩余差异.
 | `p` | 6 | 3 | 6，先流出现场卷的字节再报 |
 | `l` | **0**，正常列出在场卷的成员 | 0 | 0 |
 | `d` | 4 `Cannot modify volume` | 4 | 4 |
-| `ch` | 6 | 6 | 4 |
-| `rr` | 0 | 0 | 4 |
+| `ch` | 6（只改被给到的卷） | 6 | 0（只改被给到的卷） |
+| `rr` | 0（只改被给到的卷） | 0 | 0 |
+
+`ch`/`rr` 的"只改被给到的卷"包括注释（`ch -z`）与内联恢复记录（`ch -rr`）：官方
+6.23/7.23 都退 0、打 `Done`，别的卷字节不变，`cw` 立刻能读出新注释。
 
 `t`/`x`/`p` 的诊断是两行：`Cannot find volume vol.partN.rar` 与
 `big.bin              - checksum error`。`l` 完全不报错——官方拿成员头里的名字、大小、
@@ -67,17 +70,23 @@ listed under 剩余差异.
    一段之后同样没有文件，按文件名推断的旧写法会让每个完整卷集的 `p part1` 也退 6。
 3. 写命令开暂存副本时遇到缺卷，报官方措辞 `Cannot modify volume`、退 4（不再漏
    `.vol.tmp` 路径），`a`/`u`/`f`/`d`/`ch`/`rr` 一致。
-4. 回归测试沿用 `crates/rar-cli/tests/cli_behavior/parity2.rs` 里的四个用例（它们原本就
+4. `ch`/`rr`/`cw` 在缺卷集上也是**单卷**手术（官方实测只改被给到的那一卷、退 0 打
+   `Done`）。`ch` 因此有两条旁路（`crates/rar-cli/src/bin/rar/edit.rs` 的
+   `recovery_only`/`comment_only`）：内联记录用 `insert_volume_recovery_record` /
+   `insert_legacy_volume_recovery_record`，注释用 `rar_rs::set_volume_comment` —— RAR5
+   把 `CMT` 块插在**主头之后**（`crates/rar/src/format/rar5/splice.rs`；放到 ENDARC
+   之前官方读不到），并给 locator 的 QO/RR 偏移加上同样的位移，RAR4 复用
+   `apply_multivolume_edits`（`rescan = false`，提交后不再重扫整集）。容错打开的
+   `volume_paths` 遇洞即停，而这个列表决定 `stale_volume_paths` 保留哪些文件，所以
+   单卷改写前先用 `fs::volume::present_volume_paths` 换成"磁盘上真实存在的每一卷"
+   ——否则洞之后的卷会被当成残卷删掉。RAR4 `cw`（读注释）在缺卷集上也走容错打开。
+5. 回归测试沿用 `crates/rar-cli/tests/cli_behavior/parity2.rs` 里的四个用例（它们原本就
    按官方 6.23 的行为写：`t`/`x` = 6 + `Cannot find volume` + `checksum error`、
    `l` 成功）；`printed_missing_volume_reports_once_and_exits_6` 现在断言 `p` 的 stdout
    是成员的存储前缀、stderr 带卷名与成员行。
 
 ## 剩余差异
 
-- `ch`（两种格式）与 `rr`（两种格式）：我们退 4 `Cannot modify volume`，7.23 退 6 / 0。
-  这不是缺陷而是策略：集级命令按 `PLAN.md` 的「一致拒绝」整集重打包，缺卷无法重打包。
-  要对齐得先决定是否允许 `ch`/`rr` 只改被给到的那一卷（7.23 在 RAR4 上确实这么干，
-  打印 `Done` 却仍退 6）。
 - RAR4 `l` 在缺**中间**卷时，头部仍是 `Details: RAR 4`（缺 `, volume`）且表尾卷号列为空，
   因为 `discover_volumes` 遇洞即停、目录只认得第 1 卷；成员行本身与官方一致。
 - 头部加密（`-hp`）的缺卷 `p`：stdout 为空、退 6（卷名与成员行正确）；7.23 先流出
@@ -93,6 +102,9 @@ rm vol.part5.rar                      # 或删中间任一卷
 rar t vol.part1.rar; echo $?          # 6，两行诊断
 rar l vol.part1.rar; echo $?          # 0
 rar a vol.part1.rar o.txt             # 4 Cannot modify volume
+rar ch -rr5% vol.part1.rar            # 0 Done，只改 vol.part1.rar
+rar ch -zcmt.txt vol.part1.rar        # 0 Done，注释落在第 1 卷
+rar cw vol.part1.rar                  # 0，打印注释
 ```
 
 ## 相关
@@ -100,6 +112,10 @@ rar a vol.part1.rar o.txt             # 4 Cannot modify volume
 - 拒绝点：`crates/rar-cli/src/ops.rs` 的 `open_reader` / `bad_archive_error` /
   `print_members` / `print_missing_volume_prefix`，`crates/rar-cli/src/bin/rar/edit.rs`
   的 `open_editor_or`。
+- 单卷手术：`crates/rar/src/format/rar5/splice.rs`、
+  `crates/rar/src/archive/volume_comment.rs`、
+  `crates/rar/src/archive/rar4_edit/engine.rs::apply_multivolume_edits`、
+  `crates/rar/src/fs/volume.rs::present_volume_paths`。
 - 库侧措辞与判定：`crates/rar/src/error.rs::missing_volume_member`，
   `crates/rar/src/format/rar5/extract/open.rs` 的 `builder.pending` 检查。
 - `docs/PITFALLS.md` 的"缺卷不是损坏"条目；`docs/CLI.md` 退出码 4/6 两行。

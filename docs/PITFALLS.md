@@ -537,6 +537,20 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   is missing its final volume`，容错扫描则把这个截断成员**发布**进目录——官方 `l` 正是
   照成员头里的名字与大小列出一行、退 0，而 `t`/`x` 在 CLI 层因缺卷拒绝（RAR4 与 RAR5
   一致，7.23 实测）。
+  `ch`/`rr`/`cw` 在缺卷集上是**单卷**操作，不是集级重打包：官方 6.23/7.23 实测
+  `ch -rr`、`ch -z` 只改被给到的那一卷、退 0 打 `Done`，`cw` 照常读出注释。为此
+  `ch` 有两条旁路（`crates/rar-cli/src/bin/rar/edit.rs` 的 `recovery_only` /
+  `comment_only`）：RAR5 的注释由 `crates/rar/src/format/rar5/splice.rs` 把 `CMT` 块
+  插在**主头之后**（放到 ENDARC 之前官方读不到：`cw` 会说 `Comment is not present`），
+  并给 locator 的 QO/RR 偏移加同样的位移——QO 记录里的成员偏移是相对记录自身的
+  （`open.rs` 的 `qo_abs.checked_sub(rel)`），所以整段平移后不用重算；RAR4 复用
+  `apply_multivolume_edits`，但要传 `rescan = false`：它在提交后会重扫整集，缺卷时
+  正是那一步报错（此时卷已经写完了）。**最容易踩的坑**：容错打开的 `volume_paths`
+  遇洞即停，只有洞之前的卷，而这个列表同时被 `stale_volume_paths` 当作"要保留的
+  文件"，于是洞之后的卷会被当成上一版留下的残卷**删掉**（实测 `ch -z` 把 `part4`/
+  `part5` 连同数据一起删了，还写出一批 `.rev`）。走单卷改写前必须用
+  `crates/rar/src/fs/volume.rs::present_volume_paths` 把列表换成"磁盘上真实存在的
+  每一卷"。
 
 - **截断的归档要报告，不能报成功**：文件在成员数据中间断掉时，旧代码的
   `l`/`lt`/`lb` 与 `t` 一律退 0——目录只是归档的一个前缀，脚本无法区分"列完了"和

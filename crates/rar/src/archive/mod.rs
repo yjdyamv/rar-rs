@@ -23,6 +23,7 @@ mod reader;
 mod reconstruct;
 mod rename;
 mod transaction;
+mod volume_comment;
 mod writer;
 
 #[cfg(test)]
@@ -71,6 +72,7 @@ pub use reader::{
     ScanStrategy, VerificationFailure, VerificationReport,
 };
 pub use reconstruct::{ReconstructReport, reconstruct_archive_path};
+pub use volume_comment::set_volume_comment;
 pub use writer::{
     AppendOptions, ArchiveWriter, CompressionLevel, EntryWriteOptions, SolidMode, ThreadCount,
     WriteEntry, WriteReport, WriterOptions,

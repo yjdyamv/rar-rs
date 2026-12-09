@@ -22,6 +22,7 @@ pub(crate) mod extract;
 pub mod headers;
 pub(crate) mod payload;
 pub(crate) mod sfx;
+pub(crate) mod splice;
 
 pub(crate) mod write;
 

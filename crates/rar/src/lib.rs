@@ -129,6 +129,7 @@ pub use recovery::rev50::{build_recovery_volumes_for_set, plan_recovery_volume_c
 // seam takes it as an injected predicate (see
 // [`StagedVolumeSet::create`]): `fs` must not depend on `recovery`, so the
 // caller above both supplies it.
+pub use archive::set_volume_comment;
 pub use recovery::inline::{insert_legacy_volume_recovery_record, insert_volume_recovery_record};
 pub use recovery::rev3::rev_name_belongs_to_set;
 pub use recovery::{

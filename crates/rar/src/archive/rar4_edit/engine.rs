@@ -49,10 +49,11 @@ use crate::recovery::legacy_rr::{build_legacy_recovery_block, recovery_sector_co
 /// header (WinRAR's placement), regardless of which part was opened. The
 /// whole set is committed through the shared multi-file transaction, so a
 /// failure restores the previous volumes.
-fn apply_multivolume_edits(
+pub(crate) fn apply_multivolume_edits(
     archive: &mut RarArchive,
     rename_map: &HashMap<usize, String>,
     comment: Option<&[u8]>,
+    rescan: bool,
 ) -> RarResult<EditSummary> {
     let replace_comment = comment.is_some();
     let mut by_name: HashMap<String, String> = HashMap::new();
@@ -239,8 +240,11 @@ fn apply_multivolume_edits(
         }
     }
     // Re-scan the committed set so the in-memory catalog and every rebuilt
-    // header CRC reflect the new bytes.
-    crate::format::shared::extract::open::open_read(archive)?;
+    // header CRC reflect the new bytes. A caller that only needs the bytes on
+    // disk (a set with a missing part cannot be re-scanned) opts out.
+    if rescan {
+        crate::format::shared::extract::open::open_read(archive)?;
+    }
     Ok(EditSummary {
         deleted: 0,
         renamed: matched.len(),
@@ -513,7 +517,7 @@ pub(crate) fn edit_rar4(
             );
         }
         let (rename_map, _) = crate::archive::rename::build_rename_map(&archive.entries, renames)?;
-        return apply_multivolume_edits(archive, &rename_map, comment);
+        return apply_multivolume_edits(archive, &rename_map, comment, true);
     }
 
     let is_solid = layout.main_flags & MHD_SOLID != 0;

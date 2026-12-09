@@ -231,6 +231,21 @@ pub(crate) fn cannot_modify_volume() -> crate::error::CliError {
     crate::error::CliError::with_code("Cannot modify volume", crate::error::EXIT_LOCKED)
 }
 
+/// Whether `path` starts a RAR5 payload (an SFX prefix is skipped). The
+/// single-volume surgeries rewrite raw blocks, so they must know the wire
+/// format before an editor is open — which is exactly the case a set with a
+/// missing part never reaches.
+#[allow(dead_code)] // `unrar` shares this module and never rewrites an archive
+pub(crate) fn volume_is_rar5(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    rar_rs::sfx_offset_of(&bytes).is_some_and(|offset| {
+        bytes.get(offset..offset + rar_rs::detect::RAR5_SIGNATURE.len())
+            == Some(rar_rs::detect::RAR5_SIGNATURE)
+    })
+}
+
 /// The member whose data needs a volume that is not there, when `message` is a
 /// missing-volume failure.
 ///

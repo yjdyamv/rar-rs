@@ -13,6 +13,7 @@ mod config;
 mod edits;
 mod fixes;
 mod formats;
+mod gap_volume_edit;
 mod input;
 mod legacy;
 mod operations;

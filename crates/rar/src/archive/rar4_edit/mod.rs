@@ -53,7 +53,7 @@ mod repack;
 mod tests;
 
 pub(crate) use comment::read_comment;
-pub(crate) use engine::{append_prelude, edit_rar4};
+pub(crate) use engine::{append_prelude, apply_multivolume_edits, edit_rar4};
 pub(crate) use layout::lock_archive;
 pub(crate) use repack::{repack_multivolume_archive, repack_solid_archive};
 

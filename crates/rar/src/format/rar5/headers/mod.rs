@@ -33,8 +33,8 @@ pub(crate) use locator::build_main_header;
 pub use parse::read_block;
 pub(crate) use parse::read_block_tolerant;
 pub(crate) use parse::{
-    BlockCursor, block_extra_area, locator_quick_open_offset, main_header_locator_fields,
-    parse_block_bytes, parse_redirect_record, parse_service_block_name,
+    BlockCursor, block_extra_area, locator_offsets, locator_quick_open_offset,
+    main_header_locator_fields, parse_block_bytes, parse_redirect_record, parse_service_block_name,
     parse_service_recovery_percent, parse_service_subdata, parse_stream_params, resync_plain_block,
     retain_extra_records, split_main_extra,
 };
