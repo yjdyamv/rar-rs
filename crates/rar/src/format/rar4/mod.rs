@@ -144,6 +144,9 @@ pub(crate) struct Rar4VolumeScan {
     /// The main header of the first volume carried MHD_NEWNUMBERING (a
     /// `.partN.rar` legacy set).
     pub new_numbering: bool,
+    /// The main header of the first volume carried MHD_VOLUME: the container
+    /// is a volume set, whether or not every part is on disk.
+    pub volume_set: bool,
     /// Set when a salvage scan had to resync past a corrupt block.
     pub damaged: bool,
     /// Set when the main header's CRC16 failed but its body parsed: official
@@ -268,6 +271,9 @@ impl Rar4VolumeScan {
                     }
                     if block.head_type == MAIN_HEAD && block.flags & MHD_NEWNUMBERING != 0 {
                         self.new_numbering = true;
+                    }
+                    if block.head_type == MAIN_HEAD && block.flags & MHD_VOLUME != 0 {
+                        self.volume_set = true;
                     }
                 }
                 FILE_HEAD => {

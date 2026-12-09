@@ -167,6 +167,13 @@ pub(crate) struct ReadState {
     /// reports `Truncated at the service block: <name>` and treats the
     /// archive as damaged even when every member is intact.
     pub truncated_service: Option<String>,
+    /// True when the main header declares a volume set (`MHD_VOLUME` for
+    /// RAR 1.5–4.x, the volume-number bit for RAR5). The listing's
+    /// `Details: …, volume` label and the totals row's `volume N` cell key
+    /// off this, not off the number of volumes that happen to be on disk: a
+    /// set with a missing part still is a volume set, and WinRAR keeps
+    /// labelling it as one.
+    pub volume_set: bool,
 }
 
 impl Default for ReadState {
@@ -186,6 +193,7 @@ impl Default for ReadState {
             main_header_damaged: false,
             end_header_damaged: false,
             truncated_service: None,
+            volume_set: false,
         }
     }
 }

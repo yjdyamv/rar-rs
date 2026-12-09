@@ -507,6 +507,17 @@ impl ArchiveReader {
             .collect()
     }
 
+    /// Whether the main header declares a volume set.
+    ///
+    /// Unlike the discovered volume list this does not depend on which parts
+    /// are on disk: a set with a missing volume still answers `true`,
+    /// which is what the listing's `Details: …, volume` label and the
+    /// totals row's `volume N` cell need (WinRAR keeps both for a set it
+    /// cannot read whole).
+    pub fn is_volume_set(&self) -> bool {
+        self.archive.read_ctx().volume_set
+    }
+
     /// Whether a legacy volume set used the newer `.partN.rar` numbering
     /// (`MHD_NEWNUMBERING`); display-only.
     pub fn is_new_numbering(&self) -> bool {

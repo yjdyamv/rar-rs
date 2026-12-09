@@ -537,6 +537,12 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `p` 正是这条）先按 16 字节向下取整再解密：完整块都能解出，缺的那半块本就没法解。
   这样 `-hp` 缺卷的 `p` 与官方逐字节相同（同一 fixture 204 368 B），不再需要把解密
   改造成跨卷流式。
+  列表的卷号标签**不能**用"磁盘上找到几卷"来判：`discover_volumes` 遇洞即停，
+  缺中间卷时只会返回 `part1`，于是 `Details:` 丢 `, volume`、表尾卷号列为空，而官方
+  照旧标（6.23 实测 `Details: RAR 4, volume` + `volume 1`）。判据是容器自己的位
+  （`ReadState::volume_set`，RAR4 `MHD_VOLUME` / RAR5 `ARCHIVE_FLAG_VOLUME`）加上
+  被给到的那一卷的**文件名号**（`ops::volume_number_from_name`，`part4` → 4、
+  旧编号 `set.r00` → 2）——位置法在缺洞后就不准了。
   分卷扫描的 `finish` 也要分严格/容错：严格扫描把仍挂起的成员报成 `split member …
   is missing its final volume`，容错扫描则把这个截断成员**发布**进目录——官方 `l` 正是
   照成员头里的名字与大小列出一行、退 0，而 `t`/`x` 在 CLI 层因缺卷拒绝（RAR4 与 RAR5

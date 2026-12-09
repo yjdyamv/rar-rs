@@ -147,3 +147,57 @@ fn cli_rar4_single_file_stays_single_on_append() {
     assert!(single.exists(), "the single RAR4 file stays single");
     assert!(test_ok(dir.path(), &single));
 }
+
+/// Listing a set that lost a middle part. WinRAR still calls it a volume set:
+/// the header keeps `Details: …, volume` and a legacy totals row keeps the
+/// `volume N` cell, with `N` the number of the file the user named. Measured
+/// against 6.23, which reports `RAR 4` for the whole legacy family and
+/// `volume 1` for the row (7.23 words the family `RAR 1.5` but keeps both
+/// fields).
+#[test]
+fn cli_listing_keeps_the_volume_labels_of_a_set_with_a_hole() {
+    let data = pseudo_random_bytes(60_000, 11);
+    for (flags, details) in [
+        (Vec::new(), "Details: RAR 5, volume 1"),
+        (vec!["-ma4"], "Details: RAR 4, volume"),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in ["a.bin", "b.bin", "c.bin"] {
+            std::fs::write(dir.path().join(name), &data).unwrap();
+        }
+        let archive = dir.path().join("hole.rar");
+        let mut args = vec!["a", "-m0", "-v40k", "-idq"];
+        args.extend(flags.iter().copied());
+        for name in ["a.bin", "b.bin", "c.bin"] {
+            assert!(
+                run(dir.path(), &args, &archive, &dir.path().join(name)).success(),
+                "{flags:?}: create"
+            );
+        }
+        std::fs::remove_file(dir.path().join("hole.part2.rar")).unwrap();
+
+        let list = |volume: &str| {
+            let out = std::process::Command::new(RAR_CLI)
+                .arg("l")
+                .arg(dir.path().join(volume))
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{flags:?}: l {volume}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+
+        let first = list("hole.part1.rar");
+        assert!(first.contains(details), "{flags:?}: {first}");
+        if flags.is_empty() {
+            // RAR5 annotates the header only.
+            assert!(!first.contains("volume 2"), "{flags:?}: {first}");
+        } else {
+            assert!(first.contains("volume 1"), "{flags:?}: {first}");
+        }
+        // Discovery stops at the hole, so the addressed file's number comes
+        // from its name rather than from its position in the discovered list.
+        let fourth = list("hole.part4.rar");
+        assert!(fourth.contains("volume 4"), "{flags:?}: {fourth}");
+    }
+}

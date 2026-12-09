@@ -75,6 +75,7 @@ fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
     }
     let archive_solid = scan.archive_solid;
     let new_numbering = scan.new_numbering;
+    let volume_set = scan.volume_set;
     let damaged = scan.damaged;
     let scan_main_damaged = scan.main_damaged;
     let scan_end_damaged = scan.end_damaged;
@@ -89,6 +90,7 @@ fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
     }
     cx.set_archive_solid(archive_solid);
     cx.read_ctx_mut().legacy.new_numbering = new_numbering;
+    cx.read_ctx_mut().volume_set = volume_set;
     cx.read_ctx_mut().legacy.saw_endarc = saw_endarc;
     // Same rule as RAR5: a scan that never reached ENDARC ended before the
     // archive did, so the catalog is a prefix. Salvage ends early by design

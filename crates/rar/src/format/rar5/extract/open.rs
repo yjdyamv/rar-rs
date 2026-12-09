@@ -59,6 +59,10 @@ struct CatalogBuilder {
     /// valid archive; without this check it scanned to an empty catalog and
     /// `t`/`l` reported success on a corrupt file.
     saw_main: bool,
+    /// The main header declares a volume set (bit 0) — set even when only
+    /// one part is on disk, which is what the listing's `, volume` label
+    /// needs.
+    volume_set: bool,
 }
 
 impl CatalogBuilder {
@@ -78,6 +82,7 @@ impl CatalogBuilder {
             truncated_service: None,
             truncated_mid_block: false,
             saw_main: false,
+            volume_set: false,
         }
     }
 
@@ -198,6 +203,11 @@ impl CatalogBuilder {
                     let ah = ArchiveHeader::from_raw(raw)?;
                     if ah.flags & crate::format::rar5::ARCHIVE_FLAG_SOLID != 0 {
                         self.archive_solid = true;
+                    }
+                    if ah.flags & crate::format::rar5::ARCHIVE_FLAG_VOLUME != 0
+                        || ah.volume_number.is_some()
+                    {
+                        self.volume_set = true;
                     }
                 }
                 BLOCK_TYPE_FILE_HEADER => {
@@ -508,6 +518,9 @@ fn try_quick_open_entries(cx: &mut dyn Engine) -> RarResult<bool> {
     };
     if ah.flags & crate::format::rar5::ARCHIVE_FLAG_SOLID != 0 {
         cx.set_archive_solid(true);
+    }
+    if ah.flags & crate::format::rar5::ARCHIVE_FLAG_VOLUME != 0 || ah.volume_number.is_some() {
+        cx.read_ctx_mut().volume_set = true;
     }
     let Some(qo_rel) = crate::format::rar5::headers::locator_quick_open_offset(&ah.extra_data)
     else {
@@ -855,6 +868,7 @@ fn rebuild_catalog_capped(
         builder.entries.push(pending);
     }
 
+    cx.read_ctx_mut().volume_set = builder.volume_set;
     cx.replace_catalog(builder.entries);
     let streams = builder.streams;
     cx.read_ctx_mut().streams = streams;

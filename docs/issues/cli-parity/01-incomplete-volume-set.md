@@ -89,8 +89,16 @@ the volume they are given, and the remaining differences are listed under 剩余
 
 ## 剩余差异
 
-- RAR4 `l` 在缺**中间**卷时，头部仍是 `Details: RAR 4`（缺 `, volume`）且表尾卷号列为空，
-  因为 `discover_volumes` 遇洞即停、目录只认得第 1 卷；成员行本身与官方一致。
+- 缺卷集的**卷号标签已对齐**：`Details: …, volume` 与表尾的 `volume N` 现在取自容器
+  （`ArchiveReader::is_volume_set`，RAR4 `MHD_VOLUME` / RAR5 卷号位）和**被给到的那一卷
+  的文件名**，不再取自"磁盘上找到几卷"——遇洞即停的 `discover_volumes` 会把它算成 1。
+  回归 `cli_behavior::volumes::cli_listing_keeps_the_volume_labels_of_a_set_with_a_hole`
+  （`part1` 的标签、`part4` 的卷号）。
+- 余下一条 `l`：缺中间卷时给**非首卷**（如 `part4`），我们列的是第 1 卷的成员，官方列
+  该卷自己的（`c.bin`；表尾 `0  volume 4  0`）。原因是读取时把打开的路径映射成
+  `discover_volumes` 的第 0 卷，而该列表遇洞停在 `part1`；完整套系上 `l part4` 已与
+  官方一致（`parity2::…`）。修法要从被给到的文件开始扫描并仍然按它的卷号取片段，
+  属于读取路径的重构，单独处理。
 - 基名寻址见上：我们 6 + 缺卷名，7.23 为 10 `Cannot open`。这是刻意放宽
   （`PLAN.md` 的「放宽便利」）：`a set.rar -v…` 收基名，读命令就该同义；
   回归 `cli_behavior::volume_base_name::base_name_addresses_the_set_like_the_first_part`

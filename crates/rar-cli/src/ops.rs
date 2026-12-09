@@ -577,15 +577,19 @@ fn ratio_percent(size: u64, packed: u64) -> String {
 struct VolumeView {
     index: usize,
     count: usize,
+    /// 1-based number of the volume the user named, as WinRAR prints it in a
+    /// legacy set's totals row. The position in `discover_volumes` usually
+    /// gives it, but discovery stops at a hole: `set.part4.rar` in a set that
+    /// lost `part2` is not in the list at all, and its number has to come
+    /// from the file name.
+    number: usize,
 }
 
 impl VolumeView {
     fn of(archive: &str) -> Self {
-        let volumes = rar_rs::discover_volumes(std::path::Path::new(archive));
-        if volumes.len() <= 1 {
-            return Self { index: 0, count: 1 };
-        }
-        let opened = std::path::Path::new(archive).file_name();
+        let path = std::path::Path::new(archive);
+        let volumes = rar_rs::discover_volumes(path);
+        let opened = path.file_name();
         let index = opened
             .and_then(|name| {
                 let name = name.to_string_lossy();
@@ -596,9 +600,17 @@ impl VolumeView {
                 })
             })
             .unwrap_or(0);
+        let number = if volumes.len() > 1 {
+            index + 1
+        } else {
+            opened
+                .and_then(|name| volume_number_from_name(&name.to_string_lossy()))
+                .unwrap_or(1)
+        };
         Self {
             index,
             count: volumes.len(),
+            number,
         }
     }
 
@@ -708,10 +720,11 @@ fn archive_details(rar: &mut ArchiveReader, view: &VolumeView) -> String {
     if rar.has_encrypted_headers() {
         details.push_str(", encrypted headers");
     }
-    if view.count > 1 {
+    // A set that lost a part still is a volume set: WinRAR keeps the label.
+    if view.count > 1 || rar.is_volume_set() {
         let rar5 = matches!(version, Some(rc) if !rc.is_rar13() && !rc.is_legacy());
         if rar5 {
-            details.push_str(&format!(", volume {}", view.index + 1));
+            details.push_str(&format!(", volume {}", view.number));
         } else {
             details.push_str(", volume");
         }
@@ -1054,9 +1067,12 @@ pub fn list_entries(
             );
         }
     }
-    // Legacy `.partN.rar` sets annotate the totals row like WinRAR.
-    let volume_cell =
-        (view.count > 1 && rar.is_new_numbering()).then(|| format!("volume {}", view.index + 1));
+    // Legacy sets annotate the totals row like WinRAR (`volume N`); RAR5/RAR7
+    // leave the cell empty. A set missing a part keeps the annotation, which
+    // is why this asks the container rather than the number of files found.
+    let legacy = !matches!(rar.family(), rar_rs::detect::ArchiveFamily::Rar50Plus);
+    let volume_cell = (legacy && (view.count > 1 || rar.is_volume_set()))
+        .then(|| format!("volume {}", view.number));
     let volume_cell = volume_cell.as_deref().unwrap_or("");
     let total_ratio = ratio_percent(total_size, total_packed);
     if verbose {
@@ -1383,6 +1399,31 @@ pub fn checksum_failure(error: &CliError) -> Option<(String, bool)> {
         let head = message[..at].trim_end_matches(": ").trim();
         let name = head.rsplit(": ").next().unwrap_or(head);
         return Some((name.to_string(), true));
+    }
+    None
+}
+
+/// The 1-based number WinRAR labels a volume file with: `set.part4.rar` → 4,
+/// the old-numbering first volume `set.rar` → 1, `set.r03` → 4 (old numbering
+/// starts at `.r00` for the second volume).
+fn volume_number_from_name(name: &str) -> Option<usize> {
+    let lowered = name.to_ascii_lowercase();
+    if let Some(marker) = lowered.find(".part") {
+        let digits_start = marker + ".part".len();
+        let digits: String = lowered[digits_start..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        if !digits.is_empty() {
+            return digits.parse().ok();
+        }
+    }
+    if lowered.ends_with(".rar") {
+        return Some(1);
+    }
+    let (_, tail) = lowered.rsplit_once(".r")?;
+    if tail.len() == 2 && tail.bytes().all(|byte| byte.is_ascii_digit()) {
+        return tail.parse::<usize>().ok().map(|index| index + 2);
     }
     None
 }
