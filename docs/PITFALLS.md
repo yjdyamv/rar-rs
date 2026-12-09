@@ -531,8 +531,12 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   ——完整的卷集最后一段之后同样没有文件，早先按文件名推断的写法让每个完整卷集的
   `p part1` 都流出全部字节后退 6 并打一行不存在的卷（回归：
   `crates/rar-cli/tests/cli_behavior/parity2.rs::printing_a_complete_volume_set_succeeds`）。
-  头部加密（`-hp`）的截断成员仍流不出前缀：`read_packed` 把整段打包数据收齐后一次
-  `decrypt_data`，缺卷时长度不是 16 的倍数就直接报错；官方按块边解边写。
+  头部加密（`-hp`）的成员是**一条**跨卷的 AES-CBC 密文流，缺卷时在场卷的字节数
+  未必是 16 的倍数，而 `read_packed` 把整段收齐后一次 `decrypt_data` 会因此直接拒绝
+  （`ciphertext length … is not a multiple of 16`）。允许截断时（`keep_broken`，缺卷的
+  `p` 正是这条）先按 16 字节向下取整再解密：完整块都能解出，缺的那半块本就没法解。
+  这样 `-hp` 缺卷的 `p` 与官方逐字节相同（同一 fixture 204 368 B），不再需要把解密
+  改造成跨卷流式。
   分卷扫描的 `finish` 也要分严格/容错：严格扫描把仍挂起的成员报成 `split member …
   is missing its final volume`，容错扫描则把这个截断成员**发布**进目录——官方 `l` 正是
   照成员头里的名字与大小列出一行、退 0，而 `t`/`x` 在 CLI 层因缺卷拒绝（RAR4 与 RAR5

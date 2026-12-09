@@ -66,7 +66,9 @@ the volume they are given, and the remaining differences are listed under 剩余
    截断成员：RAR4 由 `SplitMerge::finish` 发布，RAR5 由 `rebuild_catalog_capped` 把
    `builder.pending` 推进 `entries`（以前只在 `!salvage` 时报错时看它）。成员保留的是
    每卷真实的 chunk，所以 `read_packed` 能把在场卷的字节依次读完，再由成员 CRC 报出
-   短缺。是否缺卷只认严格打开失败的原因（`missing_volume_member`）：完整的卷集最后
+   短缺。头部加密（`-hp`）的成员是一条跨卷的 AES-CBC 密文流，在场卷的字节数未必是 16
+   的倍数：允许截断时先把密文按 16 字节向下取整再解密，完整的块照解，缺的那半块本就
+   没法解——官方流出的正是这段前缀（同一 fixture 204 368 B，逐字节相同）。是否缺卷只认严格打开失败的原因（`missing_volume_member`）：完整的卷集最后
    一段之后同样没有文件，按文件名推断的旧写法会让每个完整卷集的 `p part1` 也退 6。
 3. 写命令开暂存副本时遇到缺卷，报官方措辞 `Cannot modify volume`、退 4（不再漏
    `.vol.tmp` 路径），`a`/`u`/`f`/`d`/`ch`/`rr` 一致。
@@ -89,9 +91,6 @@ the volume they are given, and the remaining differences are listed under 剩余
 
 - RAR4 `l` 在缺**中间**卷时，头部仍是 `Details: RAR 4`（缺 `, volume`）且表尾卷号列为空，
   因为 `discover_volumes` 遇洞即停、目录只认得第 1 卷；成员行本身与官方一致。
-- 头部加密（`-hp`）的缺卷 `p`：stdout 为空、退 6（卷名与成员行正确）；7.23 先流出
-  在场卷可解出的前缀（同一 fixture 204 368 B）再报。原因是 `read_packed` 把整段打包
-  数据收齐后一次解密，缺卷时长不是 16 的倍数就拒绝；要补齐得让解密按块跨卷流式进行。
 - 基名寻址见上：我们 6 + 缺卷名，7.23 为 10 `Cannot open`。
 
 ## 复现

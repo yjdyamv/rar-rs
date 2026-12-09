@@ -158,3 +158,65 @@ fn cli_change_comment_on_a_gap_volume_set_edits_only_that_volume() {
         );
     }
 }
+
+/// A header-encrypted member's ciphertext is one AES-CBC stream that the
+/// volumes cut at arbitrary byte boundaries. The blocks the present volumes
+/// carry still decrypt (official `p` streams exactly that prefix before it
+/// reports the cut), so a missing volume must not cost the whole member.
+#[test]
+fn cli_print_streams_the_prefix_of_a_header_encrypted_member() {
+    let dir = make_temp_dir();
+    let expected = payload();
+    std::fs::write(dir.path().join("big.bin"), &expected).unwrap();
+    let created = run(
+        dir.path(),
+        &[
+            "a",
+            "-idq",
+            "-m0",
+            "-v40k",
+            "-hpSecret",
+            "hp.rar",
+            "big.bin",
+        ],
+    );
+    assert!(created.status.success(), "create: {created:?}");
+    let volumes = parts(dir.path(), "hp.part");
+    assert!(volumes.len() >= 4, "expected several volumes: {volumes:?}");
+    std::fs::remove_file(&volumes[2]).unwrap();
+
+    let printed = run(dir.path(), &["p", "-idq", "-pSecret", "hp.part1.rar"]);
+    assert_eq!(
+        printed.status.code(),
+        Some(6),
+        "missing volume still exits 6: {printed:?}"
+    );
+    assert!(
+        !printed.stdout.is_empty(),
+        "the decodable prefix must reach stdout"
+    );
+    assert!(
+        printed.stdout.len() < expected.len(),
+        "the member is cut, so the prefix is short: {}",
+        printed.stdout.len()
+    );
+    assert_eq!(
+        printed.stdout.len() % 16,
+        0,
+        "only whole AES blocks decrypt"
+    );
+    assert_eq!(
+        &printed.stdout[..],
+        &expected[..printed.stdout.len()],
+        "the prefix must be the member's own bytes"
+    );
+    let stderr = String::from_utf8_lossy(&printed.stderr);
+    assert!(
+        stderr.contains("Cannot find volume hp.part3.rar"),
+        "stderr must name the missing part: {stderr}"
+    );
+    assert!(
+        stderr.contains("big.bin"),
+        "stderr must name the member: {stderr}"
+    );
+}

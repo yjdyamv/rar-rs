@@ -192,6 +192,14 @@ pub(crate) fn read_packed<R: ChunkReader + ?Sized>(
         let keys = p
             .derive_and_verify(password)?
             .ok_or(RarError::WrongPassword)?;
+        // A set that lost a volume cuts the member's continuous ciphertext
+        // stream mid-block. AES-CBC still recovers every complete block, and
+        // that prefix is exactly what a caller that allows truncation wants
+        // (official `p` streams it, then reports the checksum error); the
+        // partial tail block cannot be decrypted, so drop it.
+        if allow_truncated && !packed.len().is_multiple_of(16) {
+            packed.truncate(packed.len() - packed.len() % 16);
+        }
         let mut data = crypto::decrypt_data(&packed, &keys.key, &p.iv)?;
         if hdr.comp_method == COMP_METHOD_STORE {
             let unp_size = size_to_usize(hdr.unpacked_size, name, "unpacked size")?;
