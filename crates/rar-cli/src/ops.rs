@@ -152,22 +152,30 @@ pub(crate) fn open_reader_for_write(
 /// payload of the present volumes can still be streamed before the report -
 /// official prints volume 1's bytes, then `Cannot find volume <part>` and
 /// exits 6 (measured on 7.23).
+///
+/// The returned flag is true exactly when the strict scan refused the set
+/// because a member's data runs into an absent volume and the tolerant scan
+/// then recovered the readable prefix. It is the caller's signal to
+/// [`print_members`] that the set genuinely lost a part - *not* the filename:
+/// a complete `.partN` set simply has no `part N+1`
+/// ([`missing_volume_after`]), so a syntax probe alone would misreport it as
+/// truncated (Debian #1156755's `test_vols` reads such a set with `p`).
 #[allow(dead_code)] // only the `rar` binary prints members
 pub(crate) fn open_reader_for_print(
     path: impl AsRef<Path>,
     password: Option<&str>,
-) -> CliResult<ArchiveReader> {
+) -> CliResult<(ArchiveReader, bool)> {
     let path = path.as_ref();
     match open_reader_with_strategy(path, password, ScanStrategy::Full) {
-        Ok(reader) => Ok(reader),
+        Ok(reader) => Ok((reader, false)),
         Err(strict) if missing_volume_member(strict.message()).is_some() => {
             match open_reader_salvage(path, password) {
-                Ok(reader) => Ok(reader),
+                Ok(reader) => Ok((reader, true)),
                 Err(_) => Err(bad_archive_error(path, strict)),
             }
         }
         Err(strict) => match open_reader_salvage(path, password) {
-            Ok(reader) => Ok(reader),
+            Ok(reader) => Ok((reader, false)),
             Err(_) => Err(bad_archive_error(path, strict)),
         },
     }
@@ -1451,14 +1459,17 @@ fn missing_volume_path(rar: &ArchiveReader) -> Option<std::path::PathBuf> {
 
 /// `p` on a set that lost a volume: stream what volume 1 still holds and then
 /// report the missing part, matching the official tools' partial output.
+///
+/// `expected` is the absent continuation volume, computed by the caller
+/// ([`missing_volume_path`]) because only a `.part<number>.` spelling can name
+/// one; a legacy-named set (`.r00`, `.r01`) falls back to the ordinary
+/// streaming loop, whose per-member failure reports the checksum error.
 fn print_missing_volume_prefix(
     rar: &ArchiveReader,
     files: &[String],
     max_dict_size: Option<u64>,
+    expected: &std::path::Path,
 ) -> CliResult<()> {
-    let Some(expected) = missing_volume_path(rar) else {
-        unreachable!("caller checked the missing volume");
-    };
     let options = ExtractOptions {
         max_unpacked_bytes: None,
         max_total_unpacked_bytes: None,
@@ -2341,6 +2352,7 @@ pub fn print_members(
     rar: &mut ArchiveReader,
     files: &[String],
     max_dict_size: Option<u64>,
+    missing_volume: bool,
 ) -> CliResult<()> {
     let wanted: Vec<_> = crate::selector::select_entries(
         rar.entries()
@@ -2350,9 +2362,12 @@ pub fn print_members(
     );
     // A set that lost a part streams what the present volumes carry and then
     // reports the missing part, whether or not the catalog kept an entry for the
-    // truncated member (RAR4 publishes it for `l`, RAR5 does not).
-    if missing_volume_path(rar).is_some() {
-        return print_missing_volume_prefix(rar, files, max_dict_size);
+    // truncated member (RAR4 publishes it for `l`, RAR5 does not). The flag
+    // comes from the opener, which saw the strict scan refuse the set; a
+    // complete `.partN` set always has a `part N+1` absent by name, so probing
+    // the filename here would misreport it as truncated.
+    if missing_volume && let Some(expected) = missing_volume_path(rar) {
+        return print_missing_volume_prefix(rar, files, max_dict_size, &expected);
     }
     if rar.entries().next().is_none()
         && let Some(code) = missing_volume_exit(rar)

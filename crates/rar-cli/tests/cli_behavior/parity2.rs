@@ -4339,3 +4339,41 @@ fn archive_path_prefix_is_normalized_like_official() {
     #[cfg(windows)]
     assert_eq!(stored("C:\\win\\"), "C_\\win\\a.txt");
 }
+
+/// Debian #1156755: `p` on a *complete* `.partN` set streams every member and
+/// exits 0. A complete set genuinely has no `part N+1` on disk, so a
+/// filename-based "next part missing" probe misreported such sets as truncated
+/// (`Cannot find volume …part4.rar`, exit 6) — the legacy `.r00`/`.r01`
+/// naming never matched the probe, which is why `.rar`-style sets were fine.
+#[test]
+fn printed_complete_part_set_streams_and_exits_0() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("big.bin"), vec![0x33u8; 120_000]).unwrap();
+    let status = std::process::Command::new(RAR_CLI)
+        .current_dir(dir.path())
+        .args(["a", "-idq", "-m0", "-v40k", "cv.rar", "big.bin"])
+        .status()
+        .unwrap();
+    assert!(status.success(), "create: {status:?}");
+    for part in ["cv.part1.rar", "cv.part2.rar", "cv.part3.rar"] {
+        assert!(dir.path().join(part).exists(), "{part} missing");
+    }
+
+    let output = std::process::Command::new(UNRAR_CLI)
+        .current_dir(dir.path())
+        .args(["p", "-inul", "-p-", "--", "cv.part1.rar"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a complete part set must print with exit 0: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("Cannot find volume"),
+        "complete set reported truncated: {stderr:?}"
+    );
+    assert_eq!(output.stdout.len(), 120_000, "all bytes streamed");
+}

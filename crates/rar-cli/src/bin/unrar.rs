@@ -808,6 +808,8 @@ fn cmd_print(
     let mut rar = ops::open_reader(&args.archive, password)?;
     let damaged = ops::report_damage(&rar);
     ops::report_truncated_service(&rar, true);
-    ops::print_members(&mut rar, &args.files, max_dict_size)?;
+    // `open_reader` refuses a set that lost a part up front (exit 6 with the
+    // missing-part report), so no reader here carries the flag.
+    ops::print_members(&mut rar, &args.files, max_dict_size, false)?;
     ops::finish_read(damaged)
 }
