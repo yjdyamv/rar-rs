@@ -63,7 +63,8 @@ listed under 剩余差异.
    截断成员：RAR4 由 `SplitMerge::finish` 发布，RAR5 由 `rebuild_catalog_capped` 把
    `builder.pending` 推进 `entries`（以前只在 `!salvage` 时报错时看它）。成员保留的是
    每卷真实的 chunk，所以 `read_packed` 能把在场卷的字节依次读完，再由成员 CRC 报出
-   短缺。
+   短缺。是否缺卷只认严格打开失败的原因（`missing_volume_member`）：完整的卷集最后
+   一段之后同样没有文件，按文件名推断的旧写法会让每个完整卷集的 `p part1` 也退 6。
 3. 写命令开暂存副本时遇到缺卷，报官方措辞 `Cannot modify volume`、退 4（不再漏
    `.vol.tmp` 路径），`a`/`u`/`f`/`d`/`ch`/`rr` 一致。
 4. 回归测试沿用 `crates/rar-cli/tests/cli_behavior/parity2.rs` 里的四个用例（它们原本就

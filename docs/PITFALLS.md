@@ -526,7 +526,12 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `open_reader_for_print` 已经打开的容错 reader（`keep_broken: true`），它的目录发布
   了截断成员、保留的是每卷真实的 chunk，`read_packed` 因此能读完在场卷的字节，再由
   成员 CRC 报短缺（RAR4 `SplitMerge::finish` / RAR5 `rebuild_catalog_capped` 都在
-  容错扫描里发布该成员）。  头部加密（`-hp`）的截断成员仍流不出前缀：`read_packed` 把整段打包数据收齐后一次
+  容错扫描里发布该成员）。"缺卷"只能由**严格打开失败的原因**（
+  `rar_rs::error::missing_volume_member`）判定，不能只看"最后一个在场卷之后没有文件"
+  ——完整的卷集最后一段之后同样没有文件，早先按文件名推断的写法让每个完整卷集的
+  `p part1` 都流出全部字节后退 6 并打一行不存在的卷（回归：
+  `crates/rar-cli/tests/cli_behavior/parity2.rs::printing_a_complete_volume_set_succeeds`）。
+  头部加密（`-hp`）的截断成员仍流不出前缀：`read_packed` 把整段打包数据收齐后一次
   `decrypt_data`，缺卷时长度不是 16 的倍数就直接报错；官方按块边解边写。
   分卷扫描的 `finish` 也要分严格/容错：严格扫描把仍挂起的成员报成 `split member …
   is missing its final volume`，容错扫描则把这个截断成员**发布**进目录——官方 `l` 正是

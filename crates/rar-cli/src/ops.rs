@@ -152,22 +152,27 @@ pub(crate) fn open_reader_for_write(
 /// payload of the present volumes can still be streamed before the report -
 /// official prints volume 1's bytes, then `Cannot find volume <part>` and
 /// exits 6 (measured on 7.23).
+///
+/// The second element names the absent part, and only when the *strict* open
+/// refused the set because of it. A complete volume set also has no file after
+/// its last part, so deriving "missing" from the file names alone would report
+/// every `part1` invocation as broken (and turn a successful `p` into exit 6).
 #[allow(dead_code)] // only the `rar` binary prints members
 pub(crate) fn open_reader_for_print(
     path: impl AsRef<Path>,
     password: Option<&str>,
-) -> CliResult<ArchiveReader> {
+) -> CliResult<(ArchiveReader, Option<std::path::PathBuf>)> {
     let path = path.as_ref();
     match open_reader_with_strategy(path, password, ScanStrategy::Full) {
-        Ok(reader) => Ok(reader),
+        Ok(reader) => Ok((reader, None)),
         Err(strict) if missing_volume_member(strict.message()).is_some() => {
             match open_reader_salvage(path, password) {
-                Ok(reader) => Ok(reader),
+                Ok(reader) => Ok((reader, missing_volume_after_set(path))),
                 Err(_) => Err(bad_archive_error(path, strict)),
             }
         }
         Err(strict) => match open_reader_salvage(path, password) {
-            Ok(reader) => Ok(reader),
+            Ok(reader) => Ok((reader, None)),
             Err(_) => Err(bad_archive_error(path, strict)),
         },
     }
@@ -1435,8 +1440,12 @@ pub(crate) fn recovery_volumes_of(first: &std::path::Path) -> Vec<std::path::Pat
     volumes
 }
 
-fn missing_volume_path(rar: &ArchiveReader) -> Option<std::path::PathBuf> {
-    let discovered = rar_rs::discover_volumes(rar.path());
+/// The part a set still needs, if it is not on disk: discovery stops at the
+/// first gap, so a set that lost its *last* file reports every present part and
+/// the hole is after them (official names that part: `part5` for a five-part
+/// set whose last file was deleted).
+fn missing_volume_after_set(path: &Path) -> Option<std::path::PathBuf> {
+    let discovered = rar_rs::discover_volumes(path);
     let expected = missing_volume_after(discovered.last()?)?;
     (!expected.exists()).then_some(expected)
 }
@@ -1449,12 +1458,10 @@ fn missing_volume_path(rar: &ArchiveReader) -> Option<std::path::PathBuf> {
 /// official tools put on stdout before complaining.
 fn print_missing_volume_prefix(
     rar: &mut ArchiveReader,
+    expected: &Path,
     files: &[String],
     max_dict_size: Option<u64>,
 ) -> CliResult<()> {
-    let Some(expected) = missing_volume_path(rar) else {
-        unreachable!("caller checked the missing volume");
-    };
     let options = ExtractOptions {
         max_unpacked_bytes: None,
         max_total_unpacked_bytes: None,
@@ -2340,6 +2347,7 @@ pub fn print_members(
     rar: &mut ArchiveReader,
     files: &[String],
     max_dict_size: Option<u64>,
+    missing_volume: Option<&Path>,
 ) -> CliResult<()> {
     let wanted: Vec<_> = crate::selector::select_entries(
         rar.entries()
@@ -2351,8 +2359,8 @@ pub fn print_members(
     // reports the missing part. Both formats publish the truncated member in
     // the tolerant catalog (RAR4 `SplitMerge`, RAR5 `rebuild_catalog_capped`),
     // so the chunks of the present volumes are readable.
-    if missing_volume_path(rar).is_some() {
-        return print_missing_volume_prefix(rar, files, max_dict_size);
+    if let Some(expected) = missing_volume {
+        return print_missing_volume_prefix(rar, expected, files, max_dict_size);
     }
     if rar.entries().next().is_none()
         && let Some(code) = missing_volume_exit(rar)

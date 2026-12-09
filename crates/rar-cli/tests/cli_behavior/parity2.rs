@@ -2803,6 +2803,37 @@ fn missing_rar5_volume_names_the_member_like_winrar() {
 }
 
 #[test]
+fn printing_a_complete_volume_set_succeeds() {
+    let dir = make_temp_dir();
+    let payload: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(dir.path().join("big.bin"), &payload).unwrap();
+    for (name, format) in [("r5.rar", &[][..]), ("r4.rar", &["-ma4"][..])] {
+        let status = std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args(["a", "-idq", "-m0", "-v20k"])
+            .args(format)
+            .args([name, "big.bin"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "create {name}: {status:?}");
+        // A complete set also has no file after its last part; that must not be
+        // mistaken for the missing volume the `p` report is about.
+        let printed = std::process::Command::new(RAR_CLI)
+            .current_dir(dir.path())
+            .args(["p", "-idq", &name.replace(".rar", ".part1.rar")])
+            .output()
+            .unwrap();
+        assert_eq!(printed.status.code(), Some(0), "{name}: {printed:?}");
+        assert_eq!(printed.stdout, payload, "{name}: payload mismatch");
+        assert!(
+            printed.stderr.is_empty(),
+            "{name}: unexpected diagnostics {:?}",
+            String::from_utf8_lossy(&printed.stderr)
+        );
+    }
+}
+
+#[test]
 fn printed_missing_volume_reports_once_and_exits_6() {
     let dir = make_temp_dir();
     std::fs::write(dir.path().join("big.bin"), vec![0x33u8; 60_000]).unwrap();
