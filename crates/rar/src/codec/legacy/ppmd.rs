@@ -1589,11 +1589,30 @@ impl RangeDecoder {
     }
 }
 
+/// One step of the binary-context probability update (Ppmd7 `UPDATE_1`,
+/// `prob - ((prob + 32) >> 7)`).
+///
+/// `prob` always comes from a `bin_summ` entry, which is a `u16` holding a
+/// `BIN_SCALE`-relative (14-bit) probability: rows start below `BIN_SCALE`
+/// (see the `INIT_BIN_ESC` loop in `new`) and the update's fixed point is
+/// `BIN_SCALE - 256`, so the value stays below `1 << 15`. The bound is what
+/// keeps `prob + (1 << 5)` from wrapping and what lets callers store
+/// `next_prob + (1 << INT_BITS)` back into a `u16` without truncation.
 fn update_prob_1(prob: u32) -> u32 {
+    debug_assert!(
+        prob < 1 << 15,
+        "binary-context probability out of range: {prob}"
+    );
     prob - ((prob + (1 << 5)) >> INT_BITS)
 }
 
+/// Bit `bits` of `symbol + 0xc0`, used to index the binary-context column.
+///
+/// Only called with `bits` in `3..=4` (`bin_summ_index` uses `3` and `4`);
+/// `bits > 8` would underflow `8 - bits` and, in release builds, mask the
+/// shift amount into a silently wrong index rather than a panic.
 fn hi_bits_flag(symbol: u8, bits: u32) -> u32 {
+    debug_assert!(bits <= 8, "binary-context bit index out of range: {bits}");
     ((symbol as u32 + 0xc0) >> (8 - bits)) & (1 << bits)
 }
 

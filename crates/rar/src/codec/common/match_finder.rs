@@ -900,7 +900,18 @@ const NO_LINK: u32 = u32::MAX;
 /// link must resolve to a huge position (past every real floor) so the
 /// descent's `current >= floor` guard ends it — never a subtraction
 /// underflow.
+///
+/// `newest` must be expressible as a `u32`, because the tree stores positions
+/// in `u32` links (`head`/`son`, offset by one so a zeroed table reads empty)
+/// and every insertion truncates with `pos as u32 + 1`. The bound is asserted
+/// rather than enforced: a buffer position past `u32::MAX` would make the
+/// stored links ambiguous, and the failure would be a silently wrong match
+/// rather than anything a later check could catch.
 fn resolve(newest: usize, link: u32) -> usize {
+    debug_assert!(
+        newest <= u32::MAX as usize,
+        "match-finder position does not fit a u32 link: {newest}"
+    );
     if link == NO_LINK {
         return usize::MAX;
     }
