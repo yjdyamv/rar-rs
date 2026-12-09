@@ -91,7 +91,10 @@ the volume they are given, and the remaining differences are listed under 剩余
 
 - RAR4 `l` 在缺**中间**卷时，头部仍是 `Details: RAR 4`（缺 `, volume`）且表尾卷号列为空，
   因为 `discover_volumes` 遇洞即停、目录只认得第 1 卷；成员行本身与官方一致。
-- 基名寻址见上：我们 6 + 缺卷名，7.23 为 10 `Cannot open`。
+- 基名寻址见上：我们 6 + 缺卷名，7.23 为 10 `Cannot open`。这是刻意放宽
+  （`PLAN.md` 的「放宽便利」）：`a set.rar -v…` 收基名，读命令就该同义；
+  回归 `cli_behavior::volume_base_name::base_name_addresses_the_set_like_the_first_part`
+  同时钉住"完整套系基名可读"与"缺卷时基名报缺卷"。
 
 ## 复现
 

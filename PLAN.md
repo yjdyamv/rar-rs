@@ -525,6 +525,8 @@ DP 阶段的成本结构（第 22 项调查时用临时 stage 计时器 +
   `cli_bare_list_prints_split_member_on_every_volume`）。 唯一残留：我们 `lb`
   也接受套系的**基名**（`set.rar`，经 `discover_volumes`
   解析），官方对新编号套系要求 `set.part1.rar`（基名退 10）——属放宽便利。
+  回归：`cli_behavior::volume_base_name::base_name_addresses_the_set_like_the_first_part`
+  （完整套系基名可读、缺卷时基名同样报缺卷而不是 `Cannot open`）。
 - **`u`/`f` 的成员顺序（含 solid）**：`rar u`/`f` 对**单卷 RAR5** 档**就地替换**
   被刷新的成员（保持原位、内容/CRC/mtime 更新），与官方 6.23/7.23 一致——**含
   solid 档**：被替换成员所在的 solid 链会被**就地重压**（先解码旧内容推进共享
