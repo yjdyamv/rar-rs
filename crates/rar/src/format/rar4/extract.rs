@@ -81,6 +81,7 @@ fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
     let scan_end_damaged = scan.end_damaged;
     let saw_main = scan.saw_main;
     let saw_endarc = scan.saw_endarc;
+    let truncated_tail = scan.truncated_tail;
     scan.finish(&mut out, salvage)?;
     // A stream that never carried a main header (signature only, or truncated
     // before it) is corrupt: report it instead of publishing an empty catalog
@@ -92,11 +93,13 @@ fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
     cx.read_ctx_mut().legacy.new_numbering = new_numbering;
     cx.read_ctx_mut().volume_set = volume_set;
     cx.read_ctx_mut().legacy.saw_endarc = saw_endarc;
-    // Same rule as RAR5: a scan that never reached ENDARC ended before the
-    // archive did, so the catalog is a prefix. Salvage ends early by design
-    // (it resyncs past damage) and a bare `-v` listing walks each volume on
-    // its own, so neither counts.
-    cx.read_ctx_mut().catalog_truncated = !saw_endarc && cx.volume_paths().len() <= 1;
+    // Same rule as RAR5: only a walk that ran out of file where more was
+    // promised (`truncated_tail`) saw a prefix. A missing ENDARC is not a
+    // truncation — official accepts a stream that ends exactly between two
+    // blocks, and every RAR 1.5/2.x archive (including our own `-ma2`/`-ma15`
+    // output) ends that way. A bare `-v` listing walks each volume on its own,
+    // so a multi-file set never counts here.
+    cx.read_ctx_mut().catalog_truncated = truncated_tail && cx.volume_paths().len() <= 1;
     cx.read_ctx_mut().salvage_damaged = damaged;
     cx.read_ctx_mut().main_header_damaged |= scan_main_damaged;
     cx.read_ctx_mut().end_header_damaged |= scan_end_damaged;

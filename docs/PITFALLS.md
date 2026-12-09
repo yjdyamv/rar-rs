@@ -568,8 +568,16 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   两次：扫描与最后一遍各报一次，末行不带换行）并退 1。判据不能用"没看到 ENDARC"：
   官方接受**正好在两个块之间结束**的文件（缺整块 ENDARC 不报），只在"还应有字节却
   没了"时报——所以 RAR5 记在 `scan_source` 两处（头解析跑到 EOF：
-  `stream_position() >= volume_len`；或声明的数据区越过文件末尾），RAR4 用
-  `!saw_endarc`，两者都只认单一来源（分卷缺卷走 6 的那条路，裸 `-v` 会单独打开非末卷）。
+  `stream_position() >= volume_len`；或声明的数据区越过文件末尾），RAR4 记在
+  `scan_volume` 两处（自包含成员的 `block.end() > volume_len`；只读到半截头时的
+  `truncated block header`），汇总进 `Rar4VolumeScan::truncated_tail`。RAR4 曾用
+  `!saw_endarc`，那是错的：1.5/2.x 归档本来就不到 ENDARC（本仓库 `-ma15`/`-ma2`
+  写出来也一样），整块 ENDARC 被削掉的文件也正好停在块边界，官方对两者都是静默退
+  0——实测 `l`/`t` 曾对每个这种归档打 `Unexpected end of archive` 退 1。判据现在
+  只看"还应有字节却没了"，两者都只认单一来源（分卷缺卷走 6 的那条路，裸 `-v` 会
+  单独打开非末卷）。注意 RAR4 分片头在每卷重复整个成员的 pack 大小，所以越界检查
+  必须跳过 `FHD_SPLIT_BEFORE`/`FHD_SPLIT_AFTER` 的块，否则缺卷集会被误报。回归用例：
+  `crates/rar-cli/tests/cli_behavior/parity2.rs::listing_an_archive_that_ends_on_a_block_boundary_is_not_truncated`。
   RAR5 的 QO 目录还会让这个错误被 `ensure_complete_catalog` 吞掉（它要让 `-qo` 坏头
   归档仍能列出），所以错误路径先把 `catalog_truncated` 写进 `ReadState`，CLI 再报；
   `t` 只在该成员全部校验通过时才打这条通知（有 CRC 错时按 3 走）。判据不能顺手带上

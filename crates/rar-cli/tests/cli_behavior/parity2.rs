@@ -4032,6 +4032,69 @@ fn listing_a_truncated_archive_warns_instead_of_reporting_success() {
     }
 }
 
+/// A RAR 1.5/2.x archive has no ENDARC block at all, and a RAR 3.x/4.x
+/// archive whose ENDARC was cut off ends exactly on a block boundary. Neither
+/// is a truncated stream: official `l`/`t` stay silent and exit 0, so warning
+/// here would flag every archive our own `-ma15`/`-ma2` writers produce.
+#[test]
+fn listing_an_archive_that_ends_on_a_block_boundary_is_not_truncated() {
+    for label in ["ma15", "ma2", "ma4_no_endarc"] {
+        let dir = make_temp_dir();
+        std::fs::write(dir.path().join("a.txt"), b"alpha\n".repeat(200)).unwrap();
+        let archive = dir.path().join("legacy.rar");
+        let switch = if label == "ma4_no_endarc" {
+            "-ma4"
+        } else if label == "ma15" {
+            "-ma15"
+        } else {
+            "-ma2"
+        };
+        let status = std::process::Command::new(RAR_CLI)
+            .args(["a", "-idq", "-m0", switch])
+            .arg(&archive)
+            .arg("a.txt")
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{label}: create");
+        if label == "ma4_no_endarc" {
+            let full = std::fs::read(&archive).unwrap();
+            assert_eq!(
+                &full[full.len() - 7..],
+                &[0xc4, 0x3d, 0x7b, 0x00, 0x40, 0x07, 0x00]
+            );
+            std::fs::write(&archive, &full[..full.len() - 7]).unwrap();
+        } else {
+            // Our writers omit ENDARC below RAR 3.0; the premise must hold.
+            let full = std::fs::read(&archive).unwrap();
+            assert_ne!(
+                &full[full.len() - 7..],
+                &[0xc4, 0x3d, 0x7b, 0x00, 0x40, 0x07, 0x00]
+            );
+        }
+
+        for command in ["l", "t"] {
+            let out = std::process::Command::new(RAR_CLI)
+                .arg(command)
+                .arg(&archive)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{label}: {command} stdout={stdout} stderr={stderr}"
+            );
+            assert!(
+                !stderr.contains("Unexpected end of archive"),
+                "{label}: {command} must not warn: {stderr}"
+            );
+        }
+    }
+}
+
 /// `d` on a truncated archive rewrites it into a valid file — here deleting
 /// the only member erases the archive — but official still reports that the
 /// input was cut and exits 1, and a script must not read that as success.

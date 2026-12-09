@@ -157,6 +157,14 @@ pub(crate) struct Rar4VolumeScan {
     pub end_damaged: bool,
     /// Set when a RAR 3.x/4.x end-of-archive block terminated a volume.
     pub saw_endarc: bool,
+    /// Set when the walk ran out of file where more was promised: a member's
+    /// declared data area overruns the volume, or a block header stops short
+    /// of its 7 bytes. A stream that simply ends after the last complete
+    /// block — every RAR 1.5/2.x archive, or a RAR 3.x/4.x one whose ENDARC
+    /// was cut off — is *not* truncated: official accepts it silently (and
+    /// our own `-ma2`/`-ma15` output ends that way), so `!saw_endarc` is the
+    /// wrong criterion.
+    pub truncated_tail: bool,
     /// Set once a main header has been seen. A stream carrying only the
     /// signature (no `MAIN_HEAD`) is not a valid archive; without this the
     /// scan published an empty catalog and `t`/`l` reported success.
@@ -210,6 +218,12 @@ impl Rar4VolumeScan {
         // starts with its own plaintext marker + main header).
         let mut header_encrypted = false;
         let mut password_bytes: Option<&[u8]> = None;
+        // Distance to the end of this volume, for the "data area overruns the
+        // file" test below: the walk itself seeks over member data, so a cut
+        // inside the last member's payload is otherwise invisible.
+        let volume_start = stream.stream_position()?;
+        let volume_len = stream.seek(SeekFrom::End(0))?;
+        stream.seek(SeekFrom::Start(volume_start))?;
         loop {
             let block_start = stream.stream_position()?;
             // A salvage walk keeps a plaintext file header whose CRC failed
@@ -224,6 +238,11 @@ impl Rar4VolumeScan {
                 Ok(Some(block)) => block,
                 Ok(None) => break,
                 Err(error) => {
+                    if matches!(&error, RarError::Format(message)
+                        if message.contains("truncated block header"))
+                    {
+                        self.truncated_tail = true;
+                    }
                     let salvageable =
                         salvage && !header_encrypted && !matches!(error, RarError::Io(_));
                     if !salvageable {
@@ -280,6 +299,12 @@ impl Rar4VolumeScan {
                     let split_before = block.flags & FHD_SPLIT_BEFORE != 0;
                     let split_after = block.flags & FHD_SPLIT_AFTER != 0;
                     let fh = parse_file_header(&block)?;
+                    // `end()` already spans the data area. Split fragments
+                    // repeat the whole member's pack size in every volume, so
+                    // only a self-contained member can prove the file short.
+                    if !split_before && !split_after && block.end() > volume_len {
+                        self.truncated_tail = true;
+                    }
                     let chunk = DataChunk {
                         volume_index,
                         data_offset: fh.data_offset,
