@@ -420,6 +420,78 @@ jobs:
         run: python3 scripts/fetch_winrar.py --check
       - name: Cargo test (official rar/unrar interop)
         run: cargo test -p rar-rs --test official_interop --locked
+  # An outside consumer, not another view of our own assumptions: python-rarfile
+  # is the Debian package that reported the 0.17 regression (a Unix archive
+  # whose regular-file attribute word shares bit 0x10 with the DOS directory
+  # flag, listed as a directory — Debian bug 1156755). Its suite reads a fixed
+  # corpus of real WinRAR archives through `unrar p`, so a reader change that
+  # breaks a contract real archives rely on fails here even when every
+  # `rar-rs` test still passes, which is exactly how that regression shipped.
+  #
+  # Pinned by commit: the suite is an oracle, so an upstream test edit must not
+  # change what this gate means. `cryptography` is installed because the six
+  # crypto tests skip without it; the rest of the skips (unar/bsdtar/7z, the
+  # C hashing extension) are alternate backends this project does not ship.
+  test-rarfile:
+    name: python-rarfile suite (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Test-vector sources only; the suite never reaches the network.
+      RARFILE_REPO: markokr/rarfile
+      RARFILE_REF: d2f7df6fc843dae356fd6b0a85971dc36fd6e757
+      PYTEST_VERSION: "9.2.0"
+      CRYPTOGRAPHY_VERSION: "51.0.1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Checkout python-rarfile
+        uses: actions/checkout@v7
+        with:
+          repository: markokr/rarfile
+          ref: d2f7df6fc843dae356fd6b0a85971dc36fd6e757
+          path: .cache/rarfile
+      - name: Install rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        # Same `shared-key` as the other Linux jobs: same toolchain, same lock
+        # file, so this build restores the artifacts `check` already produced.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux
+      - name: Build the unrar binary
+        # Release profile: the suite spawns the binary once per member, so a
+        # debug build's decoder would dominate the job's wall time.
+        run: cargo build --release --locked -p rar-cli --bin unrar
+      - name: Install the suite's dependencies
+        # A venv, not `pip install --user`: the runner image marks its system
+        # Python as externally managed (PEP 668), and a venv keeps the pin from
+        # leaking into later steps.
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/rarfile-venv"
+          "$RUNNER_TEMP/rarfile-venv/bin/pip" install --disable-pip-version-check -q \
+            "pytest==$PYTEST_VERSION" "cryptography==$CRYPTOGRAPHY_VERSION"
+      - name: Put our unrar on PATH
+        # rarfile's config has no environment override for the tool path: it
+        # looks up `unrar` on PATH (the same contract Debian's package relies
+        # on), so the binary has to be there under that name. The assertion
+        # below is the point — a job that silently tested the image's own
+        # unrar would prove nothing about our reader.
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/rarfile-bin"
+          install -m 0755 target/release/unrar "$RUNNER_TEMP/rarfile-bin/unrar"
+          echo "$RUNNER_TEMP/rarfile-bin" >> "$GITHUB_PATH"
+          resolved="$(PATH="$RUNNER_TEMP/rarfile-bin:$PATH" command -v unrar)"
+          if [ "$resolved" != "$RUNNER_TEMP/rarfile-bin/unrar" ]; then
+            echo "::error::unrar resolves to $resolved, not the freshly built binary"
+            exit 1
+          fi
+      - name: Run the python-rarfile suite
+        working-directory: .cache/rarfile
+        run: |
+          set -euo pipefail
+          PYTHONPATH=src "$RUNNER_TEMP/rarfile-venv/bin/python" -m pytest test -q
   # The 32-bit word size, where the x86_64 suites are blind. Every
   # pointer-width bug this tree has had — rar29's VM block start, the rar5
   # dictionary caps and the encoder's dictionary shift, rar4's LONG_BLOCK
@@ -1023,6 +1095,7 @@ jobs:
       - test-aarch64
       - test-napi
       - msrv
+      - test-rarfile
       - check-windows
       - test-windows
       - test-interop-windows
