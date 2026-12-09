@@ -842,11 +842,17 @@ fn rebuild_catalog_capped(
     // extract" (exit 0) on a broken set, where the official tools fail with
     // "Cannot open <volume>". RAR4's `SplitMerge::finish` already rejects this;
     // mirror it here. Salvage keeps whatever parsed.
-    if !salvage && let Some(pending) = builder.pending.as_ref() {
-        return Err(RarError::format(format!(
-            "archive is missing a volume: member '{}' continues past the last volume",
-            pending.header.name
-        )));
+    // A salvaged scan publishes it instead, mirroring RAR4's `SplitMerge`:
+    // the entry keeps the chunks of the volumes that are present, so `p` can
+    // stream their payload before reporting the missing part.
+    if let Some(pending) = builder.pending.take() {
+        if !salvage {
+            return Err(RarError::format(format!(
+                "archive is missing a volume: member '{}' continues past the last volume",
+                pending.header.name
+            )));
+        }
+        builder.entries.push(pending);
     }
 
     cx.replace_catalog(builder.entries);

@@ -1435,24 +1435,20 @@ pub(crate) fn recovery_volumes_of(first: &std::path::Path) -> Vec<std::path::Pat
     volumes
 }
 
-/// Report a missing continuation volume the way WinRAR does and return the
-/// exit code to use (`6`), or `None` when the set looks complete.
-/// The next volume of a set whose strict catalog came back empty, when that
-/// file really is absent.
 fn missing_volume_path(rar: &ArchiveReader) -> Option<std::path::PathBuf> {
-    // The part after the last one on disk is the one the set needs: discovery
-    // stops at the first gap, so a set that lost its *last* file still reports
-    // every present part and the hole is after them (official names that part:
-    // `part5` for a five-part set whose last file was deleted).
     let discovered = rar_rs::discover_volumes(rar.path());
     let expected = missing_volume_after(discovered.last()?)?;
     (!expected.exists()).then_some(expected)
 }
 
-/// `p` on a set that lost a volume: stream what volume 1 still holds and then
-/// report the missing part, matching the official tools' partial output.
+/// `p` on a set that lost a volume: stream what the present volumes still hold
+/// and then report the missing part, matching the official tools' partial
+/// output. The strict catalog refused the set, so the caller's reader came from
+/// a salvage scan: it carries the truncated member with the chunks of every
+/// present volume (RAR4 and RAR5 both publish it), which is exactly the prefix
+/// official tools put on stdout before complaining.
 fn print_missing_volume_prefix(
-    rar: &ArchiveReader,
+    rar: &mut ArchiveReader,
     files: &[String],
     max_dict_size: Option<u64>,
 ) -> CliResult<()> {
@@ -1463,12 +1459,13 @@ fn print_missing_volume_prefix(
         max_unpacked_bytes: None,
         max_total_unpacked_bytes: None,
         max_dict_size: max_dict_size.or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)),
+        // The present volumes' payload belongs on stdout even when the last
+        // chunk is cut off; the report below is the failure, not a read error.
+        keep_broken: true,
         ..Default::default()
     };
-    let mut quick = open_reader_quick(rar.path(), None).map_err(|error| error.context("open"))?;
     let wanted: Vec<_> = crate::selector::select_entries(
-        quick
-            .entries()
+        rar.entries()
             .filter(|entry| !entry.is_dir())
             .map(|entry| (entry.id(), entry.metadata().name())),
         files,
@@ -1477,25 +1474,27 @@ fn print_missing_volume_prefix(
     let mut out = stdout.lock();
     let mut last_name = String::new();
     for id in wanted {
-        let name = quick
+        let name = rar
             .entry(id)
             .map_err(|error| CliError::from(error).context("resolve archive member"))?
             .name()
             .to_string();
         last_name = name.clone();
-        if quick
+        if rar
             .copy_entry_to_with_options(id, &mut out, options.clone())
             .is_err()
         {
-            // The strict catalog refused the set, so the quick reader stops
-            // exactly where the missing volume begins; that is the report
-            // below, not an error for the caller to re-wrap.
+            // The salvaged catalog stops exactly where the missing volume
+            // begins; that is the report below, not an error for the caller
+            // to re-wrap. What the present volumes produced still belongs on
+            // stdout, and the buffered writer would drop it on the way out.
+            let _ = out.flush();
             break;
         }
     }
+    let _ = out.flush();
     let member = if last_name.is_empty() {
-        quick
-            .entries()
+        rar.entries()
             .next()
             .map(|entry| entry.name().to_string())
             .unwrap_or_default()
@@ -1503,8 +1502,8 @@ fn print_missing_volume_prefix(
         last_name
     };
     start_diagnostics();
-    // The volume line does not depend on knowing the member: the tolerant
-    // catalog holds no entry when the present volumes end inside a member, and
+    // The volume line does not depend on knowing the member: an archive whose
+    // present volumes end inside a member may still carry no entry, and
     // reporting nothing at all would look like success.
     if !member.is_empty() {
         crate::progress::abandon_member(&member);
@@ -2349,8 +2348,9 @@ pub fn print_members(
         files,
     );
     // A set that lost a part streams what the present volumes carry and then
-    // reports the missing part, whether or not the catalog kept an entry for the
-    // truncated member (RAR4 publishes it for `l`, RAR5 does not).
+    // reports the missing part. Both formats publish the truncated member in
+    // the tolerant catalog (RAR4 `SplitMerge`, RAR5 `rebuild_catalog_capped`),
+    // so the chunks of the present volumes are readable.
     if missing_volume_path(rar).is_some() {
         return print_missing_volume_prefix(rar, files, max_dict_size);
     }

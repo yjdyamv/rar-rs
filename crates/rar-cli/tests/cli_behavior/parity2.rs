@@ -2844,11 +2844,27 @@ fn printed_missing_volume_reports_once_and_exits_6() {
         .output()
         .unwrap();
     assert_eq!(printed.status.code(), Some(6), "{printed:?}");
-    // Official `p` streams whatever volume 1 still holds before reporting; the
-    // tolerant catalog holds no member here (the present volume ends inside
-    // one), so only the volume line comes out - see the cli-parity issue.
+    // Official `p` streams what the present volumes still hold and then reports
+    // the missing part: the salvaged catalog publishes the truncated member
+    // with the chunks of volume 1, so its payload belongs on stdout.
+    assert!(
+        !printed.stdout.is_empty() && printed.stdout.len() < 60_000,
+        "expected the readable prefix, got {} bytes",
+        printed.stdout.len()
+    );
+    assert!(
+        printed.stdout.iter().all(|&byte| byte == 0x33),
+        "prefix must be the member's stored bytes"
+    );
     let stderr = String::from_utf8_lossy(&printed.stderr).replace("\r\n", "\n");
-    assert!(stderr.contains("Cannot find volume"), "{stderr:?}");
+    assert!(
+        stderr.contains("Cannot find volume") && stderr.contains("s1.part2.rar"),
+        "{stderr:?}"
+    );
+    assert!(
+        stderr.contains("big.bin              - checksum error"),
+        "{stderr:?}"
+    );
 }
 
 #[test]

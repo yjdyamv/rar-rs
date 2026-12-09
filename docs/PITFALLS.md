@@ -521,8 +521,13 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `rar_rs::error::missing_volume_member` 认错），而 `l`/`p` 仍走容错目录（前者要
   列出、后者要流出一段再报）。缺失卷名取**最后一个在场卷**的下一个（`discover_volumes`
   遇洞即停，丢最后一卷时它仍返回全部在场卷），用第一个会报成 `part2`。
-  另：容错目录为空时 `p` 只能报卷名，拿不到成员名（官方因为保留了成员头会多打一行
-  成员），这是已知差异，记在 `docs/issues/cli-parity/01-incomplete-volume-set.md`。
+  `p` 不能只靠容错**目录**：快速目录（QO）里每个成员只有一段"整段数据都在第 0 卷"
+  的 chunk，缺卷时第一个 chunk 就短读，一个字节也流不出来。缺卷的 `p` 必须用
+  `open_reader_for_print` 已经打开的容错 reader（`keep_broken: true`），它的目录发布
+  了截断成员、保留的是每卷真实的 chunk，`read_packed` 因此能读完在场卷的字节，再由
+  成员 CRC 报短缺（RAR4 `SplitMerge::finish` / RAR5 `rebuild_catalog_capped` 都在
+  容错扫描里发布该成员）。  头部加密（`-hp`）的截断成员仍流不出前缀：`read_packed` 把整段打包数据收齐后一次
+  `decrypt_data`，缺卷时长度不是 16 的倍数就直接报错；官方按块边解边写。
   分卷扫描的 `finish` 也要分严格/容错：严格扫描把仍挂起的成员报成 `split member …
   is missing its final volume`，容错扫描则把这个截断成员**发布**进目录——官方 `l` 正是
   照成员头里的名字与大小列出一行、退 0，而 `t`/`x` 在 CLI 层因缺卷拒绝（RAR4 与 RAR5

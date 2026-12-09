@@ -1,8 +1,8 @@
 # 卷集缺一卷：读写各该退几
 
 Type: task
-Status: fixed (2026-12-05) — `t`/`x`/`l`/`d`/`a` match 7.23 on both formats (RAR4
-lists what the present volumes carry); `p` (RAR4), `ch` and `rr` still differ and are
+Status: fixed (2026-12-05) — `t`/`x`/`l`/`d`/`a`/`p` match 7.23 on both formats
+(each lists/streams what the present volumes carry); `ch` and `rr` still differ and are
 listed under 剩余差异.
 
 ## 现象
@@ -31,7 +31,7 @@ listed under 剩余差异.
 | --- | --- | --- | --- |
 | `t` | 6 | 3（先流一遍再报 `Total errors: 1`） | 6 |
 | `x` | 6 | 3（同上） | 6 |
-| `p` | 6 | 3 | 6（RAR5）/ 2（RAR4，见剩余差异） |
+| `p` | 6 | 3 | 6，先流出现场卷的字节再报 |
 | `l` | **0**，正常列出在场卷的成员 | 0 | 0 |
 | `d` | 4 `Cannot modify volume` | 4 | 4 |
 | `ch` | 6 | 6 | 4 |
@@ -56,15 +56,20 @@ listed under 剩余差异.
    最后一卷时它仍返回全部在场卷，用第一个会错报成 `part2`。
 2. `l` 与 `p` 仍走容错目录：前者要列出、后者要先流出一段（官方正是这么做的）。
    `ensure_complete_catalog` 因此继续吞掉快速目录重建的失败——它现在只服务"列出"。
-   缺卷时 `p` 一律走「流一段 + 报缺卷」那条路径（不再只在目录为空时走），RAR4 的截断
-   成员由 `read.rs` 允许短流（`packed_size < unpacked_size` 且分片和等于 `packed_size`
-   时跳过尺寸校验，让 CRC 报出短缺）——此前它死在 STORE 等长校验上、退 2、一个字节也
-   没输出。
+   缺卷时 `p` 一律走「流一段 + 报缺卷」那条路径（不再只在目录为空时走）：它直接用
+   `open_reader_for_print` 已经打开的容错 reader（`keep_broken: true`，`-p` 密码也在
+   其中），不再另开只读快速目录的 reader——快速目录里每个成员只有"整段数据都在第 0
+   卷"的单个 chunk，读第一个就短读，一个字节也出不来。为此两种格式的容错目录都发布
+   截断成员：RAR4 由 `SplitMerge::finish` 发布，RAR5 由 `rebuild_catalog_capped` 把
+   `builder.pending` 推进 `entries`（以前只在 `!salvage` 时报错时看它）。成员保留的是
+   每卷真实的 chunk，所以 `read_packed` 能把在场卷的字节依次读完，再由成员 CRC 报出
+   短缺。
 3. 写命令开暂存副本时遇到缺卷，报官方措辞 `Cannot modify volume`、退 4（不再漏
    `.vol.tmp` 路径），`a`/`u`/`f`/`d`/`ch`/`rr` 一致。
 4. 回归测试沿用 `crates/rar-cli/tests/cli_behavior/parity2.rs` 里的四个用例（它们原本就
    按官方 6.23 的行为写：`t`/`x` = 6 + `Cannot find volume` + `checksum error`、
-   `l` 成功），只把 `p` 的断言改成"只保证卷名那行"，因为见下。
+   `l` 成功）；`printed_missing_volume_reports_once_and_exits_6` 现在断言 `p` 的 stdout
+   是成员的存储前缀、stderr 带卷名与成员行。
 
 ## 剩余差异
 
@@ -72,13 +77,11 @@ listed under 剩余差异.
   这不是缺陷而是策略：集级命令按 `PLAN.md` 的「一致拒绝」整集重打包，缺卷无法重打包。
   要对齐得先决定是否允许 `ch`/`rr` 只改被给到的那一卷（7.23 在 RAR4 上确实这么干，
   打印 `Done` 却仍退 6）。
-- `p`（RAR5）：我们退 6、只打卷名那行、stdout 为空；7.23 会先流出在场卷解出的
-  204 491 字节再打成员行。RAR4 已经流了（见下），RAR5 还差一点：RAR5 的容错目录不发布
-  截断成员（只靠快速目录列出），所以 `p` 没有可复制的东西。要补的是让 RAR5 的分卷合并
-  也发布截断成员。
-- stdout 字节数：RAR4 `p` 我们 204 731 B、官方 204 632 B（差 99 字节，未查）。
 - RAR4 `l` 在缺**中间**卷时，头部仍是 `Details: RAR 4`（缺 `, volume`）且表尾卷号列为空，
   因为 `discover_volumes` 遇洞即停、目录只认得第 1 卷；成员行本身与官方一致。
+- 头部加密（`-hp`）的缺卷 `p`：stdout 为空、退 6（卷名与成员行正确）；7.23 先流出
+  在场卷可解出的前缀（同一 fixture 204 368 B）再报。原因是 `read_packed` 把整段打包
+  数据收齐后一次解密，缺卷时长不是 16 的倍数就拒绝；要补齐得让解密按块跨卷流式进行。
 - 基名寻址见上：我们 6 + 缺卷名，7.23 为 10 `Cannot open`。
 
 ## 复现
@@ -94,7 +97,8 @@ rar a vol.part1.rar o.txt             # 4 Cannot modify volume
 ## 相关
 
 - 拒绝点：`crates/rar-cli/src/ops.rs` 的 `open_reader` / `bad_archive_error` /
-  `print_members`，`crates/rar-cli/src/bin/rar/edit.rs` 的 `open_editor_or`。
+  `print_members` / `print_missing_volume_prefix`，`crates/rar-cli/src/bin/rar/edit.rs`
+  的 `open_editor_or`。
 - 库侧措辞与判定：`crates/rar/src/error.rs::missing_volume_member`，
   `crates/rar/src/format/rar5/extract/open.rs` 的 `builder.pending` 检查。
 - `docs/PITFALLS.md` 的"缺卷不是损坏"条目；`docs/CLI.md` 退出码 4/6 两行。
