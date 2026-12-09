@@ -557,14 +557,26 @@ pub(crate) fn file_header_crc_end(header: &[u8]) -> usize {
     ext_end
 }
 
-/// Whether a RAR4 attribute word marks a directory: the DOS
-/// `FILE_ATTRIBUTE_DIRECTORY` bit (MS-DOS, OS/2, Windows and Mac entries, host
-/// 0/1/2/4) or a Unix directory mode in the high word (host 3/5). The two tests
-/// are a union, not host-switched — verified against UnRAR 6.23, which lists a
-/// directory for every host value with either bit set (our old host match
-/// missed OS/2 and Mac entries and read their directories as 0-byte files).
-fn rar4_is_directory(attr: u32) -> bool {
-    attr & 0x10 != 0 || (attr >> 16) & 0o170000 == 0o040000
+/// Whether a RAR4 header marks a directory.
+///
+/// RAR 2.x/3.x/4.x flag a directory through the header flags word: every
+/// window/dictionary bit (bits 5–7) set, the value `7` that files never carry
+/// (they hold a 0..=6 dictionary-size value instead). This is what UnRAR,
+/// WinRAR and python-rarfile (`RAR_FILE_DIRECTORY = 0x00e0`) all read, and it is
+/// host-independent — a Unix file's `st_mode` word can coincidentally include
+/// the DOS `FILE_ATTRIBUTE_DIRECTORY` bit (`0o100664` = `attr & 0x10 != 0`),
+/// so consulting the attribute word misreads such plain files as directories.
+///
+/// The old code looked at the attribute word (host-switched), so it both
+/// misread Unix regular files whose mode had bit `0x10` set and missed OS/2
+/// and Mac directories (read as 0-byte files); a later "union" fix kept the
+/// attribute test, which reintroduced the Unix misread (Debian bug 1156755).
+///
+/// Only RAR 1.5 (`unp_ver < 20`), written before the window-bits marker
+/// existed, flags a directory through the DOS attribute bit instead (UnRAR's
+/// RAR15 exception).
+fn rar4_is_directory(flags: u16, unp_ver: u8, attr: u32) -> bool {
+    flags & 0x00e0 == 0x00e0 || (unp_ver < 20 && attr & 0x10 != 0)
 }
 
 /// Parse a RAR4 FILE_HEAD block body into the format-neutral `FileHeader`,
@@ -671,7 +683,7 @@ fn parse_file_header(block: &Rar4Block) -> RarResult<FileHeader> {
     let mtime = dos_time_to_unix(file_time).wrapping_add(u32::from(ext.mtime_add_second));
     let mtime_ns = ext.mtime_ns;
 
-    let is_directory = rar4_is_directory(attr);
+    let is_directory = rar4_is_directory(block.flags, unp_ver, attr);
 
     // RAR4 host OS: 0 = MS-DOS, 1 = OS/2, 2 = Windows, 3 = Unix, 4 = Mac.
     // The model keeps the raw byte so display can distinguish DOS/OS/2 from
@@ -1118,14 +1130,31 @@ mod tests {
         assert_eq!(len, b.len());
     }
 
-    /// The directory flag is host-independent: the DOS bit for hosts 0/1/2/4,
-    /// a Unix mode for hosts 3/5 (UnRAR 6.23 agrees for every host value).
+    /// The directory marker is host-independent: every window bit (0x00e0) of
+    /// the header flags, with a RAR 1.5 (`unp_ver < 20`) fallback to the DOS
+    /// attribute bit. Unix plain-file modes must NOT classify as directories,
+    /// even when a low bit like 0x10 is set (Debian bug 1156755).
     #[test]
     fn directory_flag_is_host_independent() {
-        assert!(rar4_is_directory(0x10)); // DOS directory bit
-        assert!(rar4_is_directory(0o040755 << 16)); // Unix S_IFDIR mode
-        assert!(!rar4_is_directory(0x20)); // archive bit, a plain file
-        assert!(!rar4_is_directory(0o100644u32 << 16)); // Unix regular file
+        // RAR 2.x+ directory: all window bits set (unp_ver >= 20).
+        assert!(rar4_is_directory(0x00e0, 20, 0));
+        // The flags word carries LONG_BLOCK etc. alongside the window bits.
+        assert!(rar4_is_directory(0x80e0, 29, 0o100644));
+        // A plain file: window bits hold a dictionary size (< 7) even when
+        // the Unix st_mode word has a mode bit (`0x10` = group-write of
+        // `0o664`) set.
+        assert!(!rar4_is_directory(0x0080, 20, 0o100664));
+        assert!(!rar4_is_directory(0x0020, 20, 0o100664));
+        // Unix S_IFDIR mode in the high word is not what marks a dir.
+        assert!(!rar4_is_directory(0x0000, 20, 0o040755 << 16));
+        // RAR 1.5 fallback: unp_ver < 20 uses the DOS attribute bit.
+        assert!(rar4_is_directory(0x0000, 15, 0x10)); // DOS directory bit
+        // A Unix mode in the attribute word is not the RAR 1.5 marker; only
+        // the DOS `0x10` bit counts (0o040755 = 0x81ed has it clear).
+        assert!(!rar4_is_directory(0x0001, 15, 0o040755));
+        assert!(!rar4_is_directory(0x0000, 15, 0x20)); // archive bit, a file
+        // The fallback must not leak past unp_ver 20.
+        assert!(!rar4_is_directory(0x0000, 20, 0x10));
     }
 
     #[test]

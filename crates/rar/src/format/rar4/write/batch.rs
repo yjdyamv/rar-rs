@@ -177,6 +177,7 @@ fn emit_rar4_prepared(cx: &mut dyn Engine, prepared: Rar4PreparedMember) -> RarR
                 false,
                 member_unp_ver,
                 level,
+                false,
             )?;
             push_rar4_entry(
                 cx,
@@ -224,6 +225,7 @@ fn emit_rar4_prepared(cx: &mut dyn Engine, prepared: Rar4PreparedMember) -> RarR
                     comment: None,
                     unp_ver: member_unp_ver,
                     level,
+                    directory: false,
                 };
                 emit_rar4_split(cx, &params, volume_size, packed_size, |_, offset, len| {
                     Ok(Cow::Borrowed(

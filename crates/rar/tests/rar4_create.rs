@@ -842,6 +842,92 @@ fn scan_rar4_members(data: &[u8]) -> Vec<(String, u16, u32, u32, u32)> {
     out
 }
 
+/// `(flags, name)` of every FILE_HEAD in a RAR4 archive. The header layout is
+/// fixed (no vints): 7 block bytes, then 25 fixed file bytes, then the name.
+fn rar4_file_headers(data: &[u8]) -> Vec<(u16, String)> {
+    let mut out = Vec::new();
+    let mut off = 7; // past the signature
+    while off + 7 <= data.len() {
+        let block_type = data[off + 2];
+        let flags = u16::from_le_bytes([data[off + 3], data[off + 4]]);
+        let size = usize::from(u16::from_le_bytes([data[off + 5], data[off + 6]]));
+        if size < 7 || off + size > data.len() {
+            break;
+        }
+        let mut packed = 0;
+        if block_type == 0x74 {
+            packed =
+                u32::from_le_bytes([data[off + 7], data[off + 8], data[off + 9], data[off + 10]])
+                    as usize;
+            let name_len = usize::from(u16::from_le_bytes([data[off + 26], data[off + 27]]));
+            let end = off + 32 + name_len;
+            if end > data.len() {
+                break;
+            }
+            out.push((
+                flags,
+                String::from_utf8_lossy(&data[off + 32..end]).into_owned(),
+            ));
+        }
+        off += size + packed;
+    }
+    out
+}
+
+/// A directory added through `add_bytes("name/")` must carry the RAR4
+/// directory marker in the *header flags* (every window bit, `0x00e0`), not
+/// only the attribute word: UnRAR and WinRAR ignore the attribute word for
+/// `unp_ver >= 20`, so a directory stamped the other way reads back as a
+/// zero-byte file (Debian bug 1156755).
+#[test]
+fn add_bytes_directory_stamps_the_flags_marker() {
+    let dir = make_temp_dir();
+    let arc = dir.path().join("api-dir.rar");
+    let mut archive = ArchiveWriter::create_with(
+        &arc,
+        WriterOptions::default().compression(ArchiveVersion::V29),
+    )
+    .expect("create");
+    archive.add_bytes("sub/", &[], ewo(0)).expect("add dir");
+    archive
+        .add_bytes("sub/a.txt", b"payload", ewo(0))
+        .expect("add file");
+    archive.finish().expect("close");
+
+    let headers = rar4_file_headers(&std::fs::read(&arc).unwrap());
+    let dir_flags = headers
+        .iter()
+        .find(|(_, name)| name.starts_with("sub"))
+        .map(|(flags, _)| *flags)
+        .expect("directory header");
+    assert_eq!(
+        dir_flags & 0x00e0,
+        0x00e0,
+        "directory must set every window bit, got {dir_flags:#06x}"
+    );
+    let file_flags = headers
+        .iter()
+        .find(|(_, name)| name.ends_with("a.txt"))
+        .map(|(flags, _)| *flags)
+        .expect("file header");
+    assert_ne!(
+        file_flags & 0x00e0,
+        0x00e0,
+        "a file must not carry the directory marker, got {file_flags:#06x}"
+    );
+
+    let archive = ArchiveReader::open(&arc).expect("reopen");
+    let sub = archive
+        .entries()
+        .find(|entry| entry.name().trim_end_matches(['/', '\\']).ends_with("sub"))
+        .map(|entry| entry.id())
+        .expect("dir entry");
+    assert!(
+        archive.entry(sub).unwrap().is_dir(),
+        "the dir must read back as one"
+    );
+}
+
 #[test]
 fn create_rar4_directory_tree_roundtrip() {
     let dir = make_temp_dir();

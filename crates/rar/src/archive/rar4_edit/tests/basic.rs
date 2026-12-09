@@ -352,7 +352,9 @@ fn dir_rename_expands_to_descendants_and_rebuilds_rr() {
         method: RAR4_METHOD_STORE,
         name: &dir_name,
         attr: 0x10, // FILE_ATTRIBUTE_DIRECTORY
-        window_bits: 0,
+        // All window bits set: the RAR4 directory marker (a file would carry
+        // a 0..=6 dictionary-size value here instead).
+        window_bits: 7,
         salt: None,
         ext_time: None,
     })
@@ -698,4 +700,58 @@ fn member_comment_uses_the_official_cmt_block_layout() {
     );
     let archive = RarArchive::open(&path).unwrap();
     assert!(archive.entries[0].comment().is_none());
+}
+
+/// Debian bug 1156755: a Unix regular file whose `st_mode` low byte carries the
+/// DOS `FILE_ATTRIBUTE_DIRECTORY` bit (`0o100664` → attr `0x81b4`) is a file,
+/// not a directory. The RAR3/4 directory marker is every window bit of the
+/// header flags (`0x00e0`), which files never carry; the pre-0.17 reader
+/// consulted the attribute word instead and misread such files as 0-byte
+/// directories, which made `unrar p`/`lt` print them empty and broke
+/// python-rarfile's suite.
+#[test]
+fn unix_regular_file_with_attr_bit_0x10_is_not_a_directory() {
+    let payload = b"foo\n";
+    let (name_bytes, _flags) = encode_file_name("file.txt");
+    let mut head = build_file_header(&FileHeaderParams {
+        flags: 0,
+        packed_size: payload.len() as u32,
+        unpacked_size: payload.len() as u32,
+        host_os: 3, // UNIX
+        file_crc: crate::crc32::crc32(payload),
+        file_time: 0,
+        unp_ver: 20,
+        method: RAR4_METHOD_STORE,
+        name: &name_bytes,
+        // mode 0o100664 (rw-rw-r--, the python-rarfile corpus file): regular;
+        // the low byte 0xb4 sets the DOS bit 0x10 the old rule looked at.
+        attr: 0x81b4,
+        // A file's dictionary size (1 MiB), not the 7 a directory carries.
+        window_bits: 4,
+        salt: None,
+        ext_time: None,
+    })
+    .unwrap();
+    head.extend_from_slice(payload);
+
+    let mut bytes = crate::detect::RAR4_SIGNATURE.to_vec();
+    bytes.extend_from_slice(&crate::format::rar4::write::build_main_header(0));
+    bytes.extend_from_slice(&head);
+    bytes.extend_from_slice(&build_endarc_single());
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unix-owner.rar");
+    std::fs::write(&path, &bytes).unwrap();
+    let mut archive = RarArchive::open(&path).unwrap();
+    assert_eq!(archive.entries.len(), 1);
+    assert!(
+        !archive.entries[0].is_dir(),
+        "a 0o100664 regular file must not read back as a directory"
+    );
+    assert_eq!(
+        archive
+            .read_with_options("file.txt", Default::default())
+            .unwrap(),
+        payload
+    );
 }

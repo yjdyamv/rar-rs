@@ -57,6 +57,7 @@ pub(super) fn emit_rar4_segment(
     split_after: bool,
     unp_ver: u8,
     level: u8,
+    directory: bool,
 ) -> RarResult<(u64, u64)> {
     use crate::format::rar4::write::{
         FileHeaderParams, build_file_comment_block, build_file_header, build_member_comment_block,
@@ -105,21 +106,36 @@ pub(super) fn emit_rar4_segment(
     // unused, so a store-requested member falls back to 1.
     let solid_mode = this.write_ctx().solid.mode;
     let archive_unp_ver = this.write_ctx().solid.rar4_unp_ver;
-    let window_bits = this.write_ctx().solid.rar4_dict_bits.unwrap_or_else(|| {
-        if archive_unp_ver < 29 {
-            4
-        } else if level == 0 {
-            1
-        } else if solid_mode {
-            6
-        } else {
-            super::dict_bits(u64::from(unpacked_size), false)
+    let window_bits = if directory {
+        // All window bits set: the RAR4 directory marker that UnRAR and
+        // WinRAR use to classify a member as a directory (files carry a
+        // 0..=6 dictionary-size value instead). The attribute word is not
+        // consulted by readers (Debian bug 1156755), so the marker is the only
+        // thing that makes a zero-byte `…/` member a directory.
+        7u8
+    } else {
+        this.write_ctx().solid.rar4_dict_bits.unwrap_or_else(|| {
+            if archive_unp_ver < 29 {
+                4
+            } else if level == 0 {
+                1
+            } else if solid_mode {
+                6
+            } else {
+                super::dict_bits(u64::from(unpacked_size), false)
+            }
+        })
+    };
+    // A caller `-md` request caps the declared window (never raises it). A
+    // directory's all-window-bits marker is not a dictionary size, so it must
+    // survive the cap (the path-based `write_rar4_dir_entry` also ignores it).
+    let window_bits = if directory {
+        window_bits
+    } else {
+        match this.write_ctx().solid.rar4_dict_bits_cap {
+            Some(cap) => window_bits.min(cap),
+            None => window_bits,
         }
-    });
-    // A caller `-md` request caps the declared window (never raises it).
-    let window_bits = match this.write_ctx().solid.rar4_dict_bits_cap {
-        Some(cap) => window_bits.min(cap),
-        None => window_bits,
     };
     let params = FileHeaderParams {
         flags: fhd,
@@ -261,6 +277,9 @@ pub(super) struct Rar4SplitParams<'a> {
     /// Requested compression level 0..=5; the window bits a store-requested
     /// member declares depend on it (see `emit_rar4_segment`).
     pub(super) level: u8,
+    /// A zero-byte `…/` directory member: every segment stamps all window
+    /// bits set (the RAR4 directory marker), not a dictionary size.
+    pub(super) directory: bool,
 }
 
 /// Largest segment size that fits the current volume behind a
@@ -400,6 +419,7 @@ pub(super) fn emit_rar4_split<'a>(
             split_after,
             params.unp_ver,
             params.level,
+            params.directory,
         )?;
         chunks.push(crate::model::DataChunk {
             volume_index: vol_index,

@@ -319,6 +319,7 @@ pub(super) fn add_rar4_file_streaming(
                 false,
                 member_unp_ver,
                 level,
+                false,
             )?;
             const COPY: u64 = 1 << 20;
             let mut pos = 0u64;
@@ -357,6 +358,7 @@ pub(super) fn add_rar4_file_streaming(
                     comment: None,
                     unp_ver: member_unp_ver,
                     level,
+                    directory: false,
                 };
                 emit_rar4_split(
                     cx,
