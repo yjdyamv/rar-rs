@@ -428,8 +428,8 @@ DP 阶段的成本结构（第 22 项调查时用临时 stage 计时器 +
 `docs/issues/<feature>/` 只留**未关闭**议题；关闭时判决并入本文件或
 [`docs/PITFALLS.md`](docs/PITFALLS.md)，并删掉文件。
 
-- [`cli-parity/`](docs/issues/cli-parity/) —
-  [卷集缺一卷时的读写：静默成功与退出码](docs/issues/cli-parity/01-incomplete-volume-set.md)。
+无。上一轮关闭的「卷集缺一卷时的读写：静默成功与退出码」结论并入下方
+「已对齐」的**缺卷集语义**一条，文件已删除。
 
 ## 一致拒绝（别"修"）
 
@@ -521,6 +521,25 @@ DP 阶段的成本结构（第 22 项调查时用临时 stage 计时器 +
 
 ### 已对齐（留存结论，防回归）
 
+- **缺卷集（分卷集少一卷）的读写**：`t`/`x`/`p` 在**严格**打开时就按缺卷拒绝，
+  退 6 打 `Cannot find volume <part>` + `<成员> - checksum error`（7.23 实测；
+  6.23 退 3 并先把在场卷流一遍——那是它的旧口径，不跟）；缺卷的 `p` 用容错目录
+  先流出现场卷能解出的**前缀**（RAR5 与 RAR4 都发布被截断的成员；`-hp` 的跨卷
+  AES-CBC 流按整块截到 16 的倍数，同一 fixture 204 368 B 与官方逐字节相同），
+  再报缺卷名与成员行。`l` 退 0，`Details: …, volume` 与表尾 `volume N` 取自容器
+  位与**被给到的那一卷**的文件名（`discover_volumes` 遇洞即停，不能拿它数卷）。
+  `d`/`a` 退 4 `Cannot modify volume`（策略：集级操作要全集）；`ch`/`rr`/`cw`
+  是**单卷**操作，退 0 打 `Done`，只改被给到的那一卷（RAR5 注释由
+  `format/rar5/splice.rs` 插在主头之后并位移 locator 偏移；RAR4 复用
+  `apply_multivolume_edits` 且 `rescan = false`）。基名寻址仍是我们刻意的放宽
+  （官方退 10），见 `lb` 那条的回归测试。**仍存一条**：用 `part1` 以外的卷 `l`
+  缺卷集时，我们列第 1 卷的成员，官方列该卷自己的。回归：
+  `cli_behavior::gap_volume_edit::{cli_change_recovery_on_a_gap_volume_set_edits_only_that_volume,
+  cli_change_comment_on_a_gap_volume_set_edits_only_that_volume,
+  cli_print_streams_the_prefix_of_a_header_encrypted_member}`、
+  `parity2::{printed_missing_volume_reports_once_and_exits_6,
+  printing_a_complete_volume_set_succeeds}`、
+  `volumes::cli_listing_keeps_the_volume_labels_of_a_set_with_a_hole`。
 - **`lb` 与分卷成员**：`lb` 对跨卷成员在**首卷**打印一次、在**每个后续卷**也打印
   该成员名（该卷只有这一个名字）。实测 WinRAR **4.20/6.23/7.23** 的 `Rar.exe` 与
   `UnRAR.exe` 全都如此，与我们一致（旧记录「`Rar.exe lb`

@@ -55,8 +55,8 @@ CI 的 job 图、每个 job 的职责与成本见 [`ci.md`](ci.md)（`.github/wo
   [0012 两段式解析：距离/rep 裁决后置（已落地，默认关闭）](adr/0012-deferred-distance-adjudication.md)
 - **议题**（`docs/issues/<feature>/`，只留未关闭的）：判决留在议题文件里；议题**关闭时**把结论并进
   [`../PLAN.md`](../PLAN.md)（下一步 / 已知小差异）或
-  [`PITFALLS.md`](PITFALLS.md)（长期规则）并删文件。
-  [`cli-parity/`](issues/cli-parity/)（未关闭：01）。
+  [`PITFALLS.md`](PITFALLS.md)（长期规则）并删文件。当前没有未关闭议题
+  （`cli-parity/01` 的缺卷集结论已并入 `PLAN.md` 的「已对齐」）。
 - **规格**：[`rar4-creation-spec.md`](rar4-creation-spec.md) — RAR4
   创建行为与格式。
 
