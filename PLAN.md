@@ -125,7 +125,7 @@
       削掉一部分，**DP 仍是官方的 2.7 倍时间，不默认开**，`RAR_RS_MT_DP=1`
       留作追求比率的出口。
 
-### 性能（进行中，未关闭议题）
+### 性能（已结案，结论留档）
 
 - [x] **MT
       档位改成「全档走法」（2026-11-17，`exp/non-dp-official-shape`）**：当前基线见
@@ -470,7 +470,7 @@ DP 阶段的成本结构（第 22 项调查时用临时 stage 计时器 +
   官方按 `-o+` 的覆盖语义把它挪到末尾，我们保留原位（其余排序规则已对齐， 见
   [`docs/PITFALLS.md`](docs/PITFALLS.md)「solid 成员的顺序」）。
 - **`-ts` 的「字母+数字」组合**、**`-rr<N>%` 取整**、**`rar rr` 恒 3%**、
-  **`rar r` 不写 `fixed.<name>`**、**无控制台时的覆盖询问**：口径与理由见
+  **`rar r` 没修动时不写 `fixed.<name>`**、**无控制台时的覆盖询问**：口径与理由见
   [`docs/PITFALLS.md`](docs/PITFALLS.md)「有意不追平官方」。
 - **RAR5 主头 locator 偏移宽度（CLI 已全路径一致）**：不传
   `WriterOptions::estimated_size` 时主头 locator 偏移字段取**默认 5 字节**
