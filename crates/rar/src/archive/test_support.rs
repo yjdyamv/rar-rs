@@ -27,7 +27,16 @@ impl RarArchive {
         attr: Option<u32>,
     ) -> RarResult<()> {
         crate::format::rar4::write::member::add_rar4_data(
-            self, name, data, level, mtime, mtime_ns, comment, attr, None, None,
+            self,
+            name,
+            data,
+            level,
+            mtime,
+            mtime_ns,
+            comment,
+            attr.map(|value| crate::platform::Rar4Attributes { host_os: 2, value }),
+            None,
+            None,
         )
     }
 

@@ -308,8 +308,8 @@ pub(crate) struct SolidAppendEntry {
     pub atime: Option<(u32, u32)>,
     pub mtime: u32,
     pub mtime_ns: u32,
-    /// On-disk DOS attribute byte to re-emit with the member.
-    pub attr: u32,
+    /// Original host OS and raw attributes to re-emit with the member.
+    pub attr: crate::platform::Rar4Attributes,
 }
 
 /// Legacy (RAR 1.5–4.x) append bookkeeping.

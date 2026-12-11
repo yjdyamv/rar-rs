@@ -80,7 +80,7 @@ pub(super) fn push_rar4_entry(
     ext_time: Option<Vec<u8>>,
     comment: Option<Vec<u8>>,
     is_dir: bool,
-    attr: u32,
+    attr: crate::platform::Rar4Attributes,
     data_offset: u64,
     chunks: Vec<crate::model::DataChunk>,
     unp_ver: u8,
@@ -94,12 +94,12 @@ pub(super) fn push_rar4_entry(
             mtime,
             mtime_ns: Some(mtime_ns),
             comp_method: method.wrapping_sub(crate::format::rar4::RAR4_METHOD_STORE),
-            host_os: 2,
+            host_os: u64::from(attr.host_os),
             format_version: 4,
             unp_ver,
             data_offset,
             is_directory: is_dir,
-            attributes: u64::from(attr),
+            attributes: u64::from(attr.value),
             flags: if password {
                 crate::format::rar4::FHD_PASSWORD as u64
             } else {
@@ -129,8 +129,7 @@ pub(crate) fn add_file_rar4(
 ) -> RarResult<()> {
     let meta = fs::metadata(path)?;
     let file_size = meta.len();
-    // RAR4 stores the file's DOS attributes (read-only/hidden/system), like
-    // WinRAR; the model entry carries the same byte so a later repack keeps it.
+    // Preserve the host's metadata and its encoding in both header and model.
     let attr = crate::platform::rar4_file_attributes(&meta, cx.write_ctx().meta.ignore_attributes);
     let mtime = meta
         .modified()
@@ -373,12 +372,14 @@ pub(crate) fn add_rar4_data(
     mtime: u32,
     mtime_ns: u32,
     comment: Option<Vec<u8>>,
-    attr: Option<u32>,
+    attr: Option<crate::platform::Rar4Attributes>,
     ctime: Option<(u32, u32)>,
     atime: Option<(u32, u32)>,
 ) -> RarResult<()> {
     cx.check_cancel()?;
     crate::format::rar4::create::ensure_member_size(data.len() as u64)?;
+    let is_dir = name.ends_with('/');
+    let attr = attr.unwrap_or_else(|| crate::platform::rar4_default_attributes(is_dir));
     // Deferred solid-append: the member cannot be streamed after an
     // existing solid chain; buffer it and let close() repack the whole
     // archive (surviving members + these additions).
@@ -392,7 +393,7 @@ pub(crate) fn add_rar4_data(
                 level,
                 mtime,
                 mtime_ns,
-                attr: attr.unwrap_or(0x20),
+                attr,
                 ctime,
                 atime,
             });
@@ -401,12 +402,6 @@ pub(crate) fn add_rar4_data(
     // A queued archive comment is emitted right before the first member
     // (it must precede every member; the queue is consumed once).
     emit_pending_rar4_comment(cx)?;
-    // A directory member is written as a zero-byte placeholder whose name
-    // ends in `/`; its on-disk attribute is the directory bit (0x10)
-    // rather than the regular-file archive bit (0x20). Callers that
-    // rebuild a foreign archive pass the original attribute byte.
-    let is_dir = name.ends_with('/');
-    let attr = attr.unwrap_or(if is_dir { 0x10 } else { 0x20 });
     let file_size = data.len() as u64;
     let file_crc = crate::crc32::crc32(&data);
 
@@ -620,8 +615,7 @@ pub(crate) fn write_rar4_dir_entry(
     if track_rar4_solid_member(cx, crate::format::rar4::RAR4_METHOD_STORE, 0) {
         flags |= crate::format::rar4::FHD_SOLID;
     }
-    // The directory's own DOS attributes (directory bit plus hidden/system),
-    // like WinRAR; the model entry carries the same byte.
+    // Preserve the directory's host metadata.
     let attr = crate::platform::rar4_dir_attributes(meta, cx.write_ctx().meta.ignore_attributes);
     // A `-p` member declares `unp_ver 29` (the RAR29 layout) even when it
     // stores nothing, so a reader selects the right cipher; a plain directory
@@ -636,13 +630,13 @@ pub(crate) fn write_rar4_dir_entry(
         flags,
         packed_size: 0,
         unpacked_size: 0,
-        host_os: 2,
+        host_os: attr.host_os,
         file_crc: 0,
         file_time: unix_to_dos_time(mtime_secs),
         unp_ver: member_unp_ver,
         method: crate::format::rar4::RAR4_METHOD_STORE,
         name: &encoded_name,
-        attr,
+        attr: attr.value,
         // All window bits set: the RAR4 directory marker that UnRAR and
         // WinRAR use to classify a member as a directory (files carry a
         // 0..=6 dictionary-size value instead).
@@ -711,12 +705,12 @@ pub(crate) fn write_rar4_dir_entry(
             name: name.to_string(),
             unpacked_size: 0,
             packed_size: 0,
-            attributes: u64::from(attr),
+            attributes: u64::from(attr.value),
             mtime: mtime_secs,
             mtime_ns: ext_time.is_some().then_some(mtime_ns),
             crc32_val: Some(0),
             comp_method: 0,
-            host_os: 2,
+            host_os: u64::from(attr.host_os),
             format_version: 4,
             unp_ver: member_unp_ver,
             legacy_head_crc: Some(head_crc),

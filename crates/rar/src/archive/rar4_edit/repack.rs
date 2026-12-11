@@ -71,8 +71,8 @@ struct KeptMember {
     mtime: u32,
     mtime_ns: u32,
     comment: Option<Vec<u8>>,
-    /// On-disk DOS attribute byte to re-emit with the member.
-    attr: u32,
+    /// Original host OS and raw attributes to re-emit with the member.
+    attr: crate::platform::Rar4Attributes,
 }
 
 /// Repack a solid RAR4 archive (ADR 0005 stage C): every member is decoded
@@ -207,7 +207,10 @@ pub(crate) fn repack_solid_archive(
                 mtime,
                 mtime_ns: entry.header.mtime_ns.unwrap_or(0),
                 comment,
-                attr: (entry.header.attributes & 0xFF) as u32,
+                attr: crate::platform::Rar4Attributes {
+                    host_os: entry.header.host_os as u8,
+                    value: entry.header.attributes as u32,
+                },
             });
         }
     }
@@ -492,7 +495,10 @@ pub(crate) fn repack_multivolume_archive(
             mtime,
             mtime_ns: entry.header.mtime_ns.unwrap_or(0),
             comment,
-            attr: (entry.header.attributes & 0xFF) as u32,
+            attr: crate::platform::Rar4Attributes {
+                host_os: entry.header.host_os as u8,
+                value: entry.header.attributes as u32,
+            },
         });
     }
 
