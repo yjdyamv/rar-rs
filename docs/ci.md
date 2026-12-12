@@ -1,12 +1,12 @@
 # CI: what runs, why it is shaped like this
 
+> Last verified: 2026-12-12 @ `670df854`; `.github/workflows/CI.yml` is the
+> source of truth.
+
 `.github/workflows/CI.yml` is the only workflow and the only gate. This page is
 the map: the job graph, what each job is allowed to prove, what it costs, and
 what was deliberately left out. The workflow file stays the source of truth —
 when the two disagree, fix one of them in the same commit.
-
-> Last verified: 2026-12-12 @ `a9fddbfd`; implementation details are
-> authoritative in the workflow file.
 
 ## The graph
 

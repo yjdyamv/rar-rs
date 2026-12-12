@@ -26,7 +26,7 @@ pub(crate) fn sanitize_archive_path(name: &str, allow_incompatible: bool) -> Rar
     sanitize_archive_path_corrected(name, allow_incompatible).map(|(name, _)| name)
 }
 
-/// [`sanitize_archive_path`], also reporting whether a reserved device name
+/// `sanitize_archive_path`, also reporting whether a reserved device name
 /// was corrected. WinRAR prints its `Attempting to correct the invalid file
 /// or directory name` warning for exactly that case (the trailing-dot and
 /// colon corrections are silent).
@@ -194,7 +194,7 @@ fn component_is_ambiguous(_component: &str) -> bool {
 /// - **targets that walk above the root** (`../..`, `a/../../../b`).
 ///
 /// A target that merely moves sideways inside the root (`sub/../target.txt`)
-/// is accepted, matching the member-name policy in [`sanitize_archive_path`].
+/// is accepted, matching the member-name policy in `sanitize_archive_path`.
 #[cfg(any(unix, windows))]
 pub(crate) fn resolve_redirect_target(link_dir: &str, target: &str) -> RarResult<Vec<String>> {
     if target.is_empty() {

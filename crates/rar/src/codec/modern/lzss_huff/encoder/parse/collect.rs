@@ -7,7 +7,7 @@
 //! cadence, and [`NICE_MATCH_LENGTH`] bounds what it measures.
 //!
 //! The relaxed matchless gate lives here too ([`RELAXED_MATCHLESS_MAX_LEN`],
-//! [`DISABLE_MATCHLESS_FAST_PATH`] / [`set_fast_path_enabled`]): a block whose
+//! [`DISABLE_MATCHLESS_FAST_PATH`] / `set_fast_path_enabled`): a block whose
 //! longest candidate is within the collector's floor and whose repeat cache is
 //! dead resolves to all-literals, so both parse drivers in [`super::optimal`]
 //! skip the pricing passes byte-identically. `optimal` imports these; nothing

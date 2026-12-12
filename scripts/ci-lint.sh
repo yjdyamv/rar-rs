@@ -152,8 +152,8 @@ step "cargo check (fuzz workspace, libFuzzer feature)"
 RUSTFLAGS="--cfg fuzzing" run cargo check --manifest-path fuzz/Cargo.toml \
   --all-targets --features fuzzing --locked
 
-step "rustdoc (-D warnings)"
-RUSTDOCFLAGS="-D warnings" run cargo doc --workspace --no-deps --locked
+step "rustdoc (-D warnings, private items)"
+RUSTDOCFLAGS="-D warnings --document-private-items" run cargo doc --workspace --no-deps --locked
 
 step "dependency gate (cargo deny)"
 if cargo deny --version >/dev/null 2>&1; then

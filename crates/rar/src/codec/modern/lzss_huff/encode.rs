@@ -53,7 +53,7 @@ pub struct EncodeOptions<'a> {
     /// Progress callback, called as `(bytes_processed, total_bytes)`.
     pub progress: Option<&'a mut dyn FnMut(u64, u64)>,
     /// Skip the incompressible-input probe (see
-    /// [`encode_chunked`](crate::codec::lzss_huff::encode_chunked)). Callers
+    /// [`encode_chunked`]). Callers
     /// that already probed the member themselves set this to avoid paying
     /// for the sample encodes twice.
     pub skip_incompressible_probe: bool,

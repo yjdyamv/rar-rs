@@ -1,6 +1,6 @@
 # 不变量与地雷（改代码前先看）
 
-> 最后核对：2026-12-12 @ `a9fddbfd`；实现细节以源码为准。
+> 最后核对：2026-12-12 @ `670df854`；实现细节以源码为准。
 
 本文件是**长期规则**的单一来源：所有「改回去就是 bug」「看着像 bug 其实是设计」
 「与官方有意不同」的结论都收在这里，**一条一行**。这里的每条都由源码或测试钉住
@@ -93,11 +93,11 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   字节的成员头缓存进记录，目录、空文件和小文件一律不缓存（全小成员的归档干脆
   没有记录）。因此 `l`/`lb`/`lt`/`i` 若直接用 `open_quick` 的目录，会静默少列
   成员（官方 6.23 写的 `-ma5 -m0` 归档配上目录/空文件即可复现：`lb` 只出
-  一个成员）。修法是 `ScanStrategy::QuickOpenComplete` /
-  `open_quick_complete`：先读记录，再补一次只读头的扫描（`rebuild_catalog`，
-  `seek_past_data_area` 跳过 payload），并以 `ReadState::catalog_complete`
-  （全扫是否见到 end-of-archive 块）判断是否需要补；补扫失败而 QO 目录已在时
-  保留 QO 目录（官方对「真实头损坏但 QO 里有副本」的归档也是照列、退出码 0）。
+  一个成员）。改用 `ScanStrategy::QuickOpenComplete`：先读记录，再补一次只读头的
+  扫描（`rebuild_catalog`， `seek_past_data_area` 跳过 payload），并以
+  `ReadState::catalog_complete` （全扫是否见到 end-of-archive
+  块）判断是否需要补；补扫失败而 QO 目录已在时 保留 QO
+  目录（官方对「真实头损坏但 QO 里有副本」的归档也是照列、退出码 0）。
   读指定成员仍可用 `open_quick`——要的头按构造一定在记录里。契约
   `quick_open_listing::open_quick_complete_lists_members_the_record_omits`、
   `open_quick_listing::open_quick_lists_identically_to_full_scan`、
@@ -163,8 +163,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `st_mode`（低位，**不左移**），Windows 写 `host_os 2` + DOS
   位（`0x1|0x2|0x4|0x20`，目录含 `0x10`；`FILE_ATTRIBUTE_NORMAL`
   不落）。`platform::rar4_host_os` 是唯一的判定点。服务块同形：归档注释的
-  `NEWSUB CMT` 也带 `host_os`，写死 `2` 会让一份 Unix 归档逐块自相矛盾。所以
-  Linux 上的 RAR4
+  `NEWSUB CMT` 和恢复记录的 `NEWSUB RR` 也带 `host_os`，写死 `2` 会让一份 Unix
+  归档逐块自相矛盾。所以 Linux 上的 RAR4
   对拍现在整字节相同，`only_the_host_fields_may_follow_the_platform`
   只在参考工具**确实**换了宿主风格时才遮 `host_os`/`attr`/覆盖它们的头
   CRC——按两侧实际字节差触发，不按 `cfg!(windows)` 猜。契约
@@ -502,7 +502,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `block_start - member_start` 换算，因此同一链里可以有任意多个滤波成员，
   分块与跨卷都不影响；编码端只能在写数据前决策（共享 `EncoderState` 不能回滚），
   所以 `solid_filter_specs` 必须先探测后编码，且 `-mc` 策略要在探测前生效。
-  `add_bytes` 走 `add_bytes_rar5`，不试滤波——只有文件路径（`add_rar5_data`）
+  `add_bytes` 走 `add_bytes_rar5`，不试滤波——只有文件路径（`add_file_rar5`）
   才有滤波；要体积对比必须用文件路径或 CLI。契约
   `rar5_solid_filters::solid_archive_filters_are_applied_and_roundtrip`。
 
@@ -906,9 +906,12 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `discover_volumes`（旧首卷路径已不存在）； `discover_volumes`
   对不存在的输入会回退成单元素，不能拿它判断“有没有卷集”。
   追加成员另起非固实链（合法，且不需要旧链窗口）；多卷 SFX 的编辑/append
-  仍拒绝。**对已有档显式 `-v<size>` 会改卷大小**：覆盖上面的「原卷大小」推导，
-  单文件源则按该大小切成卷集（官方一律 `Cannot modify volume`，我们故意支持）。
-  无 `-v` 时 RAR4 取**最大**卷长作上限（RAR5 取除末卷外最小），单文件源 `-v`
+  仍拒绝。**对已有档显式 `-v<size>` 被忽略**：单文件档保持单文件、卷集保持原卷
+  大小与编号（官方 6.23/7.23 实测同样忽略，`-v0` 也只是「不切」）；`-v` 只在创建
+  时生效——曾经的「按新大小整集重切」是已修掉的偏差（`7c9d929b`），回归
+  `cli_rar5_set_keeps_its_size_on_append`、
+  `cli_rar5_single_file_stays_single_on_append`。 无 `-v` 时 RAR4
+  取**最大**卷长作上限（RAR5 取除末卷外最小），单文件源 `-v`
   默认新式编号。**`-sfx` 创建的卷集首卷命名对齐 WinRAR**：单卷为
   `{base}.exe`（Linux 为 `{base}.sfx`，官方 `rar s` 的拼法），卷集首卷为
   `{base}.part1.exe`（Linux `{base}.part1.sfx`），其余卷保持
@@ -1151,7 +1154,7 @@ candidate`，job
   的分相时间。`ntoskrnl` m3 实测是 collect 66%、dp 22%、prep 8.7%、emit 2.6%
   ——“DP 是最贵的”这个假设错了两轮（旧数字是 BT4 cut16 + 两遍定价时的口径）。
   计数字段同样有用：93% 的位置都要下降一次树、每 2.9 个位置一次短匹配探测。
-- **近窗口的大小就是工作集**：`NEAR_WINDOW_MAX` 既限尾上下文，也决定树的
+- **近窗口的大小就是工作集**：`near_window_max()` 既限尾上下文，也决定树的
   `son`（每字节两个 `u32`）。`ntoskrnl` m3 实测（`RAR_RS_NEAR`，KiB）： 8192 =
   4576 ms / 5,832,147 B；6144 = 4328 / 5,848,138；4096 = 4104 / 5,874,129；2048
   = 3638 / 5,920,097；1024 = 3269 / 5,980,476。约 10% 时间 换
@@ -1506,7 +1509,7 @@ candidate`，job
   必须**按块序**串行。契约 `block_mt_matches_sequential`（串行 vs
   池化逐字节相等 + 解码回环）。**v15
   不能这样**：单连续自适应流，没有可分块边界。
-- **DP 解析的两笔账：价格表只算一次，收敛了就停**：`optimal_parse_tokens` 的每个
+- **DP 解析的价格表：按 `plan` 只算一次**：`optimal_parse_tokens` 的每个
   位置、每个长度槽都要问「这个长度的价格区间到哪结束」（`same_price_run_end`），
   早先它每次都回头去扫 `state.reps` 找「该距离是否在缓存里」并重算
   `length_bonus`——这两件事 `EncoderMatchState::plan` 在同一个位置已经算过一遍
@@ -1514,14 +1517,10 @@ candidate`，job
   加成）。改成 `same_price_run_end(&plan, length, max_match)`
   之后逐字节相同，同机 交替 A/B：`ntoskrnl` 12.5 MiB `-ma5 -m5 -mt1` 与
   `-m3 -mt1`、30 MB 文本 `-m5`、 以及 `-mt16` 全部 **−4.5~−8.9%**（20 组归档
-  sha256 全等）。另一半是重定价的 不动点：`-m2..-m5` 会跑 `OPTIMAL_PARSE_PASSES`
-  次「按上一轮码长表重新定价」， 一旦某轮产出的 token
-  序列与上一轮完全相同，后面几轮必然产出同一个序列（价格只 由 token
-  序列决定），所以 `if repriced == tokens { break; }` 是白送的早退；实测只
-  在二进制数据上触发（`ntoskrnl` m5 601 次重定价里 39 次收敛、m3 201 次里 1 次，
-  4 MB 文本 0 次），文本类语料别指望它。**别试图把这两处再往前推**：按 (位置,
-  距离) 缓存重复距离探测结果（跨 pass 复用 `match_length_at`）实测无收益
-  （每位置多 16 字节流式流量比省下的远地址读更贵），预取未来位置的两个重复距离
+  sha256 全等）。解析器现在是单遍（旧的多遍重定价已删，见上文「重定价（多遍 DP）
+  不值得」），别再按多遍估成本。**别试图再往前推**： 按 (位置, 距离)
+  缓存重复距离探测结果（跨块复用 `match_length_at`）实测无收益 （每位置多 16
+  字节流式流量比省下的远地址读更贵），预取未来位置的两个重复距离
   同样无收益（±13% 的机器抖动就能吃掉全部信号），把 `OPT_BLOCK_SIZE` 从 64 KiB
   降 到 16 KiB 只换来 3.7% 且改变字节——**DP 的 55%
   是远地址探测的缓存缺失加每步定价
@@ -1759,9 +1758,9 @@ candidate`，job
   `lzss_huff::solid_filter_specs`（`filter_transform_wins` + 3 % 余量），它在
   ntoskrnl 上**不选 x86 滤镜**，于是 solid 比自己的非 solid 还大 487 KB
   （7,257,425 vs 6,770,399，官方 6,712,267）。改成先调
-  `filter_policy::combined_filter_specs`（与非 solid 同一个逐 64 KiB
-  `block_stats` 判据）、失败才回退探针后：6,839,224。**新增 solid 路径时，滤镜
-  决策要和非 solid 共用同一个选择器**，否则整条链白丢 6 %。
+  `lzss_huff::best_combined_specs`（与非 solid 同一个逐 64 KiB `block_stats`
+  判据）、失败才回退探针后：6,839,224。**新增 solid 路径时，滤镜 决策要和非
+  solid 共用同一个选择器**，否则整条链白丢 6 %。
 - **行索引的桶定位要 O(1)**：`collect` 原来每次位置都 `hash → starts[hash]`（4
   MB 随机）再 `partition_point` 二分找桶尾，19 B/位置里有一半是这次定位。 现在
   build 时顺手写 `slot[pos]`（该位置在自己桶里的下标），查询只需

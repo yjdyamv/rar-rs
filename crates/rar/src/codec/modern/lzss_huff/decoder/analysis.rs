@@ -3,7 +3,7 @@
 //! `analyze_stream` replays a packed block sequence and buckets literal,
 //! match and cache-reference statistics; `trace_stream` additionally records
 //! per-symbol traces. Both consume
-//! [`SymbolReader`](super::symbols::SymbolReader) and never touch the solid
+//! [`SymbolReader`] and never touch the solid
 //! state.
 
 use super::*;

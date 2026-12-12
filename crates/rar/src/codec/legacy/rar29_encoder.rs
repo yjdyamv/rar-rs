@@ -13,7 +13,7 @@
 //! matches escaped into the model where the tokeniser prices them cheaper
 //! than literals.  Phase 3 adds the six standard VM filters (E8/E8E9,
 //! Delta, Audio, RGB, Itanium) through
-//! [`Unpack29Encoder::encode_member_with_filter_ranges`], and the solid-chain
+//! [`Unpack29Encoder::encode_member_with_filter_records`], and the solid-chain
 //! variant [`Unpack29Encoder::encode_solid_member_with_filter_candidates`].
 
 use crate::codec::common::bitstream::BitWriter;
@@ -2316,7 +2316,7 @@ impl Unpack29Encoder {
     /// No candidate can see another's result (each codes against the same
     /// pre-member `history`/`levels`, on the carried model or a copy of it), so
     /// with the `parallel` feature the search runs them all at once — see
-    /// [`Self::search_solid_member_parallel`]. The winner is still picked in
+    /// `search_solid_member_parallel`. The winner is still picked in
     /// the serial order afterwards, which keeps the bytes identical.
     pub(crate) fn encode_solid_member_with_filter_candidates(
         &mut self,

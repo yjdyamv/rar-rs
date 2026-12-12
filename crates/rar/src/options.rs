@@ -427,7 +427,7 @@ pub(crate) struct CreateOptions {
     /// Compression threads for this archive (like `-mt<N>`), in the range
     /// 0..=64. `Some(0)` requests automatic sizing for this archive regardless
     /// of the process-global setting; `None` uses the process-global
-    /// [`set_compression_threads`] setting. Scoped to the archive: concurrent
+    /// [`crate::parallel::set_compression_threads`] setting. Scoped to the archive: concurrent
     /// archives with different thread counts each run on their own pool and
     /// never interfere. This field is only consulted when the `parallel`
     /// feature is enabled; without it compression is sequential regardless.

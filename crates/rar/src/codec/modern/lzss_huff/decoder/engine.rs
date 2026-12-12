@@ -1,7 +1,7 @@
 //! Public decode entry points over the single decoding engine.
 //!
 //! Every entry point runs the same window loop over
-//! [`SymbolReader`](super::symbols::SymbolReader): `decode_raw` collects the
+//! [`SymbolReader`]: `decode_raw` collects the
 //! output into a buffer, while [`decode_to_writer`] streams through
 //! `OutputSink`, which applies pending filters before bytes leave and bounds
 //! held-back output by [`MAX_STREAMING_FILTER_BUFFER`]. The solid-chain entry

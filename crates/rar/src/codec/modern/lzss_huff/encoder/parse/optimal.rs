@@ -37,7 +37,7 @@ use std::time::Instant;
 
 /// Fresh-frame tail seeding shape from the MT worker path (issue 12): the
 /// newest `MT_NEAR_TIGHT_FRONTIER` tail bytes are seeded densely, and the
-/// older tail up to `NEAR_WINDOW_MAX` at `MT_FAR_SEED_STRIDE` with a shorter
+/// older tail up to `near_window_max()` at `MT_FAR_SEED_STRIDE` with a shorter
 /// descent budget. Matched copies anchor on the first seeded source position
 /// within a few bytes of the copy start, so the stride preserves the far
 /// reach at a fraction of the insert cost. (Dormant since the MT workers
@@ -573,7 +573,7 @@ pub(crate) fn prev4_collect(
     }
 }
 
-/// Whether the walk takes its four-byte candidates from [`Prev4Index`]
+/// Whether the walk takes its four-byte candidates from [`Prev4Builder`]
 /// (`RAR_RS_PREV4`, off by default) instead of the counting-sorted row index.
 #[cfg(feature = "parallel")]
 pub(crate) fn prev4_enabled() -> bool {
@@ -670,7 +670,7 @@ impl RowIndex {
         Self::build_with_threads(data, 1)
     }
 
-    /// Like [`Self::build`], but spreads the two passes over up to
+    /// Like `build`, but spreads the two passes over up to
     /// [`BUILD_MAX_PARTS`] workers.
     ///
     /// Bucket order still has to be ascending in position, so each worker
@@ -1114,7 +1114,7 @@ impl EncoderMatchState {
     }
 
     /// The distance-side half of a match's classification: everything
-    /// [`MatchDistancePlan::shape`] needs besides the length. The optimal
+    /// `MatchDistancePlan::shape` needs besides the length. The optimal
     /// parser walks one run of lengths at a fixed distance, so it computes
     /// this once per run instead of re-deriving the cache slot, the length
     /// bonus and the distance slot for every candidate length (the per-pair
@@ -1512,8 +1512,8 @@ fn same_price_run_end(plan: &MatchDistancePlan, length: u32, max_match: usize) -
 /// table lookups, instead of resolving a shape, a slot and the distance side per
 /// candidate (as rars does, and as Fast LZMA2 hoists away).
 ///
-/// Every step is pinned to the expanded form — [`same_price_run_end`] plus
-/// [`TokenPrices::match_cost`] or [`estimated_match_cost`], both kept below as
+/// Every step is pinned to the expanded form — `same_price_run_end` plus
+/// `TokenPrices::match_cost` or `estimated_match_cost`, both kept below as
 /// the reference — by `slot_pricer_tests`: same reach, same price, same `None`s,
 /// for every length of every run shape.
 struct SlotPricer<'a> {
@@ -1551,7 +1551,7 @@ impl<'a> SlotPricer<'a> {
                 prices.dc_cost[fresh.dist_slot] + fresh.distance_bits(prices),
             ),
             // The first pass has no code lengths yet, so a slot costs the extra
-            // bits it carries (see [`estimated_match_cost`]).
+            // bits it carries (see `estimated_match_cost`).
             (None, Some(_), _) => (&SLOT_EXTRA_BITS, 5),
             (None, None, Some(fresh)) => (&SLOT_EXTRA_BITS, 10 + fresh.dbits as u32),
             // A plan is always either cached or fresh; pricing stays total
@@ -1583,7 +1583,7 @@ impl<'a> SlotPricer<'a> {
     }
 
     /// The longest reach worth pricing from `length` (never past `run_end`), and
-    /// what that reach costs — the same reach [`same_price_run_end`] gives and
+    /// what that reach costs — the same reach `same_price_run_end` gives and
     /// the same price the expanded form charges for it.
     #[inline]
     fn step(&self, length: u32, run_end: u32) -> (u32, Option<u32>) {
@@ -1689,7 +1689,7 @@ impl Default for ParseBuffers {
 
 /// Prices every path through the block and keeps the cheapest (rars
 /// `optimal_tokens`, adapted). `prices` is `None` for the first pass, which
-/// guesses with [`estimated_match_cost`]. `initial` seeds the distance
+/// guesses with `estimated_match_cost`. `initial` seeds the distance
 /// memory at the block start (the real encoder state, so cross-block cache
 /// reuse is priced correctly). Returns the chosen tokens as
 /// `(length, distance)` pairs, `(0, byte)` for literals.
@@ -2458,8 +2458,8 @@ fn prices_from_frequencies(
 /// Find matches for `chunk` with the optimal parse (levels 2-5), searching
 /// against `state.tail` as lookbehind. Advances `state` so a following
 /// chunk/file continues the LZ window. The chunk is split into parse
-/// blocks by byte distribution; each block is matched once and priced
-/// [`OPTIMAL_PARSE_PASSES`] times against its own previous-pass tables.
+/// blocks by byte distribution; each block is matched once and priced in a
+/// single DP pass.
 ///
 /// Returns symbols in the same form as [`find_matches_with_tail`] (the
 /// caller cuts blocks and encodes).
@@ -2469,7 +2469,7 @@ fn prices_from_frequencies(
 /// chunk's own positions, and within-chunk plus long-range matches are
 /// unaffected — only the wasted fresh-tree seeding of a random tail is
 /// skipped. (The multi-threaded workers do not reach this function; they
-/// run the low-step chain tier in [`mt_slice_symbols_low_step`].)
+/// run the low-step chain tier in `mt_slice_symbols_low_step`.)
 pub(crate) fn find_matches_optimal(
     state: &mut EncoderState,
     chunk: &[u8],

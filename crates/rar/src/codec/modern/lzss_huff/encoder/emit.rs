@@ -4,7 +4,7 @@
 //! header (checksum over the header bytes), Huffman code lengths (nibble RLE,
 //! then BC/LDC/DELTA tables), the symbol stream itself and the end-of-stream
 //! marker. Distance slots select the RAR5 (64) or RAR7/v70 (80) table via
-//! [`HUFF_DC`](super::super::HUFF_DC) / [`HUFF_DCX`](super::super::HUFF_DCX).
+//! [`HUFF_DC`] / [`HUFF_DCX`].
 
 use super::*;
 

@@ -479,7 +479,7 @@ impl RarArchive {
     }
 
     /// Parse the main archive header and report whether the archive is
-    /// locked. Runs before any destructive step of [`Self::delete`] so the
+    /// locked. Runs before any destructive step of [`crate::archive::EditPlan::delete`] so the
     /// erase-everything path is covered too.
     pub(crate) fn main_header_is_locked(&mut self) -> RarResult<bool> {
         let mut reader = File::open(&self.path)?;

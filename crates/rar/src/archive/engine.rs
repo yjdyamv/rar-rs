@@ -1,4 +1,4 @@
-//! Inherent methods the [`Engine`] impl forwards to.
+//! Inherent methods the [`Engine`](crate::engine::Engine) impl forwards to.
 //!
 //! `archive/ctx.rs` wires the family-facing [`Engine`](crate::engine::Engine)
 //! trait to [`RarArchive`]. Seven of its methods are thin forwards to an

@@ -257,7 +257,7 @@ pub(crate) trait WriteServices {
     }
     /// Record a member header in the quick-open locator at the current stream
     /// position, when the automatic rule caches a member whose packed run is
-    /// `packed_run` (see [`Engine::quick_open_caches`]). No-op otherwise.
+    /// `packed_run` (see `quick_open_caches`). No-op otherwise.
     fn record_quick_open_entry(&mut self, header_bytes: &[u8], packed_run: u64) -> RarResult<()>;
     /// Seed the RAR5 solid-chain encoder state when absent and start a new
     /// member frame (`EncoderState::begin_member`). Returns whether the chain

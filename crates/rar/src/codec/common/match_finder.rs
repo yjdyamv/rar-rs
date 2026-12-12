@@ -255,7 +255,7 @@ impl LongRange {
     /// are rejected (the decoder window could not reach them).
     ///
     /// Only this module's tests probe the long-range finder directly; the
-    /// chunked encoder reaches history through [`Self::extend`].
+    /// chunked encoder reaches history through [`Self::push`].
     #[allow(dead_code)]
     pub fn find(
         &self,
@@ -447,7 +447,7 @@ pub struct MatchFinder<'a> {
     hash_mask: usize,
     prev_mask: usize,
     /// Added to every stored position, so a slot left over from an earlier
-    /// epoch reads as `< base` and needs no clearing. See [`MatchFinder::reuse`].
+    /// epoch reads as `< base` and needs no clearing. See `MatchFinder::reuse`.
     base: i32,
 }
 

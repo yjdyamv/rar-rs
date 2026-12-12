@@ -1,7 +1,7 @@
 //! Near-window reach probe for the RAR5 MT encoder.
 //!
 //! The multi-threaded path parses each slice with the low-step chain tier
-//! against a tail capped at `NEAR_WINDOW_MAX` (8 MiB, as in the sequential
+//! against a tail capped at `near_window_max()` (8 MiB, as in the sequential
 //! path): the slice's near window is the combined tail+slice frame the
 //! chain finder seeds. This benchmark measures what the far band of that
 //! window (2-8 MiB backward depth) contributes in ratio and what a wider

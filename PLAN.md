@@ -198,75 +198,46 @@
 
 ### 性能（已结案，结论留档）
 
-- [x] **MT
-      档位改成「全档走法」（2026-11-17，`exp/non-dp-official-shape`）**：当前基线见
-      本文件上表，被排除的方案见
-      [`docs/adr/0011-official-shaped-matcher.md`](docs/adr/0011-official-shaped-matcher.md)。内核镜像上
-      `-m3`~`-m5` 与官方 同速（0.96 / 1.00 / 0.99x），`-m1`/`-m2`
-      的比率好于官方，其余档差 +1.2…+3.2 pp。 同一分支上继续追比率的结果是：**非
-      DP 路的杠杆已穷举**（候选结构、判决规则、
-      前进方式、惰性阈值），要拿比率只能走定价 DP（同一批候选
-      41.94%/41.29%，比官方低 0.2–0.8 pp，代价 1.4–1.8x）。注意下面 2026-11-14
-      那条否决的是「把顺序解析器换成 哈希结构」，与本轮的 MT
-      候选结构不是同一件事。
+**当前基线**（2026-11-17，`exp/non-dp-official-shape`；`ntoskrnl.exe` 13,917,568
+B、 `-md32m -mt24`，我们取三次最小、官方 7.23 取两次最小）：
 
-- [x] **匹配器/解析器整体重写——已尝试，**否决并回退**（2026-11-14，ADR
-      0010）**： 把 BT4 + `RowIndex` 换成哈希环 / 位置索引链 + 融合单遍
-      DP，三种形态全部 实测：环 48.18%/4848 ms、链 47.83%/13930 ms、混合（BT4
-      候选源 + 融合 单遍 DP）46.43%/5101 ms，均未达到约定门槛（`ntoskrnl` m3
-      ≤43.7% 且 ≤5030 ms），而旧内核是 46.29%/4679 ms。代码回到重写前，结论留在
-      ADR 0010（Status: rejected）与 `PITFALLS.md`「压缩内核」两条。
-      **别再走这条路**：哈希结构能给每位置便宜的候选，但给不了"每前缀长度的
-      最近邻"，而后者正是树的价值；要提速只能降低树的每步单价。
+| `-m` | 我们（内核镜像） | 官方 7.23       | dRatio   | 时间  |
+| ---- | ---------------- | --------------- | -------- | ----- |
+| 1    | 196 ms / 46.94%  | 129 ms / 54.34% | −7.40 pp | 1.52x |
+| 2    | 224 ms / 46.10%  | 197 ms / 46.59% | −0.49 pp | 1.14x |
+| 3    | 307 ms / 44.85%  | 245 ms / 42.30% | +2.55 pp | 1.25x |
+| 4    | 369 ms / 43.56%  | 359 ms / 42.14% | +1.42 pp | 1.03x |
+| 5    | 393 ms / 43.32%  | 376 ms / 42.10% | +1.22 pp | 1.05x |
 
-- [x] **解析器单遍化 + 逐块缓冲区复用（2026-11-14）**：删掉 seq 的多遍重定价
-      （m2/m3 各多跑一遍 DP、m4 两遍、m5 三遍），只付出 0.23–0.26pp 体积
-      （`ntoskrnl` m3 41.64% → 41.90%），换来 m3 `-mt1` 6101 → 4711 ms
-      （−23%）、m5 8544 → 4769 ms（−44%）。同时把 `BlockMatches` 与 DP 的 五张
-      per-position 表（32 B/位置，64 KiB 块约 2 MB）搬进按 chunk 复用的
-      `ParseBuffers`/`DpArrays`，再省约 2%；字节结果与复用前完全一致。 `-m3`
-      现在 41.90% / 4711 ms，对官方 7.23（42.30% / 1466 ms）还差 3.2x 时间。
+档位靠候选结构与深度区分：`-m1`~`-m3` 用官方形状的位置索引（`prev[pos]`，深度
+2/4/8），`-m4`/`-m5` 用排序行索引（深度 128/384 + 逐块滤镜扫描）。定价 DP 退到
+`RAR_RS_MT_DP=1` 后面，可到 41.49%/41.29%（比官方小 0.65/0.81 pp），代价
+1.6–2.1x。可达距离一律按 `-md` 整窗——32 KiB 前瞻在 9.2 MB markdown 上产出
+3,246,179 B，整窗只要 244,295 B。
 
-- [x] **issue 09 — DLL 单线程解析速度（2026-12-05 结案：三条杠杆都量完）**：真实
-      DLL 上 m3 `-mt1` 落后 WinRAR 约 5.9x，瓶颈是 BT4
-      下降步数（结构锁定：`HASH_BITS`、dict-log、提交阈值、近/远带宽四个旋钮已验证弹回）。
-      2026-12-05 补测：两级近邻 finder 已实现并量完（`RAR_RS_HASH4` /
-      `RAR_RS_CHAIN`， 只表 49.28 %/1.9
-      s、表+树更慢），候选来源这条路封闭；步数上限 `RAR_RS_CUT`
-      给出干净前沿（cut16 44.76 %/−12 % 步、cut8 45.40 %/−37 %
-      步）。同日把下降拆成 可交错的 `start`/`step` 并量了天花板：边际步成本只有
-      23.5 ns，2/4/8 通道交错
-      不降反升，逐节点调度器**无油水可收**，封闭；collect 现在是吞吐受限。
-- [x] **issue 15 — 价格驱动解析提速（2026-12-05 结案：不新增公开档
-      `-m1.5`）**：目标是**压缩速度**——给解析器补中间档，把每位置代价从更深的搜索换成更省的价格计算。MT
-      那半边已落地（第 17 项「DP 块顺延价格表」+ MT 低步数层的行索引定价）；seq
-      的 `-m1`/`-m2` 断崖 2026-11-01 定位为**收集器预算**而非定价，中间档（小
-      cut + 一次定价）已验证梯度光滑：`ntoskrnl` m1 54.40%/747 ms、cut4
-      48.87%/3472 ms、cut8 47.82%/4575 ms、m2 46.87%/6621
-      ms。**决定：不做成公开档**——`-m` 档位与官方 0–5 一一对应，加一个官方没有的
-      `-m1.5`
-      会让同一命令行在两套工具里含义不同，且公开档要附带解析值、文档与对齐说明；中间点只对需要精确折中的人有意义，留作测量开关
-      `RAR_RS_SEQ_PRICE_TIER=<cut>`（默认关，ADR 0011 与 `docs/testing.md` 的
-      collect 地板/性能阶梯仍用它）。默认档字节从未改动。
-- [x] **issue 04 — 窗口级不可压缩跳过（2026-12-05 关闭）**：`RAR_RS_SKIP_PCT`
-      （默认 99）判定 99 % 唯一的 chunk 后直接发字面量块，跳过解析；MT
-      切片同判。纯净随机 64 MiB `-s -m3` 从 6022 ms（mt8）/3131 ms（mt1）降到
-      585/1032 ms，32 MiB 从 4584 降到 653 ms，39 MiB 混合从 2772 降到 517
-      ms，`ntoskrnl` 等真实语料逐字节不变。
-      比率风险的真正来源不是阈值而是**"随机数据的拷贝"**：成员级 1 MiB
-      采样重复判据 （`member_has_repeats`）+ 长程表 32
-      点探测（`chunk_repeats_history`）双闸——没有后两者， 16 MiB 随机 + 16 MiB
-      拷贝的成员会从 17 MB 变成 34 MB。细节见
-      [`docs/PITFALLS.md`](docs/PITFALLS.md)「压缩内核」段的「不可压缩」条。
+- `-m1`/`-m2` 比率好于官方；`-m4`/`-m5` 同档（1.03–1.05x）；`-m3` 慢 25%（付给
+  滤镜扫描）。markdown（9,251,209 B）与 Rust 源码（5,491,472 B）各档 ±0.8 pp、
+  0.9–1.3x。
+- `WALK_LAZY_MAX=64` 是最便宜的一档：各档比率再低 0.1–0.25 pp，`-m3`/`-m5` 各
+  +12/+23 ms。
+- 判决规则（更近短匹配闸门、比特定价、收紧距离）三样实测为负，证据见
+  [`docs/adr/0011-official-shaped-matcher.md`](docs/adr/0011-official-shaped-matcher.md)。
+- `-m1` 只在 kernel 上慢（1.52x；另两份 0.97/1.05x），差在每位置解析开销，不在
+  索引结构（官方也是 4 B/位置）。
+- 链不能分片建（markdown：精确 244,419 B，2 片 393,459，8 片 1,231,478），但头表
+  可按波序追加，输出逐字节不变；`LongRange::push`
+  推迟到确有下一成员，单成员不付。
+- DP 成本：collect 38%、DP 55%；每位置约 170 ns，两笔重复距离探测占 27%，只能减
+  不能删（并缓存/预取实测为负）。二进制语料反过来 collect 55–60%，中间档的瓶颈在
+  收集预算。
 
 **压缩性能契约（动解析器之前先读）**
 
 - **比率是契约**：任何提速必须让标准语料（text / mixed / xml / sparse +
   random）的 packed 字节不变或变小。
 - **优先字节相同的快路径**，而不是启发式。
-- **先测再优化**：`mtprobe` / `ratiocheck`
-  示例是回归闸门，热点需先由探针确认；`ratiocheck` 现在同时打印 packed 流的 FNV
-  指纹，用来证明「字节相同」而不只是「大小相同」。
+- **先测再优化**：`mtprobe` / `ratiocheck` 是回归闸门；`ratiocheck` 打印 packed
+  流 FNV 指纹，证明「字节相同」而不只是「大小相同」。
 - **发射块策略只有一个 owner**：`EMITTED_BLOCK_SIZE` + `find_block_end_adaptive`
   在 `codec/modern/lzss_huff/encoder/parse/block.rs`。
 - **`-mt` 低步数搜索是已接受的取舍**（ratio 换速度），不是待修的 bug。
@@ -283,185 +254,44 @@
 | 13 | 远带候选预算（原 `RAR_RS_FAR_BAND`）                  | 仅 seq opt-in 有效（−9% @ +0.22pp），非 mt8 解药；已删除，不留开关                                                                                                                                                          |
 | 15 | 行索引替 BT4 / 砍步数预算 / 砍近窗（都是给 seq 提速） | 否决：`RowIndex` 单测全位置 collect 在 depth ≥ 16 时比树慢（437–904 vs 166–362 ns/位置）；`MAX_PARSE_STEPS_PER_POSITION` 12→4 在 `ntoskrnl` 上时间与比率都不动；近窗 w4/w2/w1 掉 0.6–1.6pp 且 `mixed` 更慢。数字见 issue 15 |
 
-已落地（别再重新论证）：01 matchless-block DP 快路径（字节相同）、02 collector
-fast-mode 门（`longest==0`，阈值 256）、03 delta 候选通道 + 采样预门、05
-流式路径 auto delta/x86、08 持久树跨 chunk 增长的损坏修复、11 BT4 首步
-value-carry（−3.6%）、 12 MT 近窗对齐（已被 13 取代）、 16 哈希链走查预取
-（`match_finder.rs`：提前载入下一候选并 `prefetch` 比较字节，字节相同， RAR4
-`-m5` −26%、RAR5 `-m5` −18%，solid 持平——候选已并行、带宽吃满）、 17 MT 的 DP
-块顺延价格表（`windowed_priced_parse` 把上一块的码长表交给下一块首次
-定价，替代「多跑一遍重定价」，text l3 −0.51pp / 30 MB 文本
-−0.6~0.8pp，耗时持平； MT 本来就是已接受的字节分歧，packed 只变小）、18 RAR5
-解码热路径 （`BitReader` 移位寄存器、`DecodeTable::quick` 单装载、`copy_match`
-分块 memmove、 `append_output_into` 免中转；`ntoskrnl` m5 提取 47 → 60
-MB/s，字节不变）、 19 符号流的两笔结构账（`SymbolReader::next` 改返回两字宽的
-`Option<Symbol>`，错误走 `take_error()`；热路径六个函数强制
-`#[inline(always)]`、`decode_non_literal` 强制外联； `consumed_bits()`
-替掉每符号的除余。同机交替 A/B：`decode_bench` 总体 +9%， `ntoskrnl` 无过滤 m5
-−17%、text 13 MiB −15%，字节不变）；另加一项 20「`next_symbol`
-不再外联」（`read_block_header` 改
-`#[inline(never)]`，每符号一次的函数调用消失， `run_engine` 里的
-`callq next_symbol` 归零；`decode_bench` 三语料中位数 +6~7%， 真实 m5 归档 −1~2%
-在噪声内——asm 判据与实测口径见 `docs/PITFALLS.md` 第 ⑧ 条）、 21 `copy_match`
-的自我重叠走**倍增**（`dist < len` 时先搬一个周期再翻倍搬运， memmove 次数从
-`len/dist` 降到 `log2(len/dist)`；真实归档无变化——重叠仅 0.26%——
-但长游程极端输入：13 MB 全零 0.106→0.047 s（−56%）、13 MB `abcd` 重复 −25%）、
-22 **创建侧 DP 的两笔账**（`same_price_run_end` 直接用 `plan`
-已算好的缓存/加成， 不再每步回扫
-`state.reps`；重定价收敛即早退。字节相同，同机交替 A/B：`ntoskrnl` m5/m3
-`-mt1`、30 MB 文本 m5、`-mt16` 全部 −4.5~−8.9%，20 组归档 sha256 全等；
-收敛早退只在二进制上触发。已否决的后续尝试与实测口径见 `docs/PITFALLS.md` 的
-「DP 解析的两笔账」条）、 23 **槽步进定价的融合**（一个 run 的距离侧（缓存槽码长
-/ 新鲜距离的槽 + 额外位、 长度加成、哪个长度走 repeat）对 run
-里每个长度都相同，`SlotPricer::for_run` 一次 分类好；`step` 每步只剩一次
-`ilog2`、一次移位和两次查表，替掉原来每步的 `MatchShape` 解析 +
-`encode_length_slot` + `distance_bits`。唯一例外是 repeat 截断的
-边界长度（可能落在更靠后的槽），每 run 预解一次。字节逐位相同：4 语料 × 3 档
-packed 流 FNV 全等（`examples/ratiocheck.rs` 的 hash 列），`slot_pricer_tests`
-把融合版与保留为 `#[cfg(test)]` 的参考实现逐长度对拍。同机交替 A/B：DP 阶段
-−9.4%（wordtext m3）/ −9.6%（m5），端到端 wordtext m3 −8%、xml −6.4%、dll-like
-−6.3%、x86syn −3.0%、 text −1.4%、mixed/random 持平。边界与「别改回去」见
-`docs/PITFALLS.md` 「槽步进定价的融合版」条）。
+**已落地（别再重新论证）**
 
-24 **并行校验/解压**（`t` 走 `verify_indices_parallel`：RAR5 与 RAR4（RAR
-1.3/1.4 除外）的非固实成员、≥4 成员、≥8 MiB 解压量、无进度回调、packed+unpacked
-≤256 MiB 时，RAR5 先在串行 `Engine` 游标上读出并解密全部负载，再交给 Rayon
-并行解码+校验；RAR4 由工作线程各自打开卷句柄读取，因此分卷/跨卷成员同样并行。
-解码结果算完 CRC/Blake 立即丢弃，逐成员错误仍按目录顺序汇总。8 个 System32
-DLL、87 MB、`-m3`：RAR5 `t -idq` 327 ms → 205 ms（官方 317 ms）；RAR4 单卷 ~400
-ms → 300 ms（官方 402 ms），RAR4 15 卷 332 ms（官方 406 ms）。整档 `x`
-是**解码与落盘流水线**：工作线程解码，主线程按目录顺序做 `-o-`/`-kb`/覆盖裁决
-并写盘（有界 sync_channel + 小重排窗，资格条件同上），RAR5 384 → 306 ms （官方
-343 ms），RAR4 单卷 337–375 ms（官方 430 ms），RAR4 多卷 382 ms。 `parallel`
-特性下生效，`cargo test --features parallel` 覆盖（含 RAR4 分卷
-verify/extract）；门槛与顺序语义见 `docs/PITFALLS.md`「并行校验的资格门槛」条。
-内存门槛按"RAR5 预读 packed + 同时在解码的成员解压缓冲 ≤512 MiB"节流并发
-（`live_workers_for`），既不按 packed+unpacked 总量一刀切，也不整档回退串行：
-4×90 MB 的档（360 MB 解压、100 MB packed）`t` 从串行 ~1.4 s 降到 553–611 ms，
-官方 UnRAR 1080 ms；`x` 1196 ms（官方 1208 ms，写盘受限）。8×90 MB / 200 MB
-packed 的档预算只够 3 路并发，`t` 1358 ms（串行口径）→ 1245 ms，官方 1964 ms。
+- 01 matchless-block DP 快路径（字节相同）、02 collector fast-mode
+  门（`longest==0`， 阈值 256）、03 delta 候选通道 + 采样预门、05 流式路径 auto
+  delta/x86、08 持久树 跨 chunk 增长的损坏修复。
+- 04 窗口级不可压缩跳过：`RAR_RS_SKIP_PCT`（默认 99）跳过纯字面量块；随机 64 MiB
+  `-s -m3` 6022 ms（mt8）/3131 ms（mt1）→ 585/1032 ms，32 MiB 4584 → 653 ms， 39
+  MiB 混合 2772 → 517 ms，真实语料字节不变。防「随机 + 拷贝」膨胀靠
+  `member_has_repeats` 与 `chunk_repeats_history` 双闸。
+- 11 BT4 首步 value-carry（−3.6%）、12 MT 近窗对齐（已被 13 取代）、13
+  远带预算仅 seq opt-in（−9% @ +0.22pp，已删）。
+- 09
+  结构锁定：`HASH_BITS`/dict-log/提交阈值/近远带宽四个旋钮已验证弹回；两级近邻
+  finder `RAR_RS_HASH4`/`RAR_RS_CHAIN` 更慢；`RAR_RS_CUT` 给出 cut16 44.76%/−12%
+  步、 cut8 45.40%/−37% 步；边际步成本 23.5 ns，2/4/8 通道交错不降反升。
+- 15 中间档梯度光滑（m1 54.40%/747 ms、cut4 48.87%/3472 ms、cut8 47.82%/4575
+  ms、 m2 46.87%/6621 ms），但**不做公开 `-m1.5`**，留测量开关
+  `RAR_RS_SEQ_PRICE_TIER=<cut>`。
+- 16 哈希链走查预取（提前载入下一候选，RAR4 `-m5` −26%、RAR5 `-m5` −18%，solid
+  持平）、17 MT DP 块顺延价格表（text l3 −0.51pp、30 MB 文本 −0.6~0.8pp）。
+- 18 RAR5 解码热路径（移位寄存器、单装载表、分块 memmove；`ntoskrnl` m5 提取 47
+  → 60 MB/s）、19 符号流两笔结构账（`decode_bench` 总体 +9%、m5 −17%、text
+  −15%）、20 `next_symbol` 不外联（+6~7%，asm 判据见 PITFALLS 第 ⑧ 条）、21
+  `copy_match` 重叠倍增（13 MB 全零 −56%、`abcd` 重复 −25%；真实重叠仅 0.26%）。
+- 22 创建侧 DP 两笔账（−4.5~−8.9%，20 组归档 sha256 全等）、23 槽步进定价融合
+  （DP 阶段 −9.4%/−9.6%，端到端 wordtext m3 −8%、xml −6.4%、dll-like −6.3%）。
+- 24 并行校验/解压：8 个 System32 DLL、87 MB、`-m3`，`t` 327 → 205 ms（官方 317
+  ms），`x` 384 → 306 ms（官方 343 ms）；内存门槛按「RAR5 预读 packed + 解码缓冲
+  ≤512 MiB」节流（`live_workers_for`），4×90 MB `t` 553–611 ms，8×90 MB 只够 3
+  路 1245 ms。
+- 25 固实档滤波（−8.5%；`add_bytes` 不跑，只有文件路径试；RAR7 固实压缩本身 mt8
+  1.73 s / mt1 7.74 s，分段并行是后续项）、26 跳过无滑动 desc 复核（collectbench
+  4604 → 3502 ms，−24%，ratio 不变）。
 
-25 **固实档滤波**（`-ma5 -s`）：成员在共享 LZ 窗口里照常整员试 Delta→E8E9，
-命中后把滤波记录写到该成员数据前部，链状态继续（解码端按
-`block_start - member_start` 还原成员内坐标，分块/跨卷也成立）。探测在改动共享
-`EncoderState` 之前完成——落选方案无法从链里回滚；`-mc-`/`-mcd-`/`-mce-` 与
-`-mcd<N>+` 均生效（`solid_filter_specs` 读 `FilterOptions`）。87 MB 的 8 个
-System32 DLL、`-m3`：`-s` 26,918,320 → 24,631,445 B（−8.5%），同语料非固实
-24,261,788 B，官方固实 22,934,902 B。回归
-`rar5_solid_filters::solid_archive_filters_are_applied_and_roundtrip`。注意
-`add_bytes`（内存 API）仍不跑滤波，只有文件路径会试；官方 RAR 7 的固实压缩
-本身多线程（mt8 1.73 s / mt1 7.74 s，体积仅差 0.006%），我们的链仍逐成员串行，
-分段并行是后续项。
-
-26 **跳过无滑动的 desc 复核**：collect 对每个 tree report 的 `match_length_at`
-复核只为「帧滑动（`rebase`）后链路可能指向改过的字节」而存在；member ≤ 字典时
-从不滑动，report 已精确。加 `TreeMatchFinder::frame_slid`，在
-`links_are_exact()` 时只推 desc
-的长度、不再复测（滑动时照旧复核）。字节不变；`collectbench` ntoskrnl 13.3 MiB
-m3 seq **4604 → 3502 ms（−24%）**，ratio 44.59% 不变，602 个 lib 测试 +
-`decode OK` 全过。
-
-**解压基线**（`cargo run --release --example decode_bench`，自建语料，packed
-比例 29%/41%/35%）：text 8 MiB 80 MB/s、mixed 4 MiB 91 MB/s、code-ish 4 MiB 74
-MB/s， 总体约 81 MB/s。同一批归档交给官方 `UnRAR.exe` 并扣掉其 0.10 s 进程启动：
-150 / 340 / 165 MB/s——即**纯解码**我们落后 1.9–3.7×。端到端要用 python 的
-`perf_counter` 计时（git-bash 起进程自带 40–60 ms，官方 `UnRAR -idq` 会被量成 84
-ms 启动，python 下 39 ms）：21.33 MiB 真实档（`ntoskrnl`+`ntdll`+5.7 MB 源码+250
-KB 文档，官方 7.23 压成 `-m3`/`-m0`）`t` 96.9 / 44.3 ms 对官方 112.3 / 51.7
-ms（**我们更快**）；`x` 143.8 / 90.1 ms 对官方 117.9 / 55.8 ms，差距全在落盘，见
-PITFALLS「落盘别对新建目标做暂存+改名」，修后 107.9 / 55.2 ms。RAR4
-侧（同一份语料用官方 4.20 压成 `-m3`/`-m5`/`-m3 -s`，后两者含 PPMd、固实）`t`
-早先 159.4 / 161.9 / 202.1 ms 对官方 139.5 / 143.5 / 136.5，逐比特 `BitReader` +
-逐字节匹配拷贝修后 **143.8 / 143.9 / 142.1 ms**，`x` 165.1 / 167.2 / 209.9 →
-**149.7 / 150.8 / 153.2 ms**（官方 145.3 / 144.1 / 144.8），见 PITFALLS「legacy
-解码器的钱在位读取和逐字节匹配拷贝上」。当前本机（第 1–24 项落地后）： text 315
-/ mixed 336 / code-ish 266 MB/s，总体约 300 MB/s（同上三语料、release）。
-
-**当前基线**（2026-11-17，`exp/non-dp-official-shape`；`ntoskrnl.exe` 13,917,568
-B、`-md32m -mt24`，我们取三次最小、官方 7.23 取两次最小）
-
-档位之间靠**候选结构 + 候选深度**区分：`-m1`~`-m3` 用**官方形状的位置索引**
-（一趟顺序填充 `prev[pos] = pos - 上次同哈希位置`，没有计数排序；深度 2 / 4 /
-8）， `-m4`/`-m5` 用排序好的行索引（桶内是连续内存，指针追踪换成顺序读，深度 128
-/ 384， 并加逐块滤镜扫描）。定价 DP 退到 `RAR_RS_MT_DP=1` 后面。
-**可达距离一律按 `-md`
-整窗**——早期把它当档位旋钮（128K/256K/512K）在有长距冗余的 数据上是灾难：9.2 MB
-markdown 上 32 KiB 前瞻产出 3,246,179 B，整窗只要 244,295 B。
-
-| `-m` | 我们（内核镜像） | 官方 7.23       | dRatio   | 时间  |
-| ---- | ---------------- | --------------- | -------- | ----- |
-| 1    | 196 ms / 46.94%  | 129 ms / 54.34% | −7.40 pp | 1.52x |
-| 2    | 224 ms / 46.10%  | 197 ms / 46.59% | −0.49 pp | 1.14x |
-| 3    | 307 ms / 44.85%  | 245 ms / 42.30% | +2.55 pp | 1.25x |
-| 4    | 369 ms / 43.56%  | 359 ms / 42.14% | +1.42 pp | 1.03x |
-| 5    | 393 ms / 43.32%  | 376 ms / 42.10% | +1.22 pp | 1.05x |
-
-`-m3` 起保留逐块滤镜扫描（2026-12-05 起覆盖率表复用，见下）：`-m1`/`-m2`
-的整成员 E8E9 记录在代码类数据上更快更好，但它 **无法选 delta**，而 delta
-友好的数据（一段 64 KiB ramp）在扫描下是 22,594 B、整成员 E8E9 下是 42,169
-B。这个差距在内核/源码/markdown 三份语料上都看不到，是
-`cli_mc_filter_policy_controls_filters` 抓到的；恢复扫描把 `-m3` 的比率从 +3.17
-pp 收到 +2.55 pp，代价是那一档从 1.01x 变成 1.25x。
-**2026-12-05**：这份代价大半不是扫描本身，而是选型里覆盖率表的分配——每次
-`match_cover` 都新建并填一张 64 KiB 表、每块调 3 次，`ntoskrnl` 一个成员就是 160
-MB 的表初始化。改成复用带代际标记的表、并去掉 delta/`e8_encode` 的多余拷贝后
-（见 [`docs/PITFALLS.md`](docs/PITFALLS.md) 滤镜条目）：`-m3 -mt24` 340 → 321
-ms、 `-m3 -s -mt24`（十 DLL 固实语料）1901 → 1842 ms，归档字节逐份不变。剩下这点
-滤镜开销在 24 线程下已摊到十几毫秒，**不再单独立项**。
-
-**`-m1`/`-m2` 的比率好于官方，`-m4`/`-m5` 与官方同档（1.03–1.05x），`-m3` 慢
-25%**（付给 滤镜扫描）。markdown（9,251,209 B）与 Rust 源码（5,491,472
-B）上各档与官方的差距在 ±0.8 pp 内，时间 0.9–1.3x。
-
-**比率侧：一步惰性阈值是最便宜的一档（`WALK_LAZY_MAX`）。**
-实测（内核镜像，内部时间/大小） `-m3` 与 `-m5`：8 →
-157/6,361,369、236/6,070,109；32 → 162/6,346,001、250/6,046,079； 64 →
-169/6,345,598、259/6,045,537；128 → 167/6,345,539、249/6,045,396。取 64：把
-`-m1`~`-m5` 的比率各压低 0.1–0.25 pp，代价是 `-m3`/`-m5` 各 +12/+23
-ms（仍与官方同档）。
-判决规则本身（官方接受的"更近的短匹配"闸门、比特定价、收紧距离闸门）三样实测都是负的，
-证据与逆向读到的判决循环见
-[`docs/adr/0011-official-shaped-matcher.md`](docs/adr/0011-official-shaped-matcher.md)。
-`-m1` 只在**内核镜像**上慢（1.52x，另两份 0.97 /
-1.05x），而且差距不在索引结构：官方 `FUN_140043670` 把链按 `window * 4`
-分配、`FUN_1400468d4` 按"位置模窗口"走链，与我们 一样是每位置 4 字节，另外还多了
-prev1/2/4 距离表。剩下的是**每位置的解析开销**
-（短匹配源、惰性探针、距离缓存排序各占一段，实测 waves 里没有一个超过 20%）。
-
-**位置索引的构建与预表**：链没法分片建——每片头表从空开始，walk
-走到"该片内首次出现" 就断，而断的正是长距匹配（实测 markdown：精确 244,419 B，2
-片 393,459，8 片 1,231,478）。
-但它是**可扩展**的：头表就是全部状态，按波序一段段追加即可。`-m1`~`-m3`
-现在就是这样： 第 w 波读 `prev[..end_w]`，同一个 scope 里另一个任务填
-`prev[end_w..end_{w+1}]`，两段
-不重叠，输出逐字节不变，于是这部分不在关键路径上。
-
-预表里最大的一块是 **`LongRange::push`**（长程采样表）。而独立成员根本不查那张表
-（`lr_q` 为
-None），所以它现在**推迟到"确实还有下一个成员"时才做**：状态里留住上一成员
-的字节（超过历史上限的部分只记数量），下一个成员开始时再索引。**单成员归档因此不再付
-这笔钱**，多成员只多留一个成员。输出**逐字节不变**——单成员和两成员 solid
-都逐字节核对过。
-
-深桶的查询是另一回事：链是指针追踪，深度 16 起就比排序桶的连续读贵（内核镜像 164
-vs 110 ms 的 waves）。因此 `-m1`~`-m3` 用浅深度，需要深度的 `-m4`/`-m5`
-用行索引。
-
-`RAR_RS_MT_DP=1` 把 DP 放回 `-m4`/`-m5` 可到 41.49%/41.29%（比官方小 0.65/0.81
-pp）， 代价 1.6–2.1x。
-
-DP 阶段的成本结构（第 22 项调查时用临时 stage 计时器 +
-计数器量出，未留在代码里）： collect 38%、DP 55%、convert 2%、emit 1%；DP
-内部每位置约 170 ns（4 遍重定价下 每位置 4.4 个长度槽步、1.44
-个候选），其中**两笔重复距离探测占 27%**（每位置两次
-远地址读，几乎是纯缓存缺失），把这两次探测拿掉会掉 0.3pp 比率，所以只能减少不能
-删除。想把它们并到缓存或预取里都实测为负（见 `docs/PITFALLS.md`「DP
-解析的两笔账」）。
-
-二进制语料上（`ntoskrnl` m2/m3、BT4 cut 16 + 两 pass）比例反过来：**collect 占
-55–60%**、dp + passes 约 36%，且 collect 吞吐随尾部窗口增长而恶化（每 chunk 8.06
-→ 5.69 → 4.32 MiB/s @ cut4，166 → 362 ns/位置 @ cut64）——这就是 issue 15
-把中间档的旋钮定在**收集预算**而不足定价上的原因。
+**解压基线**：`decode_bench` 自建语料纯解码落后官方 1.9–3.7x；21.33 MiB 真实档
+`t` 96.9/44.3 ms 对官方 112.3/51.7 ms（我们更快），`x` 修落盘后 107.9/55.2 ms。
+当前本机（第 1–24 项落地后）text 315 / mixed 336 / code-ish 266 MB/s，总体约 300
+MB/s。
 
 ### 功能缺口（按需，不阻塞发布）
 
@@ -510,16 +340,10 @@ DP 阶段的成本结构（第 22 项调查时用临时 stage 计时器 +
 ## 已完成
 
 已发布 `0.15.1`–`0.20.0`（GitHub Releases、crates.io、npm
-`@yjdyamv/rar-rs`；docs.rs 三个 crate 同步）。0.18.0 是 minor（移除 `simd`
-feature），0.17.0 与 0.19.0 走同一套流水线。
-**发布链路已端到端验证**（`v0.16.1`，2026-11-23）：31 个资产（9 个平台 `.node` +
-7 个 CLI tarball + WASI 三件套与 loader + 许可 + `SHA-256SUMS`）， `crates.io`
-与 npm 的 0.16.1 均已上架；main 上 push / schedule / `workflow_dispatch`
-三种触发的 CI 全绿（含 Windows interop 与 i686）。 发布流水线、Trusted
-Publishing、npm 单包决策与 CI 形态见
-[`docs/ci.md`](docs/ci.md)；测试语料、`SA_REQUIRE_WINRAR` 与版本上限见
-[`docs/testing.md`](docs/testing.md)；`rar-cli` 的空 lib 目标为何存在见
-[`crates/rar-cli/src/lib.rs`](crates/rar-cli/src/lib.rs)。
+`@yjdyamv/rar-rs`、docs.rs 三个 crate 同步）；发布链路在 `v0.16.1`
+端到端验证。流水线、Trusted Publishing 与 npm 单包决策见
+[`docs/ci.md`](docs/ci.md)，语料与 `SA_REQUIRE_WINRAR` 见
+[`docs/testing.md`](docs/testing.md)。
 
 ## 开放议题
 
@@ -531,214 +355,51 @@ Publishing、npm 单包决策与 CI 形态见
 
 ## 一致拒绝（别"修"）
 
-- **分卷 append**：官方 `rar` 拒绝（`Cannot modify volume`），我们**故意不跟**——
-  RAR4 与 RAR5 的 `a` / `u` / `f`
-  都与分卷删除共用整集重打包（原卷大小、编号、固实、注释、逐卷 RR、`.rev`
-  比例全部保留，暂存整集后换卷），因此卷集可以增长而不变形；追加的成员另起一条非固实链。对已有档
-  **`-v<size>` 被忽略**，与官方 6.23/7.23
-  相同：单文件档保持单文件，卷集保持原卷大小与编号（`-v0`
-  同样只是「不切」；旧记录里「按新大小整集重切」是已修掉的偏差，见
-  [`docs/CLI.md`](docs/CLI.md)）。 分卷的 `rn` / `ch`、`k`、归档注释
-  **不是**拒绝项：官方支持，我们也支持。
-- **分卷删除**：官方 `rar` 拒绝（`Cannot modify volume`），我们**故意不跟**——
-  `d` 走整集重打包（原卷大小/编号/固实/注释/逐卷 RR 保留，暂存后整体换卷），
-  因为卷不能缩而不移动后续成员与 parity；这是可验证的正确语义，测试
-  `multivolume_delete_*`、`official_unrar_validates_rar4_multivolume_delete`。
-- **分卷 + 内联恢复记录（`-rr`）**：**创建时已实现**——`-v` 配 `-rr`
-  时每卷各带一份记录，`.rev` 可同时用（RAR5 与 legacy RAR4
-  同形）；编辑一个**已带记录**的卷集时按原强度重建记录，不是拒绝项。
-- **在 RAR4 卷集上显式改变恢复强度**（`rar rr <set> 20`、`-rr10`
-  配已有卷集）：**已实现**——与分卷删除/append 共用整集重打包，按新强度逐卷
-  重建记录（`-rr<N>` 每卷 N 个 parity 扇区，`-rr<N>%` 按每卷比例），并同步重建
-  `.rev`；官方对自己的卷集一律 `Cannot modify volume`，所以这是超出官方的行为，
-  测试 `multivolume_rr_*`。
-- **PROTECT_HEAD（RAR 2.5 时代）记录**：已支持就地编辑/追加/重打包，按原强度
-  重建为 NEWSUB `Protect+`（见 [`docs/PITFALLS.md`](docs/PITFALLS.md)）。
-- **`-rv<N>` 的数量**：与官方一致——按请求如数生成（4 个数据卷配 `-rv9` 出 9 个
-  `.rev`，`-rv12` 出 12 个），总量也逐字节一致（`-rv3`：12,583,137 B、
-  `-rv9`：37,749,411 B，13.9 MB 载荷 `-m0 -v4m`）；生成耗时 115 ms vs 官方 97
-  ms。 历史上我们把它截断到数据卷数，`create.rs` 里的 `.min(nd)`
-  已按官方行为去掉， 回归测试 `recovery_volume_count_follows_the_request`。
-- **恢复能力不足时的退出码**：数据卷缺得比 `.rev` 多时双方都恢复不了，但我们打印
-  `N volume(s) missing but only M recovery volume(s) available` 并退 2，官方静默
-  退 0——看起来像成功，实际什么都没重建。这一处**故意不跟**官方。
+共同规则与实现坑见 [`docs/PITFALLS.md`](docs/PITFALLS.md)「有意不追平官方」与
+「恢复与编辑」；这里只留判决：
 
-## 已知小差异（记录，互操作无碍）
-
-### 仍存在的差异
-
-- **缺中间卷时用 `part1` 以外的卷访问**：`l part4` 我们列的是第 1
-  卷的成员，官方列
-  该卷自己的（卷号标签已对齐，成员集合没有）。读取路径把打开的路径映射成
-  `discover_volumes` 的第 0 卷，而该列表遇洞止于 `part1`。
-- **同一次 `a` 里的重复成员**：同一个文件既当显式参数、又落在目录参数里时，
-  官方按 `-o+` 的覆盖语义把它挪到末尾，我们保留原位（其余排序规则已对齐， 见
-  [`docs/PITFALLS.md`](docs/PITFALLS.md)「solid 成员的顺序」）。
-- **`-ts` 的「字母+数字」组合**、**`-rr<N>%` 取整**、**`rar rr` 恒 3%**、
-  **`rar r` 没修动时不写
-  `fixed.<name>`**、**无控制台时的覆盖询问**：口径与理由见
-  [`docs/PITFALLS.md`](docs/PITFALLS.md)「有意不追平官方」。
-- **RAR5 主头 locator 偏移宽度（CLI 已全路径一致）**：不传
-  `WriterOptions::estimated_size` 时主头 locator 偏移字段取**默认 5 字节**
-  （`DEFAULT_OFFSET_WIDTH`，不是「最小
-  3」），官方按**输入总大小**分档（3/4/5/6）。 CLI 的 `a` **和 `m`**
-  都把输入文件大小求和后传进去（压缩只会变小，输入总量是 安全上界；`m` 同时按
-  `a` 默认开 quick-open），所以**所有 CLI 建档路径**都逐字节 一致（实测 ours
-  `a`/`m` 与 6.23/7.23 的 `a`/`m` sha256 相同）。只有**库调用者 不传**
-  `estimated_size` 时才看得到差异——且库**无法自行推导**：主头在成员之前
-  写入，写头时还不知道总量。
-- **Windows 联接点的 redirect 目标字符串**：见
-  [`docs/PITFALLS.md`](docs/PITFALLS.md)「有意不追平官方」。
-- **`p`/`-so` 的残余差异**：成员选择器我们更宽松——`selector.rs` 统一把 `\` 与
-  `/` 归一后再匹配，所以 `p sub/c.txt`（正斜杠）能命中官方需反斜杠的归档名（官方
-  6.23/7.23 都要求**分隔符精确**，`p sub/c.txt` 退 10）；这是刻意的跨平台便利
-  （Unix 档存 `/`）。`-so` 是我们的**扩展**（等价 `p`）：7.23 `Rar.exe` **与**
-  `UnRAR.exe` 都报 `Unknown option: so`（退 7），6.23 忽略该未知开关径自解到磁盘
-  ——保留作便利，不追。（头加密归档缺口令的退出码**已对齐**：现在退 12，与 7.23
-  一致；密码错仍退 11。）
-- **SFX 内嵌档案的字节（官方 `s` 会「重序列化」内嵌档）**：**已对齐**。
-  `crates/rar/src/format/rar5/sfx.rs` 复刻官方 `s` 的重序列化：①每个 FILE_HEAD
-  的 `DataSize`/`UnpackedSize` 改到**最短 vint 宽度**（值 13 从保留宽度 `8D 00`
-  收到 `0D`），重算该头 `HeaderSize`+CRC；②**按自动规则重建 QO 目录**——只为
-  **packed 数据 run 超过 4096 字节**的成员建条目、任一达标才写记录（官方 `s` 连
-  `-qo-` 源 也按此自动规则补写，实测 `-qo-` 内嵌后与 `-qo+`
-  同形）；③**丢弃**内联恢复记录 （SFX 不带 RR）；④丢弃源 QO、按新位置重算条目
-  `rel`、按档大小档位重算主头 LOCATOR 宽度并回填 QO 偏移。逐字节贴平已在
-  basic/multi/many/`-rr5%`/`-rr20%`/`-qo-`/`-qo+`/`-tsa -tsc` 上对 7.23 实测全中
-  （RAR5、`-m0` 基准；压缩档因编码器 packed 字节不同仍不可比）。头加密/多卷源不
-  重序列化（stub 原样前置，仍是合法
-  SFX）。回归：`cli_sfx_reserializes_embedded_archive`。
-- **`a` 的 QO 条目选择（多成员档）**：**已对齐**（单卷）。我们的 `a`
-  此前在记录被 触发时**缓存每个成员的头**；官方只缓存 **packed 数据 run > 4096
-  字节**的成员 （`multi` 档：官方 QO 负载 47 字节=1 条，我们曾 145 字节=3
-  条）。现在 `record_quick_open_entry` 按**本卷的 packed run**
-  过阈值过滤（未拆分成员=其总 run，拆分成员=本卷 chunk；`-qo+` 仍全缓存、`-qo-`
-  不缓存），单卷多成员档（含 `mixed -v16k`）逐字节一致。
-  **已对齐（多卷多条目预留）**：官方卷尾 QO 预留 = 每条**已缓存**头
-  `header_len + 16`（平坦），**待写**头按固定 **3
-  字节**距离估（`entry_len_upper(3, len)`）。旧实现两者都用
-  `entry_len_upper(vint(V), len)`，故每卷多条缓存时欠预留几字节（随 FILE 头增大
-  6→5→4 B/条，约在 123/128 字节处各降 1；`vint(V)` 为 2/3/4 时 pending 另差
-  +1/0/−1，实测 V=8k、16k、2M）。改后 `-m0 -v{8k..64k} -qo+` 的 vol1 data 差全为
-  0，且 `-qo+`
-  多卷档**逐字节一致**。回归：`multivolume_qoplus_set_is_byte_identical`、`cli_quick_open_skips_small_members`。**另修（auto-QO
-  触发）**：自动模式的「卷是否写 QO」按**卷内累计成员数据 > 4096**
-  判定（非单个成员的 run），故全小成员的卷也会预留该尾部（缓存为空 →
-  不写记录，预留变零填充）；旧实现按单成员判定，导致这类卷多塞数据、档不同。改后
-  auto/`-qo+`/`-qo-` 的 all-small
-  多卷档均**逐字节一致**。回归：`multivolume_auto_quick_open_many_small_members_is_byte_identical`。**另修（拆分成员的条目门槛）**：多卷里被拆分的成员，其**本卷
-  continuation 头**只有**本卷 chunk 的 run > 4096** 才进 QO（此前用成员**总**
-  run，导致本卷 chunk 小也缓存 → 多写一条 QO → 该卷 RR 保护的前缀变长、RR
-  尺寸随之差 10 字节）。改后 `-rr` 多卷档除 RR 头末随机 nonce（by
-  design，见下条）外**逐字节一致**。回归：`multivolume_split_member_quick_open_is_byte_identical`。
-- **`-v` 恰好单卷时（官方降级为普通档案）**：**已对齐**。`a -v<size>`
-  若内容恰好装进一卷，官方写的就是不带 `-v` 的那份普通档案：名为
-  `{base}.rar`（不是 `{base}.part1.rar`）、主头不带
-  `ARCHIVE_FLAG_VOLUME`。`commit_pending` 现在在 `nd == 1` 时把主头的 VOLUME
-  位清掉（重算头 CRC；清低位不改变 vint 宽度，故头长与后续偏移不变）、最终名定为
-  `{base}.rar`；`-hp`（明文头无法解析）与带 `.rev`
-  的集合不降级。`-m0`/`-qo-`/`-qo+` 单卷实测与官方逐字节一致。**仍存**：`-rr`
-  单卷的内联恢复记录载荷两边仍不同（既有差异，与降级无关）。回归：`cli_single_volume_dash_v_is_a_plain_archive`。
-- **`-m0 -s`（STORE + solid）的 SOLID 标志**：**已对齐**。STORED 成员成不了
-  solid 链，官方即便给了 `-s` 也不置 `ARCHIVE_FLAG_SOLID`（1 成员与 3
-  成员、`-m0 -s` 均如此；`-m5 -s` 即便单成员也置位）。我们此前一律置位。现在 CLI
-  在 `-m0`（level 0）且未显式 `-s=v`/`-se` 时把 solid 模式关掉，`-ma4 -s=v`
-  这类不可表达的重置模式仍照旧报错。回归：`cli_solid_flag_only_for_compressed_members`。
-- **`-rr` 内联恢复记录头末 8 字节是随机
-  nonce——官方本身非确定，故字节不可追平（非缺陷）**：Ghidra 逆向 `Rar7.exe`
-  定论。`{RB}` 头末字段来自 RR 上下文 `ctx[0xf]`：`FUN_140054160` 先用
-  `FUN_1400271e0`（**`CryptAcquireContext`+`CryptGenRandom`，回退
-  `FUN_140027df8`**）给它填 **8 个随机字节**，`FUN_1400542cc` 组装头部时在
-  `0x7d42527b`（=`{RB}`）、各字段与数据分片状态表之后用
-  `FUN_140057140(ctx[0xf])` 写出。故官方每次建 `-rr` 档该字段都变，且覆盖它的头
-  CRC64 也随之变——两次同内容官方 `-rr20%` 档实测**恰好在这些字节（每 chunk 的
-  nonce + 其头 CRC）上不同**。我们写确定性值
-  `crc64_rar_state(parity[0])`（可复现，更合本仓「ratio
-  即契约」）；两侧修复路径都**忽略**该字段，官方 `Rar r`
-  能像修复自家档一样修复我们的 `-rr` 档（实测同样报 "1 blocks are
-  recovered"）。结论：`-rr` 产物**在设计上不可能逐字节贴平官方**，除此之外
-  `{RB}` 头（含状态表、`header_size`/`shard_size`/`total_size`）已逐字节一致。
-- **`-os` NTFS 流（STM）（packed 字节仍不同）**：两边 STM 服务块名字 /`unpSize`/
-  `dataCrc` 相同；`compInfo` 现在**都是 `384`**（version 0、solid 0、
-  **method=3**）——`write_stream_record` 先用 method 3（dict log 0）压缩流数据，
-  `-p`/`-hp` 时再逐流加密（加密在压缩之后，CRC 仍为明文 CRC；不受 `-m0` 影响）。
-  **packed 字节仍不同**（自研编码器输出长度与 WinRAR 差若干字节，如 3800 字节流
-  我们 37、官方 36），故归档/`s` 仍非逐字节一致；但**语义一致**、`compInfo`/明文
-  CRC/解出的 ADS 逐字节相同、**双向互操作**（官方 6.23/7.23 `UnRAR` 能还原我们的
-  压缩流、`Rar t` 通过；我们也能解官方的压缩流）。回归：
-  `os_stream_data_is_compressed`、`os_streams_interop_with_winrar`。
+- **分卷 append /
+  删除**：官方拒绝（`Cannot modify volume`），我们整集重打包，保留原卷
+  大小、编号、固实、注释、逐卷 RR 与 `.rev`；已有档的 `-v` 被忽略。测试
+  `multivolume_delete_*`。
+- **分卷 `-rr` /
+  `rar rr <set>`**：创建时每卷各带记录；编辑已带记录的卷集按原强度 逐卷重建（含
+  `.rev`）。官方对自建卷集一律拒绝，我们支持。测试 `multivolume_rr_*`。
+- **PROTECT_HEAD（RAR 2.5）**：就地编辑/追加/重打包，按原强度重建为 NEWSUB
+  `Protect+`。
+- **`-rv<N>`**：按请求如数生成（`-rv9` 出 9 个
+  `.rev`），总量逐字节一致；历史上截断到 数据卷数的 `.min(nd)` 已删。
+- **恢复能力不足**：打印缺卷/恢复卷数并退 2，官方静默退 0。
 
 ### 已对齐（留存结论，防回归）
 
-- **缺卷集（分卷集少一卷）的读写**：`t`/`x`/`p` 在**严格**打开时就按缺卷拒绝，
-  退 6 打 `Cannot find volume <part>` + `<成员> - checksum error`（7.23 实测；
-  6.23 退 3 并先把在场卷流一遍——那是它的旧口径，不跟）；缺卷的 `p` 用容错目录
-  先流出现场卷能解出的**前缀**（RAR5 与 RAR4 都发布被截断的成员；`-hp` 的跨卷
-  AES-CBC 流按整块截到 16 的倍数，同一 fixture 204 368 B 与官方逐字节相同），
-  再报缺卷名与成员行。`l` 退 0，`Details: …, volume` 与表尾 `volume N` 取自容器
-  位与**被给到的那一卷**的文件名（`discover_volumes` 遇洞即停，不能拿它数卷）。
-  `d`/`a` 退 4 `Cannot modify volume`（策略：集级操作要全集）；`ch`/`rr`/`cw`
-  是**单卷**操作，退 0 打 `Done`，只改被给到的那一卷（RAR5 注释由
-  `format/rar5/splice.rs` 插在主头之后并位移 locator 偏移；RAR4 复用
-  `apply_multivolume_edits` 且 `rescan = false`）。基名寻址仍是我们刻意的放宽
-  （官方退 10），见 `lb` 那条的回归测试。**仍存一条**：用 `part1` 以外的卷 `l`
-  缺卷集时，我们列第 1 卷的成员，官方列该卷自己的。回归：
-  `cli_behavior::gap_volume_edit::{cli_change_recovery_on_a_gap_volume_set_edits_only_that_volume,
-  cli_change_comment_on_a_gap_volume_set_edits_only_that_volume,
-  cli_print_streams_the_prefix_of_a_header_encrypted_member}`、
-  `parity2::{printed_missing_volume_reports_once_and_exits_6,
-  printing_a_complete_volume_set_succeeds}`、
-  `volumes::cli_listing_keeps_the_volume_labels_of_a_set_with_a_hole`。
-- **`lb` 与分卷成员**：`lb` 对跨卷成员在**首卷**打印一次、在**每个后续卷**也打印
-  该成员名（该卷只有这一个名字）。实测 WinRAR **4.20/6.23/7.23** 的 `Rar.exe` 与
-  `UnRAR.exe` 全都如此，与我们一致（旧记录「`Rar.exe lb`
-  不打印跨卷成员」对有符号 版本不成立，已更正；回归测试
-  `cli_bare_list_prints_split_member_on_every_volume`）。 唯一残留：我们 `lb`
-  也接受套系的**基名**（`set.rar`，经 `discover_volumes`
-  解析），官方对新编号套系要求 `set.part1.rar`（基名退 10）——属放宽便利。
-  回归：`cli_behavior::volume_base_name::base_name_addresses_the_set_like_the_first_part`
-  （完整套系基名可读、缺卷时基名同样报缺卷而不是 `Cannot open`）。
-- **`u`/`f` 的成员顺序（含 solid）**：`rar u`/`f` 对**单卷 RAR5** 档**就地替换**
-  被刷新的成员（保持原位、内容/CRC/mtime 更新），与官方 6.23/7.23 一致——**含
-  solid 档**：被替换成员所在的 solid 链会被**就地重压**（先解码旧内容推进共享
-  **解码**窗口，再用新内容推进共享**编码**窗口，后继成员仍正确解码）。回归测试：
+- **缺卷集**：严格 `t`/`x`/`p` 按缺卷拒绝、退 6；缺卷的 `p` 流出在场卷的前缀
+  （`-hp` 按整块截到 16 的倍数），`l` 退 0。`d`/`a` 退 4
+  `Cannot modify volume`； `ch`/`rr`/`cw` 只改被给到的那一卷、退
+  0。实现与逐条坑见
+  [`PITFALLS.md`](docs/PITFALLS.md)「恢复与编辑」；**仍存一条**：用 `part1`
+  以外的卷 `l` 缺卷集时，我们列第 1 卷的成员，官方列该卷自己的。
+- **`lb` 与分卷成员**：跨卷成员在首卷和每个后续卷各打印一次，官方 4.20/6.23/7.23
+  同；`lb` 也接受套系基名（官方要求 `part1`，退 10），是有意宽松。 测试
+  `cli_bare_list_prints_split_member_on_every_volume`、
+  `cli_behavior::volume_base_name::base_name_addresses_the_set_like_the_first_part`。
+- **`u`/`f` 成员顺序**：单卷 RAR5 就地替换被刷新成员（solid
+  链就地重压）；多卷、链接重定向、`-ver`、目录成员、重名回退「删旧+追加」。测试
   `cli_update_keeps_refreshed_member_in_place`、
-  `cli_update_solid_refresh_keeps_member_in_place`、库
+  `cli_update_solid_refresh_keeps_member_in_place`、
   `editor_replaces_a_member_in_place`、`editor_replaces_a_solid_member_in_place`。
-  实现：`EditPlan::replace` / `RewriteOp::Replace` +
-  `SolidChainState::replace_solid_member`。新增成员仍**追加到既有成员之后**（目录
-  条目最后）。**仍回退「删旧+追加」**（被刷新成员落到档尾）：多卷、
-  `-ol`/`-oh`/`-oi` 链接重定向、`-ver` 版本控制、目录成员、重名成员——`t` 通过、
-  数据无损。
-- **`-oh` 硬链接 redirect 的声明大小**：把硬链接存为 redirect 时，官方把该成员的
-  平铺大小写为**目标文件大小**（`lt` 显示 `Size: 19`、`Packed size: 0`）；我们
-  现在也写目标大小（`LinkRedirect.size`），`lt` 与官方逐字段一致。解压出的硬链接
-  在两边都正确共享 inode（`fsutil hardlink list` 均两条）。`-ol`
-  的符号链接（固定 mtime + 相对目标）元数据与官方逐字段一致。
-- **SFX 产物扩展名**：`rar s` 现在写 `<base>.exe`——与官方
-  **3.93/4.20/6.23/7.23** 一致（也与本仓库 create-time `-sfx` 一致）；`s-` 同时
-  识别 `.exe`/`.EXE`/`.sfx`/`.SFX`。同时对齐了官方两处安全行为：`s` 在无 `-y` 时
-  不覆盖已存在的 `<base>.exe`（官方非交互下保留原文件，我们此前会静默覆盖真实
-  程序）；`s-` 先校验签名之后确有**合法主头**才写，非 SFX 的可执行文件（哪怕偶然
-  含 RAR 魔数）不再产出垃圾 `.rar`（官方报 `Bad archive`）。`sfx_offset_of` 亦
-  识别 7 字节 RAR4 签名，`s-` 因此能剥离 RAR4 SFX（`s` 本就接受
-  RAR4）。回归测试：
-  `cli_sfx_roundtrip_with_module`、`cli_sfx_strip_rejects_non_archive`、
+- **`-oh` 硬链接声明大小**：redirect
+  成员写目标文件大小（`LinkRedirect.size`），与 官方 `lt` 逐字段一致；`-ol`
+  符号链接元数据也逐字段一致。
+- **SFX 产物**：`rar s` 写 `<base>.exe`（3.93–7.23 同）；无 `-y` 不覆盖已有
+  exe，`s-` 先校验合法主头再剥离，并识别 7 字节 RAR4 签名。测试
+  `cli_sfx_roundtrip_with_module`、 `cli_sfx_strip_rejects_non_archive`、
   `cli_sfx_asks_before_replacing_an_existing_exe`、`cli_sfx_roundtrip_rar4`。
-- **文件头编码与 WinRAR 版本无关**：固定 mtime 下，ours / WinRAR **6.23 / 7.23**
-  的 RAR5 `-m0` 档案 **sha256 完全相同**（保留的 2 字节 vint、Windows FILETIME
-  的 FILE_TIME 记录、`compInfo=0` 三方一致）；RAR4 文件头 **4.20 与 6.23
-  也逐字节 相同**。`s` 内嵌档如今也逐字节一致（见上）；`-os` 流现在两边都用
-  method 3，差别只剩编码器输出字节，与 版本无关。（缓存里没有 5.x；4.20 不认
-  `-ma4`、7.23 已移除 `-ma4`，故 RAR4 只能 拿 4.20 默认档与 6.23 比。）
-- **RAR4 奇数秒 mtime 的 `FHD_EXTTIME`（按容器版本决定）**：extended-time 区是
-  RAR 3.0+ **容器**特性，判据应是容器 `unp_ver`（`rar4_unp_ver`），而不是成员
-  codec 版本。`-ma4`（容器 29，即使 `-m0` store 成员的 codec 版本是 20）现在对
-  奇数秒 mtime 写 2 字节 `PRESENT|ADD_SECOND`——与官方 4.20/6.23 **逐字节相同**、
-  解压还原奇数秒；`-ma2`/`-ma15`（pre-3.0 容器 20/15）不写，保持 2 秒精度，使
-  RAR/UnRAR **2.90** 仍能读（2.90 见到 v20+EXTTIME 会报「the file header is
-  corrupt」，实测）。因此只有含奇数秒成员的 `-ma4` 档会让 2.90 报 corrupt——与
-  官方 `-ma4` 行为一致；偶数秒 `-ma4` 与 `-ma2`/`-ma15` 不受影响，无需开关。
+- **文件头编码与 WinRAR 版本无关**：固定 mtime 下 RAR5 `-m0` 与 6.23/7.23 的
+  sha256 相同；RAR4 文件头 4.20 与 6.23 逐字节相同。
+- **RAR4 奇数秒 EXTTIME**：按容器 `unp_ver` 决定，`-ma4` 写 2 字节
+  `PRESENT|ADD_SECOND` 与官方 4.20/6.23 逐字节相同；`-ma2`/`-ma15` 不写以保
+  RAR/UnRAR 2.90 可读。见 [`PITFALLS.md`](docs/PITFALLS.md)「RAR4 读取」。
 
 ## 发布清单（改版本号时逐项过）
 

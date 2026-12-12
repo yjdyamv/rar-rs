@@ -695,7 +695,7 @@ impl BitReader {
 
 impl Rar15Decoder {
     /// Decode one member's packed bytes, mapping codec errors to
-    /// [`RarError`]. `solid` keeps the 64 KiB window + adaptive tables from
+    /// [`crate::RarError`]. `solid` keeps the 64 KiB window + adaptive tables from
     /// the previous member (solid chains); fresh decoders pass `false`.
     pub(crate) fn decode_member(
         &mut self,

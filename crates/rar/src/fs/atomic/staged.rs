@@ -48,7 +48,7 @@ impl StagedFile {
     /// Install the staged bytes over the destination durably. A failure
     /// before the rename (for example the staged sync) keeps the staged file
     /// armed so drop can clean it; a failure after the rename has already
-    /// consumed it. [`StagedSet`] restores its staged files on a failed
+    /// consumed it. [`super::StagedSet`] restores its staged files on a failed
     /// commit.
     pub(crate) fn commit(&mut self) -> RarResult<()> {
         let result = install_durable(&self.staged, &self.dest);

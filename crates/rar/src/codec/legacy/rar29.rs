@@ -48,7 +48,7 @@ const MAX_VM_PROGRAMS: usize = 8192;
 const MAX_VM_FILTERS: usize = 8192;
 
 /// Channel ceiling for DELTA/AUDIO decode (the RAR 2.9 VM takes the channel
-/// count from register R[0], so it can exceed RAR 5's 32).
+/// count from register `R[0]`, so it can exceed RAR 5's 32).
 const MAX_DELTA_CHANNELS: usize = 1024;
 
 /// E8/E8E9 transforms assume this fixed 16 MiB file size, as in the
@@ -166,7 +166,7 @@ pub(crate) struct Rar29Decoder {
     in_lz_block: bool,
     block_mode: BlockMode,
     /// Boxed: [`PpmdDecoder`] carries ~30 KB of fixed-size model tables and
-    /// must not inline into [`crate::archive::ReadState`] (kept by value in
+    /// must not inline into [`crate::engine::ReadState`] (kept by value in
     /// `RarArchive`, whose frames would otherwise balloon past the 1 MiB
     /// main-thread stack on Windows).
     ppmd: Box<PpmdDecoder>,

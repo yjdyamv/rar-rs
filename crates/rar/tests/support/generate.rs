@@ -11,7 +11,7 @@
 //! `5-91`, `6-23`, `7-23`, …), each holding the release's tools. Windows
 //! installers ship `Rar.exe`, `UnRAR.exe`, `Default.SFX`; the Linux tarballs
 //! ship `rar`, `unrar`, `default.sfx`, and both spellings are accepted.
-//! `scripts/fetch-winrar.sh` fills the cache from rarlab.
+//! `scripts/fetch_winrar.py` fills the cache from rarlab.
 //!
 //! Generation is deliberately boring: one fresh directory per request, fixed
 //! deterministic payloads, no shell, stdout captured into panic messages. The

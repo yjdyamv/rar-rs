@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::error::RarResult;
 
-/// Hidden sibling used to park a destination file during [`commit_files`].
+/// Hidden sibling used to park a destination file during [`super::commit_files`].
 ///
 /// Fixed, not unique: the name has to be recomputable from the base alone when
 /// the journal is replayed after a crash (`fixed_name` budgets the component

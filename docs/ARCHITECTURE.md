@@ -1,6 +1,6 @@
 # 架构与模块布局
 
-> 最后核对：2026-12-12 @ `a9fddbfd`；实现细节以源码为准。
+> 最后核对：2026-12-12 @ `670df854`；实现细节以源码为准。
 
 库 crate `crates/rar`（crate 名 `rar-rs`）的模块地图与设计不变量。
 
@@ -228,8 +228,8 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
   CRC/BLAKE2；等 packed 大小与校验和齐了才写成员头，再把 spill
   流式拷入。所以磁盘上有一份 packed 大小的中间文件，内存只驻留 **编码器状态 +
   I/O 缓冲**。
-- 内存量级：近程 tail ≤ `min(dict, NEAR_WINDOW_MAX = 8 MiB)`；短程 match finder
-  的 head/prev（或 BT4
+- 内存量级：近程 tail ≤ `min(dict, near_window_max())`（默认 8 MiB）；短程 match
+  finder 的 head/prev（或 BT4
   son，页按插入惰性提交）与近程窗口同阶；长程采样历史（`-mcl` 风格）≤
   `min(dict, LONG_RANGE_MAX = 128 MiB)` 字节 + 每 16 B 一个样本、≤50%
   负载的采样表。并行（`parallel` + `-mt>1`）时成员按
@@ -272,9 +272,9 @@ solid 链保持串行。压缩性能的契约与已否决方向见 [`../PLAN.md`
 --quick-open`
 才全缓存），所以目录、空文件、小文件都不在记录里，全小成员的归档
 干脆没有记录。因此（a）读指定成员可用 `open_quick`（要的头按构造一定在记录里）；
-（b）列目录必须用 `QuickOpenComplete`（`open_quick_complete`，CLI 的
-`l`/`lb`/`lt`/`i` 走这条）：先读记录，再用只读头的扫描补全，成本仍是 O(记录 +
-头) 且不读 payload，结果与全扫一致；（c）全扫描若没走到 end-of-archive
+（b）列目录必须用 `ScanStrategy::QuickOpenComplete`（CLI 的 `l`/`lb`/`lt`/`i`
+走这条）：先读记录，再用只读头的扫描补全，成本仍是 O(记录 + 头) 且不读
+payload，结果与全扫一致；（c）全扫描若没走到 end-of-archive
 块（截断归档）就记为不完整而不反复重扫（`ReadState::catalog_complete`）；
 （d）补全扫描失败但 QO 目录已在时保留它以给 `l` 结果——官方也这么列损坏归档
 （退出码 0）。长任务通过共享 `AtomicBool` 协作取消，下一个检查点返回

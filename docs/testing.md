@@ -1,6 +1,6 @@
 # Testing
 
-> Last verified: 2026-12-12 @ `a9fddbfd`; every timing number here is a
+> Last verified: 2026-12-12 @ `670df854`; every timing number here is a
 > host-specific snapshot, not a contract.
 
 How the suite is organized, what it costs, and the traps to know before changing
@@ -50,8 +50,8 @@ in one command is `bash scripts/wsl/ci-linux.sh` (WSL2 — it _is_ the Linux tes
 gate now).
 
 `scripts/ci-lint.sh` runs the `check` job's static checks (fmt, the manifest
-guards, the version comparison, clippy, rustdoc, `cargo deny`, actionlint and
-shellcheck) plus the `test` job's targets in one command:
+guards, the version comparison, clippy, rustdoc（含私有项）, `cargo deny`,
+actionlint and shellcheck) plus the `test` job's targets in one command:
 
 ```sh
 scripts/ci-lint.sh              # static checks + the `test` job's targets

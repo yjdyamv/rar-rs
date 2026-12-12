@@ -3,7 +3,7 @@
 //! The extreme-scale tiers (> 4 GiB files, RAR7 v70 > 4 GiB dictionaries,
 //! 128 MiB long-range ratio vs WinRAR) are irreducible — they exist only
 //! to hit boundaries that smaller data cannot — and stay `#[ignore]`d in
-//! `crates/rar-cli/tests/winrar_interop.rs`. These tests exercise the
+//! the `crates/rar-cli/tests/winrar_interop/` module. These tests exercise the
 //! same code paths (spill pipeline, chunked multi-volume writes, chained
 //! CBC, long-range matching) at sizes that complete in seconds, so the
 //! default suite still catches regressions in them.

@@ -7,7 +7,7 @@
 //! The member-addition orchestration is split by role: [`member`] holds the
 //! member entry points and catalog bookkeeping, [`encode`] the codec and
 //! cipher dispatch, [`emit`] the segment/volume emission, [`stream`] the
-//! bounded-memory large-member path and [`batch`] the parallel batch (feature
+//! bounded-memory large-member path and `batch` the parallel batch (feature
 //! `parallel`).
 
 #[cfg(feature = "parallel")]
@@ -93,12 +93,14 @@ pub(crate) struct FileHeaderParams<'a> {
     pub method: u8,
     /// File name bytes (already encoded; use `encode_file_name` for Unicode).
     pub name: &'a [u8],
-    /// On-disk file attributes: `0x20` (archive) for regular files,
-    /// `0x10` (FILE_ATTRIBUTE_DIRECTORY) for directory members.
+    /// On-disk file attributes, styled by [`Self::host_os`]: DOS bits on a
+    /// Windows host (`0x20` archive for files, `0x10` directory) or the raw
+    /// `st_mode` on any other host. Membership is not decided here — a
+    /// directory is the all-ones [`Self::window_bits`] marker.
     pub attr: u32,
     /// Window-bits value (flags bits 5–7): 0..=6 encode a 64 KiB – 4 MiB
     /// dictionary for compressed members; 7 marks a directory member
-    /// (see [`DIRECTORY_WINDOW_BITS`]).
+    /// (see `DIRECTORY_WINDOW_BITS`).
     pub window_bits: u8,
     /// Optional 8-byte salt for encrypted members.
     pub salt: Option<[u8; 8]>,
@@ -142,7 +144,7 @@ pub(crate) fn build_file_header(p: &FileHeaderParams<'_>) -> RarResult<Vec<u8>> 
     buf.push(p.method);
     // name_size
     buf.extend_from_slice(&(name_len as u16).to_le_bytes());
-    // file_attr (0x20 = archive bit for files, 0x10 = directory)
+    // file_attr (host-styled: DOS bits on Windows, raw st_mode elsewhere)
     buf.extend_from_slice(&p.attr.to_le_bytes());
     // name
     buf.extend_from_slice(p.name);
@@ -163,7 +165,7 @@ pub(crate) fn build_file_header(p: &FileHeaderParams<'_>) -> RarResult<Vec<u8>> 
 /// the caller nests it after the extended-time area of a `FHD_COMMENT`
 /// `FILE_HEAD`. RAR 3.x/4.x member comments do **not** use this block — they
 /// are `CMT` sub-blocks (see
-/// [`build_member_comment_block`](crate::format::rar4::comment::build_member_comment_block)).
+/// [`build_member_comment_block`]).
 /// The comment is stored uncompressed (method `0x30`); the payload is the raw
 /// text bytes (UTF-8). Layout:
 /// `HEAD_CRC(2) HEAD_TYPE(1)=0x75 HEAD_FLAGS(2) HEAD_SIZE(2) UNP_SIZE(2)

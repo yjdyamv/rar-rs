@@ -1063,7 +1063,7 @@ fn block_stats(
 /// near-zero deltas, and anything else stays plain.
 /// Measures every block of the member once, for the trial-free path.
 ///
-/// The x86 opcode set is a member-level decision (see [`member_x86_type`]), so
+/// The x86 opcode set is a member-level decision, so
 /// the per-block x86 coverage is kept for every candidate type and the choice
 /// is made by summing it — no second sweep over the member.
 fn block_stats_all(
@@ -1290,7 +1290,7 @@ pub fn best_combined_specs(
     let csv = env_flag("RAR_RS_TRIAL_DUMP");
     // One measuring sweep over the member decides both the opcode set and
     // every block's filter; the old version swept the member a second time
-    // (`member_x86_type`) just to pick the opcode set.
+    // just to pick the opcode set.
     let all_stats = heur.then(|| block_stats_all(data, &x86_types, forced_delta, csv));
     let member_x86 = all_stats
         .as_ref()

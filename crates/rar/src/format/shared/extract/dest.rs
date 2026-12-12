@@ -182,7 +182,7 @@ pub(crate) fn propagate_member_mark_of_the_web(cx: &dyn Engine, dest_path: &Path
 
 /// Restore a member's stored timestamps on the extracted file: the
 /// modification time always (when the header carries one), plus access
-/// time when requested via [`ExtractOptions`]. The creation time is set
+/// time when requested via [`crate::ExtractOptions`]. The creation time is set
 /// through `SetFileTime` on Windows (std has no creation-time setter)
 /// and is a no-op on Unix, where the change time cannot be set
 /// (matching WinRAR's behavior).
@@ -237,12 +237,12 @@ pub(crate) fn apply_member_times(
 
 /// Restore a member's stored attributes on the extracted path: the
 /// Unix permission bits (`chmod`, with UnRAR's set-ID rule for
-/// non-root extractors — see [`apply_unix_mode`]) for Unix-host members,
+/// non-root extractors — see `apply_unix_mode`) for Unix-host members,
 /// the DOS attributes (`SetFileAttributesW`) for Windows-host members.
 ///
 /// Applied after the member's data (and its NTFS streams) are in place,
 /// so a read-only attribute cannot block the writes that follow. The
-/// application is best-effort like [`Self::apply_member_times`]: a
+/// application is best-effort like [`apply_member_times`]: a
 /// filesystem that cannot represent the attributes must not fail an
 /// otherwise complete extraction.
 pub(crate) fn apply_member_attributes(
@@ -597,7 +597,7 @@ fn check_link_target(
     Ok(())
 }
 
-/// [`Self::check_link_target`] plus the on-disk path the target names
+/// `check_link_target` plus the on-disk path the target names
 /// under the extraction root. `None` when the safe-path policy is off,
 /// in which case the target is deliberately unconstrained.
 #[cfg(windows)]
@@ -631,7 +631,7 @@ pub(crate) fn safe_dest_path(cx: &dyn Engine, dest_dir: &Path, name: &str) -> Ra
     )
 }
 
-/// [`Self::safe_dest_path`] with an explicit safe-path policy, for
+/// [`safe_dest_path`] with an explicit safe-path policy, for
 /// callers that resolve with options not installed in the read context
 /// (see `members::resolve_dest_path_with`).
 pub(crate) fn safe_dest_path_with(

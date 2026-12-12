@@ -178,7 +178,7 @@ pub(crate) enum Destination {
     Skip(PathBuf),
     /// The destination name is occupied by a directory, so the member cannot
     /// be created (`-o+` / `-y` plain-overwrite mode). Official Rar/UnRAR
-    /// print "Cannot create <name>" and keep going with the remaining
+    /// print "Cannot create `<name>`" and keep going with the remaining
     /// members, ending the run with the create-error code (9) — measured
     /// against 7.23.
     CreateRefused(PathBuf),
@@ -656,12 +656,12 @@ pub(crate) fn start_progress(
 
 /// The one place a multi-member extraction decides what a member's outcome
 /// means: advance progress for a member that landed, then apply
-/// `error_policy` — [`ExtractErrorPolicy::Abort`] propagates the first
-/// failure, [`ExtractErrorPolicy::Collect`] records it and lets the run
+/// `error_policy` — [`crate::ExtractErrorPolicy::Abort`] propagates the first
+/// failure, [`crate::ExtractErrorPolicy::Collect`] records it and lets the run
 /// continue.
 ///
 /// Both extraction loops call this (the whole-archive one and the
-/// id-selected one behind [`ArchiveReader::extract_ids_with_options`]), so
+/// id-selected one behind [`crate::ArchiveReader::extract_ids_with_options`]), so
 /// `Collect` cannot mean "abort" on one of them. A cancellation is the
 /// caller's own request, never a per-member failure, so it always aborts.
 pub(crate) fn record_member_outcome(

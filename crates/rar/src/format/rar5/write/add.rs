@@ -282,7 +282,7 @@ fn try_auto_filters(
 /// filters add the member start to the recorded positions).
 ///
 /// The default automatic policy uses the same per-64 KiB-block picker as the
-/// non-solid path ([`best_combined_specs`]): delta, x86 or plain per block. A
+/// non-solid path ([`crate::codec::modern::lzss_huff::best_combined_specs`]): delta, x86 or plain per block. A
 /// filtered member advances the shared chain state (its transformed bytes are
 /// part of the run's window), which is what makes sub-region records legal
 /// here at all — the reader resolves each record against the position it has

@@ -3,7 +3,7 @@
 //! WinRAR's `ch -z` (and `cw`) rewrites only the volume it was given: the
 //! comment is a `CMT` service block, so no member payload is recompressed and
 //! the set is never re-split. That also means a set with a missing part is
-//! still editable — exactly the case [`ArchiveEditor`] refuses, because its
+//! still editable — exactly the case [`crate::ArchiveEditor`] refuses, because its
 //! rewrite paths need every volume.
 //!
 //! RAR5 splices the block in place (see [`crate::format::rar5::splice`]); RAR4

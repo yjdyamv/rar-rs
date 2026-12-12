@@ -284,7 +284,7 @@ fn crc32_file(path: &Path, len: u64) -> RarResult<u32> {
     Ok(hasher.finalize())
 }
 
-/// [`rebuild_missing_volumes`] with a cancellation flag and progress
+/// [`crate::recovery::rebuild_missing_volumes`] with a cancellation flag and progress
 /// reporting. `progress` receives `(rebuilt_bytes, total_bytes)`, strictly
 /// non-decreasing up to `total` on success; `cancel` is polled per chunk.
 pub fn rebuild_missing_volumes_with(

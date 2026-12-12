@@ -23,7 +23,7 @@ use crate::version::LegacyCodec;
 /// FILE_HEAD and stream the payload across volumes.
 ///
 /// Only the RAR29 codec streams; the v15/v20 encoders need the whole
-/// input and are handled by the buffered path in [`Self::add_file_rar4`].
+/// input and are handled by the buffered path in [`super::member::add_file_rar4`].
 /// Large members use the LZ engine only (the PPMd trial and the
 /// automatic VM filters need whole-member buffers).
 #[allow(clippy::too_many_arguments)] // one member's full descriptor

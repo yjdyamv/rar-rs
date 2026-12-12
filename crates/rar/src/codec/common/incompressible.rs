@@ -1,6 +1,6 @@
 //! Sample-based incompressibility probing.
 //!
-//! Shared by the codec entry points (so a bare [`lzss_huff::encode`](crate::codec::lzss_huff::encode)
+//! Shared by the codec entry points (so a bare [`lzss_huff::encode`]
 //! short-circuits incompressible inputs instead of paying for match finding
 //! plus literal entropy coding) and by the archive write path, which needs
 //! the verdict *before* reading the whole member.

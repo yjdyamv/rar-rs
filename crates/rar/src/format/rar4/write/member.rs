@@ -569,9 +569,11 @@ pub(crate) fn add_rar4_data(
 }
 
 /// Write one RAR4 directory FILE_HEAD member (WinRAR convention: zero
-/// packed/unpacked sizes, CRC 0, the directory's DOS attribute byte (at least
-/// `0x10`), `unp_ver 20` (`29` under `-p`, so a reader selects the cipher),
-/// name without a trailing slash; directories carry no
+/// packed/unpacked sizes, CRC 0, host-styled attributes from
+/// `crate::platform::rar4_dir_attributes` — the DOS directory bit on
+/// Windows, the raw `st_mode` with `S_IFDIR` elsewhere — the all-ones
+/// window-bits directory marker, `unp_ver 20` (`29` under `-p`, so a reader
+/// selects the cipher), name without a trailing slash; directories carry no
 /// data payload).
 pub(crate) fn write_rar4_dir_entry(
     cx: &mut dyn Engine,

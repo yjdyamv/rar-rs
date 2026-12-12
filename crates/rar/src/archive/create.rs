@@ -362,7 +362,7 @@ impl RarArchive {
         self.on_disk_header_len(hdr.len() as u64) + payload
     }
 
-    /// WinRAR's per-volume "term" (see [`crate::format::rar5::write::emit::volume_tail_reserve`]):
+    /// WinRAR's per-volume "term" (see `volume_tail_reserve`):
     /// the byte budget a volume of `volume_size` keeps after its member data.
     /// Without `-rr` that is `volume_size - 8` (the end block); with `-rr` it is
     /// the largest RR-start prefix `u` with

@@ -146,7 +146,7 @@ pub struct RarArchive {
     /// tracker behind this field aggregates every member's deltas into one
     /// monotonic stream; the callback observes `(committed, total)` where
     /// `total` is the whole write operation's input byte count. See
-    /// [`write_progress::ProgressTracker`].
+    /// [`crate::write_progress::ProgressTracker`].
     pub(crate) progress:
         Option<std::sync::Arc<std::sync::Mutex<crate::write_progress::ProgressTracker>>>,
     /// Index (into the current batch) of the member being written. Set by
@@ -394,7 +394,7 @@ impl RarArchive {
     /// HMAC-SHA256 passes the moment the scan reaches it. `ExtractOptions` is
     /// only consulted when a member payload is read, so the ceiling has to be
     /// installed on the archive shell first — this is the single opener the
-    /// [`ArchiveReader`](crate::ArchiveReader) facade uses.
+    /// [`ArchiveReader`] facade uses.
     pub(crate) fn open_capped(
         path: impl AsRef<Path>,
         password: Option<&str>,

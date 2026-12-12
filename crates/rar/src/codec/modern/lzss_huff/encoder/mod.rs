@@ -144,7 +144,7 @@ fn dict_size_bytes(dict_size_log: u8) -> usize {
 /// Parse tier for a level: `(chain_len, miss_threshold)`.
 ///
 /// Both parser entry points — the buffered chunked path and the filtered one
-/// ([`encode_with_filters`](filter::encode_with_filters), which serves every
+/// ([`encode_with_filters`], which serves every
 /// member that gets an automatic x86/delta filter) — must take these from
 /// here. Keeping a second copy of the level lookup in the filtered path is how
 /// a tier ends up half-applied: binaries move, text does not, and the A/B
@@ -266,12 +266,12 @@ pub struct EncoderState {
     /// frame slide shifts them; a fresh frame clears and re-seeds the tail.
     short: ShortFinder,
     /// Tree fast-mode state carried across parse blocks (see
-    /// [`parse::collect::SearchState`]).
+    /// [`parse::SearchState`]).
     search: SearchState,
     /// Cached hash-chain finder arrays (head/prev) for the MT low-step
     /// parse, reused across slices. The `combined` frame is reallocated per
     /// slice (the finder borrows it), but the two multi-MiB `head`/`prev`
-    /// arrays survive in [`match_finder::MatchFinder::reuse`]/[`match_finder::MatchFinder::into_parts`] — re-arming
+    /// arrays survive in `MatchFinder::reuse`/`MatchFinder::into_parts` — re-arming
     /// a warm ring beats a fresh allocation per slice, and the position epoch
     /// that travels with them is what lets the ring skip its clear entirely.
     chain_parts: Option<(Vec<i32>, Vec<i32>, i32)>,

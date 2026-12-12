@@ -248,7 +248,7 @@ pub(crate) fn write_file_entry(
 /// slice hash for in-memory data) before the block header is emitted, and
 /// again with [SplitPhase::Write] to write the chunk's bytes after the
 /// header and return its `data_offset` — preserving the on-disk
-/// [header][data] ordering.
+/// header-then-data ordering.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_split_member(
     cx: &mut dyn Engine,

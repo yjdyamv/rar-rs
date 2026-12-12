@@ -271,12 +271,11 @@ jobs:
           arguments: --all-features --locked
       - name: Cargo doc (workspace)
         if: env.RUN_HEAVY == 'true'
-        # `-D warnings` catches broken intra-doc links and malformed docs.
-        # The tree is clean today (the old note about public docs linking to
-        # private internals no longer applies), so treat any new warning as a
-        # failure instead of silently publishing it.
+        # `-D warnings` catches broken intra-doc links and malformed docs,
+        # including the private items (`--document-private-items`): a stale link
+        # in an internal comment fails here just like a public one.
         env:
-          RUSTDOCFLAGS: -D warnings
+          RUSTDOCFLAGS: "-D warnings --document-private-items"
         run: cargo doc --workspace --no-deps --locked
       # The binding is built and typechecked once, in the `build` matrix (its
       # x86_64-unknown-linux-gnu entry). `check` used to build the native addon

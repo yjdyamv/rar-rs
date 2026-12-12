@@ -38,7 +38,7 @@ pub(crate) fn emitted_block_cap() -> usize {
 /// close the block early when the symbol stream's *local* literal/match
 /// distribution drifts between adjacent ~64 KiB sub-spans.
 ///
-/// The parse-side [`BlockSplitter`](super::optimal::BlockSplitter) compares each sub-block against the cumulative
+/// The parse-side `BlockSplitter` compares each sub-block against the cumulative
 /// counts of the open block, which cannot see section boundaries once the
 /// cumulative mix stabilises (a DLL's code+data+padding blend looks stable
 /// over a 1 MiB span). Comparing each sub-span against the *previous* one

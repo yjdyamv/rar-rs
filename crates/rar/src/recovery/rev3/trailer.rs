@@ -57,7 +57,7 @@ pub(super) fn parse_trailer(bytes: &[u8]) -> Option<Meta> {
     meta.valid().then_some(meta)
 }
 
-/// Streaming [`parse_trailer`]: the CRC covers `bytes[..len - 4]`, so it is
+/// Streaming `parse_trailer`: the CRC covers `bytes[..len - 4]`, so it is
 /// verified through a bounded read instead of materializing the file. I/O
 /// failures surface as `Err` so callers can decide whether to skip the file.
 pub(super) fn parse_trailer_reader(file: &mut fs::File) -> io::Result<Option<Meta>> {

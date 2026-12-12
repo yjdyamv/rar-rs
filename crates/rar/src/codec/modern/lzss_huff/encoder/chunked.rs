@@ -66,7 +66,7 @@ const MT_MAX_SLICE: usize = 512 * 1024;
 /// dictionary, the chunking, the stream's finality and distance table, plus the
 /// filter lead-in the streaming writer prepends to the first chunk's symbol
 /// stream. These travel together from the public entry points down to
-/// [`encode_chunked_raw_inner`] / [`encode_chunked_mt_with_progress`], so they
+/// [`encode_chunked_raw_inner`] / `encode_chunked_mt_with_progress`, so they
 /// are one value rather than eight positional arguments each.
 ///
 /// The progress callback is deliberately not a field: it is the only
@@ -99,7 +99,7 @@ pub(crate) struct EncodeSpec<'a> {
 
 /// One multi-threaded wave's fixed parameters: everything every worker slice of
 /// the wave needs that is not per-slice geometry. Built once per slice by
-/// [`encode_chunked_mt_with_progress`] and read (never mutated) by the worker.
+/// `encode_chunked_mt_with_progress` and read (never mutated) by the worker.
 #[cfg(feature = "parallel")]
 #[derive(Clone, Copy)]
 struct MtJob<'a> {
@@ -109,9 +109,9 @@ struct MtJob<'a> {
     lazy_thresh: usize,
     /// Candidates compared per position (the row-index tier's level dial).
     depth: usize,
-    /// How far back the walk's candidates may reach (see [`WALK_REACH`]).
+    /// How far back the walk's candidates may reach (see `RAR_RS_WALK_REACH`).
     reach: usize,
-    /// Lazy lookahead for the walk (see [`walk_lazy_max`]).
+    /// Lazy lookahead for the walk (see [`WALK_LAZY_MAX`]).
     walk_lazy: u32,
     /// Shared read-only row index over the whole member (issue 15 step ③):
     /// every MT slice parses against it, which is what makes a slice
@@ -617,7 +617,7 @@ pub fn encode_chunked_mt(
 
 /// Splits `data` into per-worker slices (chunk-size aligned) and encodes
 /// them concurrently on the compression pool. Each worker matches against
-/// the preceding plaintext — up to [`NEAR_WINDOW_MAX`] bytes ending at its
+/// the preceding plaintext — up to `near_window_max()` bytes ending at its
 /// slice start, seeded with the entry tail for the first slice — plus a
 /// shared long-range table built once over the entry history and this
 /// window, so distant repeats across slices and across windows still
@@ -626,7 +626,7 @@ pub fn encode_chunked_mt(
 /// repeat-distance symbols.
 ///
 /// On success `seed` is updated to continue after this window: its tail
-/// becomes the last `min(window, NEAR_WINDOW_MAX)` bytes of the window,
+/// becomes the last `min(window, near_window_max())` bytes of the window,
 /// the long-range history absorbs the whole window, and the repeat-distance
 /// cache resets. `progress` reports the input bytes covered once each wave
 /// of slices completes (waves run in order, so the reports are monotonic).
@@ -1308,9 +1308,9 @@ fn mt_slice_symbols_row_index(
     index: &super::parse::RowIndex,
     // Candidates compared per position; the MT tier's level dial.
     depth: usize,
-    // How far back the walk's candidates may reach (see [`WALK_REACH`]).
+    // How far back the walk's candidates may reach (see `RAR_RS_WALK_REACH`).
     reach: usize,
-    // Lazy lookahead for the walk (see [`walk_lazy_max`]).
+    // Lazy lookahead for the walk (see `WALK_LAZY_MAX`).
     lazy: u32,
     // Take the `-m1` walk instead of the priced DP.
     walk: bool,
@@ -1530,7 +1530,7 @@ fn encode_mt_slice(
     } = *job;
     // Near-window context: the closest bytes before this slice, seeded
     // with the entry tail when the slice starts at the buffer head.
-    // The window cap matches the sequential path's `NEAR_WINDOW_MAX`, so
+    // The window cap matches the sequential path's `near_window_max()`, so
     // matches in the (2 MiB, 8 MiB) band stay reachable instead of riding
     // the sampled long-range table: without it, distant exact copies fell
     // to ~STORE on small slices (window reach = tail + slice length, so
