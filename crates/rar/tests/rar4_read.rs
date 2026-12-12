@@ -717,9 +717,8 @@ fn rar4_solid20_chain_shared_window() {
 #[test]
 fn rar4_host_os_names_report_the_writer() {
     // RAR stamps the host it ran on — 2 on Windows, 3 on Unix — and the corpus
-    // is built by the release for this host, so the expected value depends on
-    // where the test runs. Our own writer always stamps Windows, which is what
-    // WinRAR did for every DOS/Windows archive it produced.
+    // is built on this host, so the expected value depends on where the test
+    // runs. Our writer follows the same rule, so both archives answer alike.
     let (raw, name) = if cfg!(windows) {
         (2, "Windows")
     } else {
@@ -738,6 +737,6 @@ fn rar4_host_os_names_report_the_writer() {
     };
     let archive = ArchiveReader::open(ours.path()).unwrap();
     let entry = archive.entries().next().unwrap();
-    assert_eq!(entry.host_os_raw(), 2);
-    assert_eq!(entry.host_os_name(), "Windows");
+    assert_eq!(entry.host_os_raw(), raw);
+    assert_eq!(entry.host_os_name(), name);
 }
