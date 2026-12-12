@@ -1,6 +1,5 @@
 //! The windowed priced parse: candidate sources and price carry.
 
-#[cfg(feature = "parallel")]
 use super::*;
 
 /// The windowed priced parse's candidate source, filled one position at a time.

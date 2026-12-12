@@ -115,9 +115,11 @@ pub(crate) fn find_matches_with_tail(
 }
 
 mod priced;
+#[cfg(feature = "parallel")]
 mod row_index;
 mod tail;
 mod walk;
+#[cfg(feature = "parallel")]
 mod windowed;
 
 pub(crate) use priced::*;

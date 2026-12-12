@@ -332,3 +332,169 @@ fn append_with_options_arms_cancel() {
         ["a.bin"]
     );
 }
+
+#[test]
+fn create_with_options_reports_member_progress() {
+    let dir = temp_dir();
+    let path = dir.path().join("opts-member-progress.rar");
+    let first = vec![0x31u8; 200_000];
+    let second = vec![0x32u8; 120_000];
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen_for_cb = seen.clone();
+    let options =
+        rar_rs::WriterOptions::default().with_member_progress(move |index, done, total| {
+            if let Ok(mut seen) = seen_for_cb.lock() {
+                seen.push((index, done, total));
+            }
+        });
+    let opts = rar_rs::EntryWriteOptions::new()
+        .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
+
+    let mut rar = rar_rs::ArchiveWriter::create_with(&path, options).expect("create");
+    rar.add_batch(&[
+        rar_rs::WriteEntry::Bytes {
+            name: "a.bin",
+            data: &first,
+            options: opts,
+        },
+        rar_rs::WriteEntry::Bytes {
+            name: "b.bin",
+            data: &second,
+            options: opts,
+        },
+    ])
+    .expect("add batch");
+    rar.finish().expect("finish");
+
+    let seen = seen.lock().unwrap();
+    let mut finals = std::collections::BTreeMap::new();
+    for &(index, done, total) in seen.iter() {
+        assert!(
+            done <= total,
+            "done {done} > total {total} for member {index}"
+        );
+        finals.insert(index, (done, total));
+    }
+    assert_eq!(
+        finals.keys().copied().collect::<Vec<_>>(),
+        vec![0, 1],
+        "both members must report progress"
+    );
+    assert_eq!(finals[&0], (200_000, 200_000));
+    assert_eq!(finals[&1], (120_000, 120_000));
+}
+
+#[test]
+fn create_with_options_overrides_progress_total() {
+    let dir = temp_dir();
+    let path = dir.path().join("opts-progress-total.rar");
+    let last = Arc::new(std::sync::Mutex::new((0u64, 0u64)));
+    let last_for_cb = last.clone();
+    let options = rar_rs::WriterOptions::default()
+        .with_progress(move |done, total| {
+            if let Ok(mut last) = last_for_cb.lock() {
+                *last = (done, total);
+            }
+        })
+        .with_progress_total(4_096);
+
+    let mut rar = rar_rs::ArchiveWriter::create_with(&path, options).expect("create");
+    rar.add_bytes(
+        "a.bin",
+        b"1234567890",
+        rar_rs::EntryWriteOptions::new()
+            .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap()),
+    )
+    .expect("add");
+    rar.finish().expect("finish");
+
+    let (done, total) = *last.lock().unwrap();
+    assert_eq!(total, 4_096, "the override must replace the computed total");
+    assert_eq!(done, 10, "done still counts the bytes actually written");
+}
+
+#[test]
+fn create_with_options_volume_prompt_cancels_the_set() {
+    let dir = temp_dir();
+    let path = dir.path().join("opts-volume-cancel.rar");
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls_for_cb = calls.clone();
+    let options = rar_rs::WriterOptions::default()
+        .volume_size(8 * 1024)
+        .with_volume_start(move |number| {
+            if let Ok(mut calls) = calls_for_cb.lock() {
+                calls.push(number);
+            }
+            number < 3
+        });
+
+    let mut rar = rar_rs::ArchiveWriter::create_with(&path, options).expect("create");
+    let res = rar
+        .add_bytes(
+            "big.bin",
+            &vec![0x5Au8; 64 * 1024],
+            rar_rs::EntryWriteOptions::new()
+                .compression_level(rar_rs::CompressionLevel::try_from(0).unwrap()),
+        )
+        .and_then(|()| rar.finish());
+    let error = res.expect_err("cancelling at volume 3 must abort the set");
+    assert!(
+        error.to_string().contains("volume creation cancelled"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(*calls.lock().unwrap(), vec![2, 3]);
+}
+
+#[test]
+fn append_with_options_reports_progress_and_member_progress() {
+    let dir = temp_dir();
+    let path = dir.path().join("opts-append-progress.rar");
+    {
+        let mut rar = rar_rs::ArchiveWriter::create(&path).expect("create");
+        rar.add_bytes("seed.bin", b"kept", rar_rs::EntryWriteOptions::default())
+            .expect("seed member");
+        rar.finish().expect("finish");
+    }
+
+    let last = Arc::new(std::sync::Mutex::new((0u64, 0u64)));
+    let last_for_cb = last.clone();
+    let members = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let members_for_cb = members.clone();
+    let options = rar_rs::AppendOptions::default()
+        .with_progress(move |done, total| {
+            if let Ok(mut last) = last_for_cb.lock() {
+                *last = (done, total);
+            }
+        })
+        .with_member_progress(move |index, done, total| {
+            if let Ok(mut members) = members_for_cb.lock() {
+                members.push((index, done, total));
+            }
+        })
+        .with_progress_total(7_777);
+
+    let mut rar = rar_rs::ArchiveWriter::append_with(&path, options).expect("append");
+    rar.add_batch(&[
+        rar_rs::WriteEntry::Bytes {
+            name: "a.bin",
+            data: b"aaaa",
+            options: rar_rs::EntryWriteOptions::default(),
+        },
+        rar_rs::WriteEntry::Bytes {
+            name: "b.bin",
+            data: b"bbbb",
+            options: rar_rs::EntryWriteOptions::default(),
+        },
+    ])
+    .expect("append batch");
+    rar.finish().expect("finish");
+
+    let (done, total) = *last.lock().unwrap();
+    assert_eq!(total, 7_777);
+    assert_eq!(done, 8);
+    let members = members.lock().unwrap();
+    assert_eq!(
+        members.iter().map(|entry| entry.0).collect::<Vec<_>>(),
+        vec![0, 1]
+    );
+}

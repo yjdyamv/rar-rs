@@ -3,8 +3,8 @@ use std::io::{Seek, SeekFrom, Write};
 
 use rar_rs::{
     ArchiveReader, ArchiveVersion, ArchiveWriter, CompressionLevel, EntryWriteOptions, ErrorCode,
-    ExtractErrorPolicy, ExtractOptions, OpenOptions, RarError, ScanStrategy, SolidMode,
-    WriterOptions,
+    ExtractErrorPolicy, ExtractOptions, OpenOptions, RarError, SalvageOptions, ScanStrategy,
+    SolidMode, WriterOptions,
 };
 
 struct FailAfter {
@@ -607,26 +607,37 @@ fn open_error_names_the_archive_path() {
 }
 
 #[test]
-fn salvage_with_rejects_quick_open_scan() {
+fn salvage_with_honours_the_kdf_ceiling() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("salvage.rar");
+    let path = dir.path().join("salvage-kdf.rar");
     {
-        let mut writer = ArchiveWriter::create(&path).expect("create");
+        let mut writer = ArchiveWriter::create_with(
+            &path,
+            WriterOptions::default()
+                .password("pw")
+                .encrypt_headers(true)
+                .kdf_strength(20),
+        )
+        .expect("create");
         writer
             .add_bytes("a.txt", b"hello", EntryWriteOptions::default())
             .expect("add");
         writer.finish().expect("finish");
     }
 
-    let error = match ArchiveReader::open_salvage_with(
-        &path,
-        OpenOptions::new().scan_strategy(ScanStrategy::PreferQuickOpen),
-    ) {
-        Ok(_) => panic!("quick-open salvage must be refused"),
-        Err(error) => error,
-    };
-    assert!(matches!(error, RarError::InvalidOption(_)), "{error:?}");
-
-    let reader = ArchiveReader::open_salvage_with(&path, OpenOptions::new()).expect("full salvage");
+    // The default ceiling opens the archive and lists the member.
+    let reader = ArchiveReader::open_salvage_with(&path, SalvageOptions::new().password("pw"))
+        .expect("full salvage");
     assert_eq!(reader.entries().count(), 1);
+
+    // A lower ceiling refuses before the header key is derived.
+    let error = ArchiveReader::open_salvage_with(
+        &path,
+        SalvageOptions::new().password("pw").max_kdf_strength(18),
+    )
+    .expect_err("salvage must apply the ceiling");
+    assert!(
+        matches!(error, RarError::LimitExceeded { .. }),
+        "expected a limit error, got {error:?}"
+    );
 }

@@ -92,6 +92,8 @@ pub(crate) struct ProgressTracker {
     callback: Option<Box<dyn FnMut(u64, u64) + Send>>,
     member_callback: Option<MemberProgressCallback>,
     total: u64,
+    /// A caller-supplied denominator wins over the automatic batch sum.
+    total_fixed: bool,
     committed: u64,
     per_member: std::collections::HashMap<usize, u64>,
     /// Members whose completion was already announced. Several paths can
@@ -106,6 +108,7 @@ impl ProgressTracker {
             callback,
             member_callback: None,
             total: 0,
+            total_fixed: false,
             committed: 0,
             per_member: std::collections::HashMap::new(),
             completed: std::collections::HashSet::new(),
@@ -148,10 +151,20 @@ impl ProgressTracker {
         }
     }
 
-    /// Set the operation-wide total (sum of every member's input size). When
-    /// left at 0 the tracker adopts the first reported member size.
+    /// Set the operation-wide total from outside the batch loop (a caller
+    /// override). The automatic batch sum never replaces it.
     pub(crate) fn set_total(&mut self, total: u64) {
         self.total = total;
+        self.total_fixed = true;
+    }
+
+    /// Set the operation-wide total to the batch's summed member sizes.
+    /// A caller override takes precedence, so this is a no-op after
+    /// [`Self::set_total`].
+    pub(crate) fn set_batch_total(&mut self, total: u64) {
+        if !self.total_fixed {
+            self.total = total;
+        }
     }
 
     /// Report `done` bytes of member `member` (member sizes are counted

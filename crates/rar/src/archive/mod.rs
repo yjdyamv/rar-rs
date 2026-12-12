@@ -69,7 +69,7 @@ pub(crate) use crate::fs::volume::{
 pub use editor::{ArchiveEditor, EditOp, EditPlan, EditReport};
 pub use reader::{
     ArchiveReader, Entries, EntryId, EntryMatches, EntryRef, OpenOptions, RecoveryRecord,
-    ScanStrategy, VerificationFailure, VerificationReport,
+    SalvageOptions, ScanStrategy, VerificationFailure, VerificationReport,
 };
 pub use reconstruct::{ReconstructReport, reconstruct_archive_path};
 pub use volume_comment::set_volume_comment;

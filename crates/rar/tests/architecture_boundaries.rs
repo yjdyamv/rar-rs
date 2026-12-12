@@ -391,3 +391,27 @@ fn root_vocabulary_files_stay_leaves() {
         "root vocabulary files must not depend upward: {offenders:?}"
     );
 }
+
+/// Tuning knobs are read through the frozen snapshot in `src/tuning.rs`, so a
+/// knob cannot change the bytes halfway through an archive. Any other source
+/// file that reaches `std::env` directly reintroduces a per-call read and
+/// fails here; add the knob to `tuning` instead.
+#[test]
+fn environment_reads_go_through_tuning() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = Vec::new();
+    rust_sources_below(&manifest_dir.join("src"), &mut sources);
+    let offenders: Vec<_> = sources
+        .into_iter()
+        .filter(|path| !path.ends_with("tuning.rs"))
+        .filter(|path| {
+            std::fs::read_to_string(path)
+                .expect("read source")
+                .contains("std::env")
+        })
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "environment reads must go through crate::tuning: {offenders:?}"
+    );
+}

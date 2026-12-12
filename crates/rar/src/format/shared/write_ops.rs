@@ -441,7 +441,10 @@ pub(crate) fn progress_set_batch_total(
         total = total.saturating_add(size);
     }
     if let Some((progress, _)) = cx.progress_slot() {
-        progress.lock().expect("progress lock").set_total(total);
+        progress
+            .lock()
+            .expect("progress lock")
+            .set_batch_total(total);
     }
     Ok(())
 }

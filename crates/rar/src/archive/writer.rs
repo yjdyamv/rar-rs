@@ -50,9 +50,6 @@ impl WriterHooks {
     }
 
     fn install(self, archive: &mut RarArchive) {
-        if let Some(total) = self.progress_total {
-            archive.set_progress_total(total);
-        }
         if let Some(flag) = self.cancel {
             archive.set_cancel_flag(Some(flag));
         }
@@ -73,6 +70,12 @@ impl WriterHooks {
                     callback(index, done, total);
                 }
             })));
+        }
+        // The total lives on the progress tracker, so it can only be
+        // installed once a tracker exists; setting it before the callbacks
+        // above would be dropped on the floor.
+        if let Some(total) = self.progress_total {
+            archive.set_progress_total(total);
         }
         if let Some(slot) = self.volume_start {
             archive.set_volume_start_callback(Some(Box::new(move |number| {
@@ -613,7 +616,8 @@ impl WriterOptions {
     }
 
     /// Override the progress denominator. By default it is the sum of the
-    /// batch's member sizes.
+    /// batch's member sizes; an explicit override always wins over that
+    /// automatic sum.
     #[must_use]
     pub fn with_progress_total(mut self, total: u64) -> Self {
         self.progress_total = Some(total);
