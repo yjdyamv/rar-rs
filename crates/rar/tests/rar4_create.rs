@@ -1002,12 +1002,14 @@ fn create_rar4_directory_tree_roundtrip() {
 
     // Raw-byte conventions (WinRAR/UnRAR classify RAR4 directories by the
     // window bits, not the attr): dir members must carry flags & 0xE0 ==
-    // 0xE0 with zero sizes and CRC; regular files must not.
+    // 0xE0 with zero sizes and CRC; regular files must not. The attr word is
+    // DOS bits on a Windows writer and the raw st_mode elsewhere, so read a
+    // directory either way: 0x10 or S_IFDIR.
     let raw = std::fs::read(&arc).unwrap();
     let members = scan_rar4_members(&raw);
     assert_eq!(members.len(), 9);
     for (name, flags, packed, unpacked, attr) in &members {
-        if *attr & 0x10 != 0 {
+        if *attr & 0x10 != 0 || (*attr & 0o170000) == 0o040000 {
             assert_eq!(
                 flags & 0x00E0,
                 0x00E0,
