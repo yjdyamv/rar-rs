@@ -1020,6 +1020,10 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **错误构造集中化**：`RarError` 的构造一律经 `error.rs`
   的构造函数（文案风格单一来源：小写、无句点、家族前缀
   `RAR4:`/`RAR 1.3:`/`RAR5:`/`RARVM:`），匹配分支仍直接用变体。
+- **`Context` 只包 I/O，不包语义错**：`open`/`create`/`append` 用
+  `RarError::Context` 给 I/O 失败加路径前缀（`open a.rar: I/O error: …`）；
+  `WrongPassword`、`ArchiveLocked` 等保持原变体，方便调用方匹配。需要拿出 底层
+  `io::Error` 用 `io_error()`（会递归穿过 `Context`），判类别用 `code()`。
 - **CLI「绝不静默丢弃开关」的唯一例外**：官方把已知开关挂在不适用命令上默默忽略，为兼容我们也过滤，但**故意拒绝的
   `-dr`/`-dw`/`-vd` 必须仍走到显式拒绝**，`-p` 的安全豁免不能被丢掉。
 - **MSRV 是 `1.95`**（根 `Cargo.toml` 的 `rust-version`，三个 crate 都
