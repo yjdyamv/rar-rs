@@ -27,8 +27,13 @@
 > 却慢了 3 倍——每走一个候选都要 `match_length_at` 整段测长并多一次随机读， 而
 > BT4 每步只比一个字节且顺带收紧上界。候选数量从来不是瓶颈，单价才是。
 >
-> 下文提到的 `parse/finder.rs` / `parse/dp.rs` / `parse/pricing.rs` 是这次实现
-> 期间的文件，回退后已删除；对应代码现在都在 `parse/optimal.rs`。
+> 下文提到的 `parse/finder.rs` / `parse/dp.rs` / `parse/pricing.rs`
+> 是这次实现期间的文件，回退后已删除；对应代码现在都在 `parse/optimal.rs`。
+>
+> **拆文件本身不是回退原因。** 2026-12-12 把 `optimal.rs` 按同一份代码拆成
+> `optimal/{priced,row_index,walk,windowed,tail}.rs`，`ntoskrnl.exe -m3 -s -mt1 -md32m`
+> 交替 A/B 中位数 4126 ms vs 4131 ms，产物同为 5,776,968 B；`lto = true`
+> 会把模块边界抹平。回退针对的是匹配器与 DP 语义，不是文件布局。
 
 ## 背景
 
