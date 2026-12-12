@@ -441,9 +441,20 @@ impl RarArchive {
     /// that still parse. Used by `rar r`'s reconstruct fallback; other
     /// families are rejected (see `open_read_salvage`).
     pub(crate) fn open_salvage(path: impl AsRef<Path>, password: Option<&str>) -> RarResult<Self> {
+        Self::open_salvage_with(path, password, crate::MAX_KDF_STRENGTH)
+    }
+
+    /// [`Self::open_salvage`] with the header-key derivation ceiling installed
+    /// before the scan, like [`Self::open_capped`].
+    pub(crate) fn open_salvage_with(
+        path: impl AsRef<Path>,
+        password: Option<&str>,
+        max_kdf_strength: u8,
+    ) -> RarResult<Self> {
         let path = path.as_ref();
         let mut archive =
             Self::new_for_mode(path.to_path_buf(), Mode::Read, password.map(Password::from));
+        archive.read_ctx_mut().extract_options.max_kdf_strength = max_kdf_strength;
         crate::format::shared::extract::open::open_read_salvage(&mut archive)
             .map_err(|error| with_io_path("open", path, error))?;
         Ok(archive)

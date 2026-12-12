@@ -466,8 +466,33 @@ impl ArchiveReader {
     /// whether the scan actually had to resync, so a caller can decide between
     /// a warning and a clean result.
     pub fn open_salvage(path: impl AsRef<Path>, password: Option<&str>) -> RarResult<Self> {
+        let mut options = OpenOptions::new();
+        if let Some(password) = password {
+            options = options.password(password);
+        }
+        Self::open_salvage_with(path, options)
+    }
+
+    /// [`ArchiveReader::open_salvage`] with [`OpenOptions`].
+    ///
+    /// Salvage always rescans the full block stream, so
+    /// [`OpenOptions::scan_strategy`] must stay at [`ScanStrategy::Full`]; any
+    /// other value is refused rather than silently ignored. The
+    /// [`OpenOptions::max_kdf_strength`] ceiling applies before the first
+    /// header is decrypted, like [`ArchiveReader::open_with`].
+    pub fn open_salvage_with(path: impl AsRef<Path>, options: OpenOptions) -> RarResult<Self> {
+        let (password, scan_strategy, max_kdf_strength) = options.into_parts();
+        if scan_strategy != ScanStrategy::Full {
+            return Err(RarError::invalid_option(
+                "salvage always scans the full block stream",
+            ));
+        }
         Ok(Self {
-            archive: RarArchive::open_salvage(path, password)?,
+            archive: RarArchive::open_salvage_with(
+                path,
+                password.as_deref(),
+                max_kdf_strength.unwrap_or(crate::MAX_KDF_STRENGTH),
+            )?,
         })
     }
 

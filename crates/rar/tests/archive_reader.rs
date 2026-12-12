@@ -605,3 +605,28 @@ fn open_error_names_the_archive_path() {
     assert_eq!(error.code(), ErrorCode::Io);
     assert!(error.io_error().is_some());
 }
+
+#[test]
+fn salvage_with_rejects_quick_open_scan() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("salvage.rar");
+    {
+        let mut writer = ArchiveWriter::create(&path).expect("create");
+        writer
+            .add_bytes("a.txt", b"hello", EntryWriteOptions::default())
+            .expect("add");
+        writer.finish().expect("finish");
+    }
+
+    let error = match ArchiveReader::open_salvage_with(
+        &path,
+        OpenOptions::new().scan_strategy(ScanStrategy::PreferQuickOpen),
+    ) {
+        Ok(_) => panic!("quick-open salvage must be refused"),
+        Err(error) => error,
+    };
+    assert!(matches!(error, RarError::InvalidOption(_)), "{error:?}");
+
+    let reader = ArchiveReader::open_salvage_with(&path, OpenOptions::new()).expect("full salvage");
+    assert_eq!(reader.entries().count(), 1);
+}
