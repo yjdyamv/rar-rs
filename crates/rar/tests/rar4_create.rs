@@ -810,8 +810,9 @@ fn create_rar4_store_multivolume_split_member() {
 /// return `(name, flags, packed, unpacked, attr)` for every member.
 ///
 /// This inspects the on-disk bytes rather than the parsed model, so it can
-/// pin the exact WinRAR conventions the writer must follow (directory
-/// members carry window bits 7 and attr 0x10, zero sizes and CRC).
+/// pin the exact RAR4 conventions the writer must follow. Directory members
+/// carry window bits 7 and zero sizes, with DOS directory attributes (0x10)
+/// on Windows or S_IFDIR in the raw st_mode on Unix.
 fn scan_rar4_members(data: &[u8]) -> Vec<(String, u16, u32, u32, u32)> {
     let mut out = Vec::new();
     let mut pos = 7usize; // after "Rar!\x1a\x07\x00"
@@ -938,6 +939,13 @@ fn create_rar4_directory_tree_roundtrip() {
     std::fs::create_dir(src.join("sub/emptydir")).unwrap();
     std::fs::create_dir(src.join("资料")).unwrap();
     std::fs::write(src.join("top.txt"), b"top").unwrap();
+    // Exercise a Unix permission bit that overlaps the DOS directory bit.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(src.join("top.txt"), std::fs::Permissions::from_mode(0o664))
+            .unwrap();
+    }
     std::fs::write(src.join("sub/mid.txt"), b"mid").unwrap();
     std::fs::write(src.join("sub/deep/leaf.txt"), b"leaf").unwrap();
     std::fs::write(src.join("资料/note.txt"), b"note").unwrap();
@@ -1001,15 +1009,29 @@ fn create_rar4_directory_tree_roundtrip() {
     }
 
     // Raw-byte conventions (WinRAR/UnRAR classify RAR4 directories by the
-    // window bits, not the attr): dir members must carry flags & 0xE0 ==
-    // 0xE0 with zero sizes and CRC; regular files must not. The attr word is
-    // DOS bits on a Windows writer and the raw st_mode elsewhere, so read a
-    // directory either way: 0x10 or S_IFDIR.
+    // window bits, not the attr). The attribute word follows the writer's
+    // platform: DOS 0x10 overlaps Unix S_IWGRP.
     let raw = std::fs::read(&arc).unwrap();
     let members = scan_rar4_members(&raw);
     assert_eq!(members.len(), 9);
+    // Ensure the regression fixture actually preserves group-write permission.
+    #[cfg(unix)]
+    {
+        let top = members
+            .iter()
+            .find(|(name, ..)| name == "src/top.txt")
+            .expect("missing top.txt member");
+
+        assert_eq!(top.4, 0o100664, "top.txt must preserve its Unix mode");
+    }
+
     for (name, flags, packed, unpacked, attr) in &members {
-        if *attr & 0x10 != 0 || (*attr & 0o170000) == 0o040000 {
+        let is_directory = if cfg!(windows) {
+            (*attr & 0x10) != 0
+        } else {
+            (*attr & 0o170000) == 0o040000
+        };
+        if is_directory {
             assert_eq!(
                 flags & 0x00E0,
                 0x00E0,
