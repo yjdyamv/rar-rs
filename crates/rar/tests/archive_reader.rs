@@ -53,6 +53,19 @@ fn quick_open_presence_is_an_archive_property() {
     assert!(with.has_quick_open());
     let without = ArchiveReader::open(&without_record).expect("open plain archive");
     assert!(!without.has_quick_open());
+
+    let rar4_path = dir.path().join("legacy.rar");
+    let mut writer = ArchiveWriter::create_with(
+        &rar4_path,
+        WriterOptions::new().compression(ArchiveVersion::V29),
+    )
+    .expect("create RAR4 archive");
+    writer
+        .add_bytes("payload.bin", b"x", EntryWriteOptions::new())
+        .expect("add payload");
+    writer.finish().expect("close archive");
+    let rar4 = ArchiveReader::open(&rar4_path).expect("open RAR4 archive");
+    assert!(!rar4.has_quick_open(), "RAR4 has no quick-open record");
 }
 
 fn create_duplicate_archive(path: &std::path::Path) {
