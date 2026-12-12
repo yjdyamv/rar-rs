@@ -1,6 +1,6 @@
 # CI: what runs, why it is shaped like this
 
-> Last verified: 2026-12-12 @ `670df854`; `.github/workflows/CI.yml` is the
+> Last verified: 2026-12-12 @ `415b3cd7`; `.github/workflows/CI.yml` is the
 > source of truth.
 
 `.github/workflows/CI.yml` is the only workflow and the only gate. This page is

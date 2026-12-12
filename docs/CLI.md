@@ -1,6 +1,6 @@
 # Command-Line Reference
 
-> Last verified: 2026-12-12 @ `670df854`; switch coverage is checked against the
+> Last verified: 2026-12-12 @ `415b3cd7`; switch coverage is checked against the
 > clap surface, behavior against the tests and the official WinRAR 7.23 tools,
 > and the exit-code table against `src/error.rs`.
 

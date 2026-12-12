@@ -226,9 +226,9 @@ s：链要求被跳过的位置也进链，候选长度还要整段比对。没�
 
 ## 留存的收益与边界
 
-- `9cbb354` 下降末端封口 → 删掉 `match_length_at` 复核，collect
+- `25ddecad` 下降末端封口 → 删掉 `match_length_at` 复核，collect
   −3.3%，比例不变。
-- `fcd8a60` 表头按窗口定尺寸（`head_bits_for` 2^23–2^24）→ ntoskrnl −14.3%，
+- `51a13de2` 表头按窗口定尺寸（`head_bits_for` 2^23–2^24）→ ntoskrnl −14.3%，
   比例一 pp 不变；下限钉在 23，由 `long_range_matches_compress_distant_repeats`
   看守。
 - 下降步两级预取 → −3.3%，候选流不变。
