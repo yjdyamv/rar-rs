@@ -20,7 +20,9 @@
 //! - `NEWSUB` (0x7a) named `RR`, the RAR 3.x/4.x form WinRAR 6.23 writes:
 //!   a FILE_HEAD-shaped header (32 fixed + name), then after the `RR` name a
 //!   20-byte tail = `Protect+` + rec_sectors (u32) + total_blocks (u32) +
-//!   zero. The data area (tags + parity) follows the header either way.
+//!   zero. Its `host_os` is the writer's platform, like the member heads:
+//!   WinRAR 6.23 on Linux writes `3`. The data area (tags + parity) follows
+//!   the header either way.
 //!
 //! The write side (`build_legacy_recovery_block`) emits the NEWSUB form, the
 //! one WinRAR's RAR4 writer produces, so its own repair path handles it.
@@ -629,7 +631,7 @@ pub(crate) fn build_legacy_recovery_block_with_time(
     header.extend_from_slice(&(54u16).to_le_bytes()); // head_size
     header.extend_from_slice(&data_len_u32.to_le_bytes()); // packed/add
     header.extend_from_slice(&data_len_u32.to_le_bytes()); // unpacked
-    header.push(2); // host_os: Windows
+    header.push(crate::platform::rar4_host_os()); // host_os: 2 Windows, 3 Unix
     // WinRAR writes the archive's CRC32 here; UnRAR never reads it back and
     // its definition is undocumented (it is not the prefix CRC), so it stays
     // zero. The timestamp is the volume file's mtime, as WinRAR stores it.
@@ -914,6 +916,11 @@ mod tests {
             "rec formula follows WinRAR"
         );
         let block = build_legacy_recovery_block(&prefix, rec).expect("build");
+        assert_eq!(
+            block[15],
+            crate::platform::rar4_host_os(),
+            "RR host_os follows the writer's platform, as WinRAR does"
+        );
         let total_blocks = prefix.len().div_ceil(512) as u32;
         assert_eq!(
             block.len(),
