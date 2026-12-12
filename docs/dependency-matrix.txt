@@ -19,7 +19,6 @@ detect             -> (none)
 engine             -> codec, crypto, detect, error, fs, model, options, platform, version, write_progress
 error              -> (none)
 extract_progress   -> options
-features           -> (none)
 format             -> codec, crc32, crypto, detect, engine, error, extract_progress, fs, model, options, parallel, platform, time, tuning, version, vint, write_progress
 fs                 -> error
 io_util            -> (none)

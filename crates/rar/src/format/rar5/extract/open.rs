@@ -32,6 +32,7 @@ struct CatalogBuilder {
     /// chunk (in any volume).
     last_file_index: Option<usize>,
     archive_solid: bool,
+    quick_open_present: bool,
     max_entries: usize,
     max_chunks: usize,
     /// Key-derivation strength ceiling for the archive-level encryption record
@@ -73,6 +74,7 @@ impl CatalogBuilder {
             pending: None,
             last_file_index: None,
             archive_solid: false,
+            quick_open_present: false,
             max_entries,
             max_chunks,
             max_kdf_strength,
@@ -201,6 +203,11 @@ impl CatalogBuilder {
                         self.main_damaged = true;
                     }
                     let ah = ArchiveHeader::from_raw(raw)?;
+                    if crate::format::rar5::headers::locator_quick_open_offset(&ah.extra_data)
+                        .is_some_and(|offset| offset != 0)
+                    {
+                        self.quick_open_present = true;
+                    }
                     if ah.flags & crate::format::rar5::ARCHIVE_FLAG_SOLID != 0 {
                         self.archive_solid = true;
                     }
@@ -584,6 +591,7 @@ fn try_quick_open_entries(cx: &mut dyn Engine) -> RarResult<bool> {
     match parse_quick_open_payload(&payload, qo_abs) {
         Ok(entries) if !entries.is_empty() => {
             cx.replace_catalog(entries);
+            cx.read_ctx_mut().quick_open_present = true;
             cx.read_ctx_mut().quick_open_catalog = true;
             Ok(true)
         }
@@ -895,6 +903,7 @@ fn rebuild_catalog_capped(
     cx.read_ctx_mut().catalog_truncated = builder.truncated_mid_block
         && builder.truncated_service.is_none()
         && cx.volume_paths().len() <= 1;
+    cx.read_ctx_mut().quick_open_present = builder.quick_open_present;
     cx.read_ctx_mut().salvage_damaged = builder.damaged;
     cx.read_ctx_mut().main_header_damaged = builder.main_damaged;
     cx.read_ctx_mut().end_header_damaged = builder.end_damaged;

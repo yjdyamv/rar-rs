@@ -52,7 +52,6 @@ mod engine;
 // In-flight per-member byte counter shared by disk extraction and
 // verification (display-only progress; see `ExtractOptions::on_member_bytes`).
 mod extract_progress;
-pub mod features;
 mod fs;
 // Generic `std::io` helpers owned by no single layer, so that the public
 // `codec` never has to reach into `fs` for one loop.
@@ -117,7 +116,6 @@ pub use archive::set_volume_comment;
 pub use codec::lzss_huff::{EncodeOptions, decode, decode_standalone, encode, encode_chunked};
 pub use detect::sfx_offset_of;
 pub use error::{ErrorCode, RarError, RarResult};
-pub use features::{Feature, FeatureSet};
 pub use options::{
     DictionarySize, ExtractErrorPolicy, ExtractOptions, ExtractionCallback, ExtractionProgress,
     FilterMode, FilterOptions, MarkOfTheWeb, OverwriteChoice, OverwritePrompt, Password,

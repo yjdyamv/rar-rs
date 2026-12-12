@@ -668,6 +668,19 @@ impl ArchiveReader {
         self.archive.header_encryption
     }
 
+    /// Whether the RAR5 main header declares a quick-open record.
+    ///
+    /// This is a property of the archive, not of how it was opened: the
+    /// default [`ScanStrategy::Full`] never reads the record, but still
+    /// reports its presence here. RAR4 archives, header-encrypted archives
+    /// and archives written without quick-open information return `false`.
+    /// A corrupt record still counts as declared; opening with
+    /// [`ScanStrategy::PreferQuickOpen`] falls back to a full scan in that
+    /// case.
+    pub fn has_quick_open(&self) -> bool {
+        self.archive.read_ctx().quick_open_present
+    }
+
     /// Whether the archive is solid: the main header carries the
     /// archive-level solid flag (legacy `MHD_SOLID`) and/or a member
     /// continues a solid chain (`FHD_SOLID`/`LHD_SOLID`).

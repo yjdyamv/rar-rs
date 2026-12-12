@@ -652,6 +652,13 @@ impl Default for CreateOptions {
 /// [`WriterOptions`](crate::WriterOptions)): it carries owned per-run policies
 /// such as [`mark_web`](Self::mark_web).
 ///
+/// Cloning copies the callback *handles*, not the closures: a clone made after
+/// [`with_progress`](Self::with_progress) or
+/// [`with_member_progress`](Self::with_member_progress) observes the same sink, while
+/// replacing a callback on one value leaves the other's handle untouched.
+/// Callbacks are `FnMut`, so they cannot be duplicated; clone before installing
+/// callbacks when two operations need independent sinks.
+///
 /// # Stability
 ///
 /// The field set is **additive**: a new policy field is a minor breaking

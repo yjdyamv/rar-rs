@@ -29,6 +29,32 @@ impl Write for FailAfter {
     }
 }
 
+#[test]
+fn quick_open_presence_is_an_archive_property() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let with_record = dir.path().join("with-qo.rar");
+    let without_record = dir.path().join("without-qo.rar");
+
+    let mut writer =
+        ArchiveWriter::create_with(&with_record, WriterOptions::default().quick_open(true))
+            .expect("create archive with quick-open");
+    writer
+        .add_bytes("payload.bin", &[7u8; 8192], EntryWriteOptions::new())
+        .expect("add payload");
+    writer.finish().expect("close archive");
+
+    let mut writer = ArchiveWriter::create(&without_record).expect("create plain archive");
+    writer
+        .add_bytes("payload.bin", b"x", EntryWriteOptions::new())
+        .expect("add payload");
+    writer.finish().expect("close archive");
+
+    let with = ArchiveReader::open(&with_record).expect("open -qo archive");
+    assert!(with.has_quick_open());
+    let without = ArchiveReader::open(&without_record).expect("open plain archive");
+    assert!(!without.has_quick_open());
+}
+
 fn create_duplicate_archive(path: &std::path::Path) {
     let opts = EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0u8).unwrap());
     let mut archive = ArchiveWriter::create_with(path, WriterOptions::default().quick_open(true))

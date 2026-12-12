@@ -116,6 +116,11 @@ pub(crate) struct ReadState {
     /// members, in archive order.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub streams: Vec<StreamRecord>,
+    /// True when the RAR5 main header's locator declares a quick-open
+    /// record (a non-zero offset). Unlike `quick_open_catalog` this is a
+    /// property of the archive itself: a full scan never consults the
+    /// record, but can still report that one is declared.
+    pub quick_open_present: bool,
     /// True while `entries` came from the quick-open record rather than a
     /// full block scan. The QO payload caches file headers only, so it
     /// carries no "STM" service records; extraction replaces such a
@@ -184,6 +189,7 @@ impl Default for ReadState {
             legacy: LegacyReadState::default(),
             extract_options: crate::options::ExtractOptions::default(),
             streams: Vec::new(),
+            quick_open_present: false,
             quick_open_catalog: false,
             catalog_complete: false,
             catalog_truncated: false,

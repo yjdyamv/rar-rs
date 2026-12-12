@@ -183,6 +183,15 @@ pub enum SolidMode {
 /// Fields are private to keep this additive API extensible. Builder calls do
 /// not perform I/O; all cross-field validation runs before staging is opened,
 /// and no validated combination is silently downgraded by the writer.
+///
+/// # Cloning
+///
+/// [`Clone`] copies the callback *handles*, not the closures: a clone made
+/// after [`with_progress`](Self::with_progress),
+/// [`with_member_progress`](Self::with_member_progress) or
+/// [`with_volume_start`](Self::with_volume_start) observes the same sink.
+/// Callbacks are `FnMut`, so they cannot be duplicated; clone before
+/// installing callbacks when two writers need independent sinks.
 #[derive(Clone)]
 pub struct WriterOptions {
     compression: ArchiveVersion,
@@ -758,6 +767,10 @@ impl fmt::Debug for WriterOptions {
 }
 
 /// Options used by [`ArchiveWriter::append_with`].
+///
+/// Like [`WriterOptions`], cloning copies callback handles rather than the
+/// closures; clone before installing callbacks when two appends need
+/// independent sinks.
 #[derive(Clone)]
 pub struct AppendOptions {
     password: Option<Password>,
