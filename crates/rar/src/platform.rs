@@ -1,4 +1,4 @@
-//! Platform metadata style for RAR5 members.
+//! Platform metadata style for RAR5 and RAR 1.5–4.x members.
 //!
 //! WinRAR stores the metadata of the host it runs on, and its readers
 //! interpret the member header through that marker: a Windows archive carries
@@ -7,6 +7,13 @@
 //! seconds. `model::FileHeader::host_attributes` reads the attribute field
 //! through exactly this marker, and a Windows `UnRAR` derives the restored
 //! attributes (and its name handling) from it too.
+//!
+//! RAR 1.5–4.x use the same idea with its own numbering and its own word
+//! shape: `host_os` is `2` for Windows and `3` for Unix ([`rar4_host_os`]),
+//! and the attribute field is the raw `st_mode` (type bits included) for a
+//! Unix host against DOS attribute bits for a Windows one. Service blocks that
+//! are shaped like a file header — the archive comment's `NEWSUB CMT` — carry
+//! the same marker, so they follow the writer too.
 //!
 //! So matching WinRAR means writing the running platform's style rather than a
 //! single fixed one: on Windows a read-only/hidden/system file keeps its bits
@@ -130,6 +137,14 @@ pub(crate) const fn redirect_attributes(redir_type: u64) -> u64 {
     }
 }
 
+/// RAR 1.5–4.x `host_os`: `2` = Windows, `3` = Unix. Anything that is not
+/// Windows takes the Unix code, which lines the two RAR4 shapes up with
+/// [`host_os`]'s rule (a `wasm32-wasi` build stamps Unix, like the RAR5 side
+/// already does).
+pub(crate) const fn rar4_host_os() -> u8 {
+    if cfg!(windows) { 2 } else { 3 }
+}
+
 /// RAR 1.5–4.x stores host ID and attributes together. The Unix host
 /// uses the raw st_mode, while Windows uses DOS attribute bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,16 +154,15 @@ pub(crate) struct Rar4Attributes {
 }
 
 pub(crate) const fn rar4_default_attributes(directory: bool) -> Rar4Attributes {
-    if cfg!(unix) {
-        Rar4Attributes {
-            host_os: 3,
-            value: if directory { 0o040755 } else { 0o100644 },
-        }
-    } else {
-        Rar4Attributes {
-            host_os: 2,
-            value: if directory { 0x10 } else { 0x20 },
-        }
+    Rar4Attributes {
+        host_os: rar4_host_os(),
+        value: if cfg!(windows) {
+            if directory { 0x10 } else { 0x20 }
+        } else if directory {
+            0o040755
+        } else {
+            0o100644
+        },
     }
 }
 

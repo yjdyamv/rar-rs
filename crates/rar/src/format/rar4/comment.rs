@@ -208,7 +208,10 @@ pub(crate) fn build_member_comment_block(
 /// STORE), shaped like WinRAR's comment block: a FILE_HEAD-form header
 /// (32 fixed bytes + the 3-byte name `CMT`) followed by the payload.
 /// `unicode` sets the comment's bit 0 of the attr field (WinRAR's marker
-/// for a UTF-16LE payload).
+/// for a UTF-16LE payload). The header's `host_os` byte follows the writer's
+/// platform, like a member header's: official rar on Linux stamps `3` there
+/// and WinRAR on Windows `2`, and a Unix reader takes the attr word as a
+/// mode through it.
 ///
 /// `password` is `Some` for a header-encrypted (`-hp`) archive: WinRAR then
 /// stores the comment data area as its own AES-128-CBC stream with a fresh
@@ -272,7 +275,7 @@ fn build_cmt_block(
     // plaintext ones, exactly like an encrypted member header.
     block.extend_from_slice(&(data.len() as u32).to_le_bytes()); // packed
     block.extend_from_slice(&(payload.len() as u32).to_le_bytes()); // unpacked
-    block.push(2); // host_os: Windows
+    block.push(crate::platform::rar4_host_os()); // host_os: the writer's host
     block.extend_from_slice(&crate::crc32::crc32(payload).to_le_bytes()); // file_crc
     block.extend_from_slice(&0u32.to_le_bytes()); // file_time
     block.push(29); // unp_ver
