@@ -12,7 +12,7 @@
 #
 # layer              -> depends on
 archive            -> codec, crypto, detect, engine, error, extract_progress, format, fs, model, options, parallel, platform, recovery, version, vint, write_progress
-codec              -> crc32, error, io_util, options, parallel, version
+codec              -> crc32, error, io_util, options, parallel, tuning, version
 crc32              -> (none)
 crypto             -> crc32, error, vint
 detect             -> (none)
@@ -20,16 +20,17 @@ engine             -> codec, crypto, detect, error, fs, model, options, platform
 error              -> (none)
 extract_progress   -> options
 features           -> (none)
-format             -> codec, crc32, crypto, detect, engine, error, extract_progress, fs, model, options, parallel, platform, time, version, vint, write_progress
+format             -> codec, crc32, crypto, detect, engine, error, extract_progress, fs, model, options, parallel, platform, time, tuning, version, vint, write_progress
 fs                 -> error
 io_util            -> (none)
 model              -> (none)
 options            -> crypto, error, version
-parallel           -> (none)
+parallel           -> tuning
 platform           -> (none)
 recovery           -> crc32, crypto, detect, error, format, fs, io_util, platform, vint, write_progress
 test_winrar        -> (none)
 time               -> (none)
+tuning             -> (none)
 version            -> (none)
 vint               -> (none)
 wire               -> crypto, format, recovery, vint

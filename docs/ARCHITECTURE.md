@@ -82,8 +82,12 @@ version`，`crates/rar-napi/package.json` 的 `version`，以及根
   `journal`（提交日志协议）、`set`（`StagedSet`/`commit_files`/恢复）。
   `fs/windows.rs` 是 Windows NTFS 流与创建/访问时间的 FFI 叶子——格式层只调用它，
   不直接碰 Win32。
-- `parallel.rs` — `parallel` 特性的 Rayon 池。`detect.rs` — **签名表的唯一归属**
-  （RAR5/RAR4/RAR13 签名）与 SFX 扫描。
+- `parallel.rs` — `parallel` 特性的 Rayon 池（线程数等旋钮经 `tuning` 读取，
+  不直接碰环境）。`detect.rs` — **签名表的唯一归属** （RAR5/RAR4/RAR13 签名）与
+  SFX 扫描。
+- `tuning.rs` — `RAR_RS_*` 调优旋钮的进程内冻结快照（`OnceLock` 缓存）：
+  `codec`、`format`、`parallel` 只经它读环境变量，保证一次操作内策略不变；
+  它不依赖任何上层模块，是 `std::env` 的唯一边界。
 
 `name_policy`（`-ep` / `-x` / `-n` 的路径收集与掩码）**不在库里**，在
 `crates/rar-cli/src/name_policy.rs`——CLI 是它唯一的消费者。
