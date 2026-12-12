@@ -179,7 +179,9 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
   `.rev`，GF(2^8)；同形分文件 `trailer`/`name`/`layout`/`build`/`repair` +
   `rs8`）、`legacy`（PROTECT_HEAD / NEWSUB 修复）。插入内联 RR 到 `-hp` 卷时经
   `crypto` 重新封装主头与 RR 服务头（故 `recovery` 向 `crypto` 有一条
-  向下边）。受支持入口如 `repair_archive_path`、`rebuild_missing_volumes`、
+  向下边）；写 RAR4 RR 时按写入平台盖 `host_os`（`platform::rar4_host_os()`，
+  故另有一条 `recovery` 向 `platform` 的边）。受支持入口如
+  `repair_archive_path`、 `rebuild_missing_volumes`、
   `build_recovery_volumes_for_set`。
 
 三棵树默认 `pub(crate)`（2026-09 删除 `raw` feature 后永久如此）：它们是 wire
