@@ -711,8 +711,10 @@ fn parse_file_header(block: &Rar4Block) -> RarResult<FileHeader> {
     let is_directory = rar4_is_directory(block.flags, unp_ver, attr);
 
     // RAR4 host OS: 0 = MS-DOS, 1 = OS/2, 2 = Windows, 3 = Unix, 4 = Mac.
-    // The model keeps the raw byte so display can distinguish DOS/OS/2 from
-    // Windows; `ArchiveEntry::host_os` normalizes it onto the shared axis.
+    // The writer stamps the running platform (`platform::rar4_host_os`),
+    // so 2 and 3 are the pair our own archives carry. The model keeps the raw
+    // byte so display can distinguish DOS/OS/2 from Windows;
+    // `ArchiveEntry::host_os` normalizes it onto the shared axis.
     let host_os_u64 = u64::from(host_os);
 
     // Data offset = where this block's data area starts on disk: past the

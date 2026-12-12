@@ -108,14 +108,13 @@ ArchiveWriter::close()
 5     2    head_size = 32 + name_len + salt_len + exttime_len
 7     4    packed_size (压缩后大小，含加密头)
 11    4    unpacked_size (原始大小)
-15    1    host_os (0 = DOS, 1 = OS/2, 2 = Windows（写侧默认）, 3 = Unix, 4 = Mac)
+15    1    host_os (0 = DOS, 1 = OS/2, 2 = Windows, 3 = Unix, 4 = Mac；写侧按平台：Windows→2，其余→3)
 16    4    file_crc32
 20    4    file_time (DOS 本地时间)
 24    1    unp_ver (29 default; 15/20 for -ma15/-ma2)
 25    1    method (0x30=STORE, 0x31-0x35=m1-m5)
 26    2    name_size
-28    4    file_attr (the file's DOS attributes: 0x20 archive, plus 0x1
-              read-only / 0x2 hidden / 0x4 system; 0x10 for a directory)
+28    4    file_attr (Unix 宿主是原始 st_mode：低位权限位 + 文件类型位，不左移；Windows 宿主是 DOS 属性：0x20 archive, plus 0x1 read-only / 0x2 hidden / 0x4 system; 0x10 for a directory)
 32    N    filename (UTF-16LE if FHD_UNICODE)
 32+N  8    salt (if FHD_PASSWORD; v29 only — v15/v20 are saltless)
 40+N  ?    exttime (if FHD_EXTTIME)

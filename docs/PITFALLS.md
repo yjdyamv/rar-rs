@@ -158,13 +158,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `old_volume_numbering()`（否则 RAR5
   分卷创建会在安装阶段找不到暂存卷而整次失败）。契约
   `old_numbering_is_ignored_by_rar5_and_rar13`。
-- **RAR4 落 DOS 属性位**：Windows 上直拷 `0x1|0x2|0x4|0x20`（目录含 `0x10`；
-  `FILE_ATTRIBUTE_NORMAL` 不落，无 archive 位的文件落 `0x00`），非 Windows 保持
-  `0x20`/`0x10`——即 RAR4 的 `host_os`/`attr` 是**写死 Windows 风格**的，而官方
-  Linux 版写 `host_os 3` + `st_mode`。所以 Linux 上的 RAR4 对拍必须遮掉这三处
-  （`host_os`、`attr` 与覆盖它们的 file header CRC），其余字节仍逐字节相同；
-  契约 `only_the_host_fields_may_follow_the_platform`（任意宿主上都跑：把官方头
-  改写成 Unix 形状，再验证遮罩范围既够又不多）。RAR5 两侧都按平台写，不用遮。
+- **RAR4 的 `host_os`/`attr` 跟随写侧平台**：Unix 写 `host_os 3` + 原始 `st_mode`（低位，**不左移**），Windows 写 `host_os 2` + DOS 位（`0x1|0x2|0x4|0x20`，目录含 `0x10`；`FILE_ATTRIBUTE_NORMAL` 不落）。`platform::rar4_host_os` 是唯一的判定点。服务块同形：归档注释的 `NEWSUB CMT` 也带 `host_os`，写死 `2` 会让一份 Unix 归档逐块自相矛盾。所以 Linux 上的 RAR4 对拍现在整字节相同，`only_the_host_fields_may_follow_the_platform` 只在参考工具**确实**换了宿主风格时才遮 `host_os`/`attr`/覆盖它们的头 CRC——按两侧实际字节差触发，不按 `cfg!(windows)` 猜。契约 `crates/rar/tests/rar4_attributes.rs`（写侧字节、读侧 `st_mode` 低位、`CMT` 块）与 `the_comment_block_follows_the_writer_host` 钉住两侧。
 - **`NOT_CONTENT_INDEXED`（`0x2000`）要保留**：官方只额外保留这一位，offline /
   pinned / unpinned / no-scrub 一律丢弃，不进子集。写、抽取、`lt` 首列的 `I`
   三处都要处理。
