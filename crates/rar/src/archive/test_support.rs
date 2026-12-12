@@ -34,6 +34,9 @@ impl RarArchive {
             mtime,
             mtime_ns,
             comment,
+            // Callers pass DOS bits, so this helper models a Windows-authored
+            // archive; the Unix shape (host 3 + the raw `st_mode`) is exercised
+            // through the writer itself in `crates/rar/tests/rar4_attributes.rs`.
             attr.map(|value| crate::platform::Rar4Attributes { host_os: 2, value }),
             None,
             None,

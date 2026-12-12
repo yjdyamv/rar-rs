@@ -10,10 +10,12 @@ use crate::support::{
     write_correlated_pcm,
 };
 
-/// RAR4 carries one DOS attribute field on every host, and WinRAR 6.23 stores
-/// the file's real Windows attributes there (read-only/hidden/system plus
-/// archive). Ours must write the same byte — official UnRAR reports it, and
-/// both readers restore the bits on extraction.
+/// A Windows writer stores the file's real DOS attributes (read-only/hidden/
+/// system plus archive); a Unix writer stores the raw `st_mode` instead, which
+/// `crates/rar/tests/rar4_attributes.rs` pins. So this test only has a
+/// Windows shape to compare: WinRAR 6.23 on Windows writes these bits, ours
+/// must write the same byte — official UnRAR reports it, and both readers
+/// restore the bits on extraction.
 #[cfg(windows)]
 #[test]
 fn rar4_stores_and_restores_dos_attributes() {
