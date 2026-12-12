@@ -403,15 +403,15 @@ fn mismatches(ours: &[u8], theirs: &[u8], ignore: &[&str]) -> Vec<String> {
 //
 // A RAR4 file header carries the *writer's* platform: WinRAR's Windows builds
 // stamp `host_os 2` with DOS attributes, its Linux builds `host_os 3` with the
-// raw `st_mode`. Our RAR4 writer is deliberately Windows-styled on every host
-// (`platform::rar4_file_attributes`), so against an official Linux build the
-// two sides cannot agree on those fields — nor on the file-header checksum,
-// which covers them. A volume set then echoes both once more: each volume's
-// 20-byte ENDARC carries a CRC-32 over the volume's prefix, host bytes and
-// header checksums included, plus the header checksum over that field. So the
-// allowance has to follow the *derived* fields as well ([`host_derived_spans`]).
-// Everything else, and the whole payload, still has to match exactly. RAR5 is
-// written per platform on both sides and needs no such allowance.
+// raw `st_mode`, and our writer follows the running platform the same way
+// (`platform::rar4_host_os`). Against a native official build on the same host
+// the two sides therefore agree, and these bytes are compared like any other.
+// Only a reference that names a *different* host — a DOS build under Wine on
+// Linux — leaves a difference: the `host_os` byte, the `attr` word and the
+// file-header checksum covering them, plus, for a volume set, the CRC-32 each
+// 20-byte ENDARC carries over the volume's prefix ([`host_derived_spans`]).
+// [`host_styled`] decides from the two archives themselves, so the allowance
+// switches itself on and off; RAR5 never needs it.
 
 /// The RAR4 file-header fields that follow the writer's host.
 const HOST_STYLED_FIELDS: &[&str] = &["header_crc", "host_os", "attr"];
@@ -423,16 +423,31 @@ type Span = (usize, usize);
 /// carries no prefix CRC).
 const ENDARC_VOLUME_HEADER_SIZE: usize = 20;
 
-/// Does a comparison against an official archive have to allow for the host
-/// platform to differ? Only RAR4 does.
-fn host_styled(archive: &[u8]) -> bool {
-    !cfg!(windows) && archive.starts_with(RAR4_SIG)
+/// Do the two archives name different hosts in their RAR4 `host_os` byte?
+///
+/// Read off the archives rather than the platform: the writer follows the
+/// running platform, so this is `false` against a native official build and
+/// `true` only against a reference of the other style (a DOS build under Wine
+/// on Linux). RAR5, and anything that is not RAR4, answer `false`.
+fn host_styled(ours: &[u8], theirs: &[u8]) -> bool {
+    matches!((first_host_os(ours), first_host_os(theirs)), (Some(a), Some(b)) if a != b)
 }
 
-/// [`HOST_STYLED_FIELDS`] when this archive's host fields follow the platform,
-/// nothing otherwise.
-fn host_styled_fields(archive: &[u8]) -> &'static [&'static str] {
-    if host_styled(archive) {
+/// The `host_os` byte of the first RAR4 file header, if there is one.
+fn first_host_os(archive: &[u8]) -> Option<u8> {
+    let mut host = None;
+    rar4_blocks(archive, |start, head_type, _size| {
+        if head_type == 0x74 && host.is_none() {
+            host = Some(archive[start + 15]);
+        }
+    });
+    host
+}
+
+/// [`HOST_STYLED_FIELDS`] when the two archives name different hosts, nothing
+/// otherwise.
+fn host_styled_fields(ours: &[u8], theirs: &[u8]) -> &'static [&'static str] {
+    if host_styled(ours, theirs) {
         HOST_STYLED_FIELDS
     } else {
         &[]
@@ -526,8 +541,8 @@ fn mask(archive: &[u8], spans: &[Span]) -> Vec<u8> {
 }
 
 /// Zero the host-styled bytes, so the rest can be compared exactly. The spans
-/// come from the layout, not from the platform, so this is the same masking a
-/// Unix host does (see [`assert_bytes_identical_with`]).
+/// come from the layout, not from the platform, so the same masking works on
+/// either side of a comparison (see [`assert_bytes_identical_with`]).
 fn mask_host_styled(archive: &[u8]) -> Vec<u8> {
     mask(archive, &host_styled_spans(archive))
 }
@@ -535,7 +550,7 @@ fn mask_host_styled(archive: &[u8]) -> Vec<u8> {
 /// Compare two archives byte for byte, allowing the host to differ where the
 /// format lets it ([`HOST_STYLED_FIELDS`]) and nowhere else.
 fn assert_bytes_identical(label: &str, ours: &[u8], theirs: &[u8]) {
-    assert_bytes_identical_with(label, ours, theirs, host_styled(ours));
+    assert_bytes_identical_with(label, ours, theirs, host_styled(ours, theirs));
 }
 
 /// Each side's mask for a comparison that allows the host to differ.
@@ -696,9 +711,9 @@ const PACKED: &[&str] = &[
 
 /// A STORE archive is pure container rules, so it has to match byte for byte —
 /// including the member order, the timestamps, the window bits and the
-/// end-of-archive block. The only bytes left to the writer's host are the RAR4
-/// `host_os`/`attr` pair and the header checksum over them
-/// ([`HOST_STYLED_FIELDS`]).
+/// end-of-archive block. The RAR4 host fields follow the writer, so against a
+/// native reference they are part of that match; [`HOST_STYLED_FIELDS`] only
+/// covers a reference of the other host style.
 #[test]
 fn store_archives_are_byte_identical_to_official_rar() {
     let dir = tempfile::tempdir().unwrap();
@@ -760,7 +775,7 @@ fn store_archives_are_byte_identical_to_official_rar() {
             continue;
         };
         checked += 1;
-        let diffs = mismatches(&mine, &theirs, host_styled_fields(&mine));
+        let diffs = mismatches(&mine, &theirs, host_styled_fields(&mine, &theirs));
         assert!(
             diffs.is_empty(),
             "{}: header fields differ\n  {}\n  ours {} bytes, official {} bytes",
@@ -777,11 +792,18 @@ fn store_archives_are_byte_identical_to_official_rar() {
     }
 }
 
-/// Rewrite a RAR4 archive the way official rar does on a Unix host: `host_os 3`,
-/// the raw `st_mode` as the attribute word, and the header checksum that covers
-/// both. A volume ends with the 20-byte ENDARC, whose prefix CRC-32 covers those
-/// rewritten headers, so that field and its own checksum follow.
-fn as_unix_written(archive: &[u8]) -> Vec<u8> {
+/// Rewrite a RAR4 archive into the *other* host's shape: `host_os 3` with the
+/// raw `st_mode` as the attribute word, or `host_os 2` with DOS attribute bits,
+/// plus the header checksum that covers both. A volume ends with the 20-byte
+/// ENDARC, whose prefix CRC-32 covers those rewritten headers, so that field
+/// and its own checksum follow.
+fn restyle_host(archive: &[u8]) -> Vec<u8> {
+    let to_unix = first_host_os(archive) != Some(3);
+    let (host_os, attr) = if to_unix {
+        (3u8, 0o100644u32)
+    } else {
+        (2u8, 0x20u32)
+    };
     let mut out = archive.to_vec();
     let (mut files, mut endarc) = (Vec::new(), None);
     rar4_blocks(&out, |start, head_type, size| match head_type {
@@ -791,8 +813,8 @@ fn as_unix_written(archive: &[u8]) -> Vec<u8> {
     });
     assert!(!files.is_empty(), "the archive has a member");
     for (start, size) in files {
-        out[start + 15] = 3;
-        out[start + 28..start + 32].copy_from_slice(&0o100644u32.to_le_bytes());
+        out[start + 15] = host_os;
+        out[start + 28..start + 32].copy_from_slice(&attr.to_le_bytes());
         let crc = crc32(&out[start + 2..start + size]) as u16;
         out[start..start + 2].copy_from_slice(&crc.to_le_bytes());
     }
@@ -807,8 +829,9 @@ fn as_unix_written(archive: &[u8]) -> Vec<u8> {
 
 /// The RAR4 pair that follows the platform is exactly `host_os`, `attr` and the
 /// header checksum over them — nothing more. Exercised here on every platform
-/// by rewriting the official header into its Unix shape, so the allowance the
-/// Unix CI relies on cannot rot into a blanket exemption.
+/// by rewriting the official header into the other host's shape, so the
+/// allowance stays narrow: it engages on the real difference (two host names)
+/// and can never rot into a blanket exemption.
 #[test]
 fn only_the_host_fields_may_follow_the_platform() {
     let dir = tempfile::tempdir().unwrap();
@@ -825,10 +848,10 @@ fn only_the_host_fields_may_follow_the_platform() {
     let Some((mine, theirs)) = both(&case, dir.path()) else {
         return;
     };
-    let unix = as_unix_written(&theirs);
+    let unix = restyle_host(&theirs);
     assert_ne!(mine, unix, "the rewritten header has to differ");
     // The masked comparison passes, and the field list explains why.
-    assert_bytes_identical_with("rar4 store on Unix", &mine, &unix, true);
+    assert_bytes_identical_with("rar4 store, restyled", &mine, &unix, true);
     assert_eq!(
         mismatches(&mine, &unix, HOST_STYLED_FIELDS),
         Vec::<String>::new(),
@@ -866,16 +889,16 @@ fn only_the_host_fields_may_follow_the_platform() {
 
 /// A volume set repeats the host fields twice: once in the file header and once
 /// more through the ENDARC's prefix CRC-32, which covers that header. Rewritten
-/// into the Unix shape here, on every platform, for the same reason as the test
-/// above — the real cross-host comparison only ever runs on the Unix CI, and
-/// this is the case that first failed there.
+/// into the other host's shape here, on every platform, for the same reason as
+/// the test above — a same-host comparison masks nothing, so this is the case
+/// that exercises the *derived* fields.
 #[test]
 fn volume_endarc_follows_the_host_fields_it_covers() {
     let dir = tempfile::tempdir().unwrap();
     let mine = our_volume_set(dir.path(), "big.bin", ArchiveVersion::V29, false);
     assert!(mine.len() > 1, "the payload must span volumes");
     for (name, ours) in &mine {
-        let unix = as_unix_written(ours);
+        let unix = restyle_host(ours);
         assert_ne!(ours, &unix, "{name}: the rewritten volume has to differ");
         // The host fields alone are not the whole difference: the ENDARC's
         // prefix CRC-32 echoes them, so the tighter mask is not enough.
@@ -884,7 +907,7 @@ fn volume_endarc_follows_the_host_fields_it_covers() {
             mask_host_styled(&unix),
             "{name}: the ENDARC echoes the host fields"
         );
-        assert_bytes_identical_with(&format!("volume {name} on Unix"), ours, &unix, true);
+        assert_bytes_identical_with(&format!("volume {name}, restyled"), ours, &unix, true);
         // The wider mask is still tight: the ENDARC's volume index sits between
         // the two masked runs and a change to it has to surface.
         let endarc = host_derived_spans(ours)
@@ -946,7 +969,7 @@ fn compressed_archives_agree_field_for_field() {
         };
         checked += 1;
         let mut ignore = PACKED.to_vec();
-        ignore.extend_from_slice(host_styled_fields(&mine));
+        ignore.extend_from_slice(host_styled_fields(&mine, &theirs));
         let diffs = mismatches(&mine, &theirs, &ignore);
         assert!(
             diffs.is_empty(),

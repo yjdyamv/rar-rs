@@ -1,4 +1,4 @@
-//! Platform metadata style for RAR5 members.
+//! Platform metadata style for RAR5 and RAR 1.5–4.x members.
 //!
 //! WinRAR stores the metadata of the host it runs on, and its readers
 //! interpret the member header through that marker: a Windows archive carries
@@ -7,6 +7,13 @@
 //! seconds. `model::FileHeader::host_attributes` reads the attribute field
 //! through exactly this marker, and a Windows `UnRAR` derives the restored
 //! attributes (and its name handling) from it too.
+//!
+//! RAR 1.5–4.x use the same idea with its own numbering and its own word
+//! shape: `host_os` is `2` for Windows and `3` for Unix ([`rar4_host_os`]),
+//! and the attribute field is the raw `st_mode` (type bits included) for a
+//! Unix host against DOS attribute bits for a Windows one. Service blocks that
+//! are shaped like a file header — the archive comment's `NEWSUB CMT` — carry
+//! the same marker, so they follow the writer too.
 //!
 //! So matching WinRAR means writing the running platform's style rather than a
 //! single fixed one: on Windows a read-only/hidden/system file keeps its bits
@@ -130,45 +137,88 @@ pub(crate) const fn redirect_attributes(redir_type: u64) -> u64 {
     }
 }
 
-/// DOS attribute bits for a RAR4 file member.
-///
-/// RAR4 has one DOS attribute field on every host, and our RAR4 writer fixes
-/// `host_os` to Windows, so WinRAR stores the file's real Windows attributes
-/// there — read-only (`0x1`), hidden (`0x2`), system (`0x4`), archive
-/// (`0x20`) and not-content-indexed (`0x2000`) — and nothing else:
-/// `FILE_ATTRIBUTE_NORMAL` is not stored, so a file without the archive bit
-/// comes back as `0`. Unix has no DOS attributes, so the archive bit WinRAR
-/// uses for a plain member is kept there (unchanged Unix output).
-pub(crate) fn rar4_file_attributes(meta: &std::fs::Metadata, ignore: bool) -> u32 {
-    if ignore {
-        return 0x20;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & STORED_DOS_ATTRIBUTES
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = meta;
-        0x20
+/// RAR 1.5–4.x `host_os`: `2` = Windows, `3` = Unix. Anything that is not
+/// Windows takes the Unix code, which lines the two RAR4 shapes up with
+/// [`host_os`]'s rule (a `wasm32-wasi` build stamps Unix, like the RAR5 side
+/// already does).
+pub(crate) const fn rar4_host_os() -> u8 {
+    if cfg!(windows) { 2 } else { 3 }
+}
+
+/// RAR 1.5–4.x stores host ID and attributes together. The Unix host
+/// uses the raw st_mode, while Windows uses DOS attribute bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Rar4Attributes {
+    pub host_os: u8,
+    pub value: u32,
+}
+
+pub(crate) const fn rar4_default_attributes(directory: bool) -> Rar4Attributes {
+    Rar4Attributes {
+        host_os: rar4_host_os(),
+        value: if cfg!(windows) {
+            if directory { 0x10 } else { 0x20 }
+        } else if directory {
+            0o040755
+        } else {
+            0o100644
+        },
     }
 }
 
-/// DOS attribute bits for a RAR4 directory member (see
-/// [`rar4_file_attributes`]); a directory carries `0x10`.
-pub(crate) fn rar4_dir_attributes(meta: &std::fs::Metadata, ignore: bool) -> u32 {
+/// Filesystem metadata for a legacy regular member. On Unix the full mode
+/// is stored in the low bits of the 32-bit attribute word, not shifted.
+pub(crate) fn rar4_file_attributes(meta: &std::fs::Metadata, ignore: bool) -> Rar4Attributes {
     if ignore {
-        return 0x10;
+        return rar4_default_attributes(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Rar4Attributes {
+            host_os: 3,
+            value: meta.mode(),
+        }
     }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & STORED_DOS_ATTRIBUTES
+        Rar4Attributes {
+            host_os: 2,
+            value: meta.file_attributes() & STORED_DOS_ATTRIBUTES,
+        }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = meta;
-        0x10
+        rar4_default_attributes(false)
+    }
+}
+
+/// Filesystem metadata for a legacy directory member.
+pub(crate) fn rar4_dir_attributes(meta: &std::fs::Metadata, ignore: bool) -> Rar4Attributes {
+    if ignore {
+        return rar4_default_attributes(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Rar4Attributes {
+            host_os: 3,
+            value: meta.mode(),
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        Rar4Attributes {
+            host_os: 2,
+            value: meta.file_attributes() & STORED_DOS_ATTRIBUTES,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = meta;
+        rar4_default_attributes(true)
     }
 }

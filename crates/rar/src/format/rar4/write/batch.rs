@@ -26,8 +26,8 @@ pub(crate) struct Rar4PreparedMember {
     pub file_crc: u32,
     pub packed: Vec<u8>,
     pub method: u8,
-    /// The member's DOS attributes (read-only/hidden/system), like WinRAR.
-    pub attr: u32,
+    /// Host OS and matching raw attributes.
+    pub attr: crate::platform::Rar4Attributes,
     /// The requested compression level, needed to pick the member's
     /// `unp_ver` (0 writes a RAR 2.x member).
     pub level: u8,

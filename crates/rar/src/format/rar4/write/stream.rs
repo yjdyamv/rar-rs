@@ -35,7 +35,7 @@ pub(super) fn add_rar4_file_streaming(
     mtime: u32,
     mtime_ns: u32,
     level: u8,
-    attr: u32,
+    attr: crate::platform::Rar4Attributes,
     ctime: Option<(u32, u32)>,
     atime: Option<(u32, u32)>,
 ) -> RarResult<()> {
