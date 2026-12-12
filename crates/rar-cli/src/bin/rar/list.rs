@@ -393,6 +393,13 @@ pub(crate) fn cmd_info(args: &ArchiveArgs) -> CliResult<()> {
             total_packed as f64 / total_size as f64 * 100.0
         );
     }
+    // WinRAR has no archive-statistics command and no way to ask whether a
+    // record is present, so this line is an extension on top of the format's
+    // own rule: the locator's `QO` offset is non-zero.
+    println!(
+        "Quick open: {}",
+        if rar.has_quick_open() { "yes" } else { "no" }
+    );
 
     if truncated > 0 {
         return Err(error::CliError::silent(error::EXIT_CRC));

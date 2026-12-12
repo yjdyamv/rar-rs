@@ -1756,6 +1756,39 @@ fn cli_extract_op_kb_or_switches() {
     assert!(out.join("f1(1).txt").exists(), "-or must create f1(1).txt");
 }
 
+/// `rar info` reports whether the main header declares a quick-open record.
+#[test]
+fn cli_info_reports_quick_open_presence() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f1.txt"), b"one").unwrap();
+    for (switch, name, expected) in [
+        ("-qo+", "qo.rar", "Quick open: yes"),
+        ("-qo-", "noqo.rar", "Quick open: no"),
+    ] {
+        let archive = dir.path().join(name);
+        let status = std::process::Command::new(RAR_CLI)
+            .args(["a", switch, "-idq"])
+            .arg(&archive)
+            .arg("f1.txt")
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{switch}");
+        let out = std::process::Command::new(RAR_CLI)
+            .args(["info"])
+            .arg(&archive)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains(expected),
+            "{switch}: expected {expected:?} in {stdout}"
+        );
+    }
+}
+
 /// `-qo+` / `-qo-` are accepted (quick-open on/off).
 #[test]
 fn cli_qo_plus_and_minus_accepted() {
