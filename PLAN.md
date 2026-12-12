@@ -339,7 +339,7 @@ MB/s。
 
 ## 已完成
 
-已发布 `0.15.1`–`0.20.0`（GitHub Releases、crates.io、npm
+已发布 `0.15.1`–`0.21.0`（GitHub Releases、crates.io、npm
 `@yjdyamv/rar-rs`、docs.rs 三个 crate 同步）；发布链路在 `v0.16.1`
 端到端验证。流水线、Trusted Publishing 与 npm 单包决策见
 [`docs/ci.md`](docs/ci.md)，语料与 `SA_REQUIRE_WINRAR` 见
