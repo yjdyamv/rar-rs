@@ -486,7 +486,7 @@ fn encode_tokens_with_progress(
         options.max_match_candidates,
         options.max_match_distance,
     );
-    if std::env::var_os("RAR_RS_MTTIME").is_some() {
+    if crate::tuning::var_os("RAR_RS_MTTIME").is_some() {
         eprintln!(
             "MTTIME rar29 finder-new bytes={} {}us",
             input.len(),
@@ -497,7 +497,7 @@ fn encode_tokens_with_progress(
     for history_pos in 0..history.len() {
         finder.insert(history_pos);
     }
-    if std::env::var_os("RAR_RS_MTTIME").is_some() {
+    if crate::tuning::var_os("RAR_RS_MTTIME").is_some() {
         eprintln!(
             "MTTIME rar29 history-insert bytes={} {}us",
             history.len(),
@@ -513,7 +513,7 @@ fn encode_tokens_with_progress(
         options,
         progress,
     );
-    if std::env::var_os("RAR_RS_MTTIME").is_some() {
+    if crate::tuning::var_os("RAR_RS_MTTIME").is_some() {
         eprintln!(
             "MTTIME rar29 tokenize bytes={} {}ms",
             input.len(),
@@ -792,7 +792,7 @@ fn analyze_block(
     options: EncodeOptions,
     progress: Option<&mut dyn FnMut(usize) -> bool>,
 ) -> RarResult<BlockAnalysis> {
-    let clock = std::env::var_os("RAR_RS_MTTIME").is_some();
+    let clock = crate::tuning::var_os("RAR_RS_MTTIME").is_some();
     let tokens = encode_tokens_with_progress(input, history, options, progress)?;
     let counted = std::time::Instant::now();
     let analysis = analyze_tokens(tokens, filter_count)?;
@@ -928,7 +928,7 @@ fn serialize_block(
     more_blocks_follow: bool,
     previous_levels: &mut [u8; TABLE_COUNT],
 ) -> RarResult<Vec<u8>> {
-    let clock = std::env::var_os("RAR_RS_MTTIME").is_some();
+    let clock = crate::tuning::var_os("RAR_RS_MTTIME").is_some();
     let started = std::time::Instant::now();
     let BlockAnalysis {
         table_lengths,
@@ -1092,7 +1092,7 @@ fn encode_member_inner(
     previous_levels: &mut [u8; TABLE_COUNT],
     progress: Option<&mut dyn FnMut(usize) -> bool>,
 ) -> RarResult<Vec<u8>> {
-    let clock = std::env::var_os("RAR_RS_MTTIME").is_some();
+    let clock = crate::tuning::var_os("RAR_RS_MTTIME").is_some();
     let started = std::time::Instant::now();
     let analysis = analyze_block(input, history, initial_filters.len(), options, progress)?;
     let analyze_ms = started.elapsed().as_millis();
@@ -1143,7 +1143,7 @@ fn encode_member_blocks(
 ) -> RarResult<Vec<u8>> {
     #[cfg(feature = "parallel")]
     if input.len() >= RAR29_PARALLEL_MEMBER_THRESHOLD {
-        if std::env::var_os("RAR_RS_MTTIME").is_some() {
+        if crate::tuning::var_os("RAR_RS_MTTIME").is_some() {
             eprintln!(
                 "MTTIME rar29 member input={} block={block_size} path=mt",
                 input.len()
@@ -1151,7 +1151,7 @@ fn encode_member_blocks(
         }
         return encode_member_blocks_mt(input, history, options, block_size, levels, progress);
     }
-    if std::env::var_os("RAR_RS_MTTIME").is_some() {
+    if crate::tuning::var_os("RAR_RS_MTTIME").is_some() {
         eprintln!(
             "MTTIME rar29 member input={} block={block_size} path=serial",
             input.len()
@@ -2094,7 +2094,7 @@ fn encode_filtered_member_blocks(
     {
         let pool = crate::parallel::compression_pool();
         let wave = pool.current_num_threads().clamp(1, 64);
-        if std::env::var_os("RAR_RS_MTTIME").is_some() {
+        if crate::tuning::var_os("RAR_RS_MTTIME").is_some() {
             eprintln!("MTTIME rar29 filtered blocks={block_count} wave={wave}");
         }
         let mut first = 0usize;
@@ -2459,7 +2459,7 @@ impl Unpack29Encoder {
                 scope.spawn(move |_| {
                     let started = std::time::Instant::now();
                     let analysed = this.best_lz_candidate(input, &[]);
-                    if std::env::var_os("RAR_RS_MTTIME").is_some() {
+                    if crate::tuning::var_os("RAR_RS_MTTIME").is_some() {
                         eprintln!(
                             "MTTIME rar29 candidate plain {}ms",
                             started.elapsed().as_millis()
@@ -2484,7 +2484,7 @@ impl Unpack29Encoder {
                     scope.spawn(move |_| {
                         let started = std::time::Instant::now();
                         let analysed = this.filtered_lz_candidate(input, *kind, ranges);
-                        if std::env::var_os("RAR_RS_MTTIME").is_some() {
+                        if crate::tuning::var_os("RAR_RS_MTTIME").is_some() {
                             eprintln!(
                                 "MTTIME rar29 candidate filter{} {}ms",
                                 index,
@@ -2507,7 +2507,7 @@ impl Unpack29Encoder {
                 scope.spawn(move |_| {
                     let started = std::time::Instant::now();
                     let trial = this.ppmd_trial(input, saved_for_trial, None, Some(live_best));
-                    if std::env::var_os("RAR_RS_MTTIME").is_some() {
+                    if crate::tuning::var_os("RAR_RS_MTTIME").is_some() {
                         eprintln!("MTTIME rar29 ppmd {}ms", started.elapsed().as_millis());
                     }
                     *ppmd_result.lock().unwrap() = Some(trial);

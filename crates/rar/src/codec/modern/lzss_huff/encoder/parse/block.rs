@@ -26,7 +26,7 @@ pub(crate) const EMITTED_BLOCK_SIZE: usize = 4 * 1024 * 1024;
 pub(crate) fn emitted_block_cap() -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
-        std::env::var("RAR_RS_EMIT_BLOCK")
+        crate::tuning::var("RAR_RS_EMIT_BLOCK")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .map(|kib| (kib * 1024).max(16 * 1024))

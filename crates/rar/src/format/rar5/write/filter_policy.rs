@@ -84,11 +84,11 @@ pub(super) fn encode_with_filter_policy(
         // Default `-mc`: WinRAR's forced-combined geometry — one filter per
         // 64 KiB block, delta vs x86 chosen by trial encode, and no record
         // at all where plain LZSS stays smallest.
-        let combined = std::env::var("RAR_RS_FILTER_COMBINED")
+        let combined = crate::tuning::var("RAR_RS_FILTER_COMBINED")
             .map(|v| v != "0")
             .unwrap_or(true);
         if combined {
-            let clock = std::env::var_os("RAR_RS_MTTIME").is_some();
+            let clock = crate::tuning::var_os("RAR_RS_MTTIME").is_some();
             let pick_started = std::time::Instant::now();
             // Speed-first default: the per-block scan measures 213 blocks x 13
             // candidate channels and costs 44-58 ms of a member's wall time, but
@@ -102,7 +102,7 @@ pub(super) fn encode_with_filter_policy(
             // (the `cli_mc_filter_policy_controls_filters` case). The kernel,
             // source and markdown corpora never show it, which is why the gap went
             // unnoticed. `RAR_RS_FILTER_SCAN=0/1` overrides either way.
-            let scan = match std::env::var("RAR_RS_FILTER_SCAN") {
+            let scan = match crate::tuning::var("RAR_RS_FILTER_SCAN") {
                 Ok(value) => value != "0",
                 Err(_) => method >= 3,
             };
@@ -113,7 +113,7 @@ pub(super) fn encode_with_filter_policy(
                 // often, so the trial over-picks no-filter), and a full-method
                 // trial also costs a second full compression (~1.2 s here).
                 // `RAR_RS_TRIAL_METHOD` overrides it for experiments.
-                let trial_method = std::env::var("RAR_RS_TRIAL_METHOD")
+                let trial_method = crate::tuning::var("RAR_RS_TRIAL_METHOD")
                     .ok()
                     .and_then(|v| v.parse::<u8>().ok())
                     .filter(|&m| (1..=5).contains(&m))

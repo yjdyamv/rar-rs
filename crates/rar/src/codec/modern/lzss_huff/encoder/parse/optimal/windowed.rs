@@ -176,7 +176,7 @@ where
     // (5,879,871 vs 5,884,680, same speed, the price carry refreshes more
     // often), on a 5.7 MiB markdown corpus it emits 196 bytes more, so the
     // default stays at the larger block.
-    let block_size = std::env::var("RAR_RS_MT_DP_BLOCK")
+    let block_size = crate::tuning::var("RAR_RS_MT_DP_BLOCK")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&value| (16 * 1024..=4 * 1024 * 1024).contains(&value))

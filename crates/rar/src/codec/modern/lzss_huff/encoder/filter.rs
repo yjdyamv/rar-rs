@@ -444,7 +444,7 @@ pub(crate) fn solid_filter_specs(
 /// and multi-threaded filtered encoders.
 fn forward_transform(data: &[u8], specs: &[FilterSpec]) -> Vec<u8> {
     let mut transformed = data.to_vec();
-    let dump = std::env::var("RAR_RS_DUMP_SPECS").is_ok();
+    let dump = crate::tuning::var("RAR_RS_DUMP_SPECS").is_ok();
     #[cfg(feature = "parallel")]
     if !dump && forward_transform_parallel(&mut transformed, specs) {
         return transformed;
@@ -491,7 +491,7 @@ fn forward_transform_parallel(transformed: &mut [u8], specs: &[FilterSpec]) -> b
     if pool.current_num_threads() <= 1 || specs.len() < 2 {
         return false;
     }
-    if std::env::var("RAR_RS_PT").is_ok_and(|value| value == "0") {
+    if crate::tuning::var("RAR_RS_PT").is_ok_and(|value| value == "0") {
         return false;
     }
     for pair in specs.windows(2) {
@@ -580,7 +580,7 @@ pub fn encode_with_filters_mt(
     // candidate depth is bounded, the sequential path descends the tree). The
     // measured crossover is around a mebibyte; see `MT_MIN` in
     // `format/rar5/write/add.rs` for the size curve behind the threshold.
-    let mt_min_len = std::env::var("RAR_RS_MT_MIN_LEN")
+    let mt_min_len = crate::tuning::var("RAR_RS_MT_MIN_LEN")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(MT_MIN_MEMBER_SIZE);
@@ -939,7 +939,7 @@ fn order1_entropy_bits(bytes: &[u8]) -> f32 {
 fn heur_sample_len(len: usize) -> usize {
     static SAMPLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let sample = *SAMPLE.get_or_init(|| {
-        std::env::var("RAR_RS_HEUR_SAMPLE")
+        crate::tuning::var("RAR_RS_HEUR_SAMPLE")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|&n| n >= 1024)
@@ -1077,7 +1077,7 @@ fn block_stats_all(
     // run (measured as mt8 with filters minus mt8 `-mc-`). Hand the blocks to
     // the pool; the measurement per block is unchanged, so the decision is
     // byte-identical.
-    let clock = std::env::var_os("RAR_RS_MTTIME").is_some();
+    let clock = crate::tuning::var_os("RAR_RS_MTTIME").is_some();
     let started = std::time::Instant::now();
     let measure = |index: usize, chunk: &[u8]| {
         let start = (index * FORCED_FILTER_BLOCK) as u32;
@@ -1129,7 +1129,7 @@ fn block_stats_all(
 /// 7-byte margin and that was worth 11 KiB in the stream; deciding at member
 /// level with the same coverage measure gets the stream-level effect instead.
 fn pick_member_x86(stats: &[BlockStats], x86_types: &[u8]) -> Option<u8> {
-    if let Some(forced) = std::env::var("RAR_RS_HEUR_X86")
+    if let Some(forced) = crate::tuning::var("RAR_RS_HEUR_X86")
         .ok()
         .and_then(|v| v.trim().parse::<u8>().ok())
     {
@@ -1166,7 +1166,7 @@ fn heuristic_spec(
     delta_override: Option<u8>,
 ) -> Option<FilterSpec> {
     let env_u64 = |name: &str, default: u64| {
-        std::env::var(name)
+        crate::tuning::var(name)
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(default)
@@ -1176,7 +1176,7 @@ fn heuristic_spec(
     // kernel32.dll while every real win on ntoskrnl was 10 %+.
     let delta_margin = env_u64("RAR_RS_HEUR_DELTA_MARGIN", 80);
     let x86_margin = env_u64("RAR_RS_HEUR_MARGIN", 0);
-    let no_delta = std::env::var_os("RAR_RS_HEUR_NO_DELTA").is_some();
+    let no_delta = crate::tuning::var_os("RAR_RS_HEUR_NO_DELTA").is_some();
     let raw = stats.cover_raw;
     let mut best_cover = raw;
     let mut best: Option<FilterSpec> = None;
@@ -1230,7 +1230,7 @@ pub fn best_combined_specs(
     x86_type: u8,
     trial_method: u8,
 ) -> Vec<FilterSpec> {
-    let env_flag = |name: &str| std::env::var_os(name).is_some();
+    let env_flag = |name: &str| crate::tuning::var_os(name).is_some();
     // A zero trial method means "same as the real encode".
     let trial_method = if trial_method == 0 {
         method
@@ -1243,7 +1243,7 @@ pub fn best_combined_specs(
     let trial_dsl = dsl.min(16);
     // Optional head sample per block: the trials then pack only the first
     // `sample` bytes instead of the whole 64 KiB block.
-    let sample = std::env::var("RAR_RS_TRIAL_SAMPLE")
+    let sample = crate::tuning::var("RAR_RS_TRIAL_SAMPLE")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|&n| n >= 1024)
@@ -1260,7 +1260,7 @@ pub fn best_combined_specs(
     if x86_type != FILTER_E8 {
         x86_types.push(FILTER_E8);
     }
-    if let Ok(extra) = std::env::var("RAR_RS_TRIAL_X86") {
+    if let Ok(extra) = crate::tuning::var("RAR_RS_TRIAL_X86") {
         x86_types.clear();
         for part in extra.split(",") {
             if let Ok(ty) = part.trim().parse::<u8>()
@@ -1279,11 +1279,11 @@ pub fn best_combined_specs(
     // `block_stats` instead of three trial encodes.
     // Default: decide by `block_stats`/coverage (no trial encodes). The
     // trial path stays available for experiments (`RAR_RS_FILTER_TRIAL=1`).
-    let heur = std::env::var("RAR_RS_FILTER_TRIAL").map_or_else(
-        |_| std::env::var("RAR_RS_FILTER_HEUR").map_or(true, |v| v != "0"),
+    let heur = crate::tuning::var("RAR_RS_FILTER_TRIAL").map_or_else(
+        |_| crate::tuning::var("RAR_RS_FILTER_HEUR").map_or(true, |v| v != "0"),
         |_| false,
     );
-    let forced_delta = std::env::var("RAR_RS_TRIAL_DELTA_CH")
+    let forced_delta = crate::tuning::var("RAR_RS_TRIAL_DELTA_CH")
         .ok()
         .and_then(|v| v.parse::<u8>().ok())
         .or(channels);
@@ -1295,7 +1295,7 @@ pub fn best_combined_specs(
     let member_x86 = all_stats
         .as_ref()
         .and_then(|stats| pick_member_x86(stats, &x86_types));
-    let verbose = std::env::var("RAR_RS_FILTER_STATS").ok();
+    let verbose = crate::tuning::var("RAR_RS_FILTER_STATS").ok();
     let dump = verbose.as_deref() == Some("2");
     let mut specs = Vec::new();
     let (mut plain_blocks, mut delta_blocks, mut x86_blocks) = (0u64, 0u64, 0u64);

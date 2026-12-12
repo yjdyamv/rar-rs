@@ -78,7 +78,7 @@ const MAX_BLOCK_SIZE: usize = 0x20000; // 128 KB (parse block cap; prices stay l
 fn max_block_size() -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
-        std::env::var("RAR_RS_BLOCK")
+        crate::tuning::var("RAR_RS_BLOCK")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .map(|kib| (kib * 1024).max(4096))
@@ -111,7 +111,7 @@ fn price_tier_cut() -> Option<usize> {
     }
     static CUT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     *CUT.get_or_init(|| {
-        std::env::var("RAR_RS_SEQ_PRICE_TIER")
+        crate::tuning::var("RAR_RS_SEQ_PRICE_TIER")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .filter(|&cut| cut >= 1)
@@ -171,7 +171,7 @@ fn parse_tier(method: u8) -> (usize, usize) {
 fn near_window_max() -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
-        std::env::var("RAR_RS_NEAR")
+        crate::tuning::var("RAR_RS_NEAR")
             .ok()
             .and_then(|raw| raw.parse::<usize>().ok())
             .map(|kib| kib * 1024)

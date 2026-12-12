@@ -307,7 +307,7 @@ fn try_solid_filters(
     use crate::options::FilterMode;
     let variant = crate::version::ArchiveVersion::from_v70(dict_bytes.is_some());
     let filters = cx.write_ctx().compression.filters;
-    let scan = std::env::var("RAR_RS_FILTER_SCAN")
+    let scan = crate::tuning::var("RAR_RS_FILTER_SCAN")
         .map(|value| value != "0")
         .unwrap_or(method >= 3);
     let auto = filters.delta == FilterMode::Auto && filters.x86 == FilterMode::Auto;
@@ -519,7 +519,7 @@ pub(crate) fn add_file_rar5(
     let (dsl, dict_bytes) = solid_dict_params(cx, dsl, dict_bytes);
     let chain_solid = cx.begin_solid_member();
     #[cfg(feature = "parallel")]
-    let mt_min = std::env::var("RAR_RS_MT_MIN")
+    let mt_min = crate::tuning::var("RAR_RS_MT_MIN")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(crate::codec::MT_MIN_MEMBER_SIZE);

@@ -184,7 +184,7 @@ mod slot_pricer_tests {
 pub(crate) fn min_match_config() -> u32 {
     static MIN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *MIN.get_or_init(|| {
-        std::env::var("RAR_RS_MINMATCH")
+        crate::tuning::var("RAR_RS_MINMATCH")
             .ok()
             .and_then(|value| value.trim().parse::<u32>().ok())
             .map(|value| value.clamp(2, 32))
@@ -198,7 +198,7 @@ pub(crate) fn min_match_config() -> u32 {
 pub(crate) fn price_coef() -> i64 {
     static COEF: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     *COEF.get_or_init(|| {
-        std::env::var("RAR_RS_PRICE_COEF")
+        crate::tuning::var("RAR_RS_PRICE_COEF")
             .ok()
             .and_then(|value| value.trim().parse().ok())
             .unwrap_or(2)
@@ -316,7 +316,7 @@ pub(crate) fn extends_at(combined: &[u8], pos: usize, length: u32, distance: u32
 #[ignore = "diagnostic: needs RAR_RS_PREV4_CMP_FILE"]
 pub(crate) fn prev4_candidates_match_the_row_index() {
     let path =
-        std::env::var("RAR_RS_PREV4_CMP_FILE").expect("set RAR_RS_PREV4_CMP_FILE to a corpus");
+        crate::tuning::var("RAR_RS_PREV4_CMP_FILE").expect("set RAR_RS_PREV4_CMP_FILE to a corpus");
     let data = std::fs::read(&path).expect("read corpus");
     let count = data.len().saturating_sub(4);
     let index = RowIndex::build(&data);

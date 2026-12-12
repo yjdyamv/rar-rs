@@ -65,6 +65,8 @@ pub(crate) mod format;
 
 pub mod options;
 mod parallel;
+// Frozen process-environment snapshot behind every `RAR_RS_*` knob.
+mod tuning;
 // The running platform's RAR5 metadata style (host marker, attribute bits,
 // time form). A leaf named by both `engine` and `format`, like `time`.
 pub(crate) mod platform;

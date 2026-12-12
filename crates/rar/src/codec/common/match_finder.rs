@@ -1001,7 +1001,7 @@ pub(crate) struct Limits {
 fn stop_from_env() -> usize {
     static STOP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *STOP.get_or_init(|| {
-        std::env::var("RAR_RS_STOP")
+        crate::tuning::var("RAR_RS_STOP")
             .ok()
             .and_then(|value| value.trim().parse().ok())
             .filter(|stop: &usize| *stop >= 4)
@@ -1616,7 +1616,7 @@ mod tests {
     #[test]
     #[ignore = "micro-benchmark: needs WALKBENCH_FILE and a release build"]
     fn walk_cost_breakdown() {
-        let Ok(path) = std::env::var("WALKBENCH_FILE") else {
+        let Ok(path) = crate::tuning::var("WALKBENCH_FILE") else {
             return;
         };
         let data = std::fs::read(&path).expect("read WALKBENCH_FILE");
@@ -1678,7 +1678,7 @@ mod tests {
     #[test]
     #[ignore = "micro-benchmark: needs WALKBENCH_FILE and a release build"]
     fn walk_cost_interleaved() {
-        let Ok(path) = std::env::var("WALKBENCH_FILE") else {
+        let Ok(path) = crate::tuning::var("WALKBENCH_FILE") else {
             return;
         };
         let data = std::fs::read(&path).expect("read WALKBENCH_FILE");

@@ -281,7 +281,7 @@ fn repeats_history(lr: &match_finder::LongRange, chunk: &[u8]) -> bool {
 fn skip_percent() -> usize {
     static PCT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *PCT.get_or_init(|| {
-        std::env::var("RAR_RS_SKIP_PCT")
+        crate::tuning::var("RAR_RS_SKIP_PCT")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(99)
@@ -661,7 +661,7 @@ pub(crate) fn encode_chunked_mt_with_progress(
     // may look — measured on the kernel image, 8 MB costs 492 bytes over a full
     // reach while 512 KB costs 1.27 pp — so the rungs widen with the level.
     // `RAR_RS_MT_WALK` forces the walk even over the DP.
-    let force_walk = std::env::var("RAR_RS_MT_WALK").is_ok_and(|value| value != "0");
+    let force_walk = crate::tuning::var("RAR_RS_MT_WALK").is_ok_and(|value| value != "0");
     let dp_rung = priced_dp_requested() && level >= 4;
     let walk_tier = force_walk || (level <= WALK_MAX_LEVEL && !dp_rung);
     // How far back the walk's candidates may reach. **Full window by default**:
@@ -669,7 +669,7 @@ pub(crate) fn encode_chunked_mt_with_progress(
     // that is catastrophic rather than merely lossy on long-range redundancy
     // (256 KiB reach: 3,070,349 B of the same markdown against 244,295 full).
     // `RAR_RS_WALK_REACH` exists to measure that trade, not to ship it.
-    let walk_reach = std::env::var("RAR_RS_WALK_REACH")
+    let walk_reach = crate::tuning::var("RAR_RS_WALK_REACH")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&value| value >= 4096)
@@ -699,7 +699,7 @@ pub(crate) fn encode_chunked_mt_with_progress(
         // re-splits the member into a whole number of waves, and
         // `RAR_RS_MT_SPW` raises the slice count when a machine wants slack
         // for stragglers.
-        let spw = std::env::var("RAR_RS_MT_SPW")
+        let spw = crate::tuning::var("RAR_RS_MT_SPW")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .filter(|&value| value > 0)
@@ -708,7 +708,7 @@ pub(crate) fn encode_chunked_mt_with_progress(
         // Smallest slice the scheduler will cut: slices below this lose more to
         // the per-slice rep/price reset than the extra workers return. 128 KiB
         // is also the official's wave granularity (`threads x 128 KiB`).
-        let floor = std::env::var("RAR_RS_MT_MIN_SLICE")
+        let floor = crate::tuning::var("RAR_RS_MT_MIN_SLICE")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(128 * 1024);
@@ -734,7 +734,7 @@ pub(crate) fn encode_chunked_mt_with_progress(
         // same size, and it starts to bite on 13.9 MB members (slices are
         // ~580 KiB there), so 512 KiB is the cap. `-m0` floor for the 202 MB
         // member is 345 ms, i.e. this is all parse.
-        let cap = std::env::var("RAR_RS_MT_MAX_SLICE")
+        let cap = crate::tuning::var("RAR_RS_MT_MAX_SLICE")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .filter(|&value| value > 0)
@@ -823,7 +823,7 @@ pub(crate) fn encode_chunked_mt_with_progress(
     // neither reads the other: run them at once instead of one after the
     // other. Serial they cost 28 ms + 100 ms of the member's wall time; the
     // pair takes the longer of the two.
-    let mt_clock = std::env::var_os("RAR_RS_MTTIME").is_some();
+    let mt_clock = crate::tuning::var_os("RAR_RS_MTTIME").is_some();
     let pool = crate::parallel::compression_pool();
     // The row index is the member-wide candidate structure every worker queries.
     // `RAR_RS_NOINDEX` drops it and falls back to the per-slice chain tier,
@@ -842,7 +842,7 @@ pub(crate) fn encode_chunked_mt_with_progress(
     // position-indexed rungs, whose chain is a pointer chase, and
     // [`MT_ROW_INDEX_DEPTH`] for the sorted ones, whose bucket walk is
     // contiguous. `RAR_RS_MT_DEPTH` overrides both.
-    let row_depth = std::env::var("RAR_RS_MT_DEPTH")
+    let row_depth = crate::tuning::var("RAR_RS_MT_DEPTH")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&value| value > 0)
@@ -1217,7 +1217,7 @@ fn walk_lazy() -> u32 {
     static OVERRIDE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     OVERRIDE
         .get_or_init(|| {
-            std::env::var("RAR_RS_WALK_LAZY")
+            crate::tuning::var("RAR_RS_WALK_LAZY")
                 .ok()
                 .and_then(|value| value.parse::<u32>().ok())
         })
@@ -1236,7 +1236,7 @@ fn priced_dp_requested() -> bool {
         return true;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RAR_RS_MT_DP").is_ok_and(|value| value != "0"))
+    *ON.get_or_init(|| crate::tuning::var("RAR_RS_MT_DP").is_ok_and(|value| value != "0"))
 }
 
 #[cfg(all(test, feature = "parallel"))]
@@ -1287,7 +1287,7 @@ enum SliceOut {
 /// and emit serially. Off unless `RAR_RS_MT_TWO_PHASE` is set.
 #[cfg(feature = "parallel")]
 fn slice_two_phase() -> bool {
-    std::env::var("RAR_RS_MT_TWO_PHASE").is_ok_and(|value| value != "0")
+    crate::tuning::var("RAR_RS_MT_TWO_PHASE").is_ok_and(|value| value != "0")
 }
 
 /// Drop the member-wide row index and use the per-slice chain tier instead
@@ -1297,7 +1297,7 @@ fn slice_two_phase() -> bool {
 #[cfg(feature = "parallel")]
 fn no_index_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RAR_RS_NOINDEX").is_ok_and(|value| value != "0"))
+    *ON.get_or_init(|| crate::tuning::var("RAR_RS_NOINDEX").is_ok_and(|value| value != "0"))
 }
 
 #[cfg(feature = "parallel")]
@@ -1571,7 +1571,7 @@ fn encode_mt_slice(
     // the tail has no repeated windows anyway (no match into it would be
     // found), so the parse inserts the slice itself and queries the shared
     // long-range table instead.
-    let seed_tail = if force_seed_tail || std::env::var("RAR_RS_FORCE_SEED").is_ok() {
+    let seed_tail = if force_seed_tail || crate::tuning::var("RAR_RS_FORCE_SEED").is_ok() {
         true
     } else {
         !mt_tail_is_incompressible(&state.tail)

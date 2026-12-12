@@ -475,7 +475,7 @@ pub(super) fn best_rar29_member(
             .into_iter()
             .collect()
     };
-    if std::env::var_os("RAR_RS_MTTIME").is_some() {
+    if crate::tuning::var_os("RAR_RS_MTTIME").is_some() {
         eprintln!("MTTIME rar29 candidates={}", candidates.len());
     }
     let with_ppmd = level >= 4 && !data.is_empty();
@@ -490,7 +490,7 @@ pub(super) fn best_rar29_member(
     let mut results: Vec<Option<Vec<u8>>> = (0..candidates.len() + 1 + usize::from(with_ppmd))
         .map(|_| None)
         .collect();
-    let clock = std::env::var_os("RAR_RS_MTTIME").is_some();
+    let clock = crate::tuning::var_os("RAR_RS_MTTIME").is_some();
     let started = std::time::Instant::now();
     let plain = Unpack29Encoder::with_options(options).encode_member(data)?;
     if clock {

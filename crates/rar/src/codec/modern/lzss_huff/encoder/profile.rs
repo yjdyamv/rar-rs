@@ -24,7 +24,7 @@ use std::time::Instant;
 /// `true` when `RAR_RS_PROFILE` is set; cached on first use.
 pub(super) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("RAR_RS_PROFILE").is_some())
+    *ENABLED.get_or_init(|| crate::tuning::var_os("RAR_RS_PROFILE").is_some())
 }
 
 /// Phase ids, in reporting order.

@@ -637,7 +637,7 @@ impl PpmdDecoder {
                 .reset(dictionary_mb.saturating_mul(1024 * 1024));
             self.init_model(max_order);
             self.allocated = true;
-            if std::env::var_os("RAR_RS_MTTIME").is_some() {
+            if crate::tuning::var_os("RAR_RS_MTTIME").is_some() {
                 eprintln!(
                     "MTTIME ppmd header order={max_order} dictionary_mb={dictionary_mb} esc_char={}",
                     *esc_char
@@ -1742,7 +1742,7 @@ impl PpmdEncoder {
     pub(crate) fn finish_keeping_model(mut self) -> Result<(Vec<u8>, PpmdDecoder)> {
         self.model.encode_symbol(self.esc_char, &mut self.range)?;
         self.model.encode_symbol(2, &mut self.range)?;
-        if std::env::var_os("RAR_RS_MTTIME").is_some() {
+        if crate::tuning::var_os("RAR_RS_MTTIME").is_some() {
             let states: usize = self.model.contexts.iter().map(|c| c.states.len()).sum();
             eprintln!(
                 "MTTIME ppmd model contexts={} states={} state_bytes={} size_of_state={} size_of_context={}",

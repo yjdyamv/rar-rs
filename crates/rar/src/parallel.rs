@@ -74,7 +74,7 @@ pub(crate) fn pool_threads(default: usize) -> usize {
     #[cfg(target_family = "wasm")]
     {
         let from_env = |key: &str| {
-            std::env::var(key)
+            crate::tuning::var(key)
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
         };

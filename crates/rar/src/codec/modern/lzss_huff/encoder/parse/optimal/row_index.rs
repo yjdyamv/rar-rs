@@ -19,7 +19,7 @@ use super::*;
 pub(crate) fn row_index_hash_bits() -> u32 {
     static BITS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *BITS.get_or_init(|| {
-        std::env::var("RAR_RS_RI_BITS")
+        crate::tuning::var("RAR_RS_RI_BITS")
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|&bits| (12..=26).contains(&bits))
@@ -190,7 +190,7 @@ pub(crate) fn prev4_collect(
 #[cfg(feature = "parallel")]
 pub(crate) fn prev4_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RAR_RS_PREV4").is_ok_and(|value| value != "0"))
+    *ON.get_or_init(|| crate::tuning::var("RAR_RS_PREV4").is_ok_and(|value| value != "0"))
 }
 
 /// Most workers the split build will use. Past a handful the merge traffic and

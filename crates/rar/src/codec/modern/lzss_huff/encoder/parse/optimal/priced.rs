@@ -231,7 +231,7 @@ pub(crate) fn len_bonus_tiers(distance: u32) -> u32 {
 pub(crate) fn len_bonus_ladder() -> u32 {
     static LADDER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *LADDER.get_or_init(|| {
-        std::env::var("RAR_RS_LEN_BONUS")
+        crate::tuning::var("RAR_RS_LEN_BONUS")
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(0)

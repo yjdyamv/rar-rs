@@ -33,7 +33,7 @@ pub(crate) const NICE_MATCH_LENGTH: usize = 64;
 fn verify_cap() -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
-        std::env::var("RAR_RS_CAP")
+        crate::tuning::var("RAR_RS_CAP")
             .ok()
             .and_then(|raw| raw.parse().ok())
             .unwrap_or(NICE_MATCH_LENGTH)
@@ -47,7 +47,7 @@ fn verify_cap() -> usize {
 /// answers most positions, the tree spends its steps on the rest.
 fn hash4_mode() -> bool {
     static MODE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| std::env::var_os("RAR_RS_HASH4").is_some_and(|v| v != "0"))
+    *MODE.get_or_init(|| crate::tuning::var_os("RAR_RS_HASH4").is_some_and(|v| v != "0"))
 }
 
 /// Length at or above which the table's match stands in for the tree descent.
@@ -56,7 +56,7 @@ fn hash4_mode() -> bool {
 fn hash4_taper() -> usize {
     static TAPER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *TAPER.get_or_init(|| {
-        std::env::var("RAR_RS_HASH4_TAPER")
+        crate::tuning::var("RAR_RS_HASH4_TAPER")
             .ok()
             .and_then(|raw| raw.parse().ok())
             .unwrap_or(24)
@@ -77,7 +77,7 @@ fn hash4_taper() -> usize {
 fn chain_depth() -> usize {
     static DEPTH: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *DEPTH.get_or_init(|| {
-        std::env::var("RAR_RS_CHAIN")
+        crate::tuning::var("RAR_RS_CHAIN")
             .ok()
             .and_then(|raw| raw.parse().ok())
             .unwrap_or(0)
@@ -147,13 +147,13 @@ impl Chains {
     /// original's `FUN_1400468d4` returns before the next position is priced.
     fn first_improvement() -> bool {
         static FIRST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *FIRST.get_or_init(|| std::env::var_os("RAR_RS_CHAIN_FIRST").is_some_and(|v| v != "0"))
+        *FIRST.get_or_init(|| crate::tuning::var_os("RAR_RS_CHAIN_FIRST").is_some_and(|v| v != "0"))
     }
 
     fn span() -> u32 {
         static SPAN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
         *SPAN.get_or_init(|| {
-            std::env::var("RAR_RS_CHAIN_SPAN")
+            crate::tuning::var("RAR_RS_CHAIN_SPAN")
                 .ok()
                 .and_then(|raw| raw.parse().ok())
                 .unwrap_or(0)
@@ -293,7 +293,7 @@ impl Chains {
 fn commit_threshold() -> usize {
     static THRESHOLD: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *THRESHOLD.get_or_init(|| {
-        std::env::var("RAR_RS_COMMIT")
+        crate::tuning::var("RAR_RS_COMMIT")
             .ok()
             .and_then(|raw| raw.parse().ok())
             .unwrap_or(NICE_MATCH_LENGTH)
@@ -307,7 +307,7 @@ fn commit_threshold() -> usize {
 pub(crate) fn dp_skip_threshold() -> usize {
     static THRESHOLD: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *THRESHOLD.get_or_init(|| {
-        std::env::var("RAR_RS_DP_SKIP")
+        crate::tuning::var("RAR_RS_DP_SKIP")
             .ok()
             .and_then(|raw| raw.parse().ok())
             .unwrap_or(NICE_MATCH_LENGTH)
@@ -341,11 +341,11 @@ fn stall_cut(tier: Option<(usize, usize)>, stall: usize, chain_len: usize) -> us
 fn stall_config() -> Option<(usize, usize)> {
     static CONFIG: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
     *CONFIG.get_or_init(|| {
-        let threshold = std::env::var("RAR_RS_STALL").ok()?.parse().ok()?;
+        let threshold = crate::tuning::var("RAR_RS_STALL").ok()?.parse().ok()?;
         if threshold == 0 {
             return None;
         }
-        let cut = std::env::var("RAR_RS_STALL_CUT")
+        let cut = crate::tuning::var("RAR_RS_STALL_CUT")
             .ok()
             .and_then(|raw| raw.parse().ok())
             .unwrap_or(8);
@@ -363,7 +363,7 @@ fn stall_config() -> Option<(usize, usize)> {
 fn cut_cap() -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
-        std::env::var("RAR_RS_CUT")
+        crate::tuning::var("RAR_RS_CUT")
             .ok()
             .and_then(|raw| raw.parse().ok())
             .filter(|&cap| cap > 0)

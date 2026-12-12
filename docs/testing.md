@@ -362,6 +362,14 @@ size of the tree's `son` array, so lowering it is the cheapest way to trade
 ratio for speed — and the existing `RAR_RS_SEQ_PRICE_TIER` sets the tree's
 candidate budget for `-m2`..`-m5`.
 
+Every `RAR_RS_*` lookup goes through `crate::tuning`, which snapshots the
+process environment on the first lookup and answers from that snapshot for the
+rest of the process. Export knobs before starting the process (or before the
+first call into the crate): a variable set later has no effect, and no knob can
+change the bytes written halfway through an archive. Each call site parses its
+own value and falls back to the built-in default when it is absent or
+unparsable; presence-only flags count an empty value as set, as `std::env` does.
+
 ## Where the time goes
 
 Measured with `cargo nextest run` on a 16-core host, `--all-features`.

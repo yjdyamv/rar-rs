@@ -723,7 +723,7 @@ fn parse_file_header(block: &Rar4Block) -> RarResult<FileHeader> {
     let data_offset = block.header_end;
 
     let dict_bits = ((block.flags >> 5) & 7) as u8;
-    if std::env::var_os("RAR_RS_MTTIME").is_some() {
+    if crate::tuning::var_os("RAR_RS_MTTIME").is_some() {
         eprintln!(
             "MTTIME rar4 header name={name} method=0x{method:02x} dict_bits={dict_bits} dict_bytes={}",
             if dict_bits >= 7 {

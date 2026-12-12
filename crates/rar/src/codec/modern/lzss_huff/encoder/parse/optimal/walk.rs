@@ -14,7 +14,7 @@ pub(crate) type ConvertedTokens = (Vec<Symbol>, TokenFrequencies);
 #[cfg(feature = "parallel")]
 pub(crate) fn short_sources_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RAR_RS_WALK_SHORT").map_or(true, |value| value != "0"))
+    *ON.get_or_init(|| crate::tuning::var("RAR_RS_WALK_SHORT").map_or(true, |value| value != "0"))
 }
 
 /// Whether the walk may replace its longest match with a shorter but nearer
@@ -27,7 +27,7 @@ pub(crate) fn short_sources_enabled() -> bool {
 #[cfg(feature = "parallel")]
 pub(crate) fn walk_near_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RAR_RS_WALK_NEAR").is_ok_and(|value| value != "0"))
+    *ON.get_or_init(|| crate::tuning::var("RAR_RS_WALK_NEAR").is_ok_and(|value| value != "0"))
 }
 
 /// Whether the walk uses the official's *acceptance gates* instead of simply
@@ -54,7 +54,7 @@ pub(crate) fn walk_near_enabled() -> bool {
 #[cfg(feature = "parallel")]
 pub(crate) fn walk_gates_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RAR_RS_WALK_GATES").is_ok_and(|value| value != "0"))
+    *ON.get_or_init(|| crate::tuning::var("RAR_RS_WALK_GATES").is_ok_and(|value| value != "0"))
 }
 
 /// Whether the walk chooses its candidate by estimated bit *saving* instead of
@@ -75,7 +75,7 @@ pub(crate) fn walk_gates_enabled() -> bool {
 #[cfg(feature = "parallel")]
 pub(crate) fn walk_priced_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RAR_RS_WALK_PRICED").is_ok_and(|value| value != "0"))
+    *ON.get_or_init(|| crate::tuning::var("RAR_RS_WALK_PRICED").is_ok_and(|value| value != "0"))
 }
 
 /// Rough bit cost of one match from its slots alone — the walk carries no
@@ -307,7 +307,7 @@ where
 #[cfg(feature = "parallel")]
 pub(crate) fn pend_rule() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RAR_RS_WALK_PEND").map_or(true, |value| value != "0"))
+    *ON.get_or_init(|| crate::tuning::var("RAR_RS_WALK_PEND").map_or(true, |value| value != "0"))
 }
 
 /// The walk's decision at one position: the candidate it would commit to.
@@ -1008,7 +1008,7 @@ pub(crate) fn parse_one_block(
 pub(crate) fn interleave_config() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("RAR_RS_INTERLEAVE")
+        crate::tuning::var("RAR_RS_INTERLEAVE")
             .map(|value| {
                 let value = value.trim();
                 !(value.is_empty() || value == "0")
@@ -1052,30 +1052,30 @@ pub(crate) fn interleaved_tokens(
     let mut scratch: Vec<(u32, u32)> = Vec::with_capacity(16);
     // Ablation switches, hoisted: reading the environment per position costs
     // more than what it is supposed to measure.
-    let use_rep = std::env::var_os("RAR_RS_NOREP").is_none();
-    let use_tables = std::env::var_os("RAR_RS_NOTABLES").is_none();
-    let use_tree = std::env::var_os("RAR_RS_NOTREE").is_none();
+    let use_rep = crate::tuning::var_os("RAR_RS_NOREP").is_none();
+    let use_tables = crate::tuning::var_os("RAR_RS_NOTABLES").is_none();
+    let use_tree = crate::tuning::var_os("RAR_RS_NOTREE").is_none();
     // Greedy: emit the match at once instead of parking it for one position to
     // see whether the next position extends it. The official's loop is greedy
     // (`FUN_140044794`: `pos += best_len`), and the per-token search count is
     // what separates its 3.4 M searches from our 5.8 M.
-    let greedy = std::env::var_os("RAR_RS_GREEDY").is_some();
-    let lazy2 = std::env::var_os("RAR_RS_LAZY2").is_some();
+    let greedy = crate::tuning::var_os("RAR_RS_GREEDY").is_some();
+    let lazy2 = crate::tuning::var_os("RAR_RS_LAZY2").is_some();
     // Pick by length (nearest wins ties) instead of by estimated price: the
     // official records a candidate only when it is longer than the best so far
     // and accepts a farther one only when it is longer (`dist >> 5`).
-    let pick_longest = std::env::var_os("RAR_RS_PICKLONG").is_some();
+    let pick_longest = crate::tuning::var_os("RAR_RS_PICKLONG").is_some();
     // The official refuses short matches at long distances outright: its 2-, 3-
     // and 4-byte chains are only ever read inside 0x100 / 0x2000 / 0x40000 (see
     // the gates in `FUN_140044794`). Its 5-byte chain is what reaches the far
     // distances, so a match of five or more bytes needs no gate.
-    let length_gate = std::env::var_os("RAR_RS_LENGATE").is_some();
+    let length_gate = crate::tuning::var_os("RAR_RS_LENGATE").is_some();
     // `RAR_RS_FUSED_CHAIN=<depth>`: take the long candidates from the
     // official's 5-byte hash chains instead of the BT4 tree. The chain walk is
     // bounded and exits as soon as the distance passes the best accepted one,
     // which is the whole difference between the tree's per-position descent and
     // the original's `FUN_1400468d4`.
-    let fused_chain = std::env::var("RAR_RS_FUSED_CHAIN")
+    let fused_chain = crate::tuning::var("RAR_RS_FUSED_CHAIN")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(0);
@@ -1085,7 +1085,7 @@ pub(crate) fn interleaved_tokens(
     if let Some(chain) = chains.as_mut() {
         chain.prepare(combined.len(), window);
     }
-    let fused_cut = std::env::var("RAR_RS_FUSED_CUT")
+    let fused_cut = crate::tuning::var("RAR_RS_FUSED_CUT")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(chain_len);
@@ -1341,7 +1341,7 @@ pub(crate) fn interleaved_tokens(
 pub(crate) fn lazy_config() -> bool {
     static LAZY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *LAZY.get_or_init(|| {
-        std::env::var("RAR_RS_LAZY")
+        crate::tuning::var("RAR_RS_LAZY")
             .map(|value| {
                 let value = value.trim();
                 !(value.is_empty() || value == "0")
@@ -1365,7 +1365,7 @@ pub(crate) fn lazy_config() -> bool {
 pub(crate) fn near_first() -> bool {
     static NEAR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *NEAR.get_or_init(|| {
-        std::env::var("RAR_RS_LAZY_NEAR")
+        crate::tuning::var("RAR_RS_LAZY_NEAR")
             .map(|value| {
                 let value = value.trim();
                 !(value.is_empty() || value == "0")
