@@ -1,9 +1,9 @@
 //! Tests and the short-table pricing helpers.
 
 #[cfg(test)]
+#[allow(unused_imports)]
 use super::*;
 
-#[cfg(test)]
 #[cfg(test)]
 mod lazy_tests {
     use super::super::*;

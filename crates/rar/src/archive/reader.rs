@@ -1031,8 +1031,8 @@ impl ArchiveReader {
     /// Extract members by name with safe default options.
     ///
     /// Each name must identify exactly one member; a missing name fails with
-    /// [`RarError::MemberNotFound`](crate::RarError::MemberNotFound) and a
-    /// duplicate one with [`RarError::AmbiguousMember`](crate::RarError::AmbiguousMember)
+    /// [`RarError::MemberNotFound`] and a
+    /// duplicate one with [`RarError::AmbiguousMember`]
     /// before anything is written. Names are resolved against the current
     /// catalog, so call this while the catalog is still valid (entry IDs from
     /// [`Self::unique_entry`] go stale after an edit).
@@ -1069,7 +1069,7 @@ impl ArchiveReader {
 
     /// Install or clear a caller-owned cooperative cancellation flag.
     ///
-    /// Prefer [`ExtractOptions::with_cancel`](crate::ExtractOptions::with_cancel):
+    /// Prefer [`ExtractOptions::with_cancel`]:
     /// a flag installed here lives as long as the reader and is shared by
     /// every extraction through it, while the per-call flag is scoped to one
     /// run and restored afterwards.
