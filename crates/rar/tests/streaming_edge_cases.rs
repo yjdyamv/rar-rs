@@ -705,7 +705,7 @@ mod multivolume_edit_encrypted {
         std::fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| rar_rs::is_staging_name(name))
+            .filter(|name| rar_rs::internal::is_staging_name(name))
             .collect()
     }
 

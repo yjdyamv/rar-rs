@@ -55,7 +55,10 @@ impl TryFrom<u8> for CompressionLevel {
     }
 }
 
-/// A validated per-archive compression thread count in the range `0..=64`.
+/// A per-archive compression thread count (`0` means automatic).
+///
+/// There is no fixed upper cap: the worker pool clamps to the host's
+/// available parallelism.
 ///
 /// Only consulted when the `parallel` feature is enabled; without it
 /// compression stays sequential regardless of this value.

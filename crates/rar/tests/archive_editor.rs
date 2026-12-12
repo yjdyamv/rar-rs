@@ -1676,3 +1676,27 @@ fn editor_replaces_a_solid_member_in_place() {
         "m2 still decodes against the repacked window"
     );
 }
+
+#[test]
+fn editor_rejects_a_quick_open_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("quick-open.rar");
+    build_fixture(&path, dir.path());
+
+    let err = ArchiveEditor::open_with(
+        &path,
+        rar_rs::OpenOptions::new().scan_strategy(rar_rs::ScanStrategy::QuickOpenComplete),
+    )
+    .unwrap_err();
+    assert!(matches!(err, RarError::InvalidOption(_)), "{err:?}");
+}
+
+#[test]
+fn reader_password_shortcut_matches_open_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plain.rar");
+    build_fixture(&path, dir.path());
+
+    assert!(ArchiveReader::open_with_password(&path, "").is_ok());
+    assert!(ArchiveReader::open_with_password(&path, "unused").is_ok());
+}

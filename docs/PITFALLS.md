@@ -1626,8 +1626,9 @@ candidate`，job
   若占住名字的是**目录**则报 `PermissionDenied`（本机只读文件连 `remove_file`
   都报 5），所以 `retryable` 要带路径判断（`path.is_dir()`）才换下一个序号——
   否则残留的 `*.tmp` 目录或只读同名文件会让整次写盘直接失败。
-  「没有残留暂存文件」之类的断言必须用 `rar_rs::is_staging_name(name)` 判形
-  （`.tmp`/`.bak` 扩展名、`.commit.` 子串），不要再写 `contains("rar5tmp")`：
+  「没有残留暂存文件」之类的断言必须用 `rar_rs::internal::is_staging_name(name)`
+  判形 （`.tmp`/`.bak` 扩展名、`.commit.` 子串），不要再写
+  `contains("rar5tmp")`：
   改名之后那种过滤条件匹配不到任何东西，断言会静默变成永真。回归：
   `fs::atomic::tests::temp_names_do_not_end_in_a_digit_run`、
   `fs::atomic::tests::create_temp_re_rolls_a_taken_name`、

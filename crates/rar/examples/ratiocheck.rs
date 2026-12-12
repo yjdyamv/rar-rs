@@ -127,8 +127,8 @@ fn main() {
     for (name, corpus) in &data {
         for level in [2u8, 3, 5] {
             let t0 = Instant::now();
-            let mut seed = rar_rs::EncoderState::default();
-            let packed = rar_rs::encode_chunked_mt(
+            let mut seed = rar_rs::internal::EncoderState::default();
+            let packed = rar_rs::internal::encode_chunked_mt(
                 corpus,
                 level,
                 6,

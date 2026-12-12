@@ -2816,7 +2816,7 @@ fn rar4_volumes_build_legacy_recovery_volumes() {
     // Our volumes end with the 20-byte volume-set `ENDARC` (a zero tail), so
     // the trailer `.rev` layout is chosen and the name is the `.partNN.rev`
     // of the (now default) modern naming.
-    let revs = rar_rs::build_recovery_volumes_for_set(&volumes, 1).unwrap();
+    let revs = rar_rs::wire::build_recovery_volumes_for_set(&volumes, 1).unwrap();
     assert_eq!(revs.len(), 1);
     let expected = dir.path().join("mv4.part1.rev");
     assert_eq!(revs[0], expected);

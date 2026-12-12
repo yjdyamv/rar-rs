@@ -424,8 +424,8 @@ pub(crate) struct CreateOptions {
     /// Base archive name recorded by `-ams`; a rebuild writes the staged set
     /// under a temporary name, so the CLI supplies the original one.
     pub archive_metadata_base: Option<String>,
-    /// Compression threads for this archive (like `-mt<N>`), in the range
-    /// 0..=64. `Some(0)` requests automatic sizing for this archive regardless
+    /// Compression threads for this archive (like `-mt<N>`). `Some(0)` requests
+    /// automatic sizing for this archive regardless
     /// of the process-global setting; `None` uses the process-global
     /// [`crate::parallel::set_compression_threads`] setting. Scoped to the archive: concurrent
     /// archives with different thread counts each run on their own pool and

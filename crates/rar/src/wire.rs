@@ -15,8 +15,11 @@
 pub use crate::crypto::{EncryptionParams, decrypt_data, derive_keys, encrypt_data};
 pub use crate::format::rar5::headers::{BlockMeta, DataChunk, FileHeader, RawBlock, read_block};
 pub use crate::format::rar5::sfx::reserialize_for_sfx;
+pub use crate::recovery::inline::{
+    insert_legacy_volume_recovery_record, insert_volume_recovery_record,
+};
 pub use crate::recovery::rar50::{
     build_structural_inline_recovery_data, crc64_rar_state, crc64_xz,
 };
-pub use crate::recovery::rev50::build_recovery_volume_file;
+pub use crate::recovery::rev50::{build_recovery_volume_file, build_recovery_volumes_for_set};
 pub use crate::vint;

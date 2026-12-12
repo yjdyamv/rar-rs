@@ -1,7 +1,7 @@
 //! Transactional archive replacement for the `rar` update/create flows.
 //!
 //! The durability rule itself lives in the library
-//! ([`rar_rs::StagedCopy`]: same-directory copy, sync, durable replace,
+//! ([`rar_rs::internal::StagedCopy`]: same-directory copy, sync, durable replace,
 //! remove on drop); these adapters keep the command closures' error seam
 //! **typed**, so a library error inside the operation keeps its
 //! [`ErrorCode`](rar_rs::ErrorCode) and therefore its WinRAR exit code.
@@ -17,7 +17,7 @@ pub(crate) fn update_archive_transactionally_with<T>(
     archive: &Path,
     operation: impl FnOnce(&Path) -> CliResult<T>,
 ) -> CliResult<T> {
-    let mut staged = rar_rs::StagedCopy::create(archive).map_err(CliError::from)?;
+    let mut staged = rar_rs::internal::StagedCopy::create(archive).map_err(CliError::from)?;
     let value = operation(staged.path())?;
     staged.commit().map_err(CliError::from)?;
     Ok(value)
@@ -32,8 +32,11 @@ pub(crate) fn update_volume_set_transactionally_with<T>(
     archive: &Path,
     operation: impl FnOnce(&Path) -> CliResult<T>,
 ) -> CliResult<T> {
-    let mut staged = rar_rs::StagedVolumeSet::create(archive, rar_rs::rev_name_belongs_to_set)
-        .map_err(CliError::from)?;
+    let mut staged = rar_rs::internal::StagedVolumeSet::create(
+        archive,
+        rar_rs::internal::rev_name_belongs_to_set,
+    )
+    .map_err(CliError::from)?;
     let value = operation(staged.path())?;
     staged.commit().map_err(CliError::from)?;
     Ok(value)

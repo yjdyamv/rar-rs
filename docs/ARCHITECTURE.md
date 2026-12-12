@@ -170,8 +170,9 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
   `codec/mod.rs` 重导出整个模块（`encode*` / `decode*` / `analyze_stream` /
   `trace_stream` / `FilterSpec` / `EncodeOptions` / `DecoderState` 与 Huffman
   常量），crate 根再重导出 `encode` / `decode` / `decode_standalone` /
-  `encode_chunked`（`parallel` 下另有 `#[doc(hidden)]` 的 `EncoderState` /
-  `encode_chunked_mt`）；`examples/` 两者都用。ADR 0003 决策 3 明确保留。
+  `encode_chunked`（`parallel` 下 `EncoderState` / `encode_chunked_mt` 只在
+  `#[doc(hidden)] rar_rs::internal`）；`examples/` 两者都用。ADR 0003 决策 3
+  明确保留。
 - `codec/legacy/`、`codec/common/` — `pub(crate)`：老代编解码器与 PPMd；`lz.rs`
   （RAR20/RAR29 共享位读器、规范 Huffman、滑窗 history）、`encode_core.rs`
   （LENGTH/SHORT 表、槽查找、level 表 token）、bitstream / huffman / filters /
@@ -186,8 +187,9 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
   `crypto` 重新封装主头与 RR 服务头（故 `recovery` 向 `crypto` 有一条
   向下边）；写 RAR4 RR 时按写入平台盖 `host_os`（`platform::rar4_host_os()`，
   故另有一条 `recovery` 向 `platform` 的边）。受支持入口如
-  `repair_archive_path`、 `rebuild_missing_volumes`、
-  `build_recovery_volumes_for_set`。
+  `repair_archive_path`、`rebuild_missing_volumes`；恢复卷构建
+  （`build_recovery_volumes_for_set`）与 inline RR
+  插入（`insert_*_recovery_record`） 作为格式级操作经 `wire` 导出。
 
 三棵树默认 `pub(crate)`（2026-09 删除 `raw` feature 后永久如此）：它们是 wire
 级与底层原语，不属于受支持的 API；外部真正需要的子集（块信封 + varint +
@@ -226,6 +228,19 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
   而不是另写一份逐字节比较。两条同级边都记在 `docs/dependency-matrix.txt`。
 
 以上每条都由 `tests/architecture_boundaries.rs` 在源码行级别钉住。
+
+**公开面分三层。** 根导出只允许两类：受支持的
+API（三个门面、`options`、`error`、`features`、`version`、`codec`
+的公开编解码入口）与常驻 `wire`
+的低层工具；后者包含块信封、varint、模型结构、加密原语，以及恢复卷构建与 inline
+RR 插入（与 `wire::build_recovery_volume_file`
+同类）。CLI、基准和集成测试共用的工作区事务接缝（staging 拷贝、`EncoderState`
+续跑）放在 `#[doc(hidden)] rar_rs::internal`：它们 public 只是为了绕过 Rust 没有
+`pub(workspace)`，不是
+API，路径不承诺稳定。被多层同时需要的共享原语（`vint`）只能作为 `#[doc(hidden)]`
+根模块存在，受支持路径是 `wire::vint`——挂到某一族下会迫使 `crypto`/`format`
+反向依赖 `wire`。新增根导出前先判断它属于哪一层；既不是受支持 API
+也不是工作区接缝的，放 `pub(crate)`。
 
 **有界内存。** 成员从不整块进内存。
 

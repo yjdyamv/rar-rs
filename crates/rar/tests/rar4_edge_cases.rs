@@ -429,7 +429,7 @@ mod rar4_erase_multivolume {
             "precondition: multi-volume set: {volumes:?}"
         );
         // `.rev` recovery volumes for the same base must be retired too.
-        let revs = rar_rs::build_recovery_volumes_for_set(&volumes, 1).unwrap();
+        let revs = rar_rs::wire::build_recovery_volumes_for_set(&volumes, 1).unwrap();
         assert!(!revs.is_empty(), "precondition: .rev files present");
 
         let mut editor = ArchiveEditor::open(&volumes[0]).unwrap();
@@ -447,7 +447,7 @@ mod rar4_erase_multivolume {
         let leftovers: Vec<String> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| rar_rs::is_staging_name(name))
+            .filter(|name| rar_rs::internal::is_staging_name(name))
             .collect();
         assert!(leftovers.is_empty(), "commit leftovers: {leftovers:?}");
     }

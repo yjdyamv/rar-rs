@@ -219,8 +219,8 @@ fn main() {
             for threads in &thread_list {
                 eprintln!("[{name} l{level}] mt{threads} ...");
                 let t1 = Instant::now();
-                let mut seed = rar_rs::EncoderState::default();
-                let packed = rar_rs::encode_chunked_mt(
+                let mut seed = rar_rs::internal::EncoderState::default();
+                let packed = rar_rs::internal::encode_chunked_mt(
                     corpus,
                     level,
                     DICT_LOG,

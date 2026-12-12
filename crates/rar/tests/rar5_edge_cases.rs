@@ -59,7 +59,7 @@ mod rar5_erase_volume_errors {
         std::fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| rar_rs::is_staging_name(name))
+            .filter(|name| rar_rs::internal::is_staging_name(name))
             .collect()
     }
 
@@ -1113,7 +1113,7 @@ mod extract_type_mismatch {
     fn staged_temp_left(dest: &std::path::Path) -> bool {
         std::fs::read_dir(dest).unwrap().any(|entry| {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-            rar_rs::is_staging_name(&name)
+            rar_rs::internal::is_staging_name(&name)
         })
     }
 

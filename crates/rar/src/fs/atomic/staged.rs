@@ -98,7 +98,7 @@ impl StagedVolumeSet {
     /// (`set44_2_1.rev` reads as `set` + data 44 or `set4` + data 4) —
     /// knowledge owned by `recovery::rev3`, which this leaf module must not
     /// reach into. Callers pass
-    /// [`rev_name_belongs_to_set`](crate::rev_name_belongs_to_set).
+    /// [`rev_name_belongs_to_set`](crate::internal::rev_name_belongs_to_set).
     pub fn create(dest: &Path, legacy_rev_owned: fn(&Path, &str, &str) -> bool) -> RarResult<Self> {
         let volumes = crate::discover_volumes(dest);
         if volumes.is_empty() {

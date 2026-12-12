@@ -107,7 +107,7 @@ pub(crate) fn cmd_recovery_volumes(args: &RecoveryVolumesArgs) -> CliResult<()> 
             .map_err(|_| error::CliError::from(format!("invalid recovery volume count: {spec}")))?
     };
 
-    let written = rar_rs::build_recovery_volumes_for_set(&volumes, rec_count)
+    let written = rar_rs::wire::build_recovery_volumes_for_set(&volumes, rec_count)
         .map_err(|e| error::CliError::from(e).context("rv"))?;
     for path in &written {
         info!("Creating {}", path.display());

@@ -276,7 +276,7 @@ fn check_safe(path: &Path, out: &Path, original: &[(String, Vec<u8>)]) {
         for entry in std::fs::read_dir(out).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
             assert!(
-                !rar_rs::is_staging_name(&name),
+                !rar_rs::internal::is_staging_name(&name),
                 "a failed extraction left staging sibling {name}"
             );
             let expected = original
@@ -923,7 +923,7 @@ fn keep_broken_extraction_writes_partial_but_no_staging() {
     for entry in std::fs::read_dir(&out).unwrap() {
         let name = entry.unwrap().file_name().to_string_lossy().into_owned();
         assert!(
-            !rar_rs::is_staging_name(&name),
+            !rar_rs::internal::is_staging_name(&name),
             "keep_broken left staging {name}"
         );
     }

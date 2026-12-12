@@ -65,7 +65,7 @@ fn legacy_build_and_rebuild_each_missing_volume() {
     let volumes = create_set(dir.path(), "set", 64 * 1024);
     let originals: Vec<Vec<u8>> = volumes.iter().map(|p| fs::read(p).unwrap()).collect();
 
-    let revs = rar_rs::build_recovery_volumes_for_set(&volumes, 1).unwrap();
+    let revs = rar_rs::wire::build_recovery_volumes_for_set(&volumes, 1).unwrap();
     assert_eq!(revs.len(), 1);
     // Our volumes end with WinRAR's 20-byte `ENDARC` (a zero tail), so the
     // modern `.partNN.rev` trailer layout is chosen, matching WinRAR.
@@ -99,7 +99,7 @@ fn two_missing_volumes_with_two_recovery_volumes() {
     let volumes = create_set(dir.path(), "pair", 64 * 1024);
     let originals: Vec<Vec<u8>> = volumes.iter().map(|p| fs::read(p).unwrap()).collect();
 
-    let revs = rar_rs::build_recovery_volumes_for_set(&volumes, 2).unwrap();
+    let revs = rar_rs::wire::build_recovery_volumes_for_set(&volumes, 2).unwrap();
     assert_eq!(
         revs.iter().map(|p| volume_name(p)).collect::<Vec<_>>(),
         vec!["pair.part1.rev", "pair.part2.rev"]
@@ -123,7 +123,7 @@ fn old_numbering_layout_builds_and_rebuilds() {
     assert_eq!(volume_name(&volumes[1]), "vn.r00");
     let originals: Vec<Vec<u8>> = volumes.iter().map(|p| fs::read(p).unwrap()).collect();
 
-    let revs = rar_rs::build_recovery_volumes_for_set(&volumes, 1).unwrap();
+    let revs = rar_rs::wire::build_recovery_volumes_for_set(&volumes, 1).unwrap();
     assert_eq!(
         revs.iter().map(|p| volume_name(p)).collect::<Vec<_>>(),
         vec!["vn1.rev".to_string()]
@@ -151,7 +151,7 @@ fn damaged_volume_is_rebuilt_and_kept_as_bad() {
     let originals: Vec<Vec<u8>> = volumes.iter().map(|p| fs::read(p).unwrap()).collect();
     // Two recovery volumes: one error position is locatable with two
     // syndrome symbols (floor(recovery_count / 2) unknown errors).
-    rar_rs::build_recovery_volumes_for_set(&volumes, 2).unwrap();
+    rar_rs::wire::build_recovery_volumes_for_set(&volumes, 2).unwrap();
 
     let victim = &volumes[1];
     let mut damaged = originals[1].clone();

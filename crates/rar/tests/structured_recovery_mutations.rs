@@ -301,7 +301,7 @@ fn structured_rev3_mutations_are_classified() {
         last_bytes[13] = 0;
         std::fs::write(&paths[last], &last_bytes).expect("rewrite volume");
 
-        let revs = rar_rs::build_recovery_volumes_for_set(&paths, 1).expect("build rv");
+        let revs = rar_rs::wire::build_recovery_volumes_for_set(&paths, 1).expect("build rv");
         let rev = revs.first().expect("rev path");
 
         // Prove the fabricated set is real: the removed volume must be

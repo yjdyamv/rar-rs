@@ -121,9 +121,11 @@ mod walk;
 mod windowed;
 
 pub(crate) use priced::*;
+#[cfg(feature = "parallel")]
 pub(crate) use row_index::*;
 pub(crate) use tail::*;
 pub(crate) use walk::*;
+#[cfg(feature = "parallel")]
 pub(crate) use windowed::*;
 
 /// Match-finding loop over `data[start..end]` with a distance cache.

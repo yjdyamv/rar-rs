@@ -1,5 +1,6 @@
 //! The MT row index and its 4-byte predecessor keys.
 
+#[cfg(feature = "parallel")]
 use super::*;
 
 /// Bits of the [`RowIndex`] key: a 4-byte hash, like the sequential finders'

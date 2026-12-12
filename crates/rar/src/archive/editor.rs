@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use super::RarArchive;
-use super::reader::{Entries, EntryId, EntryMatches, EntryRef};
+use super::reader::{Entries, EntryId, EntryMatches, EntryRef, OpenOptions, ScanStrategy};
 use crate::error::{RarError, RarResult};
 
 /// Mutable archive role with duplicate-safe entry identities.
@@ -50,21 +50,41 @@ impl std::fmt::Debug for ArchiveEditor {
 impl ArchiveEditor {
     /// Open an archive for editing with a full scan and no password.
     pub fn open(path: impl AsRef<Path>) -> RarResult<Self> {
-        Self::open_with_password(path, "")
+        Self::open_with(path, OpenOptions::new())
+    }
+
+    /// Open an archive for editing with explicit options.
+    ///
+    /// Editing rewrites the whole archive, so it needs the complete catalog:
+    /// a quick-open scan is rejected up front instead of letting a rewrite
+    /// drop members it never saw. Use [`ScanStrategy::Full`] (the default).
+    pub fn open_with(path: impl AsRef<Path>, options: OpenOptions) -> RarResult<Self> {
+        let (password, scan_strategy, max_kdf_strength) = options.into_parts();
+        if scan_strategy != ScanStrategy::Full {
+            return Err(RarError::invalid_option(
+                "editing requires a full catalog scan",
+            ));
+        }
+        let archive = RarArchive::open_capped(
+            path,
+            password.as_deref(),
+            scan_strategy,
+            max_kdf_strength.unwrap_or(crate::MAX_KDF_STRENGTH),
+        )?;
+        Ok(Self {
+            archive,
+            pending_metadata: None,
+        })
     }
 
     /// Open an archive for editing with a password (needed for header-
     /// encrypted archives; unused for plain ones).
     pub fn open_with_password(path: impl AsRef<Path>, password: &str) -> RarResult<Self> {
-        let archive = if password.is_empty() {
-            RarArchive::open(path)?
+        if password.is_empty() {
+            Self::open(path)
         } else {
-            RarArchive::open_with_password(path, password)?
-        };
-        Ok(Self {
-            archive,
-            pending_metadata: None,
-        })
+            Self::open_with(path, OpenOptions::new().password(password))
+        }
     }
 
     /// Iterate over all members in archive order.

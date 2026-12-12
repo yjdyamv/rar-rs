@@ -354,7 +354,7 @@ fn cli_failed_update_preserves_the_original_archive() {
         std::fs::read_dir(dir.path())
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|entry| rar_rs::is_staging_name(&entry.file_name().to_string_lossy()))
+            .filter(|entry| rar_rs::internal::is_staging_name(&entry.file_name().to_string_lossy()))
             .count(),
         0
     );
@@ -441,7 +441,7 @@ fn cli_failed_a_replace_preserves_the_original_archive() {
         std::fs::read_dir(dir.path())
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|entry| rar_rs::is_staging_name(&entry.file_name().to_string_lossy()))
+            .filter(|entry| rar_rs::internal::is_staging_name(&entry.file_name().to_string_lossy()))
             .count(),
         0
     );

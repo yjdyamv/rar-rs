@@ -65,8 +65,8 @@ fn main() {
     // Full MT encode (optimal parse per slice) — the current cost.
     for threads in [1usize, 2, 4, 8, 16] {
         let t1 = Instant::now();
-        let mut seed = rar_rs::EncoderState::default();
-        let packed = rar_rs::encode_chunked_mt(
+        let mut seed = rar_rs::internal::EncoderState::default();
+        let packed = rar_rs::internal::encode_chunked_mt(
             &data,
             level,
             DICT,

@@ -542,7 +542,7 @@ pub fn write_roundtrip(data: &[u8]) {
         let rev_ok = if create_rev.is_some() {
             true // create-time .rev already on disk
         } else {
-            match rar_rs::build_recovery_volumes_for_set(&volumes, 1 + (h[7] as usize % 2)) {
+            match rar_rs::wire::build_recovery_volumes_for_set(&volumes, 1 + (h[7] as usize % 2)) {
                 Ok(_) => true,
                 Err(err) => {
                     failures.push(format!("build_recovery_volumes_for_set: {err}"));
@@ -918,7 +918,7 @@ fn rev3_fabricated(dir: &std::path::Path, data: &[u8], rng: &mut Rng) {
         paths.push(path);
     }
 
-    let Ok(revs) = rar_rs::build_recovery_volumes_for_set(&paths, rec_count) else {
+    let Ok(revs) = rar_rs::wire::build_recovery_volumes_for_set(&paths, rec_count) else {
         return;
     };
     if trailer

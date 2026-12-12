@@ -893,7 +893,7 @@ fn delete_multivolume_rebuilds_recovery_volumes() {
     let leftovers: Vec<String> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| rar_rs::is_staging_name(name))
+        .filter(|name| rar_rs::internal::is_staging_name(name))
         .collect();
     assert!(leftovers.is_empty(), "commit leftovers: {leftovers:?}");
     let mut rar = ArchiveReader::open(&volumes_after[0]).unwrap();

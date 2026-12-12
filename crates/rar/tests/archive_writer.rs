@@ -509,7 +509,7 @@ fn failed_multivolume_commit_restores_the_previous_set() {
     let mut staged: Vec<PathBuf> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| rar_rs::is_staging_name(&path.to_string_lossy()))
+        .filter(|path| rar_rs::internal::is_staging_name(&path.to_string_lossy()))
         .collect();
     staged.sort_by_key(|path| part_number(path));
     assert!(staged.len() > 1, "expected staged volumes: {staged:?}");
@@ -528,7 +528,7 @@ fn failed_multivolume_commit_restores_the_previous_set() {
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| rar_rs::is_staging_name(name))
+        .filter(|name| rar_rs::internal::is_staging_name(name))
         .collect();
     assert!(leftovers.is_empty(), "staging leftovers: {leftovers:?}");
 }

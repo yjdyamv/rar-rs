@@ -124,7 +124,7 @@ fn check(label: &str, bytes: &[u8], dir: &Path, failures: &mut Vec<String>) {
     if out.is_dir() {
         for entry in std::fs::read_dir(&out).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-            if rar_rs::is_staging_name(&name) {
+            if rar_rs::internal::is_staging_name(&name) {
                 failures.push(format!("{label}: staged output left behind: {name}"));
             }
         }

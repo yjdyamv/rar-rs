@@ -87,7 +87,8 @@ pub(crate) mod recovery;
 pub mod version;
 // Varint coding is a wire-level primitive shared by the RAR5 container, the
 // legacy edit paths and the crypto layer, so it lives at the crate root rather
-// than under any one family (publicly reachable through `wire`).
+// than under any one family: crypto and format must not depend on `wire`. The
+// supported path is `wire::vint`; this root module is only the implementation.
 #[doc(hidden)]
 pub mod vint;
 pub mod wire;
@@ -103,35 +104,25 @@ pub use archive::{
 };
 // Root re-exports of the public codec surface; the full item set lives at
 // `codec::lzss_huff`. The `parallel`-gated MT internals (`EncoderState`,
-// `encode_chunked_mt`) are hidden from the public docs but kept stable for
-// the benchmark examples (`mtbench`, `mtwin`, `ratiocheck`, …).
+// `encode_chunked_mt`) are not part of the supported surface: they live in the
+// hidden `internal` module for the benchmark examples (`mtbench`, `mtwin`, …).
 /// Highest RAR5 key-derivation strength the format allows (`2^24` chained
 /// HMAC-SHA256 iterations), and therefore the largest value
-/// `CreateOptions::kdf_strength` accepts; also the default of
+/// `WriterOptions::kdf_strength` accepts; also the default of
 /// [`ExtractOptions::max_kdf_strength`].
 pub use crate::crypto::MAX_KDF_COUNT_LOG as MAX_KDF_STRENGTH;
+pub use archive::set_volume_comment;
 pub use codec::lzss_huff::{EncodeOptions, decode, decode_standalone, encode, encode_chunked};
-#[doc(hidden)]
-#[cfg(feature = "parallel")]
-pub use codec::lzss_huff::{EncoderState, encode_chunked_mt};
 pub use detect::sfx_offset_of;
 pub use error::{ErrorCode, RarError, RarResult};
 pub use features::{Feature, FeatureSet};
-pub use fs::atomic::{StagedCopy, StagedVolumeSet, is_staging_name};
 pub use options::{
     DictionarySize, ExtractErrorPolicy, ExtractOptions, ExtractionCallback, ExtractionProgress,
     FilterMode, FilterOptions, MarkOfTheWeb, OverwriteChoice, OverwritePrompt, Password,
     SolidReset, parse_dict_bytes, parse_dict_size, parse_dict_size_rar4,
 };
 pub use parallel::{set_compression_threads, set_extraction_threads};
-pub use recovery::rev50::{build_recovery_volumes_for_set, plan_recovery_volume_count};
-// The legacy `.rev` ownership verdict, exported because the public staging
-// seam takes it as an injected predicate (see
-// [`StagedVolumeSet::create`]): `fs` must not depend on `recovery`, so the
-// caller above both supplies it.
-pub use archive::set_volume_comment;
-pub use recovery::inline::{insert_legacy_volume_recovery_record, insert_volume_recovery_record};
-pub use recovery::rev3::rev_name_belongs_to_set;
+pub use recovery::rev50::plan_recovery_volume_count;
 pub use recovery::{
     LegacyDamagedSector, LegacyRepair, RepairOutcome, rebuild_missing_volumes,
     rebuild_missing_volumes_with, repair_archive, repair_archive_path, repair_archive_path_report,
@@ -139,3 +130,30 @@ pub use recovery::{
     repair_legacy_archive_path_with_password,
 };
 pub use version::ArchiveVersion;
+
+/// Cross-crate plumbing for this repository's own front ends.
+///
+/// The CLI, the benchmarks and the integration tests need a few things the
+/// published facades do not expose: transactional staging of an archive copy,
+/// seeding a parallel encoder between calls, and filtering the library's
+/// staging files out of test directories. They are public only because Rust
+/// has no `pub(workspace)`.
+///
+/// This is **not** an API. External code must use the facades, `codec`, `wire`
+/// or `options`; paths and signatures here may change in any release and are
+/// outside the compatibility promise. The recovery operations (`-rr` builders,
+/// inline RR insertion) are format-level work and live in [`wire`] instead.
+#[doc(hidden)]
+pub mod internal {
+    /// The five benchmark examples continue a parallel encode across calls.
+    #[cfg(feature = "parallel")]
+    pub use crate::codec::lzss_huff::{EncoderState, encode_chunked_mt};
+    /// The CLI's transactional replacement of a single archive.
+    pub use crate::fs::atomic::StagedCopy;
+    /// The CLI's transactional replacement of a whole volume set.
+    pub use crate::fs::atomic::StagedVolumeSet;
+    /// Tests filter the library's staging files out of scanned directories.
+    pub use crate::fs::atomic::is_staging_name;
+    /// Volume-set staging must tell a `.rev` companion from a member volume.
+    pub use crate::recovery::rev3::rev_name_belongs_to_set;
+}

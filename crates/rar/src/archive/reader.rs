@@ -85,6 +85,11 @@ impl OpenOptions {
         Self::default()
     }
 
+    /// Split into the values the archive shell installs before the scan.
+    pub(crate) fn into_parts(self) -> (Option<Password>, ScanStrategy, Option<u8>) {
+        (self.password, self.scan_strategy, self.max_kdf_strength)
+    }
+
     /// Supply the password used to decrypt archive headers or member data.
     #[must_use]
     pub fn password(mut self, password: impl Into<Password>) -> Self {
@@ -435,6 +440,19 @@ impl ArchiveReader {
             max_kdf_strength.unwrap_or(crate::MAX_KDF_STRENGTH),
         )?;
         Ok(Self { archive })
+    }
+
+    /// Open an archive with a password, a shortcut for
+    /// [`ArchiveReader::open_with`] with only a password set.
+    ///
+    /// An empty password opens the archive as if none were supplied, matching
+    /// [`ArchiveEditor::open_with_password`](crate::ArchiveEditor::open_with_password).
+    pub fn open_with_password(path: impl AsRef<Path>, password: &str) -> RarResult<Self> {
+        if password.is_empty() {
+            Self::open(path)
+        } else {
+            Self::open_with(path, OpenOptions::new().password(password))
+        }
     }
 
     /// Open a damaged archive, tolerating corrupt plaintext block headers.

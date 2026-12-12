@@ -1489,7 +1489,7 @@ pub(crate) fn recovery_volumes_of(first: &std::path::Path) -> Vec<std::path::Pat
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| rar_rs::rev_name_belongs_to_set(parent, base, name))
+                .is_some_and(|name| rar_rs::internal::rev_name_belongs_to_set(parent, base, name))
         })
         .collect();
     volumes.sort();
