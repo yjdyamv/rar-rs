@@ -6,12 +6,14 @@
 //! method-shaped seam the facades call (`archive/ops.rs`); `format`'s family
 //! code is free functions over `&mut dyn Engine`.
 //!
-//! These checks are deliberately line-based and comment/test exempt: a
-//! reference spelled inside an expression is a dependency like an import, and
-//! an `impl RarArchive` block in `format` once hid the inversion exactly
-//! because it was not a `use` statement.
+//! These checks parse the shipped source, so a reference spelled inside an
+//! expression counts like an import, and a `use crate::{` tree broken over
+//! several lines is still found. Comments and the body of an inline
+//! `mod tests` are skipped by construction; test files are skipped by path.
 
 use std::path::{Path, PathBuf};
+
+use syn::visit::Visit;
 
 fn rust_sources_below(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("read source directory") {
@@ -74,14 +76,89 @@ fn rar50_does_not_import_the_legacy_families() {
     );
 }
 
-/// Lines of each `.rs` file, skipping two things that are not dependencies:
+/// Every `crate::<layer>` path in `sources`, as `(file, path, layer)`.
 ///
-/// - comment lines (a doc-comment mention of `crate::format` is prose, not a
-///   dependency), and
-/// - the body of an inline `mod tests { ... }` block, plus every `tests.rs`
-///   file and `tests/` subdirectory. Test code may cross layers freely; these
-///   invariants describe the shipped code.
-fn dependency_lines(sources: &[PathBuf], base: &Path) -> Vec<(String, String)> {
+/// The source is parsed rather than scanned line by line, so a path split
+/// across lines (`use crate::{\n format::rar5,\n};`) is still a reference,
+/// and prose, strings and test code cannot produce false hits. Test-only code
+/// is skipped the way before: `tests.rs` files, `tests/` subdirectories and
+/// inline `mod tests` bodies.
+fn layer_references_in(
+    sources: &[PathBuf],
+    base: &Path,
+    layers: &[&str],
+) -> Vec<(String, String, String)> {
+    struct Collector<'a> {
+        layers: &'a [&'a str],
+        file: String,
+        out: Vec<(String, String, String)>,
+    }
+
+    impl Collector<'_> {
+        fn hit(&self, prefix: &[String]) -> Option<String> {
+            let first = prefix.first()?;
+            let second = prefix.get(1)?;
+            (first == "crate" && self.layers.iter().any(|layer| *layer == second))
+                .then(|| prefix.join("::"))
+        }
+
+        fn record_use(&mut self, tree: &syn::UseTree, prefix: &mut Vec<String>) {
+            match tree {
+                syn::UseTree::Path(path) => {
+                    prefix.push(path.ident.to_string());
+                    self.record_use(&path.tree, prefix);
+                    prefix.pop();
+                }
+                syn::UseTree::Group(group) => {
+                    for item in &group.items {
+                        self.record_use(item, prefix);
+                    }
+                }
+                syn::UseTree::Name(_) | syn::UseTree::Rename(_) | syn::UseTree::Glob(_) => {
+                    if self.hit(prefix).is_some() {
+                        let layer = prefix[1].clone();
+                        self.out.push((self.file.clone(), prefix.join("::"), layer));
+                    }
+                }
+            }
+        }
+    }
+
+    impl<'ast> Visit<'ast> for Collector<'_> {
+        fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+            let test_only = node.ident == "tests"
+                || node.attrs.iter().any(|attr| {
+                    attr.path().is_ident("cfg")
+                        && attr
+                            .meta
+                            .require_list()
+                            .is_ok_and(|list| list.tokens.to_string().contains("test"))
+                });
+            if !test_only {
+                syn::visit::visit_item_mod(self, node);
+            }
+        }
+
+        fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
+            self.record_use(&node.tree, &mut Vec::new());
+        }
+
+        fn visit_path(&mut self, path: &'ast syn::Path) {
+            if path.leading_colon.is_none() {
+                let prefix: Vec<String> = path
+                    .segments
+                    .iter()
+                    .map(|segment| segment.ident.to_string())
+                    .collect();
+                if self.hit(&prefix).is_some() {
+                    let layer = prefix[1].clone();
+                    self.out.push((self.file.clone(), prefix.join("::"), layer));
+                }
+            }
+            syn::visit::visit_path(self, path);
+        }
+    }
+
     let mut out = Vec::new();
     for path in sources {
         let file = path
@@ -90,43 +167,20 @@ fn dependency_lines(sources: &[PathBuf], base: &Path) -> Vec<(String, String)> {
             .display()
             .to_string()
             .replace('\\', "/");
-        // Test-only code: the external module form (`mod tests;` ->
-        // `tests.rs`) and any `tests/` subdirectory.
         if file.ends_with("tests.rs") || file.contains("tests/") {
             continue;
         }
         let text = std::fs::read_to_string(path).expect("read source");
-        for line in text.lines() {
-            let trimmed = line.trim_start();
-            // The inline form (`mod tests {`), conventionally the file tail.
-            if trimmed.starts_with("mod tests") && trimmed.ends_with('{') {
-                break;
-            }
-            if trimmed.starts_with("//") {
-                continue;
-            }
-            out.push((file.clone(), line.to_string()));
-        }
+        let ast = syn::parse_file(&text).unwrap_or_else(|err| panic!("{file}: {err}"));
+        let mut collector = Collector {
+            layers,
+            file,
+            out: Vec::new(),
+        };
+        collector.visit_file(&ast);
+        out.extend(collector.out);
     }
     out
-}
-
-/// Every `crate::<layer>` reference in `sources`, as
-/// `(file, trimmed line, layer)`.
-fn layer_references_in(
-    sources: &[PathBuf],
-    base: &Path,
-    layers: &[&str],
-) -> Vec<(String, String, String)> {
-    let mut offenders = Vec::new();
-    for (file, line) in dependency_lines(sources, base) {
-        for layer in layers {
-            if line.contains(&format!("crate::{layer}")) {
-                offenders.push((file.clone(), line.trim().to_string(), (*layer).to_string()));
-            }
-        }
-    }
-    offenders
 }
 
 /// [`layer_references_in`] for a whole directory, with paths relative to it.
@@ -134,6 +188,25 @@ fn layer_references(dir: &Path, layers: &[&str]) -> Vec<(String, String, String)
     let mut sources = Vec::new();
     rust_sources_below(dir, &mut sources);
     layer_references_in(&sources, dir, layers)
+}
+
+/// The old line scanner missed a `use` tree split over several lines; parsing
+/// must see it, and must not see prose or string literals.
+#[test]
+fn layer_references_parse_multiline_use_and_ignore_prose() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let source = dir.path().join("sample.rs");
+    std::fs::write(
+        &source,
+        "use crate::{\n    archive::RarArchive,\n};\n\
+         // crate::archive in a comment is prose\n\
+         const PROSE: &str = \"crate::archive\";\n",
+    )
+    .expect("write sample");
+    let references = layer_references_in(&[source], dir.path(), &["archive"]);
+    assert_eq!(references.len(), 1, "{references:?}");
+    assert_eq!(references[0].2, "archive");
+    assert!(references[0].1.starts_with("crate::archive"));
 }
 
 /// The identifiers a `pub use <module>::{ ... };` block re-exports at the

@@ -597,6 +597,7 @@ dependencies = [
  "rayon",
  "sha1",
  "sha2",
+ "syn 3.0.10",
  "tempfile",
  "windows-sys",
  "zeroize",

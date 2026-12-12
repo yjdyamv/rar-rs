@@ -35,6 +35,7 @@ default = []
 parallel = ["dep:rayon"]
 
 [dev-dependencies]
+syn = { version = "3", features = ["full", "visit"] }
 tempfile = "3"
 
 # The Unix attribute tests assert the same `geteuid() != 0` rule the

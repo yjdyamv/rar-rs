@@ -119,6 +119,9 @@ version`，`crates/rar-napi/package.json` 的 `version`，以及根
   `Mode`/`PendingCommit`/`StreamRecord`。
 - `engine/entry.rs` / `plan.rs` / `discovery.rs` — `ArchiveEntry`/`BatchEntry`、
   `MemberPlan`（+ `parallel` 下的 `PreparedEntry`）与分卷发现。
+- `EngineState::read_ctx` / `write_ctx` — 假定调用方已处于对应模式（读写在
+  `open` / `create` 入口确定）；族代码在错误模式下取状态会 panic，这是引擎与
+  族代码之间的内部契约，不来自用户输入。
 
 依赖方向因此单向：`archive` → `format` → `engine`；反向命名由
 `tests/architecture_boundaries.rs` 钉住（`archive/ctx.rs` 是 `Engine`
