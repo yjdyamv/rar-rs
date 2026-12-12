@@ -1,6 +1,7 @@
-//! Windows-specific filesystem FFI: NTFS alternate data streams and
-//! timestamps that std does not expose. Compiles to nothing on non-Windows
-//! targets; callers gate on `#[cfg(windows)]`.
+//! Windows-specific filesystem FFI: NTFS alternate data streams and the
+//! file timestamps `std` does not expose. This is the platform leaf for
+//! those calls — the format modules consume it instead of touching Win32
+//! directly.
 
 use std::path::Path;
 
@@ -11,7 +12,6 @@ use crate::error::{RarError, RarResult};
 /// colon is allowed, and no path separator or Windows-reserved character may
 /// appear (a `\` or embedded `:` in the name is what could steer the
 /// `CreateFileW` call off the intended file).
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn valid_stream_name(name: &str) -> bool {
     let rest = name.strip_prefix(':').unwrap_or(name);
     !rest.is_empty()
@@ -27,8 +27,7 @@ pub(crate) fn valid_stream_name(name: &str) -> bool {
 /// Read an NTFS alternate data stream (`path` + `stream_name` like
 /// `:Zone.Identifier`) on Windows; `None` when the stream is absent or
 /// unreadable (a missing Mark of the Web is normal, not an error).
-#[cfg(windows)]
-pub(crate) fn read_windows_stream(path: &Path, stream_name: &str) -> Option<Vec<u8>> {
+pub(crate) fn read_stream(path: &Path, stream_name: &str) -> Option<Vec<u8>> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -46,6 +45,8 @@ pub(crate) fn read_windows_stream(path: &Path, stream_name: &str) -> Option<Vec<
     for unit in stream_name.encode_utf16() {
         full.insert(full.len() - 1, unit);
     }
+    // SAFETY: `full` is NUL-terminated and outlives the call; the null
+    // security-attributes and template pointers are the documented defaults.
     let handle = unsafe {
         CreateFileW(
             full.as_ptr(),
@@ -62,11 +63,15 @@ pub(crate) fn read_windows_stream(path: &Path, stream_name: &str) -> Option<Vec<
     }
     let mut size = 0i64;
     let mut data = Vec::new();
-    if unsafe { GetFileSizeEx(handle, &mut size) } != 0
-        && (1..=MAX_MOTW_BYTES as i64).contains(&size)
-    {
+    // SAFETY: `handle` is a valid handle returned above and `size` is a
+    // live i64 out-parameter.
+    let sized = unsafe { GetFileSizeEx(handle, &mut size) } != 0;
+    if sized && (1..=MAX_MOTW_BYTES as i64).contains(&size) {
         data.resize(size as usize, 0);
         let mut read = 0u32;
+        // SAFETY: the buffer was sized from the checked stream size
+        // (≤ MAX_MOTW_BYTES) so `data.len()` fits `u32`, and `read` is a
+        // live out-parameter.
         let ok = unsafe {
             ReadFile(
                 handle,
@@ -82,13 +87,13 @@ pub(crate) fn read_windows_stream(path: &Path, stream_name: &str) -> Option<Vec<
             data.truncate(read as usize);
         }
     }
+    // SAFETY: `handle` was opened above and is closed exactly once.
     unsafe { CloseHandle(handle) };
     (!data.is_empty()).then_some(data)
 }
 
 /// Upper bound for a Mark of the Web stream: real ones are a few hundred
 /// bytes, so this only guards against a pathological file.
-#[cfg(windows)]
 const MAX_MOTW_BYTES: usize = 1024 * 1024;
 
 /// Write `data` through `write_chunk` in pieces of at most `max_chunk`
@@ -96,7 +101,6 @@ const MAX_MOTW_BYTES: usize = 1024 * 1024;
 /// must be submitted in several calls; a short write resumes at the offset
 /// it reached. Factored out so the chunking loop is testable without a real
 /// >4 GiB stream.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn write_chunked(
     data: &[u8],
     max_chunk: usize,
@@ -120,8 +124,7 @@ fn write_chunked(
 
 /// Write an NTFS alternate data stream (`path` + `stream_name` like
 /// `:custom1`) on Windows.
-#[cfg(windows)]
-pub(crate) fn write_windows_stream(path: &Path, stream_name: &str, data: &[u8]) -> RarResult<()> {
+pub(crate) fn write_stream(path: &Path, stream_name: &str, data: &[u8]) -> RarResult<()> {
     if !valid_stream_name(stream_name) {
         return Err(RarError::format(format!(
             "invalid NTFS stream name {stream_name:?}"
@@ -141,6 +144,8 @@ pub(crate) fn write_windows_stream(path: &Path, stream_name: &str, data: &[u8]) 
     for unit in stream_name.encode_utf16() {
         full.insert(full.len() - 1, unit);
     }
+    // SAFETY: `full` is NUL-terminated and outlives the call; the null
+    // security-attributes and template pointers are the documented defaults.
     let handle = unsafe {
         CreateFileW(
             full.as_ptr(),
@@ -157,6 +162,9 @@ pub(crate) fn write_windows_stream(path: &Path, stream_name: &str, data: &[u8]) 
     }
     let result = write_chunked(data, u32::MAX as usize, |chunk| {
         let mut written = 0u32;
+        // SAFETY: `handle` is valid until `CloseHandle` below, `chunk`
+        // points to `chunk.len()` initialized bytes (fits `u32` because the
+        // cap is `u32::MAX`), and `written` is a live out-parameter.
         let ok = unsafe {
             WriteFile(
                 handle,
@@ -172,13 +180,13 @@ pub(crate) fn write_windows_stream(path: &Path, stream_name: &str, data: &[u8]) 
             Ok(written as usize)
         }
     });
+    // SAFETY: `handle` was opened above and is closed exactly once.
     unsafe { CloseHandle(handle) };
     result
 }
 
 /// Set a file's creation time (Windows only) via `SetFileTime`.
-#[cfg(windows)]
-pub(crate) fn windows_set_creation_time(path: &Path, secs: u64, ns: u32) -> std::io::Result<()> {
+pub(crate) fn set_creation_time(path: &Path, secs: u64, ns: u32) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -190,6 +198,9 @@ pub(crate) fn windows_set_creation_time(path: &Path, secs: u64, ns: u32) -> std:
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
+    // SAFETY: `wide` is NUL-terminated and outlives the call; the null
+    // security-attributes and template pointers are the documented defaults.
+    // `FILE_FLAG_BACKUP_SEMANTICS` allows opening directories.
     let handle = unsafe {
         CreateFileW(
             wide.as_ptr(),
@@ -209,7 +220,10 @@ pub(crate) fn windows_set_creation_time(path: &Path, secs: u64, ns: u32) -> std:
         dwLowDateTime: (ft_100ns & 0xFFFF_FFFF) as u32,
         dwHighDateTime: (ft_100ns >> 32) as u32,
     };
+    // SAFETY: `handle` is valid, `creation` is a live FILETIME, and a null
+    // last-access/last-write pointer means "leave unchanged".
     let ok = unsafe { SetFileTime(handle, &creation, std::ptr::null(), std::ptr::null()) };
+    // SAFETY: `handle` was opened above and is closed exactly once.
     unsafe { CloseHandle(handle) };
     if ok == 0 {
         Err(std::io::Error::last_os_error())
@@ -221,8 +235,7 @@ pub(crate) fn windows_set_creation_time(path: &Path, secs: u64, ns: u32) -> std:
 /// Read a Windows file timestamp via `GetFileTime` (std exposes no
 /// access/creation-time reader). `want_access` selects the last-access
 /// time, otherwise the creation time. Returns unix (seconds, ns).
-#[cfg(windows)]
-pub(crate) fn windows_file_time(path: &Path, want_access: bool) -> Option<(u64, u32)> {
+pub(crate) fn file_time(path: &Path, want_access: bool) -> Option<(u64, u32)> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -234,6 +247,9 @@ pub(crate) fn windows_file_time(path: &Path, want_access: bool) -> Option<(u64, 
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
+    // SAFETY: `wide` is NUL-terminated and outlives the call; the null
+    // security-attributes and template pointers are the documented defaults.
+    // `FILE_FLAG_BACKUP_SEMANTICS` allows opening directories.
     let handle = unsafe {
         CreateFileW(
             wide.as_ptr(),
@@ -260,7 +276,10 @@ pub(crate) fn windows_file_time(path: &Path, want_access: bool) -> Option<(u64, 
         dwLowDateTime: 0,
         dwHighDateTime: 0,
     };
+    // SAFETY: `handle` is valid and all three FILETIME out-parameters are
+    // live locals.
     let ok = unsafe { GetFileTime(handle, &mut creation, &mut access, &mut write) };
+    // SAFETY: `handle` was opened above and is closed exactly once.
     unsafe { CloseHandle(handle) };
     if ok == 0 {
         return None;
@@ -278,8 +297,7 @@ pub(crate) fn windows_file_time(path: &Path, want_access: bool) -> Option<(u64, 
 
 /// Enumerate the NTFS alternate data streams of `path` on Windows:
 /// `(stream_name_with_leading_colon, size)` pairs.
-#[cfg(windows)]
-pub(crate) fn enumerate_windows_streams(path: &Path) -> RarResult<Vec<(String, u64)>> {
+pub(crate) fn enumerate_streams(path: &Path) -> RarResult<Vec<(String, u64)>> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -294,6 +312,9 @@ pub(crate) fn enumerate_windows_streams(path: &Path) -> RarResult<Vec<(String, u
         cStreamName: [0u16; 296],
         StreamSize: 0,
     };
+    // SAFETY: `wide` is NUL-terminated, `data` is a live
+    // WIN32_FIND_STREAM_DATA and the out-pointer type matches the documented
+    // `FindStreamInfoStandard` layout.
     let handle = unsafe {
         FindFirstStreamW(
             wide.as_ptr(),
@@ -315,11 +336,14 @@ pub(crate) fn enumerate_windows_streams(path: &Path) -> RarResult<Vec<(String, u
         if !name.is_empty() {
             out.push((name, data.StreamSize as u64));
         }
+        // SAFETY: `handle` came from FindFirstStreamW, `data` is live and
+        // matches the structure the API writes.
         let ok = unsafe { FindNextStreamW(handle, &mut data as *mut _ as *mut core::ffi::c_void) };
         if ok == 0 {
             break;
         }
     }
+    // SAFETY: `handle` came from FindFirstStreamW and is closed exactly once.
     unsafe { CloseHandle(handle) };
     Ok(out)
 }
@@ -335,6 +359,7 @@ mod tests {
         assert!(valid_stream_name("Zone.Identifier"));
         assert!(!valid_stream_name(""));
         assert!(!valid_stream_name(":"));
+        assert!(!valid_stream_name("..\\..\\evil"));
         assert!(!valid_stream_name(":..\\..\\evil"));
         assert!(!valid_stream_name(":a/b"));
         assert!(!valid_stream_name(":a:b"));

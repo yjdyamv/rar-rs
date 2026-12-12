@@ -23,7 +23,7 @@ use crate::model::{DataChunk, FileHeader};
 use crate::options::FilterMode;
 
 #[cfg(windows)]
-use super::windows;
+use crate::fs::windows;
 use crate::vint;
 
 /// Defensive guard: the streaming writer emits its delta and x86 filters as
@@ -851,7 +851,7 @@ pub(super) fn write_member_streams(cx: &mut dyn Engine, path: &Path) -> RarResul
     }
     #[cfg(windows)]
     {
-        for stream in windows::enumerate_windows_streams(path)? {
+        for stream in windows::enumerate_streams(path)? {
             // FindFirstStreamW returns names like "file:stream:$DATA"
             // (and "::$DATA" for the default stream); normalize to the
             // archive form ":stream".

@@ -14,6 +14,9 @@ static EXTRACTION_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::A
 
 /// Set the compression thread count used by the `parallel` feature
 /// (like `rar -mt<N>`). `0` restores automatic sizing.
+///
+/// Without the `parallel` feature this stores the value but no encoder reads
+/// it, so the call is a no-op.
 pub fn set_compression_threads(threads: usize) {
     COMPRESSION_THREADS.store(threads, std::sync::atomic::Ordering::Relaxed);
 }
@@ -21,6 +24,9 @@ pub fn set_compression_threads(threads: usize) {
 /// Set the extraction thread count used by the `parallel` feature when a run
 /// does not ask for its own (`ExtractOptions::threads` takes precedence).
 /// `0` restores automatic sizing.
+///
+/// Without the `parallel` feature this stores the value but no extractor reads
+/// it, so the call is a no-op.
 pub fn set_extraction_threads(threads: usize) {
     EXTRACTION_THREADS.store(threads, std::sync::atomic::Ordering::Relaxed);
 }
@@ -107,10 +113,28 @@ pub(crate) fn default_compression_threads() -> usize {
     compression_threads_for(None)
 }
 
+#[cfg(feature = "parallel")]
+fn host_thread_cap() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .max(1)
+}
+
+/// Clamp a requested worker count to what this host can actually run.
+///
+/// Pool maps are keyed by the *clamped* value, so an archive-local `threads`
+/// override cannot grow the cache with arbitrarily many near-identical pools.
+#[cfg(feature = "parallel")]
+fn capped_threads(threads: usize) -> usize {
+    threads.clamp(1, host_thread_cap())
+}
+
 /// Pool with exactly `threads` workers, cached per thread count (see the
 /// module docs on why the pools are keyed by size).
 #[cfg(feature = "parallel")]
 pub(crate) fn compression_pool_for(threads: usize) -> std::sync::Arc<rayon::ThreadPool> {
+    let threads = capped_threads(threads);
     use std::sync::{Mutex, OnceLock};
     static POOLS: OnceLock<
         Mutex<std::collections::HashMap<usize, std::sync::Arc<rayon::ThreadPool>>>,
@@ -167,7 +191,7 @@ fn extraction_threads_for(run_threads: Option<usize>) -> usize {
 /// extractions asking for different counts do not rebuild each other's pool.
 #[cfg(feature = "parallel")]
 pub(crate) fn extraction_pool(run_threads: Option<usize>) -> std::sync::Arc<rayon::ThreadPool> {
-    let threads = extraction_threads_for(run_threads);
+    let threads = capped_threads(extraction_threads_for(run_threads));
     use std::sync::{Mutex, OnceLock};
     static POOLS: OnceLock<
         Mutex<std::collections::HashMap<usize, std::sync::Arc<rayon::ThreadPool>>>,
@@ -186,11 +210,7 @@ fn build_pool(threads: usize, prefix: &'static str) -> rayon::ThreadPool {
     // count cannot help CPU-bound work and can exhaust the OS thread limit —
     // then fall back to a single thread if the OS still refuses, so no count
     // can panic the process.
-    let cap = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .max(1);
-    let threads = threads.clamp(1, cap);
+    let threads = capped_threads(threads);
     let make = |n: usize| {
         rayon::ThreadPoolBuilder::new()
             .num_threads(n)
@@ -295,5 +315,14 @@ mod tests {
         assert!(pool.current_num_threads() >= 1);
         let pool = build_compression_pool(usize::MAX);
         assert!(pool.current_num_threads() >= 1);
+    }
+
+    /// Two absurd-but-distinct requests must share one cached pool: the map
+    /// key is the clamped count, not the raw request.
+    #[test]
+    fn pools_are_keyed_by_the_clamped_thread_count() {
+        let a = compression_pool_for(usize::MAX);
+        let b = compression_pool_for(usize::MAX - 1);
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
     }
 }

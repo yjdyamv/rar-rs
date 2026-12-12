@@ -80,6 +80,8 @@ version`，`crates/rar-napi/package.json` 的 `version`，以及根
 - `fs/` — 原子暂存、有界读取、卷命名、安全路径。`fs/atomic/` 按角色分文件：
   `primitives`（临时名与单文件安装）、`staged`（`StagedFile`/`StagedCopy`）、
   `journal`（提交日志协议）、`set`（`StagedSet`/`commit_files`/恢复）。
+  `fs/windows.rs` 是 Windows NTFS 流与创建/访问时间的 FFI 叶子——格式层只调用它，
+  不直接碰 Win32。
 - `parallel.rs` — `parallel` 特性的 Rayon 池。`detect.rs` — **签名表的唯一归属**
   （RAR5/RAR4/RAR13 签名）与 SFX 扫描。
 
@@ -130,7 +132,7 @@ version`，`crates/rar-napi/package.json` 的 `version`，以及根
   `payload.rs`（MemberDecoder）、`blake2sp.rs`、`extract/` （读路径
   `open`/`solid`/`decode`/`verify`；`members`/`dest`/`read` 在
   `format/shared/extract/`）、`write/{mod,add,emit,stream,batch,engine,
-  filter_policy,layout,windows}`。
+  filter_policy,layout}`。
 - `format/rar4/` — 内部：老容器族。`envelope.rs` 是块信封与 `-hp`
   头解密的**唯一读取器**；另有扫描 /
   头解析、解码门面。写侧按角色分文件：`write/{mod,member,

@@ -7,12 +7,12 @@ use std::time::UNIX_EPOCH;
 
 use crate::engine::Engine;
 use crate::error::{RarError, RarResult};
-#[cfg(windows)]
-use crate::format::rar5::write as rar5_write;
 use crate::format::shared::entry_ext::RedirectSpec;
 #[cfg(any(unix, windows))]
 use crate::fs::safe_path::resolve_redirect_target;
 use crate::fs::safe_path::sanitize_archive_path_corrected;
+#[cfg(windows)]
+use crate::fs::windows;
 
 /// Restore a stored Unix mode (`chmod`), mirroring official UnRAR's rule.
 ///
@@ -130,7 +130,7 @@ pub(crate) fn extract_member_streams(
     #[cfg(windows)]
     {
         for (name, data) in crate::format::rar5::extract::decode::read_member_streams(cx, idx)? {
-            rar5_write::write_windows_stream(dest_path, &name, &data)?;
+            windows::write_stream(dest_path, &name, &data)?;
         }
     }
     #[cfg(not(windows))]
@@ -160,7 +160,7 @@ pub(crate) fn propagate_member_mark_of_the_web(cx: &dyn Engine, dest_path: &Path
                 return;
             }
         }
-        let Some(stream) = rar5_write::read_windows_stream(cx.path(), ":Zone.Identifier") else {
+        let Some(stream) = windows::read_stream(cx.path(), ":Zone.Identifier") else {
             return;
         };
         let data = if options.all_fields {
@@ -171,7 +171,7 @@ pub(crate) fn propagate_member_mark_of_the_web(cx: &dyn Engine, dest_path: &Path
                 None => return,
             }
         };
-        let _ = rar5_write::write_windows_stream(dest_path, ":Zone.Identifier", &data);
+        let _ = windows::write_stream(dest_path, ":Zone.Identifier", &data);
     }
     #[cfg(not(windows))]
     {
@@ -231,7 +231,7 @@ pub(crate) fn apply_member_times(
     if cx.read_ctx().extract_options.set_creation_time
         && let Some((secs, ns)) = hdr.ctime
     {
-        let _ = rar5_write::windows_set_creation_time(dest_path, secs, ns);
+        let _ = windows::set_creation_time(dest_path, secs, ns);
     }
 }
 

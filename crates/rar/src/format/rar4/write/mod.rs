@@ -537,8 +537,7 @@ fn platform_time(
     path: &std::path::Path,
     want_access: bool,
 ) -> Option<(u32, u32)> {
-    crate::format::rar5::write::windows::windows_file_time(path, want_access)
-        .map(|(secs, ns)| (secs as u32, ns))
+    crate::fs::windows::file_time(path, want_access).map(|(secs, ns)| (secs as u32, ns))
 }
 
 #[cfg(not(any(unix, windows)))]

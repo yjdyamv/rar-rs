@@ -30,7 +30,7 @@ use crate::format::shared::write_ops::archive_name_from_path;
 use crate::model::FileHeader;
 
 #[cfg(windows)]
-use super::windows;
+use crate::fs::windows;
 
 /// A `SystemTime`'s Unix seconds as the RAR5 4-byte time field: saturated
 /// past 2106 (the field's ceiling) rather than wrapped, so the header mtime
@@ -67,7 +67,7 @@ pub(super) fn time_extra_cfg(
         #[cfg(windows)]
         {
             let _ = meta;
-            windows::windows_file_time(_path, false).map(|(s, n)| (s, ns(n)))
+            windows::file_time(_path, false).map(|(s, n)| (s, ns(n)))
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -87,7 +87,7 @@ pub(super) fn time_extra_cfg(
         #[cfg(windows)]
         {
             let _ = meta;
-            windows::windows_file_time(_path, true).map(|(s, n)| (s, ns(n)))
+            windows::file_time(_path, true).map(|(s, n)| (s, ns(n)))
         }
         #[cfg(not(any(unix, windows)))]
         {
