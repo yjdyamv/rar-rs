@@ -134,12 +134,14 @@ Index: **[docs/README.md](docs/README.md)**. Reading order:
 
 1. This file — build and quick start.
 2. [docs/CLI.md](docs/CLI.md) — commands, switches and exit codes.
-3. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — module map and design notes.
-4. [CONTEXT.md](CONTEXT.md) — domain vocabulary.
-5. [PLAN.md](PLAN.md) — next steps and open issues.
-6. [docs/PITFALLS.md](docs/PITFALLS.md) — long-lived rules; read before changing
+3. [docs/USAGE.md](docs/USAGE.md) — library recipes: selecting members, progress
+   and cancellation, errors, editing.
+4. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — module map and design notes.
+5. [CONTEXT.md](CONTEXT.md) — domain vocabulary.
+6. [PLAN.md](PLAN.md) — next steps and open issues.
+7. [docs/PITFALLS.md](docs/PITFALLS.md) — long-lived rules; read before changing
    behavior.
-7. [docs/rar4-creation-spec.md](docs/rar4-creation-spec.md) — RAR4 creation at
+8. [docs/rar4-creation-spec.md](docs/rar4-creation-spec.md) — RAR4 creation at
    byte level.
 
 ## Legal

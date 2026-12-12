@@ -7,15 +7,16 @@
 
 1. [`../README.md`](../README.md) — 是什么、构建与快速上手。
 2. [`CLI.md`](CLI.md) — `rar` / `unrar` 命令、全量开关与退出码。
-3. [`ARCHITECTURE.md`](ARCHITECTURE.md) —
+3. [`USAGE.md`](USAGE.md) — 库的常见任务：选择成员、进度与取消、错误、编辑。
+4. [`ARCHITECTURE.md`](ARCHITECTURE.md) —
    模块地图、分层、设计不变量、CLI/测试布局。
-4. [`../CONTEXT.md`](../CONTEXT.md) — 领域词汇（先查术语）。
-5. [`../PLAN.md`](../PLAN.md) — 下一步、开放议题与当前判断。
-6. [`PITFALLS.md`](PITFALLS.md) —
+5. [`../CONTEXT.md`](../CONTEXT.md) — 领域词汇（先查术语）。
+6. [`../PLAN.md`](../PLAN.md) — 下一步、开放议题与当前判断。
+7. [`PITFALLS.md`](PITFALLS.md) —
    长期规则与「别改回去」的地雷，**改行为之前先读**。
-7. [`ci.md`](ci.md) — CI 的 job 图、每个 job 被允许证明什么、成本模型，以及
+8. [`ci.md`](ci.md) — CI 的 job 图、每个 job 被允许证明什么、成本模型，以及
    「刻意没有做什么」。改 `.github/workflows/` 之前先读。
-8. [`rar4-creation-spec.md`](rar4-creation-spec.md) — RAR4 创建的字节级行为。
+9. [`rar4-creation-spec.md`](rar4-creation-spec.md) — RAR4 创建的字节级行为。
 
 ## 单一来源（谁负责什么）
 
