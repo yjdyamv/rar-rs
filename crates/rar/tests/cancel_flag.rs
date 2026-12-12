@@ -246,3 +246,89 @@ fn multivolume_edit_recovers_state_after_an_abort() {
         member
     );
 }
+
+#[test]
+fn create_with_options_reports_aggregate_progress() {
+    let dir = temp_dir();
+    let path = dir.path().join("opts-progress.rar");
+    let data = payload();
+    let last = Arc::new(std::sync::Mutex::new((0u64, 0u64)));
+    let last_for_cb = last.clone();
+    let options = rar_rs::WriterOptions::default().with_progress(move |done, total| {
+        if let Ok(mut last) = last_for_cb.lock() {
+            *last = (done, total);
+        }
+    });
+
+    let mut rar = rar_rs::ArchiveWriter::create_with(&path, options).expect("create");
+    rar.add_bytes(
+        "a.bin",
+        &data,
+        rar_rs::EntryWriteOptions::new()
+            .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap()),
+    )
+    .expect("add");
+    rar.finish().expect("finish");
+
+    let (done, total) = *last.lock().unwrap();
+    assert_eq!(total, data.len() as u64);
+    assert_eq!(done, total, "the last event must complete the total");
+}
+
+#[test]
+fn create_with_options_arms_cancel() {
+    let dir = temp_dir();
+    let path = dir.path().join("opts-cancel.rar");
+    let options = rar_rs::WriterOptions::default().with_cancel(Arc::new(AtomicBool::new(true)));
+
+    let mut rar = rar_rs::ArchiveWriter::create_with(&path, options).expect("create");
+    let res = rar.add_bytes(
+        "a.bin",
+        &payload(),
+        rar_rs::EntryWriteOptions::new()
+            .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap()),
+    );
+    assert!(
+        matches!(res, Err(RarError::Cancelled)),
+        "expected Cancelled, got {res:?}"
+    );
+    drop(rar);
+    assert!(
+        !path.exists(),
+        "a cancelled create must not leave an archive"
+    );
+}
+
+#[test]
+fn append_with_options_arms_cancel() {
+    let dir = temp_dir();
+    let path = dir.path().join("opts-append-cancel.rar");
+    {
+        let mut rar = rar_rs::ArchiveWriter::create(&path).expect("create");
+        rar.add_bytes("a.bin", b"kept", rar_rs::EntryWriteOptions::default())
+            .expect("seed member");
+        rar.finish().expect("finish");
+    }
+
+    let options = rar_rs::AppendOptions::default().with_cancel(Arc::new(AtomicBool::new(true)));
+    let mut rar = rar_rs::ArchiveWriter::append_with(&path, options).expect("append");
+    let res = rar.add_bytes(
+        "b.bin",
+        &payload(),
+        rar_rs::EntryWriteOptions::new()
+            .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap()),
+    );
+    assert!(
+        matches!(res, Err(RarError::Cancelled)),
+        "expected Cancelled, got {res:?}"
+    );
+    drop(rar);
+
+    let rar = rar_rs::ArchiveReader::open(&path).expect("reopen");
+    assert_eq!(
+        rar.entries()
+            .map(|entry| entry.name().to_string())
+            .collect::<Vec<_>>(),
+        ["a.bin"]
+    );
+}

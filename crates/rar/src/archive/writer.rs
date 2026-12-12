@@ -4,12 +4,86 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
 use super::{BatchEntry, RarArchive};
 use crate::error::{RarError, RarResult};
 use crate::options::{CreateOptions, DictionarySize, FilterOptions, Password, SolidReset};
 use crate::version::ArchiveVersion;
+
+/// Shared progress slot so a [`WriterOptions`] value stays reusable and
+/// cloneable; the engine consumes a plain `FnMut`.
+type ProgressSlot = Arc<Mutex<Option<Box<dyn FnMut(u64, u64) + Send>>>>;
+type MemberProgressSlot = Arc<Mutex<Option<crate::write_progress::MemberProgressCallback>>>;
+type VolumeStartSlot = Arc<Mutex<Option<Box<dyn FnMut(u64) -> bool + Send>>>>;
+
+/// Display/cancel hooks lifted out of the options before they are consumed by
+/// option projection, then installed on the engine once it exists.
+struct WriterHooks {
+    progress: Option<ProgressSlot>,
+    member_progress: Option<MemberProgressSlot>,
+    volume_start: Option<VolumeStartSlot>,
+    cancel: Option<Arc<AtomicBool>>,
+    progress_total: Option<u64>,
+}
+
+impl WriterHooks {
+    fn take(options: &mut WriterOptions) -> Self {
+        Self {
+            progress: options.progress.take(),
+            member_progress: options.member_progress.take(),
+            volume_start: options.volume_start.take(),
+            cancel: options.cancel.take(),
+            progress_total: options.progress_total.take(),
+        }
+    }
+
+    fn take_append(options: &mut AppendOptions) -> Self {
+        Self {
+            progress: options.progress.take(),
+            member_progress: options.member_progress.take(),
+            volume_start: options.volume_start.take(),
+            cancel: options.cancel.take(),
+            progress_total: options.progress_total.take(),
+        }
+    }
+
+    fn install(self, archive: &mut RarArchive) {
+        if let Some(total) = self.progress_total {
+            archive.set_progress_total(total);
+        }
+        if let Some(flag) = self.cancel {
+            archive.set_cancel_flag(Some(flag));
+        }
+        if let Some(slot) = self.progress {
+            archive.set_progress_callback(Some(Box::new(move |done, total| {
+                if let Ok(mut guard) = slot.lock()
+                    && let Some(callback) = guard.as_mut()
+                {
+                    callback(done, total);
+                }
+            })));
+        }
+        if let Some(slot) = self.member_progress {
+            archive.set_member_progress_callback(Some(Box::new(move |index, done, total| {
+                if let Ok(mut guard) = slot.lock()
+                    && let Some(callback) = guard.as_mut()
+                {
+                    callback(index, done, total);
+                }
+            })));
+        }
+        if let Some(slot) = self.volume_start {
+            archive.set_volume_start_callback(Some(Box::new(move |number| {
+                slot.lock()
+                    .ok()
+                    .and_then(|mut guard| guard.as_mut().map(|callback| callback(number)))
+                    .unwrap_or(true)
+            })));
+        }
+    }
+}
 
 /// A validated archive-member compression level in the range `0..=5`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -146,6 +220,11 @@ pub struct WriterOptions {
     pub(super) archive_metadata_base: Option<String>,
     thread_count: Option<ThreadCount>,
     filters: FilterOptions,
+    progress: Option<ProgressSlot>,
+    member_progress: Option<MemberProgressSlot>,
+    volume_start: Option<VolumeStartSlot>,
+    cancel: Option<Arc<AtomicBool>>,
+    progress_total: Option<u64>,
 }
 
 impl Default for WriterOptions {
@@ -181,6 +260,11 @@ impl Default for WriterOptions {
             archive_metadata_base: None,
             thread_count: None,
             filters: FilterOptions::default(),
+            progress: None,
+            member_progress: None,
+            volume_start: None,
+            cancel: None,
+            progress_total: None,
         }
     }
 }
@@ -489,6 +573,53 @@ impl WriterOptions {
         self
     }
 
+    /// Install an aggregate write-progress callback, mirroring
+    /// [`crate::ExtractOptions::with_progress`]. With the `parallel` feature
+    /// the callback fires from compression workers, so it must be cheap and
+    /// must not block on the writer.
+    #[must_use]
+    pub fn with_progress(mut self, progress: impl FnMut(u64, u64) + Send + 'static) -> Self {
+        self.progress = Some(Arc::new(Mutex::new(Some(Box::new(progress)))));
+        self
+    }
+
+    /// Install a per-member progress callback: `(batch_index, done, total)`,
+    /// mirroring [`crate::ExtractOptions::with_member_progress`]. Fires out of
+    /// order for parallel compression and for zero-byte members.
+    #[must_use]
+    pub fn with_member_progress(
+        mut self,
+        progress: impl FnMut(usize, u64, u64) + Send + 'static,
+    ) -> Self {
+        self.member_progress = Some(Arc::new(Mutex::new(Some(Box::new(progress)))));
+        self
+    }
+
+    /// Install a cooperative cancel flag, mirroring
+    /// [`crate::ExtractOptions::with_cancel`]. The writer checks it between
+    /// compression chunks.
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    /// Install the `-vp` hook: called with the 1-based number of the next
+    /// volume before it is written; returning `false` cancels the volume set.
+    #[must_use]
+    pub fn with_volume_start(mut self, prompt: impl FnMut(u64) -> bool + Send + 'static) -> Self {
+        self.volume_start = Some(Arc::new(Mutex::new(Some(Box::new(prompt)))));
+        self
+    }
+
+    /// Override the progress denominator. By default it is the sum of the
+    /// batch's member sizes.
+    #[must_use]
+    pub fn with_progress_total(mut self, total: u64) -> Self {
+        self.progress_total = Some(total);
+        self
+    }
+
     fn validate(&self) -> RarResult<()> {
         if let Some(channels) = self.filters.delta_channels
             && !(1..=31).contains(&channels)
@@ -634,6 +765,11 @@ pub struct AppendOptions {
     save_atime: bool,
     save_mtime: bool,
     time_precision_seconds: bool,
+    progress: Option<ProgressSlot>,
+    member_progress: Option<MemberProgressSlot>,
+    volume_start: Option<VolumeStartSlot>,
+    cancel: Option<Arc<AtomicBool>>,
+    progress_total: Option<u64>,
 }
 
 impl Default for AppendOptions {
@@ -648,6 +784,11 @@ impl Default for AppendOptions {
             save_atime: false,
             save_mtime: true,
             time_precision_seconds: false,
+            progress: None,
+            member_progress: None,
+            volume_start: None,
+            cancel: None,
+            progress_total: None,
         }
     }
 }
@@ -684,6 +825,48 @@ impl AppendOptions {
     #[must_use]
     pub fn thread_count(mut self, count: ThreadCount) -> Self {
         self.thread_count = Some(count);
+        self
+    }
+
+    /// Install an aggregate write-progress callback; see
+    /// [`WriterOptions::with_progress`].
+    #[must_use]
+    pub fn with_progress(mut self, progress: impl FnMut(u64, u64) + Send + 'static) -> Self {
+        self.progress = Some(Arc::new(Mutex::new(Some(Box::new(progress)))));
+        self
+    }
+
+    /// Install a per-member progress callback; see
+    /// [`WriterOptions::with_member_progress`].
+    #[must_use]
+    pub fn with_member_progress(
+        mut self,
+        progress: impl FnMut(usize, u64, u64) + Send + 'static,
+    ) -> Self {
+        self.member_progress = Some(Arc::new(Mutex::new(Some(Box::new(progress)))));
+        self
+    }
+
+    /// Install a cooperative cancel flag; see [`WriterOptions::with_cancel`].
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    /// Install the `-vp` volume-start hook; see
+    /// [`WriterOptions::with_volume_start`].
+    #[must_use]
+    pub fn with_volume_start(mut self, prompt: impl FnMut(u64) -> bool + Send + 'static) -> Self {
+        self.volume_start = Some(Arc::new(Mutex::new(Some(Box::new(prompt)))));
+        self
+    }
+
+    /// Override the progress denominator; see
+    /// [`WriterOptions::with_progress_total`].
+    #[must_use]
+    pub fn with_progress_total(mut self, total: u64) -> Self {
+        self.progress_total = Some(total);
         self
     }
 
@@ -866,9 +1049,11 @@ impl ArchiveWriter {
     }
 
     /// Validate options and begin creating an archive.
-    pub fn create_with(path: impl AsRef<Path>, options: WriterOptions) -> RarResult<Self> {
+    pub fn create_with(path: impl AsRef<Path>, mut options: WriterOptions) -> RarResult<Self> {
+        let hooks = WriterHooks::take(&mut options);
         let legacy = options.into_legacy()?;
-        let archive = RarArchive::create_with_options(path, legacy)?;
+        let mut archive = RarArchive::create_with_options(path, legacy)?;
+        hooks.install(&mut archive);
         Ok(Self {
             archive: Some(archive),
         })
@@ -887,7 +1072,8 @@ impl ArchiveWriter {
     /// rebuilt as a whole set (every member copied verbatim into fresh
     /// volumes). [`AppendOptions::volume_size`] reshapes the archive into a set
     /// of the requested size.
-    pub fn append_with(path: impl AsRef<Path>, options: AppendOptions) -> RarResult<Self> {
+    pub fn append_with(path: impl AsRef<Path>, mut options: AppendOptions) -> RarResult<Self> {
+        let hooks = WriterHooks::take_append(&mut options);
         let mut archive = RarArchive::open_append_options(
             path,
             options.password.as_deref().unwrap_or(""),
@@ -914,6 +1100,7 @@ impl ArchiveWriter {
             archive.abort();
             return Err(error);
         }
+        hooks.install(&mut archive);
         Ok(Self {
             archive: Some(archive),
         })
