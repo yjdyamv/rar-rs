@@ -1,11 +1,13 @@
 # 架构与模块布局
 
-> 最后核对：2026-12-06 @ `e849c14b`；实现细节以源码为准。
+> 最后核对：2026-12-12 @ `a9fddbfd`；实现细节以源码为准。
 
 库 crate `crates/rar`（crate 名 `rar-rs`）的模块地图与设计不变量。
 
 - 用户面向的概览：[`../README.md`](../README.md)
-- 磁盘格式权威参考：[`FORMAT_RAR5_RAR7.html`](FORMAT_RAR5_RAR7.html)
+- 磁盘格式权威参考：RAR4 创建见
+  [`rar4-creation-spec.md`](rar4-creation-spec.md)； RAR5/RAR7 以源码与
+  `crates/rar/tests/format_parity.rs` 对拍为准
 - 命令行面：[`CLI.md`](CLI.md)（含退出码表）
 - 长期规则与地雷：[`PITFALLS.md`](PITFALLS.md)（本文件只写**为什么**这么分层，
   那条规则**是什么**在那边）
@@ -26,15 +28,16 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 
 **版本号一致（发布不变式）。** 必须相等的五处：三个 crate 的
 `[package]
-version`，`crates/rar-napi/package.json` 的 `version`，以及根 `Cargo.toml` 的
-`[workspace.dependencies] rar-rs` 的 `version`（不等时 `cargo package` 直接拒绝）。
-绑定产物（原生 `.node` 与 wasm）都出自 `rar-rs-napi`，**没有独立版本号**——「napi
-版本」就是「wasm 版本」。此外发布 tag `vX.Y.Z` 要与 `crates/rar-napi` 的 Cargo.toml
-与 package.json 对齐（Release job 只校验这一处）。
+version`，`crates/rar-napi/package.json` 的 `version`，以及根
+`Cargo.toml` 的 `[workspace.dependencies] rar-rs` 的 `version`（不等时
+`cargo package` 直接拒绝）。 绑定产物（原生 `.node` 与 wasm）都出自
+`rar-rs-napi`，**没有独立版本号**——「napi 版本」就是「wasm 版本」。此外发布 tag
+`vX.Y.Z` 要与 `crates/rar-napi` 的 Cargo.toml 与 package.json 对齐（Release job
+只校验这一处）。
 
 改版本号还要刷新 `Cargo.lock` 与 `fuzz/Cargo.lock`（两个 CI 检查都带
 `--locked`）。五者一致由 `check` job 的 "Workspace versions agree"
-步骤守住。**当前同为 `0.19.2`。**
+步骤守住。**当前同为 `0.20.0`。**
 
 ## 2 · 模块地图
 
@@ -174,10 +177,9 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
   RR，按 `plan`/`gf16`/`encode`/`repair`/`stream` 分文件）、`parity`（`.rev` /
   重建卷的 staged 安装值）、`rev50`（RAR5 `.rev`）、`rev3`（RAR 1.5–4.x
   `.rev`，GF(2^8)；同形分文件 `trailer`/`name`/`layout`/`build`/`repair` +
-  `rs8`）、`legacy`（PROTECT_HEAD / NEWSUB 修复）。插入内联 RR 到 `-hp`
-  卷时经 `crypto` 重新封装主头与 RR 服务头（故 `recovery` 向 `crypto` 有一条
-  向下边）。受支持入口如
-  `repair_archive_path`、`rebuild_missing_volumes`、
+  `rs8`）、`legacy`（PROTECT_HEAD / NEWSUB 修复）。插入内联 RR 到 `-hp` 卷时经
+  `crypto` 重新封装主头与 RR 服务头（故 `recovery` 向 `crypto` 有一条
+  向下边）。受支持入口如 `repair_archive_path`、`rebuild_missing_volumes`、
   `build_recovery_volumes_for_set`。
 
 三棵树默认 `pub(crate)`（2026-09 删除 `raw` feature 后永久如此）：它们是 wire
@@ -265,15 +267,18 @@ solid 链保持串行。压缩性能的契约与已否决方向见 [`../PLAN.md`
 的「性能」 段。
 
 **Quick-open 与取消。** `open_quick` 只读主头 + QO 记录；没有 QO 时回退全扫。
-**QO 记录不是完整目录**：官方自动模式只缓存数据块 > 4096 字节的成员头（`-qo+
---quick-open` 才全缓存），所以目录、空文件、小文件都不在记录里，全小成员的归档
+**QO 记录不是完整目录**：官方自动模式只缓存数据块 > 4096
+字节的成员头（`-qo+
+--quick-open`
+才全缓存），所以目录、空文件、小文件都不在记录里，全小成员的归档
 干脆没有记录。因此（a）读指定成员可用 `open_quick`（要的头按构造一定在记录里）；
 （b）列目录必须用 `QuickOpenComplete`（`open_quick_complete`，CLI 的
-`l`/`lb`/`lt`/`i` 走这条）：先读记录，再用只读头的扫描补全，成本仍是
-O(记录 + 头) 且不读 payload，结果与全扫一致；（c）全扫描若没走到
-end-of-archive 块（截断归档）就记为不完整而不反复重扫（`ReadState::catalog_complete`）；
+`l`/`lb`/`lt`/`i` 走这条）：先读记录，再用只读头的扫描补全，成本仍是 O(记录 +
+头) 且不读 payload，结果与全扫一致；（c）全扫描若没走到 end-of-archive
+块（截断归档）就记为不完整而不反复重扫（`ReadState::catalog_complete`）；
 （d）补全扫描失败但 QO 目录已在时保留它以给 `l` 结果——官方也这么列损坏归档
-（退出码 0）。长任务通过共享 `AtomicBool` 协作取消，下一个检查点返回 `RarError::Cancelled`。
+（退出码 0）。长任务通过共享 `AtomicBool` 协作取消，下一个检查点返回
+`RarError::Cancelled`。
 
 **流式修复。** `repair_archive_path` 在磁盘上修复受损归档，内存里只持有恢复数据
 （不是整个归档），因此能修远大于 RAM 的归档；完好时不写输出，失败时不留残留。

@@ -15,26 +15,26 @@
    长期规则与「别改回去」的地雷，**改行为之前先读**。
 7. [`ci.md`](ci.md) — CI 的 job 图、每个 job 被允许证明什么、成本模型，以及
    「刻意没有做什么」。改 `.github/workflows/` 之前先读。
-8. [`FORMAT_RAR5_RAR7.html`](FORMAT_RAR5_RAR7.html) — 字节级格式参考。
+8. [`rar4-creation-spec.md`](rar4-creation-spec.md) — RAR4 创建的字节级行为。
 
 ## 单一来源（谁负责什么）
 
 每个事实只在一个文件维护，其它文档只**链接**、不复制，避免双份漂移：
 
-| 内容                                          | 归属                                                                                                                   |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| 领域词汇 / 术语                               | [`../CONTEXT.md`](../CONTEXT.md)                                                                                       |
-| 模块地图 / 分层 / 设计不变量 / CLI 与测试布局 | [`ARCHITECTURE.md`](ARCHITECTURE.md)                                                                                   |
-| CLI 命令、开关与退出码                        | [`CLI.md`](CLI.md)                                                                                                     |
-| **长期规则、契约与地雷（含公开 API 契约）**   | [`PITFALLS.md`](PITFALLS.md)                                                                                           |
-| 下一步 / 现状 / 开放议题 / 已知小差异         | [`../PLAN.md`](../PLAN.md)                                                                                             |
-| 磁盘格式（字节级）                            | [`FORMAT_RAR5_RAR7.html`](FORMAT_RAR5_RAR7.html)                                                                       |
-| 架构决策                                      | [`adr/`](adr/)                                                                                                         |
-| 压缩性能契约与已否决方向                      | [`../PLAN.md`](../PLAN.md)「性能」段                                                                                    |
-| 测试怎么跑 / 耗时                             | [`testing.md`](testing.md)                                                                                             |
-| fuzz 目标                                     | [`../fuzz/README.md`](../fuzz/README.md)                                                                               |
-| 跨层依赖边界（自动生成快照）                  | [`dependency-matrix.txt`](dependency-matrix.txt)（由 `tests/dependency_matrix.rs` 校验）                               |
-| 法务与许可                                    | [`../NOTICE`](../NOTICE) · [`../THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md) · [`../LICENSES/`](../LICENSES/) |
+| 内容                                          | 归属                                                                                                                          |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| 领域词汇 / 术语                               | [`../CONTEXT.md`](../CONTEXT.md)                                                                                              |
+| 模块地图 / 分层 / 设计不变量 / CLI 与测试布局 | [`ARCHITECTURE.md`](ARCHITECTURE.md)                                                                                          |
+| CLI 命令、开关与退出码                        | [`CLI.md`](CLI.md)                                                                                                            |
+| **长期规则、契约与地雷（含公开 API 契约）**   | [`PITFALLS.md`](PITFALLS.md)                                                                                                  |
+| 下一步 / 现状 / 开放议题 / 已知小差异         | [`../PLAN.md`](../PLAN.md)                                                                                                    |
+| 磁盘格式（字节级）                            | RAR4 创建见 [`rar4-creation-spec.md`](rar4-creation-spec.md)；RAR5/RAR7 以源码与 `crates/rar/tests/format_parity.rs` 对拍为准 |
+| 架构决策                                      | [`adr/`](adr/)                                                                                                                |
+| 压缩性能契约与已否决方向                      | [`../PLAN.md`](../PLAN.md)「性能」段                                                                                          |
+| 测试怎么跑 / 耗时                             | [`testing.md`](testing.md)                                                                                                    |
+| fuzz 目标                                     | [`../fuzz/README.md`](../fuzz/README.md)                                                                                      |
+| 跨层依赖边界（自动生成快照）                  | [`dependency-matrix.txt`](dependency-matrix.txt)（由 `crates/rar/tests/dependency_matrix.rs` 校验）                           |
+| 法务与许可                                    | [`../NOTICE`](../NOTICE) · [`../THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md) · [`../LICENSES/`](../LICENSES/)        |
 
 CI 的 job 图、每个 job 的职责与成本见 [`ci.md`](ci.md)（`.github/workflows/`
 的单一来源）。
@@ -85,8 +85,7 @@ CI 的 job 图、每个 job 的职责与成本见 [`ci.md`](ci.md)（`.github/wo
 与评审按下述办法人工核对并留痕。
 
 - **留痕**：面向实现的文档（`README` / `CONTEXT` / `ARCHITECTURE` / `CLI` /
-  `testing` / `PITFALLS` / `rar4-creation-spec` / `FORMAT_RAR5_RAR7.html` /
-  `ci.md`）在标题下标注
+  `testing` / `PITFALLS` / `rar4-creation-spec` / `ci.md`）在标题下标注
   `最后核对：YYYY-MM-DD @ <短 commit>`。**改行为必须同步改对应 owner
   文档并刷新日期；只改代码不改文档视为未完成。**
 - **怎么核对**（改文档或评审时逐项过）：
@@ -105,7 +104,8 @@ CI 的 job 图、每个 job 的职责与成本见 [`ci.md`](ci.md)（`.github/wo
 
 - `.scratch/` 是**本地忽略的临时区**（临时脚本、一次性 dump），不承载任何计划或
   issue——被 `PLAN.md` 引用的东西必须在 `docs/` 下。
-- 格式细节以 `FORMAT_RAR5_RAR7.html` 为权威；与 bitplane/rars、rar-research
-  冲突处以本实现为准。
+- 格式细节以源码与对拍测试为准（RAR4 创建的字节级行为另见
+  [`rar4-creation-spec.md`](rar4-creation-spec.md)）；与
+  bitplane/rars、rar-research 冲突处以本实现为准。
 
 [md127]: https://github.com/dprint/dprint-plugin-markdown/issues/127

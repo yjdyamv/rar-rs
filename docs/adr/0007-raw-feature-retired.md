@@ -40,12 +40,12 @@ the three trees, and an entirely undocumented public surface (the items were
    recovery/parity builders and the encryption primitives. It is supported API,
    but low-level — the typed role facades remain the recommended path.
 4. Code that only existed for the retired surface is deleted; the remaining
-   rars-parity helpers carry targeted `#[allow(dead_code)]` comments.
-   *Revised 2026-11-24*: the second clause no longer holds. Upstream diffing was
-   dropped — the oracle is official WinRAR, not a checked-out `rars` tree — so
-   an entry point with no in-tree caller has no reason to survive, and those
-   helpers were deleted. The blanket annotations had also outlived their
-   subject: `unpack20_encode_auto` was annotated dead while
+   rars-parity helpers carry targeted `#[allow(dead_code)]` comments. _Revised
+   2026-11-24_: the second clause no longer holds. Upstream diffing was dropped
+   — the oracle is official WinRAR, not a checked-out `rars` tree — so an entry
+   point with no in-tree caller has no reason to survive, and those helpers were
+   deleted. The blanket annotations had also outlived their subject:
+   `unpack20_encode_auto` was annotated dead while
    `crates/rar/src/format/rar4/comment.rs` calls it, which is why a caller-less
    `allow(dead_code)` in this tree is now treated as a signal to check the
    callers, not to trust the label.
@@ -60,8 +60,7 @@ the three trees, and an entirely undocumented public surface (the items were
   `crates/rar/tests/rar5_edge_cases.rs`) loses its legacy-alias subject; it now
   checks the `wire` model structs' serialization helpers.
 - The feature matrix in CI shrinks from eight combinations to four (`""`,
-  `parallel`, `simd`, `parallel,simd`).
-  *(Amended 2026-12: `simd` was retired as well — its only consumer, `wide`, is
-  gone and the hand-written kernels are selected by `cfg(target_arch)`, not by
-  a feature — so the matrix is three runs: the workspace build plus `""` and
-  `parallel`.)*
+  `parallel`, `simd`, `parallel,simd`). _(Amended 2026-12: `simd` was retired as
+  well — its only consumer, `wide`, is gone and the hand-written kernels are
+  selected by `cfg(target_arch)`, not by a feature — so the matrix is three
+  runs: the workspace build plus `""` and `parallel`.)_

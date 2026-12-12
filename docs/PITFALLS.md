@@ -1,6 +1,6 @@
 # 不变量与地雷（改代码前先看）
 
-> 最后核对：2026-12-06 @ `e849c14b`；实现细节以源码为准。
+> 最后核对：2026-12-12 @ `a9fddbfd`；实现细节以源码为准。
 
 本文件是**长期规则**的单一来源：所有「改回去就是 bug」「看着像 bug 其实是设计」
 「与官方有意不同」的结论都收在这里，**一条一行**。这里的每条都由源码或测试钉住
@@ -14,16 +14,17 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 
 ## 字节对齐（与官方逐字节/逐字段对拍）
 
-- **`rar a` 的通配符展开按官方逐 mask 对拍**（`crates/rar-cli/src/name_policy.rs`
-  的 `MaskWalk`；回归 `wildcard_expansion_matches_official_*`，141 个
-  mask × 开关组合与 7.23 完全一致）。这些门控全是实测钉死的，**别按
-  "合理化" 直觉改**：尾斜杠 ≡ 追加一个 `*` 段（`d1/` 只存 `d1` 自己的文件，
-  `d1/*/` ≡ `d1/*/*`）；非末通配段匹配到目录时，只有"下一段恰为 `*` 且（本段
-  非纯 `*` 或下一段即末段）"才发目录项（`*/*` 存 `d1`、`ee`，`*/*/*` 存
-  `d1\d2` 不存 `d1`，`d*/d*/` 存 `d1\d2` 不存 `d1`）；末段通配匹配到目录：
-  无 `-r` 且见过前面的通配目录时，纯 `*` 存项+整树、`X*` 只存项
-  （`*/d*` 存 `d1\d2`、`d1\d2\d3` 两个目录项但没有文件），`-r` 下改为
-  "项 + 模式重应用"（`-r d1/d*` 存 `d1\d2`、`d1\d2\d3`，无文件）；字面量
+- **`rar a` 的通配符展开按官方逐 mask
+  对拍**（`crates/rar-cli/src/name_policy.rs` 的 `MaskWalk`；回归
+  `wildcard_expansion_matches_official_*`，141 个 mask × 开关组合与 7.23
+  完全一致）。这些门控全是实测钉死的，**别按 "合理化" 直觉改**：尾斜杠 ≡
+  追加一个 `*` 段（`d1/` 只存 `d1` 自己的文件， `d1/*/` ≡
+  `d1/*/*`）；非末通配段匹配到目录时，只有"下一段恰为 `*` 且（本段 非纯 `*`
+  或下一段即末段）"才发目录项（`*/*` 存 `d1`、`ee`，`*/*/*` 存 `d1\d2` 不存
+  `d1`，`d*/d*/` 存 `d1\d2` 不存 `d1`）；末段通配匹配到目录： 无 `-r`
+  且见过前面的通配目录时，纯 `*` 存项+整树、`X*` 只存项 （`*/d*` 存
+  `d1\d2`、`d1\d2\d3` 两个目录项但没有文件），`-r` 下改为 "项 +
+  模式重应用"（`-r d1/d*` 存 `d1\d2`、`d1\d2\d3`，无文件）；字面量
   末段目录按通配段数分档（≤1 个 → 目录+整树，≥2 个 → 仅项：`*/*/d3` 只有
   `d1\d2\d3` 没有内容）。空匹配：通配段的前一段是字面量且后面还有段时，
   该段可吃零层（`d1/*/*/d3` 由此够到 `d1\d2\d3`；`d1/*/*` 因"下一段是末段"
@@ -158,7 +159,24 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `old_volume_numbering()`（否则 RAR5
   分卷创建会在安装阶段找不到暂存卷而整次失败）。契约
   `old_numbering_is_ignored_by_rar5_and_rar13`。
-- **RAR4 的 `host_os`/`attr` 跟随写侧平台**：Unix 写 `host_os 3` + 原始 `st_mode`（低位，**不左移**），Windows 写 `host_os 2` + DOS 位（`0x1|0x2|0x4|0x20`，目录含 `0x10`；`FILE_ATTRIBUTE_NORMAL` 不落）。`platform::rar4_host_os` 是唯一的判定点。服务块同形：归档注释的 `NEWSUB CMT` 也带 `host_os`，写死 `2` 会让一份 Unix 归档逐块自相矛盾。所以 Linux 上的 RAR4 对拍现在整字节相同，`only_the_host_fields_may_follow_the_platform` 只在参考工具**确实**换了宿主风格时才遮 `host_os`/`attr`/覆盖它们的头 CRC——按两侧实际字节差触发，不按 `cfg!(windows)` 猜。契约 `crates/rar/tests/rar4_attributes.rs`（写侧字节、读侧 `st_mode` 低位、`CMT` 块）与 `the_comment_block_follows_the_writer_host` 钉住两侧。
+- **RAR4 的 `host_os`/`attr` 跟随写侧平台**：Unix 写 `host_os 3` + 原始
+  `st_mode`（低位，**不左移**），Windows 写 `host_os 2` + DOS
+  位（`0x1|0x2|0x4|0x20`，目录含 `0x10`；`FILE_ATTRIBUTE_NORMAL`
+  不落）。`platform::rar4_host_os` 是唯一的判定点。服务块同形：归档注释的
+  `NEWSUB CMT` 也带 `host_os`，写死 `2` 会让一份 Unix 归档逐块自相矛盾。所以
+  Linux 上的 RAR4
+  对拍现在整字节相同，`only_the_host_fields_may_follow_the_platform`
+  只在参考工具**确实**换了宿主风格时才遮 `host_os`/`attr`/覆盖它们的头
+  CRC——按两侧实际字节差触发，不按 `cfg!(windows)` 猜。契约
+  `crates/rar/tests/rar4_attributes.rs`（写侧字节、读侧 `st_mode` 低位、`CMT`
+  块）与 `the_comment_block_follows_the_writer_host` 钉住两侧。
+- **RAR4 目录标记在头 flags（`0x00e0`），不在
+  attr**：RAR2+（`unp_ver>=20`）的目录把 flags 窗口位全置 7；attr 的 `0x10` 只是
+  DOS 属性，Unix `st_mode` 的低位也会撞上（`0o100664` 的 attr
+  `0x81b4`），拿它判目录会把普通文件当空目录（Debian #1156755，python-rarfile
+  语料）。读侧只在 `unp_ver<20` 时回落 attr；写侧 `add_bytes("name/")` 也必须发
+  `0x00e0`。契约 `rar4_is_directory` / `directory_flag_is_host_independent` /
+  `add_bytes_directory_stamps_the_flags_marker`。
 - **`NOT_CONTENT_INDEXED`（`0x2000`）要保留**：官方只额外保留这一位，offline /
   pinned / unpinned / no-scrub 一律丢弃，不进子集。写、抽取、`lt` 首列的 `I`
   三处都要处理。
@@ -210,13 +228,24 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `(缓冲区, 绝对起点, 长度)`
   的**纯函数**，所以**区域可任意重切**：流式窗口切出的 80/128
   字节碎片仍字节精确。取证与其余解码锚点见下面「RAR5 解码」段。
-- **过滤器类型 4–7 是保留值，必须显式报错而不是静默跳过**：盘面字段 3 位（0–7），
-  但只有 0 Delta / 1 E8 / 2 E8E9 / 3 ARM 会被任何写入器产出（WinRAR 7.30/5.50/5.00、
-  7-Zip 实测止于 3；ARM 自 5.80 起停用）。unrar 给 4–7 的那些名字是**编码器选型
-  id、不是盘面语义**，也没有任何工具能产出带 4–7 的档供对拍。解码遇到 4–7 必须
+- **过滤器类型 4–7 是保留值，必须显式报错而不是静默跳过**：盘面字段 3
+  位（0–7）， 但只有 0 Delta / 1 E8 / 2 E8E9 / 3 ARM 会被任何写入器产出（WinRAR
+  7.30/5.50/5.00、 7-Zip 实测止于 3；ARM 自 5.80 起停用）。unrar 给 4–7
+  的那些名字是**编码器选型 id、不是盘面语义**，也没有任何工具能产出带 4–7
+  的档供对拍。解码遇到 4–7 必须
   `Err`（`apply_filter_decode_in_place`）——当"无过滤"返回只会解出坏字节，以 CRC
   不匹配这种难查的方式炸。写入端同样拒写（`is_supported_filter_type`）。
-- **逐块滤镜选型的成本在表的分配上，不在扫描上**：`match_cover`（4 字节哈希的贪心覆盖量）原先每次调用都 `vec![u32::MAX; 1<<16]`——64 KiB 的表、每块调用 3 次（原块、delta、x86），13.9 MB 的 `ntoskrnl` 就是 160 MB 的表初始化，实测占 `-m3` 滤镜扫描 CPU 的 72%（943 ms 里的 680 ms）。改成复用一张带**代际标记**的表（`CoverTable`：条目高 32 位存 generation，新一次调用只递增标记、不清表）后同一份语料降到 260 ms，选型逐块完全不变（四份语料归档字节一致）。另外 `delta_encode` 只读输入、自己分配输出，走通用入口 `apply_filter_encode(..., &mut block.to_vec(), ...)` 多拷贝一遍 64 KiB；x86 的 `e8_encode` 是原地变换再返回副本，用一块复用的 `scratch` 喂它即可。`-m3 -mt24` 在 `ntoskrnl` 上 340 → 321 ms、十 DLL 固实语料 1901 → 1842 ms，比率完全不变。
+- **逐块滤镜选型的成本在表的分配上，不在扫描上**：`match_cover`（4
+  字节哈希的贪心覆盖量）原先每次调用都 `vec![u32::MAX; 1<<16]`——64 KiB
+  的表、每块调用 3 次（原块、delta、x86），13.9 MB 的 `ntoskrnl` 就是 160 MB
+  的表初始化，实测占 `-m3` 滤镜扫描 CPU 的 72%（943 ms 里的 680
+  ms）。改成复用一张带**代际标记**的表（`CoverTable`：条目高 32 位存
+  generation，新一次调用只递增标记、不清表）后同一份语料降到 260
+  ms，选型逐块完全不变（四份语料归档字节一致）。另外 `delta_encode`
+  只读输入、自己分配输出，走通用入口
+  `apply_filter_encode(..., &mut block.to_vec(), ...)` 多拷贝一遍 64 KiB；x86 的
+  `e8_encode` 是原地变换再返回副本，用一块复用的 `scratch` 喂它即可。`-m3 -mt24`
+  在 `ntoskrnl` 上 340 → 321 ms、十 DLL 固实语料 1901 → 1842 ms，比率完全不变。
 
 ## 有意不追平官方
 
@@ -233,8 +262,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **`ch -rr` 就地插入时卷尾填充要丢掉**。非末卷的 `pad_volume_tail`
   补零不属于档案（ENDARC 之后没有块），插入记录时末尾只能搬到 ENDARC 的
   `data_end`；把填充一起搬过去会让我们比官方长 8 字节（这次踩过，见
-  `insert_volume_recovery_record`）。同理，用两个工具建“同名档案”才知道
-  RAR5 RR 载荷尺寸其实一致：差 3 字节是 `../f` 与 `f` 的成员名，不是奇偶。
+  `insert_volume_recovery_record`）。同理，用两个工具建“同名档案”才知道 RAR5 RR
+  载荷尺寸其实一致：差 3 字节是 `../f` 与 `f` 的成员名，不是奇偶。
 - **`rar rr` 只在 3% 上写记录是官方缺陷**：6.23/7.23 无视
   `-rr10`/`-rr20`/已有记录一律写 3%。我们**显式强度照样生效**（与 `a`
   同一套单位），裸 `-rr` 才 3%。
@@ -266,19 +295,22 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `Program aborted`；我们直接按跳过处理（不询问、继续、全跳则 exit 10）。同一
   TTY 场景与官方一致。判据在 `ops::extract` 的 `wants_prompt()` 分支里，**必须有
   非交互的 else 分支**（`options.skip_existing = true`）：漏了它 `skip_existing`
-  保持默认 false，脚本里一句 `rar x arc` 就会**静默覆盖**已存在的文件（实测退 0、
-  内容被换掉），正好是"没让我覆盖却覆盖了"的坏事。`-idq` 仍按"静默即回答 Yes"
-  覆盖，`-o+`/`-y` 照旧覆盖。契约
+  保持默认 false，脚本里一句 `rar x arc` 就会**静默覆盖**已存在的文件（实测退
+  0、 内容被换掉），正好是"没让我覆盖却覆盖了"的坏事。`-idq` 仍按"静默即回答
+  Yes" 覆盖，`-o+`/`-y` 照旧覆盖。契约
   `crates/rar-cli/tests/cli_behavior/parity2.rs::extracting_without_a_console_skips_an_existing_file`。
-- **RAR4 成员注释（`cf`）是 `CMT` 子块，不是 `COMM_HEAD`**：member 数据之后是一个
-  `NEWSUB`（0x7a）`CMT` 块，`attr` 最高位（`0x80000000`）标记「属于成员」
-  （归档注释同形但该位为 0），flag 上带 `FHD_SOLID`（0x0010），payload 用 `0x33`
-  或 `0x30` 均可（4.20 实测都能 `v` 出 `Comment:`）。旧实现写的是独立
-  `COMM_HEAD`（0x75），官方 3.93/4.20 的 `v` 根本看不见（`t`/`x` 之所以
-  `All OK` 是因为它们忽略未知块），读取侧也不认官方布局、还会把成员注释误当
-  归档注释——回归 `rar4_edit::tests::basic::member_comment_uses_the_official_cmt_block_layout`。
+- **RAR4 成员注释（`cf`）是 `CMT` 子块，不是 `COMM_HEAD`**：member
+  数据之后是一个 `NEWSUB`（0x7a）`CMT` 块，`attr`
+  最高位（`0x80000000`）标记「属于成员」 （归档注释同形但该位为 0），flag 上带
+  `FHD_SOLID`（0x0010），payload 用 `0x33` 或 `0x30` 均可（4.20 实测都能 `v` 出
+  `Comment:`）。旧实现写的是独立 `COMM_HEAD`（0x75），官方 3.93/4.20 的 `v`
+  根本看不见（`t`/`x` 之所以 `All OK`
+  是因为它们忽略未知块），读取侧也不认官方布局、还会把成员注释误当
+  归档注释——回归
+  `rar4_edit::tests::basic::member_comment_uses_the_official_cmt_block_layout`。
   pre-RAR3（`unp_ver`<29）仍是嵌套 `COMM_HEAD` 布局，多卷成员注释继续拒绝。
-  `-hp` 时头被 header 加密、payload 是自己的 AES 流（与归档注释同一套两条加密层）。
+  `-hp` 时头被 header 加密、payload 是自己的 AES
+  流（与归档注释同一套两条加密层）。
 - **`-ed` / `-ed1` 语义**：`-ed` 是「完全不写目录记录」（属性丢失），`-ed1` 才是
   「只排除不含文件的目录」（子树有文件的目录保留）。
 - **Windows 联接点的 redirect 目标串**：我们写原始路径（反斜杠），WinRAR 写 NT
@@ -311,8 +343,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   文本、`-mt1`、匹配查找器优化后：18.9 s vs 5.0 s）。
 - **`u`/`f` 的时间比较要看到纳秒**：官方比较的是完整时间戳，源文件在同
   一秒内被改成 `…:00.900`、归档里存的是 `…:00.100` 时，`Rar.exe u` 仍然替换成员
-  （实测 `-ma4`/`-ma5` 都是）。只比整秒会走到「no files to Updated」退 10 并留下旧
-  内容。实现按 `Entry::mtime_ns()`（`None` 表示归档只存到秒）分两档：
+  （实测 `-ma4`/`-ma5` 都是）。只比整秒会走到「no files to Updated」退 10
+  并留下旧 内容。实现按 `Entry::mtime_ns()`（`None` 表示归档只存到秒）分两档：
   `source_ns > archived_ns` 也算更新。RAR4 头只存 2 秒精度的 DOS 时间，纳秒来自
   `FILE_TIME` 额外记录，所以老归档天然退回整秒比较。契约
   `cli_update_replaces_a_source_that_changed_within_the_same_second`。
@@ -333,21 +365,93 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `cli_directory_members_carry_no_trailing_separator`。
 - **`-idn` 仍不生效、`-idc` 恒等效**（我们不打印官方版权/Trial 横幅）、`-iver`
   文案与官方不同；`rar r` 对载荷损坏的处置见上。
-- **`rar d` 的成员参数是掩码，不是字面名**：`*`/`?` 生效、`\` 当分隔符、裸目录名连子树带目录条目一起删（实测 6.23：`d d` 删 `d\a.txt d\sub\b.txt d\sub d`，留 `keep.txt`）；名单里有的名字没命中就跳过、只要有一个命中就 exit 0，全部没命中才是 `No files to delete`（exit 10）；重复名字继续删后续同名成员，删完再遇到同名**不算错**。实现对 `d` 走 `editor_delete_selector_plan`（`crates/rar-cli/src/bin/rar/edit.rs`），内部只剩「精确名 + 必存在」语义的 `editor_delete_plan` 保留给替换/更新/超量版本丢弃那些已经算好名的路径。**唯一不追平**的官方怪癖：带尾斜杠的名字（`d/`、`sub/`）在官方会匹配一切并删空归档（6.23 与 7.23 一致，`Erasing empty archive`），我们只把它当普通选择器：去尾斜杠后删该子树，没命中就 `member not found` 退 10。契约 `cli_delete_expands_directories_and_masks`。
-- **成员掩码的匹配面按官方实测对齐**：无分隔符的掩码（`d*`、`*sub*`）只比**基本名**，因此 `d*` 命中目录条目 `src/d` 而不命中 `src/d/a.txt`、`src*` 只命中 `src` 本身；带分隔符的掩码比**完整存储路径**，且**位于段首的 `*` 会跨分隔符**（`src\*b.txt` 命中 `src/d/sub/b.txt`），跟在字面量后的 `*` 不跨（`src/d/s*` 只命中 `src/d/sub`）。31 条掩码与 UnRAR 6.23 `lb` 逐条比对全部一致。实现在 `crates/rar-cli/src/selector.rs`（`mask_match` 的 `crosses` 判定 + `name_matches` 的两分支），单测 `masks_match_the_stored_path_or_the_basename_but_never_a_subtree`。旧实现是「掩码一律再兜底比一次基本名」，会让 `d*` 命中整棵子树，已废弃。
-- **「什么都没解出来」的退出码分两种**：`-o-` 是用户显式选择，官方 6.23/7.23 的 `Rar.exe x -o-` 与 `UnRAR.exe x -o-` 在「所有成员都已存在」时都 **exit 0**（只打印 `All OK`），所以我们也不再退 10；只有 `-f`/`-u` 把候选集过滤空（目标都比归档新）时才退 **10**（`No files to extract`）。实现在 `crates/rar-cli/src/bin/{rar/extract.rs,unrar.rs}` 的 `report.written_count() == 0 && report.skipped_count() > 0` 分支，靠 `ExtractRequest::explicit_overwrite_never` 区分，契约 `cli_all_skipped_exit_codes_match_the_official_tools`、`cli_overwrite_never_skips_existing_files`、`cli_repeated_switches_last_wins`。注意同一批情形里 `x -u` 的**非静默**官方行为是逐文件询问覆盖（无 tty 时 `Program aborted`、exit 255），那是交互语义，不是本仓库的差异项。
-- **`rar s` 覆盖已存在的 `<base>.exe` 前要问**：官方 6.23 打印 `Overwrite base.exe ?` 与 `[Y]es, [N]o, [A]ll, n[E]ver, [R]ename, [Q]uit`（`-idq` 下也打印），`y` 覆盖并补 ` OK`、`n` 不写且仍 `Done` + exit 0、无法识别的答复重问、**读到 EOF 就 `Program aborted` + exit 255**（`-idq` 下不打印这句）。我们照此实现 `crates/rar-cli/src/bin/rar/sfx.rs` 的 `confirm_sfx_overwrite`：无控制台（`output::interactive()` 为假）直接当 EOF 退 255，否则问同一句；`-y` 跳过询问。`r`/rename 未实现，会被当成无法识别而重问。契约 `cli_sfx_asks_before_replacing_an_existing_exe`。另外官方控制台 SFX 无法用来对拍：6.23 只带 GUI 版 `Default.SFX`（忽略 `-t`/`-?`、静默解压），`WinCon.SFX` 只在 2-90 里且是 16 位 NE（x64 跑不起来），所以 `rar-sfx` 存根按 WinCon 文档语义实现。
-- **`-n`/`-x` 的掩码与成员选择器同一条规则，且目录条目也算**：实测 6.23，`a -n*` 会写入 `t` 与 `t/sub` 两个目录条目，`a -n*.txt` 一个目录都不写（`*.txt` 不比中目录基本名），`a -ns*` 只写目录 `t/sub`（掩码无分隔符 → 比基本名），`a -n*f1.txt` 写 `t/f1.txt`，`a -nt\sub` 连子树一起写，`a -nsub` 什么都不写（无通配的掩码比完整存储路径，`sub` ≠ `t/sub`）。实现走 `crates/rar-cli/src/name_policy.rs` 的 `file_kept`/`dir_entry_kept`/`dir_subtree_skipped`，三者统一调 `crate::selector::name_matches`（旧实现直接调 `mask_match`，导致 `-ns*`/`-n?ub` 一个都不中、`-n*` 丢掉所有目录条目、`-nsub\f3.txt` 误中）。21 条掩码与官方逐条比对一致，契约 `cli_path_switches_and_filters`。
-- **`rn` 的旧名既不区分匹配失败也不区分分隔符**：官方 6.23 把成对的名字当**过滤器**，`Rar.exe rn a.rar gone.txt new.txt` 打印 `Done` 并 **exit 0**（不是错误），只有真正改到成员时才输出 `Renaming ...`；旧名接受**两种分隔符**（`src\a.txt` 与 `src/a.txt` 等价，实测两者都能改名）。注意官方**只**认平台分隔符这一点在其它命令上成立（`UnRAR x/lb` 用 `/` 选 `src/d/a.txt` 会一个都不命中，`Rar.txt` 第 2565 行写明日志掩码的尾分隔符 `\\` 仅 Windows、`/` 仅 Unix），但 `rn` 是例外；我们统一两种都收。`rn` 全部没命中时我们与官方一样 exit 0（`cmd_rename` 在 `plan.is_empty()` 时提前返回），名字统一走 `normalized_name()`（折 `\`→`/`、去尾分隔符）。契约 `cli_rename_skips_unmatched_pairs_and_accepts_both_separators`。
-- **`-df` 连空目录一起删**：官方 `Rar.exe a -df arc.rar src` 结束后 `src` 整个消失，而我们只删文件、把目录留在原地（旧注释还写着「directories are left in place, like WinRAR」，是错的）。官方对「目录里还剩被 `-x` 排除的文件」会打印 `Cannot delete src\sub` 与 `Directory is not empty` 并**保持 exit 0**，这一点也照做：`crates/rar-cli/src/common.rs` 的 `delete_empty_source_dirs` 按路径深度倒序 `remove_dir`，非空就静默跳过，`a` 与 `u` 两条 `-df` 路径都接上了。契约 `cli_delete_after_df_removes_empty_source_directories`。
-- **`-mt` / `--threads` 不设上限**：官方 `Rar.exe`/`UnRAR.exe`（6.23、7.23 实测）拒绝 `-mt65`+（退 7），但我们接受任意正整数，只拒 0 与非数字；worker 池按宿主 `available_parallelism` clamp、OS 拒绝时退回单线程（`parallel::build_pool`），所以 `-mt100` 在 128 核机器上正常、也不会 panic。这是**有意不追平官方**，别按官方把它修回 64。
+- **`rar d` 的成员参数是掩码，不是字面名**：`*`/`?` 生效、`\`
+  当分隔符、裸目录名连子树带目录条目一起删（实测 6.23：`d d` 删
+  `d\a.txt d\sub\b.txt d\sub d`，留
+  `keep.txt`）；名单里有的名字没命中就跳过、只要有一个命中就 exit
+  0，全部没命中才是 `No files to delete`（exit
+  10）；重复名字继续删后续同名成员，删完再遇到同名**不算错**。实现对 `d` 走
+  `editor_delete_selector_plan`（`crates/rar-cli/src/bin/rar/edit.rs`），内部只剩「精确名 +
+  必存在」语义的 `editor_delete_plan`
+  保留给替换/更新/超量版本丢弃那些已经算好名的路径。**唯一不追平**的官方怪癖：带尾斜杠的名字（`d/`、`sub/`）在官方会匹配一切并删空归档（6.23
+  与 7.23
+  一致，`Erasing empty archive`），我们只把它当普通选择器：去尾斜杠后删该子树，没命中就
+  `member not found` 退 10。契约 `cli_delete_expands_directories_and_masks`。
+- **成员掩码的匹配面按官方实测对齐**：无分隔符的掩码（`d*`、`*sub*`）只比**基本名**，因此
+  `d*` 命中目录条目 `src/d` 而不命中 `src/d/a.txt`、`src*` 只命中 `src`
+  本身；带分隔符的掩码比**完整存储路径**，且**位于段首的 `*`
+  会跨分隔符**（`src\*b.txt` 命中 `src/d/sub/b.txt`），跟在字面量后的 `*`
+  不跨（`src/d/s*` 只命中 `src/d/sub`）。31 条掩码与 UnRAR 6.23 `lb`
+  逐条比对全部一致。实现在 `crates/rar-cli/src/selector.rs`（`mask_match` 的
+  `crosses` 判定 + `name_matches` 的两分支），单测
+  `masks_match_the_stored_path_or_the_basename_but_never_a_subtree`。旧实现是「掩码一律再兜底比一次基本名」，会让
+  `d*` 命中整棵子树，已废弃。
+- **「什么都没解出来」的退出码分两种**：`-o-` 是用户显式选择，官方 6.23/7.23 的
+  `Rar.exe x -o-` 与 `UnRAR.exe x -o-` 在「所有成员都已存在」时都 **exit
+  0**（只打印 `All OK`），所以我们也不再退 10；只有 `-f`/`-u`
+  把候选集过滤空（目标都比归档新）时才退 **10**（`No files to extract`）。实现在
+  `crates/rar-cli/src/bin/{rar/extract.rs,unrar.rs}` 的
+  `report.written_count() == 0 && report.skipped_count() > 0` 分支，靠
+  `ExtractRequest::explicit_overwrite_never` 区分，契约
+  `cli_all_skipped_exit_codes_match_the_official_tools`、`cli_overwrite_never_skips_existing_files`、`cli_repeated_switches_last_wins`。注意同一批情形里
+  `x -u` 的**非静默**官方行为是逐文件询问覆盖（无 tty 时 `Program aborted`、exit
+  255），那是交互语义，不是本仓库的差异项。
+- **`rar s` 覆盖已存在的 `<base>.exe` 前要问**：官方 6.23 打印
+  `Overwrite base.exe ?` 与
+  `[Y]es, [N]o, [A]ll, n[E]ver, [R]ename, [Q]uit`（`-idq` 下也打印），`y`
+  覆盖并补 `OK`、`n` 不写且仍 `Done` + exit 0、无法识别的答复重问、**读到 EOF 就
+  `Program aborted` + exit 255**（`-idq` 下不打印这句）。我们照此实现
+  `crates/rar-cli/src/bin/rar/sfx.rs` 的
+  `confirm_sfx_overwrite`：无控制台（`output::interactive()` 为假）直接当 EOF 退
+  255，否则问同一句；`-y` 跳过询问。`r`/rename
+  未实现，会被当成无法识别而重问。契约
+  `cli_sfx_asks_before_replacing_an_existing_exe`。另外官方控制台 SFX
+  无法用来对拍：6.23 只带 GUI 版 `Default.SFX`（忽略
+  `-t`/`-?`、静默解压），`WinCon.SFX` 只在 2-90 里且是 16 位 NE（x64
+  跑不起来），所以 `rar-sfx` 存根按 WinCon 文档语义实现。
+- **`-n`/`-x` 的掩码与成员选择器同一条规则，且目录条目也算**：实测 6.23，`a -n*`
+  会写入 `t` 与 `t/sub` 两个目录条目，`a -n*.txt` 一个目录都不写（`*.txt`
+  不比中目录基本名），`a -ns*` 只写目录 `t/sub`（掩码无分隔符 →
+  比基本名），`a -n*f1.txt` 写 `t/f1.txt`，`a -nt\sub` 连子树一起写，`a -nsub`
+  什么都不写（无通配的掩码比完整存储路径，`sub` ≠ `t/sub`）。实现走
+  `crates/rar-cli/src/name_policy.rs` 的
+  `file_kept`/`dir_entry_kept`/`dir_subtree_skipped`，三者统一调
+  `crate::selector::name_matches`（旧实现直接调 `mask_match`，导致
+  `-ns*`/`-n?ub` 一个都不中、`-n*` 丢掉所有目录条目、`-nsub\f3.txt` 误中）。21
+  条掩码与官方逐条比对一致，契约 `cli_path_switches_and_filters`。
+- **`rn` 的旧名既不区分匹配失败也不区分分隔符**：官方 6.23
+  把成对的名字当**过滤器**，`Rar.exe rn a.rar gone.txt new.txt` 打印 `Done` 并
+  **exit 0**（不是错误），只有真正改到成员时才输出
+  `Renaming ...`；旧名接受**两种分隔符**（`src\a.txt` 与 `src/a.txt`
+  等价，实测两者都能改名）。注意官方**只**认平台分隔符这一点在其它命令上成立（`UnRAR x/lb`
+  用 `/` 选 `src/d/a.txt` 会一个都不命中，`Rar.txt` 第 2565
+  行写明日志掩码的尾分隔符 `\\` 仅 Windows、`/` 仅 Unix），但 `rn`
+  是例外；我们统一两种都收。`rn` 全部没命中时我们与官方一样 exit 0（`cmd_rename`
+  在 `plan.is_empty()` 时提前返回），名字统一走 `normalized_name()`（折
+  `\`→`/`、去尾分隔符）。契约
+  `cli_rename_skips_unmatched_pairs_and_accepts_both_separators`。
+- **`-df` 连空目录一起删**：官方 `Rar.exe a -df arc.rar src` 结束后 `src`
+  整个消失，而我们只删文件、把目录留在原地（旧注释还写着「directories are left
+  in place, like WinRAR」，是错的）。官方对「目录里还剩被 `-x`
+  排除的文件」会打印 `Cannot delete src\sub` 与 `Directory is not empty`
+  并**保持 exit 0**，这一点也照做：`crates/rar-cli/src/common.rs` 的
+  `delete_empty_source_dirs` 按路径深度倒序 `remove_dir`，非空就静默跳过，`a` 与
+  `u` 两条 `-df` 路径都接上了。契约
+  `cli_delete_after_df_removes_empty_source_directories`。
+- **`-mt` / `--threads` 不设上限**：官方 `Rar.exe`/`UnRAR.exe`（6.23、7.23
+  实测）拒绝 `-mt65`+（退 7），但我们接受任意正整数，只拒 0 与非数字；worker
+  池按宿主 `available_parallelism` clamp、OS
+  拒绝时退回单线程（`parallel::build_pool`），所以 `-mt100` 在 128
+  核机器上正常、也不会 panic。这是**有意不追平官方**，别按官方把它修回 64。
 
 ## RAR4 读取
 
-- **目录标志与 host 无关**：成员是目录，要么 `file_attr & 0x10`（host 0/1/2/4 的
-  DOS 位），要么高位属性字是 Unix 目录模式（host 3/5）——两者是**并集**，不按 host
-  分流。旧的 host 二选一实现把 OS/2/Mac 的目录读成 0 字节文件；UnRAR 6.23 对
-  host=0..4 一律按并集判定。契约 `directory_flag_is_host_independent`。
+- **目录标志与 host 无关**：RAR2+（`unp_ver>=20`）只看 flags 的窗口位
+  `0x00e0`（全 7 即目录）；`file_attr & 0x10` 只在 `unp_ver<20` 时回落。读侧
+  不按 host 分流：Unix `st_mode` 低位与 DOS 位都可能撞上 `0x10`，拿 attr
+  判目录会把 普通文件（`0o100664`）读成空目录（Debian #1156755），旧的 host
+  二选一实现则会 把 OS/2/Mac 的目录读成 0 字节文件。契约
+  `directory_flag_is_host_independent` 覆盖两类宿主与 `unp_ver` 边界。
 - **`lt` 的 `Details:` 对 legacy 容器一律 `RAR 4`**（不论成员 `unp_ver`：`-ma15`
   的 v15 成员也是 `RAR 4`；RAR13 是 `RAR 1.4`、RAR5 是 `RAR 5`）——UnRAR 6.23
   实测。旧代码对 legacy 打 `RAR 1.5`。
@@ -362,17 +466,19 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 
 - **两段式：解符号与回放分开，四槽缓存只在回放里轮转**：`FUN_14007ab9c` 把符号
   翻成 0x10 字节记录（`+0` 类型、`+2` u16 长度、`+8` u64 距离），`FUN_140074aec`
-  回放产出明文——距离缓存的四个槽是回放的 `param_1[0x16..0x19]`（`ctx+0xb0..0xc8`），
-  第一段一次也不碰它们。记录 1 = 新距离（整体下移一格再放入 `[0x16]`）、2 = 重复
-  （取 `[0x16]`，不轮转）、3 = 缓存引用（`i` 落在 0..3，把 `[0..i]` 下移一格、被选
-  的放回 `[0]`，是**前缀内前移**而不是"只动被选槽"）。这与我们的
-  `dist_cache_push` / `dist_cache_touch` 逐条一致。
+  回放产出明文——距离缓存的四个槽是回放的
+  `param_1[0x16..0x19]`（`ctx+0xb0..0xc8`）， 第一段一次也不碰它们。记录 1 =
+  新距离（整体下移一格再放入 `[0x16]`）、2 = 重复 （取 `[0x16]`，不轮转）、3 =
+  缓存引用（`i` 落在 0..3，把 `[0..i]` 下移一格、被选 的放回
+  `[0]`，是**前缀内前移**而不是"只动被选槽"）。这与我们的 `dist_cache_push` /
+  `dist_cache_touch` 逐条一致。
 - **记录类型 4 就是滤镜记录，不是匹配**：一条记录只装 u16 + u64，所以滤镜跨
   **两条** 4 号记录（第一条带类型位与 `block_start`，第二条带 `channels` 与
-  `block_length`）。拼回载荷后
-  由 `FUN_140071e34` 入队（0x18 字节/条，上限 0x1fff，满了先 `FUN_140077740` 刷出），
-  应用走 `FUN_140072510`（delta 按通道逐字节累加、x86 扫 `0xE8`）。四个字段与我们
-  `crates/rar/src/codec/modern/lzss_huff/decoder/tables.rs::parse_filter` 逐项相同。
+  `block_length`）。拼回载荷后 由 `FUN_140071e34` 入队（0x18 字节/条，上限
+  0x1fff，满了先 `FUN_140077740` 刷出）， 应用走 `FUN_140072510`（delta
+  按通道逐字节累加、x86 扫 `0xE8`）。四个字段与我们
+  `crates/rar/src/codec/modern/lzss_huff/decoder/tables.rs::parse_filter`
+  逐项相同。
 - **队列满不会丢条目，所以我们不需要上限**：`FUN_140071e34` 满时先调
   `FUN_140077740` 把在队条目全部应用（应用后游标回队首），仍然满才复位游标。
   滤镜变换只依赖它自己的跨度，提前应用与延后应用等价，因此我们按
@@ -382,12 +488,13 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   置 1（粘性），该子流此后走融合解码 `FUN_14007b430`，不再生成 0x10 字节记录。
   两形态共用滤镜入队/刷出与载荷解析，产出必然相同——大流省掉每条记录的数组，小流
   用两次遍历换更少内存。
-- **取证方法**：把 `Rar723.exe` 本体丢进 IDA，扫 `0x2cdd` / `0x2cde` / `0x2cd8` /
-  `0x2cda` 的立即数用法，确认 `+0x2cdd` 的写点只有 `sub_14007A6C4` 一处；落地验证
-  用「2 MiB 随机 + 6 MiB 零 + 8 MiB 外复制同一段」的样例（官方 7.23
-  `-m5 -md64m` 得 2,102,692 B），我们 `t`/`x` 回环逐字节一致。
-- **读完整个函数再下结论**：`FUN_140074aec` 有 440 行，类型 4 分支在**第 429 行**；
-  先前两次错误结论（"没有 type 4 分支"、"type 4 是延迟拷贝"）都来自只读前 400 行。
+- **取证方法**：把 `Rar723.exe` 本体丢进 IDA，扫 `0x2cdd` / `0x2cde` / `0x2cd8`
+  / `0x2cda` 的立即数用法，确认 `+0x2cdd` 的写点只有 `sub_14007A6C4`
+  一处；落地验证 用「2 MiB 随机 + 6 MiB 零 + 8 MiB 外复制同一段」的样例（官方
+  7.23 `-m5 -md64m` 得 2,102,692 B），我们 `t`/`x` 回环逐字节一致。
+- **读完整个函数再下结论**：`FUN_140074aec` 有 440 行，类型 4 分支在**第 429
+  行**； 先前两次错误结论（"没有 type 4 分支"、"type 4 是延迟拷贝"）都来自只读前
+  400 行。
 
 ## 提取与安全
 
@@ -402,35 +509,41 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **固实链里的空成员没有自己的块**：`decode_until(target)` 的循环条件是
   `while current_pos < target`，0 字节成员一次都不进循环，于是上一成员的
   `block_mode`（可能是 `Ppmd`）被 `finish_member` 继续吃，报
-  `PPMd member has trailing data`——只在我们自己写的 `-ma4 -s` 链上（可压成员后紧跟空文件）
-  复现；同一档官方 `Rar.exe t` / `UnRAR.exe x` 都是 `All OK`。官方给空成员写的是
-  2 字节尾巴（`fe 80`，所在成员头 bit0=1 表示 PPMd）且自己从不读它，我们写的是
-  15 字节自造块，同样不读。修法：`decode_member` / `decode_member_streaming_to` 在
+  `PPMd member has trailing data`——只在我们自己写的 `-ma4 -s`
+  链上（可压成员后紧跟空文件） 复现；同一档官方 `Rar.exe t` / `UnRAR.exe x` 都是
+  `All OK`。官方给空成员写的是 2 字节尾巴（`fe 80`，所在成员头 bit0=1 表示
+  PPMd）且自己从不读它，我们写的是 15
+  字节自造块，同样不读。修法：`decode_member` / `decode_member_streaming_to` 在
   `output_size == 0` 时直接返回并置 `in_lz_block = false`，**不要**改成
   `read_tables()`——那样反而读不动官方那 2 字节尾巴，会报
   `RAR 2.9 bitstream is truncated`。契约
   `rar4_create::create_rar4_solid_empty_member_keeps_the_chain_readable`。
 
 - **解压写不进去是 create 错（9），不是 I/O 错（6）**：目标目录拒绝写入时，
-  旧代码把 `create_dir_all`/`canonicalize`/`create_new` 探针/`create_temp` 的错误
-  原样冒成 `RarError::Io`，CLI 打 `I/O error: 拒绝访问。 (os error 5)` 退 6；官方打
-  `Cannot create <成员>` + 原因退 9。这四处现在都包成 `RarError::create(dest_path, …)`，
-  消息里带成员名。别顺手把它做成"任意 `PermissionDenied` 都算 9"：打开归档被拒是 6
-  （`open_denied` 那条），两类错误的差别是"读不到归档"与"写不进目标"。
+  旧代码把 `create_dir_all`/`canonicalize`/`create_new` 探针/`create_temp`
+  的错误 原样冒成 `RarError::Io`，CLI 打 `I/O error: 拒绝访问。 (os error 5)` 退
+  6；官方打 `Cannot create <成员>` + 原因退 9。这四处现在都包成
+  `RarError::create(dest_path, …)`， 消息里带成员名。别顺手把它做成"任意
+  `PermissionDenied` 都算 9"：打开归档被拒是 6 （`open_denied`
+  那条），两类错误的差别是"读不到归档"与"写不进目标"。
 
 - **成员路径上的链接一律换成真目录/真文件，绝不穿过去写**：官方 7.23 解
-  `sub/c.txt` 到目标目录时，若 `sub` 是 junction/symlink（指向目标外或目标内都一样），
+  `sub/c.txt` 到目标目录时，若 `sub` 是
+  junction/symlink（指向目标外或目标内都一样），
   它删掉链接、建真目录、文件落在目标里；我们原先对"指向外"的那种直接
-  `security: entry ... resolves outside the destination directory` 退 2、整轮中止，
-  对"指向内"的则穿过链接写进链接目标——两条都与官方不一致。现在
+  `security: entry ... resolves outside the destination directory` 退
+  2、整轮中止， 对"指向内"的则穿过链接写进链接目标——两条都与官方不一致。现在
   `dest::replace_linked_ancestors` 在包含性检查之前把父链上的目录链接换成真目录
-  （Windows 用 `FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT` 判目录链接，
-  **不能**用 `is_dir()`——reparse 位会压过目录位，`symlink_metadata().is_dir()` 对它
-  返回 false；再用 `fs::read_link` 成功与否排除云客户端那种"目录形状但不是链接"的
-  reparse 点，否则会把用户的同步目录删掉），目录成员也走
-  `members::materialize_directory` 的同一条替换。硬链接是反向差异：官方会**穿过硬
+  （Windows 用 `FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT`
+  判目录链接， **不能**用 `is_dir()`——reparse
+  位会压过目录位，`symlink_metadata().is_dir()` 对它 返回 false；再用
+  `fs::read_link` 成功与否排除云客户端那种"目录形状但不是链接"的 reparse
+  点，否则会把用户的同步目录删掉），目录成员也走
+  `members::materialize_directory`
+  的同一条替换。硬链接是反向差异：官方会**穿过硬
   链接**改到外部原件，我们按"替换"处理，外部原件不动——这条保留，因为我们更安全。
-  契约 `crates/rar-cli/tests/cli_behavior/parity2.rs::extracting_through_a_directory_junction_replaces_the_link`。
+  契约
+  `crates/rar-cli/tests/cli_behavior/parity2.rs::extracting_through_a_directory_junction_replaces_the_link`。
 
 - **不安全链接目标只跳过该链接、不中止整轮**（记进
   `ExtractionReport::refused`，与 `-o-` 的 `skipped` 分开，exit 1）；
@@ -446,10 +559,10 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `.`/空格 → `_`，组件整体等于保留设备名 → 前加 `_`，带扩展名的
   `aux.txt`/`NUL.log`
   不动。`-oni`（`ExtractOptions::allow_incompatible_names`）跳过设备名前缀，但
-  `:` 与尾部点/空格仍归一（我们选不丢名字的安全处理）。
-  空名与 NUL 仍拒。**`..` 与开头的分隔符不是拒绝而是"夹紧"**：官方解
-  `/abs/a.txt` 落 `abs/a.txt`、`../../a.txt` 落 `a.txt`、`sub/../a.txt` 落
-  `a.txt`（`..` 弹掉上一级，在根上直接丢），我们原先整轮
+  `:` 与尾部点/空格仍归一（我们选不丢名字的安全处理）。 空名与 NUL 仍拒。**`..`
+  与开头的分隔符不是拒绝而是"夹紧"**：官方解 `/abs/a.txt` 落
+  `abs/a.txt`、`../../a.txt` 落 `a.txt`、`sub/../a.txt` 落 `a.txt`（`..`
+  弹掉上一级，在根上直接丢），我们原先整轮
   `security: … contains a '..' traversal component` 退 2、一个文件都不出——官方
   用 `-ap..\` 造的归档我们根本解不出来。现在 `sanitize_archive_path_corrected`
   同样夹紧（弹栈实现，永远不会越过根），空路径仍拒。官方的
@@ -458,8 +571,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **目的地类型冲突两个方向都要成功**：文件压同名空目录 → 删空目录再装；
   目录压同名文件 → 删文件再建；**非空目录**才报 `Cannot create` + exit
   9（`ErrorCode::Create`）。安装失败一律清掉暂存文件。Windows 上有三处
-  `ACCESS_DENIED` 会冒充"别的原因"，都得单独处理：`create_new` 撞**已存在的目录**
-  报 5 而不是 `AlreadyExists`（`materialize_member_file` 的探测因此要先
+  `ACCESS_DENIED` 会冒充"别的原因"，都得单独处理：`create_new`
+  撞**已存在的目录** 报 5 而不是 `AlreadyExists`（`materialize_member_file`
+  的探测因此要先
   `!dest_path.is_dir()`，否则模型冲突路径根本走不到安装那步）；`ReplaceFileW`
   不肯盖**只读**文件（POSIX `rename` 可以），覆盖前要先 `clear_readonly`——只在
   Windows 做，Unix 上 `rename` 本来就能盖，而写只读**归档**必须仍然报错（官方
@@ -478,90 +592,105 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   与压缩成员同样走 spill。
 - **`-mcde+` 按 64 KiB 块二选一**，记录**不相交**（重叠记录会被官方 UnRAR 拒）；
   缓冲与流式两条路径都如此。
-- **KDF strength 上限 2²⁴ 是 DoS 护栏，不是待补功能**：ENCR 头/记录里的 `strength`
-  是来自不信任归档的 1 字节；`derive_keys` 要跑 `2^strength` 次 HMAC，所以解析处
-  把它封顶在 `MAX_KDF_COUNT_LOG = 24`（`crypto/rar50.rs`，头加密与成员加密两处解析
+- **KDF strength 上限 2²⁴ 是 DoS 护栏，不是待补功能**：ENCR 头/记录里的
+  `strength` 是来自不信任归档的 1 字节；`derive_keys` 要跑 `2^strength` 次
+  HMAC，所以解析处 把它封顶在
+  `MAX_KDF_COUNT_LOG = 24`（`crypto/rar50.rs`，头加密与成员加密两处解析
   都查），超过直接 `Err`——否则恶意档写 255 能触发天量迭代拖死进程。写侧默认
   2¹⁵；WinRAR 控制台没有抬升迭代的开关，没有已知实现产出 >24 的档，所以正常归档
   不会撞到它。读写两侧现在各有一个旋钮：写侧 `CreateOptions::kdf_strength`
-  （`WriterOptions::kdf_strength`，默认 15，`0..=24`，超过在 `validate_combinations`
-  就拒），读侧 `ExtractOptions::max_kdf_strength`（默认 24＝格式上限，只能往小调，
+  （`WriterOptions::kdf_strength`，默认 15，`0..=24`，超过在
+  `validate_combinations` 就拒），读侧 `ExtractOptions::max_kdf_strength`（默认
+  24＝格式上限，只能往小调，
   用于批量处理不信任归档）。读侧的三个入口都要查，漏一个就等于没封顶：成员 ENCR
-  记录（`payload::read_packed`）、"STM" 服务记录（`read_streams_with`）、
-  归档级 ENCR 头（`headers::derive_header_key` 走 `CatalogBuilder`，因为那一处是
-  在扫描期就派生密钥，`ExtractOptions` 还没机会生效；`ArchiveReader::open_with` 因此
-  经 `RarArchive::open_capped` 在扫描前把上限装进 `read_ctx`）。
+  记录（`payload::read_packed`）、"STM" 服务记录（`read_streams_with`）、 归档级
+  ENCR 头（`headers::derive_header_key` 走 `CatalogBuilder`，因为那一处是
+  在扫描期就派生密钥，`ExtractOptions` 还没机会生效；`ArchiveReader::open_with`
+  因此 经 `RarArchive::open_capped` 在扫描前把上限装进 `read_ctx`）。
 
 - **随机数只有一处来源，且不用于文件名**：盐与 IV 全部来自 `rand::fill`
-  （`ThreadRng`，ChaCha12，OS 播种，`rand 0.10` 文档明确它是密码学安全的），共 6 处：
-  `crypto/rar50.rs`（成员 salt+IV）、`archive/engine.rs` 与 `archive/create.rs`、
-  `archive/mod.rs`（头加密 IV）、`format/rar4/write/encode.rs`、`format/rar4/comment.rs`
-  （RAR29/注释 8 字节盐）。两个容易改错的地方：暂存文件名是**计数器 + `create_new`**
+  （`ThreadRng`，ChaCha12，OS 播种，`rand 0.10` 文档明确它是密码学安全的），共 6
+  处： `crypto/rar50.rs`（成员 salt+IV）、`archive/engine.rs` 与
+  `archive/create.rs`、 `archive/mod.rs`（头加密
+  IV）、`format/rar4/write/encode.rs`、`format/rar4/comment.rs` （RAR29/注释 8
+  字节盐）。两个容易改错的地方：暂存文件名是**计数器 + `create_new`**
   （`.name.N.tmp`，O_EXCL），可预测是有意的——预置同名文件/链接只会让调用失败并进位，
   换成随机名反而不利于崩溃后找回；恢复记录的 8 字节 nonce 也是**故意确定**的
   （`crc64` of 首个 parity 分片，`recovery/rar50/encode.rs` 两处），官方用
   `CryptGenRandom` 但 repair 会忽略该字段，写随机值只会让 `-rr` 输出不可复现。
-  另外 `ThreadRng` 文档说明"fork 后不会自动重播种"：本库不在 `fork` 后继续用同一个
-  `ThreadRng`（没有 fork 的服务端用法），若将来引入必须显式 `reseed`。
-  历史档的 `rar15/20/30` 加密按格式就是弱算法，只能读，不能用来写新档。
+  另外 `ThreadRng` 文档说明"fork 后不会自动重播种"：本库不在 `fork`
+  后继续用同一个 `ThreadRng`（没有 fork 的服务端用法），若将来引入必须显式
+  `reseed`。 历史档的 `rar15/20/30`
+  加密按格式就是弱算法，只能读，不能用来写新档。
 
 - **缺卷不是损坏，别用"容错扫描"兜底**：分卷集少了一卷时，块级扫描在
   "数据延续到下一卷"处停下，容错（salvage）扫描会把该成员丢掉，于是目录为空——
-  修之前 `t` 因此退出 10 且不打任何消息、`x` 直接退出 0（看起来成功），这在脚本里
-  等于把坏集当完好。官方 6.23/7.23 对"给了 `part1`、少一卷"一律：`t`/`x`/`p` 退出
-  6，打 `Cannot find volume <缺失的那一卷>` 与 `<成员> - checksum error`；`l` 照常
+  修之前 `t` 因此退出 10 且不打任何消息、`x` 直接退出
+  0（看起来成功），这在脚本里 等于把坏集当完好。官方 6.23/7.23 对"给了
+  `part1`、少一卷"一律：`t`/`x`/`p` 退出 6，打
+  `Cannot find volume <缺失的那一卷>` 与 `<成员> - checksum error`；`l` 照常
   列出在场卷里能读到的成员、退出 0；`a`/`d` 退出 4 `Cannot modify volume`。所以
   "缺卷"要在**严格**打开时就拒绝（`ops::open_reader` 走 `bad_archive_error`，用
   `rar_rs::error::missing_volume_member` 认错），而 `l`/`p` 仍走容错目录（前者要
   列出、后者要流出一段再报）。缺失卷名取**最后一个在场卷**的下一个（`discover_volumes`
-  遇洞即停，丢最后一卷时它仍返回全部在场卷），用第一个会报成 `part2`。
-  `p` 不能只靠容错**目录**：快速目录（QO）里每个成员只有一段"整段数据都在第 0 卷"
-  的 chunk，缺卷时第一个 chunk 就短读，一个字节也流不出来。缺卷的 `p` 必须用
-  `open_reader_for_print` 已经打开的容错 reader（`keep_broken: true`），它的目录发布
-  了截断成员、保留的是每卷真实的 chunk，`read_packed` 因此能读完在场卷的字节，再由
-  成员 CRC 报短缺（RAR4 `SplitMerge::finish` / RAR5 `rebuild_catalog_capped` 都在
+  遇洞即停，丢最后一卷时它仍返回全部在场卷），用第一个会报成 `part2`。 `p`
+  不能只靠容错**目录**：快速目录（QO）里每个成员只有一段"整段数据都在第 0 卷" 的
+  chunk，缺卷时第一个 chunk 就短读，一个字节也流不出来。缺卷的 `p` 必须用
+  `open_reader_for_print` 已经打开的容错
+  reader（`keep_broken: true`），它的目录发布 了截断成员、保留的是每卷真实的
+  chunk，`read_packed` 因此能读完在场卷的字节，再由 成员 CRC 报短缺（RAR4
+  `SplitMerge::finish` / RAR5 `rebuild_catalog_capped` 都在
   容错扫描里发布该成员）。"缺卷"只能由**严格打开失败的原因**（
   `rar_rs::error::missing_volume_member`）判定，不能只看"最后一个在场卷之后没有文件"
   ——完整的卷集最后一段之后同样没有文件，早先按文件名推断的写法让每个完整卷集的
   `p part1` 都流出全部字节后退 6 并打一行不存在的卷（回归：
   `crates/rar-cli/tests/cli_behavior/parity2.rs::printing_a_complete_volume_set_succeeds`）。
   头部加密（`-hp`）的成员是**一条**跨卷的 AES-CBC 密文流，缺卷时在场卷的字节数
-  未必是 16 的倍数，而 `read_packed` 把整段收齐后一次 `decrypt_data` 会因此直接拒绝
+  未必是 16 的倍数，而 `read_packed` 把整段收齐后一次 `decrypt_data`
+  会因此直接拒绝
   （`ciphertext length … is not a multiple of 16`）。允许截断时（`keep_broken`，缺卷的
-  `p` 正是这条）先按 16 字节向下取整再解密：完整块都能解出，缺的那半块本就没法解。
-  这样 `-hp` 缺卷的 `p` 与官方逐字节相同（同一 fixture 204 368 B），不再需要把解密
+  `p` 正是这条）先按 16
+  字节向下取整再解密：完整块都能解出，缺的那半块本就没法解。 这样 `-hp` 缺卷的
+  `p` 与官方逐字节相同（同一 fixture 204 368 B），不再需要把解密
   改造成跨卷流式。
   列表的卷号标签**不能**用"磁盘上找到几卷"来判：`discover_volumes` 遇洞即停，
-  缺中间卷时只会返回 `part1`，于是 `Details:` 丢 `, volume`、表尾卷号列为空，而官方
-  照旧标（6.23 实测 `Details: RAR 4, volume` + `volume 1`）。判据是容器自己的位
-  （`ReadState::volume_set`，RAR4 `MHD_VOLUME` / RAR5 `ARCHIVE_FLAG_VOLUME`）加上
+  缺中间卷时只会返回 `part1`，于是 `Details:` 丢
+  `, volume`、表尾卷号列为空，而官方 照旧标（6.23 实测
+  `Details: RAR 4, volume` + `volume 1`）。判据是容器自己的位
+  （`ReadState::volume_set`，RAR4 `MHD_VOLUME` / RAR5
+  `ARCHIVE_FLAG_VOLUME`）加上
   被给到的那一卷的**文件名号**（`ops::volume_number_from_name`，`part4` → 4、
-  旧编号 `set.r00` → 2）——位置法在缺洞后就不准了。
-  分卷扫描的 `finish` 也要分严格/容错：严格扫描把仍挂起的成员报成 `split member …
-  is missing its final volume`，容错扫描则把这个截断成员**发布**进目录——官方 `l` 正是
-  照成员头里的名字与大小列出一行、退 0，而 `t`/`x` 在 CLI 层因缺卷拒绝（RAR4 与 RAR5
-  一致，7.23 实测）。
-  `ch`/`rr`/`cw` 在缺卷集上是**单卷**操作，不是集级重打包：官方 6.23/7.23 实测
+  旧编号 `set.r00` → 2）——位置法在缺洞后就不准了。 分卷扫描的 `finish`
+  也要分严格/容错：严格扫描把仍挂起的成员报成
+  `split member …
+  is missing its final volume`，容错扫描则把这个截断成员**发布**进目录——官方
+  `l` 正是 照成员头里的名字与大小列出一行、退 0，而 `t`/`x` 在 CLI
+  层因缺卷拒绝（RAR4 与 RAR5 一致，7.23 实测）。 `ch`/`rr`/`cw`
+  在缺卷集上是**单卷**操作，不是集级重打包：官方 6.23/7.23 实测
   `ch -rr`、`ch -z` 只改被给到的那一卷、退 0 打 `Done`，`cw` 照常读出注释。为此
   `ch` 有两条旁路（`crates/rar-cli/src/bin/rar/edit.rs` 的 `recovery_only` /
-  `comment_only`）：RAR5 的注释由 `crates/rar/src/format/rar5/splice.rs` 把 `CMT` 块
-  插在**主头之后**（放到 ENDARC 之前官方读不到：`cw` 会说 `Comment is not present`），
-  并给 locator 的 QO/RR 偏移加同样的位移——QO 记录里的成员偏移是相对记录自身的
-  （`open.rs` 的 `qo_abs.checked_sub(rel)`），所以整段平移后不用重算；RAR4 复用
-  `apply_multivolume_edits`，但要传 `rescan = false`：它在提交后会重扫整集，缺卷时
-  正是那一步报错（此时卷已经写完了）。**最容易踩的坑**：容错打开的 `volume_paths`
-  遇洞即停，只有洞之前的卷，而这个列表同时被 `stale_volume_paths` 当作"要保留的
-  文件"，于是洞之后的卷会被当成上一版留下的残卷**删掉**（实测 `ch -z` 把 `part4`/
-  `part5` 连同数据一起删了，还写出一批 `.rev`）。走单卷改写前必须用
-  `crates/rar/src/fs/volume.rs::present_volume_paths` 把列表换成"磁盘上真实存在的
-  每一卷"。
+  `comment_only`）：RAR5 的注释由 `crates/rar/src/format/rar5/splice.rs` 把
+  `CMT` 块 插在**主头之后**（放到 ENDARC 之前官方读不到：`cw` 会说
+  `Comment is not present`）， 并给 locator 的 QO/RR 偏移加同样的位移——QO
+  记录里的成员偏移是相对记录自身的 （`open.rs` 的
+  `qo_abs.checked_sub(rel)`），所以整段平移后不用重算；RAR4 复用
+  `apply_multivolume_edits`，但要传
+  `rescan = false`：它在提交后会重扫整集，缺卷时
+  正是那一步报错（此时卷已经写完了）。**最容易踩的坑**：容错打开的
+  `volume_paths` 遇洞即停，只有洞之前的卷，而这个列表同时被 `stale_volume_paths`
+  当作"要保留的 文件"，于是洞之后的卷会被当成上一版留下的残卷**删掉**（实测
+  `ch -z` 把 `part4`/ `part5` 连同数据一起删了，还写出一批
+  `.rev`）。走单卷改写前必须用
+  `crates/rar/src/fs/volume.rs::present_volume_paths`
+  把列表换成"磁盘上真实存在的 每一卷"。
 
 - **截断的归档要报告，不能报成功**：文件在成员数据中间断掉时，旧代码的
   `l`/`lt`/`lb` 与 `t` 一律退 0——目录只是归档的一个前缀，脚本无法区分"列完了"和
-  "只列到断点"。官方 7.23 在 stderr 打 `Unexpected end of archive`（RAR4 一次，RAR5
-  两次：扫描与最后一遍各报一次，末行不带换行）并退 1。判据不能用"没看到 ENDARC"：
-  官方接受**正好在两个块之间结束**的文件（缺整块 ENDARC 不报），只在"还应有字节却
-  没了"时报——所以 RAR5 记在 `scan_source` 两处（头解析跑到 EOF：
+  "只列到断点"。官方 7.23 在 stderr 打 `Unexpected end of archive`（RAR4
+  一次，RAR5 两次：扫描与最后一遍各报一次，末行不带换行）并退
+  1。判据不能用"没看到 ENDARC"： 官方接受**正好在两个块之间结束**的文件（缺整块
+  ENDARC 不报），只在"还应有字节却 没了"时报——所以 RAR5 记在 `scan_source`
+  两处（头解析跑到 EOF：
   `stream_position() >= volume_len`；或声明的数据区越过文件末尾），RAR4 记在
   `scan_volume` 两处（自包含成员的 `block.end() > volume_len`；只读到半截头时的
   `truncated block header`），汇总进 `Rar4VolumeScan::truncated_tail`。RAR4 曾用
@@ -570,71 +699,86 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   0——实测 `l`/`t` 曾对每个这种归档打 `Unexpected end of archive` 退 1。判据现在
   只看"还应有字节却没了"，两者都只认单一来源（分卷缺卷走 6 的那条路，裸 `-v` 会
   单独打开非末卷）。注意 RAR4 分片头在每卷重复整个成员的 pack 大小，所以越界检查
-  必须跳过 `FHD_SPLIT_BEFORE`/`FHD_SPLIT_AFTER` 的块，否则缺卷集会被误报。回归用例：
+  必须跳过 `FHD_SPLIT_BEFORE`/`FHD_SPLIT_AFTER`
+  的块，否则缺卷集会被误报。回归用例：
   `crates/rar-cli/tests/cli_behavior/parity2.rs::listing_an_archive_that_ends_on_a_block_boundary_is_not_truncated`。
-  RAR5 的 QO 目录还会让这个错误被 `ensure_complete_catalog` 吞掉（它要让 `-qo` 坏头
-  归档仍能列出），所以错误路径先把 `catalog_truncated` 写进 `ReadState`，CLI 再报；
-  `t` 只在该成员全部校验通过时才打这条通知（有 CRC 错时按 3 走）。判据不能顺手带上
-  "`pending` 为空"：solid 成员的压缩数据越过单卷文件末尾也会留下 `pending`，而那正是
-  官方报 1 的情形；真正要排除的是分卷集（`volume_paths().len() > 1`）与自带诊断的
-  截断 service 块。回归用例：
+  RAR5 的 QO 目录还会让这个错误被 `ensure_complete_catalog` 吞掉（它要让 `-qo`
+  坏头 归档仍能列出），所以错误路径先把 `catalog_truncated` 写进
+  `ReadState`，CLI 再报； `t` 只在该成员全部校验通过时才打这条通知（有 CRC
+  错时按 3 走）。判据不能顺手带上 "`pending` 为空"：solid
+  成员的压缩数据越过单卷文件末尾也会留下 `pending`，而那正是 官方报 1
+  的情形；真正要排除的是分卷集（`volume_paths().len() > 1`）与自带诊断的 截断
+  service 块。回归用例：
   `crates/rar-cli/tests/cli_behavior/parity2.rs::listing_a_truncated_archive_warns_instead_of_reporting_success`。
-  读写两边的口径不同：`d`/`rn` 把截断归档改写成合法文件后**仍退 1**（官方同样先报
-  `Unexpected end of archive` 再删，空归档照样抹掉），所以编辑路径在 `apply` 之前取
-  `ArchiveEditor::truncated_family()`、成功后经 `ops::report_truncated_notice` 报一声
-  并退 1；而 `a`/`u`（以及 `f`/`m`）遇到截断归档我们**拒绝**（打开即 2），官方则照旧
-  追加到断点之后、退 1，结果仍是一份截断归档——这是有意保留的差异，写在
-  `docs/CLI.md` 的退出码说明里。
-  解压侧也要报：`x`/`e`/`p` 原来只报截断的 service 块，所以"末 4 字节被削"的归档能解出
-  正确内容、退 0，而官方打两句通知退 1——现在开档后同样调
-  `ops::report_truncated_catalog`，`finish_read` 据此回 1（有成员失败时仍是 3）。
-  RAR4 还有一处：声明的 packed 数据越过文件末尾时，`read_exact` 原先直接包成
-  `RarError::Io`，CLI 打 `I/O error: failed to fill whole buffer` 并退 2，官方是
-  `<成员> - checksum error` + `Unexpected end of archive` 退 3；现在 `read.rs` 的
-  `packed_read_error` 把 `UnexpectedEof` 换成
+  读写两边的口径不同：`d`/`rn` 把截断归档改写成合法文件后**仍退
+  1**（官方同样先报 `Unexpected end of archive`
+  再删，空归档照样抹掉），所以编辑路径在 `apply` 之前取
+  `ArchiveEditor::truncated_family()`、成功后经 `ops::report_truncated_notice`
+  报一声 并退 1；而 `a`/`u`（以及 `f`/`m`）遇到截断归档我们**拒绝**（打开即
+  2），官方则照旧 追加到断点之后、退
+  1，结果仍是一份截断归档——这是有意保留的差异，写在 `docs/CLI.md`
+  的退出码说明里。 解压侧也要报：`x`/`e`/`p` 原来只报截断的 service 块，所以"末
+  4 字节被削"的归档能解出 正确内容、退 0，而官方打两句通知退 1——现在开档后同样调
+  `ops::report_truncated_catalog`，`finish_read` 据此回 1（有成员失败时仍是
+  3）。 RAR4 还有一处：声明的 packed 数据越过文件末尾时，`read_exact`
+  原先直接包成 `RarError::Io`，CLI 打 `I/O error: failed to fill whole buffer`
+  并退 2，官方是 `<成员> - checksum error` + `Unexpected end of archive` 退
+  3；现在 `read.rs` 的 `packed_read_error` 把 `UnexpectedEof` 换成
   `Format("RAR4: <名字>: packed payload is truncated")`，正好命中 CLI 已有的
-  `checksum_failure` 识别。剩下唯一已知差异：RAR4 归档被削到只剩最后一截 ENDARC 头
-  （实测 n−4 字节）时我们报截断退 1，官方报 `Corrupt header is found` 退 3。
-  `p` 另有一条：成员字节完好但 service 块被截断时，`p` 原先照样输出、退 0，官方退 1；
-  现在 `cmd_print` 也调 `ops::report_truncated_service`，`finish_read` 给出 1。
-  仍存的两处已知差异：RAR4 被削到只剩最后 4 字节（ENDARC 头）时我们退 1、官方退 3
-  `Corrupt header is found`；RAR 1.3/1.4（`-ma13`）的成员数据越过卷尾时我们的
-  `open` 直接失败，`t`/`x` 打 `Bad archive` 退 13，官方按成员报 checksum error 退 3
-  （该格式没有容错目录，`l` 仍能列出、退 0 并打一行诊断）。
-  回归用例同在 `crates/rar-cli/tests/cli_behavior/parity2.rs`：
+  `checksum_failure` 识别。剩下唯一已知差异：RAR4 归档被削到只剩最后一截 ENDARC
+  头 （实测 n−4 字节）时我们报截断退 1，官方报 `Corrupt header is found` 退 3。
+  `p` 另有一条：成员字节完好但 service 块被截断时，`p` 原先照样输出、退
+  0，官方退 1； 现在 `cmd_print` 也调
+  `ops::report_truncated_service`，`finish_read` 给出 1。
+  仍存的两处已知差异：RAR4 被削到只剩最后 4 字节（ENDARC 头）时我们退 1、官方退
+  3 `Corrupt header is found`；RAR 1.3/1.4（`-ma13`）的成员数据越过卷尾时我们的
+  `open` 直接失败，`t`/`x` 打 `Bad archive` 退 13，官方按成员报 checksum error
+  退 3 （该格式没有容错目录，`l` 仍能列出、退 0 并打一行诊断）。 回归用例同在
+  `crates/rar-cli/tests/cli_behavior/parity2.rs`：
   `listing_a_truncated_archive_warns_instead_of_reporting_success`、
   `listing_a_truncated_solid_archive_warns`、
   `deleting_from_a_truncated_archive_warns_and_repairs_it`、
-  `extracting_a_truncated_archive_reports_it`。方法论：把每种写法的归档按 1/8、1/4…n−4
-  等十个切点各试 `l`/`t`/`x`，两工具逐项对比退出码——比盯单个样例容易发现问题。
+  `extracting_a_truncated_archive_reports_it`。方法论：把每种写法的归档按
+  1/8、1/4…n−4 等十个切点各试
+  `l`/`t`/`x`，两工具逐项对比退出码——比盯单个样例容易发现问题。
 
-- **`unrar` 不是 `rar` 的别名，报表要各接一遍**：两个二进制共用 `ops`，但列表/解压
-  各自的入口函数是分开写的。`rar` 侧补了"截断/损坏/校验失败"的报告后，`unrar` 仍在
-  静默（`l` 退 0）、把 ENDARC 损坏报成截断（1）、把被截断的载荷报成 `RAR format
-  error … packed payload is truncated`（2）。现在 `crates/rar-cli/src/bin/unrar.rs`
-  的 `cmd_list`/`cmd_list_bare`/`cmd_list_technical` 都加
-  `ops::report_truncated_catalog`，`extract_one` 复刻 `rar` 的错误映射（错密码 11 +
-  `Incorrect password for <成员>`，校验失败 3 + `<成员> - checksum error`（截断时再
-  加 `Unexpected end of archive`）+ `Total errors: n`）。改动任何一个二进制的报告
-  路径，都要回 `unrar.rs` 对照一遍。`p` 与 `x -so` 的 `ExtractOptions` 必须带 `keep_broken: true`：读路径用它放开
-  "载荷超出卷尾"的早期报错（`payload.rs` 的 `allow_truncated`），否则解码器连一个
-  字节都拿不到（曾出现 `p` 退 3、stdout 空，而官方先写 30079 B 残件再报 3）。两条
-  stdout 路径没有落盘文件，所以"残件"语义只会让字节到达消费者。诊断两行的先后也不同：官方
-  `Unexpected end of archive` 在前，我们 `<成员> - checksum error` 在前（退出码一致）。
+- **`unrar` 不是 `rar` 的别名，报表要各接一遍**：两个二进制共用
+  `ops`，但列表/解压 各自的入口函数是分开写的。`rar`
+  侧补了"截断/损坏/校验失败"的报告后，`unrar` 仍在 静默（`l` 退 0）、把 ENDARC
+  损坏报成截断（1）、把被截断的载荷报成
+  `RAR format
+  error … packed payload is truncated`（2）。现在
+  `crates/rar-cli/src/bin/unrar.rs` 的
+  `cmd_list`/`cmd_list_bare`/`cmd_list_technical` 都加
+  `ops::report_truncated_catalog`，`extract_one` 复刻 `rar` 的错误映射（错密码
+  11 + `Incorrect password for <成员>`，校验失败 3 +
+  `<成员> - checksum error`（截断时再 加 `Unexpected end of archive`）+
+  `Total errors: n`）。改动任何一个二进制的报告 路径，都要回 `unrar.rs`
+  对照一遍。`p` 与 `x -so` 的 `ExtractOptions` 必须带
+  `keep_broken: true`：读路径用它放开 "载荷超出卷尾"的早期报错（`payload.rs` 的
+  `allow_truncated`），否则解码器连一个 字节都拿不到（曾出现 `p` 退 3、stdout
+  空，而官方先写 30079 B 残件再报 3）。两条 stdout
+  路径没有落盘文件，所以"残件"语义只会让字节到达消费者。诊断两行的先后也不同：官方
+  `Unexpected end of archive` 在前，我们 `<成员> - checksum error`
+  在前（退出码一致）。
 - **ENDARC 的 CRC 也要校验**：容错读（`read_block_tolerant`）对坏 CRC 返回
-  `BlockMeta { damaged: true }` 而不报错，`scan_source` 的 `BLOCK_TYPE_END_ARCHIVE`
-  分支只做了 `let _ = EndOfArchiveHeader::from_raw(raw)?`，把 `damaged` 丢了——于是把
-  ENDARC 的四个 CRC 字节之一翻掉，我们 `l`/`t`/`x` 全退 0、stderr 空，官方退 3 打
-  `Corrupt header is found`。现在 ENDARC 分支记 `self.damaged` 与 `end_damaged`，
-  `ReadState` 多一个 `end_header_damaged`，`ops::report_damage` 按官方字节输出：RAR5
-  只打一行 `Corrupt header is found`（有成员或主头损坏时后面还有换行），RAR4 的
-  ENDARC 损坏**不出声**、只把退出码变成 3（主头损坏才打
-  `Main archive header is corrupt`）。判据陷阱：大块 STORE 归档里同一个翻转常常先被
-  容错重扫接住、报成"归档被截断"退 1——仍然非零，但不是官方的码；回归用例用
-  **小成员**（几 KB）才能走到 ENDARC 那条路：
+  `BlockMeta { damaged: true }` 而不报错，`scan_source` 的
+  `BLOCK_TYPE_END_ARCHIVE` 分支只做了
+  `let _ = EndOfArchiveHeader::from_raw(raw)?`，把 `damaged` 丢了——于是把 ENDARC
+  的四个 CRC 字节之一翻掉，我们 `l`/`t`/`x` 全退 0、stderr 空，官方退 3 打
+  `Corrupt header is found`。现在 ENDARC 分支记 `self.damaged` 与
+  `end_damaged`， `ReadState` 多一个 `end_header_damaged`，`ops::report_damage`
+  按官方字节输出：RAR5 只打一行
+  `Corrupt header is found`（有成员或主头损坏时后面还有换行），RAR4 的 ENDARC
+  损坏**不出声**、只把退出码变成 3（主头损坏才打
+  `Main archive header is corrupt`）。判据陷阱：大块 STORE
+  归档里同一个翻转常常先被 容错重扫接住、报成"归档被截断"退
+  1——仍然非零，但不是官方的码；回归用例用 **小成员**（几 KB）才能走到 ENDARC
+  那条路：
   `crates/rar-cli/tests/cli_behavior/parity2.rs::listing_reports_a_corrupt_end_block`。
-  仍存的差异（都只是措辞，退出码一致）：RAR5 主头本身坏掉（body 解析失败）时我们打
-  一行 `CRC mismatch in block header: …` 退 3，官方会继续列出成员并打
+  仍存的差异（都只是措辞，退出码一致）：RAR5 主头本身坏掉（body
+  解析失败）时我们打 一行 `CRC mismatch in block header: …` 退
+  3，官方会继续列出成员并打
   `Corrupt header is found`、`Unexpected end of archive`、`Main archive header is corrupt`；
   `-hp -qo` 归档里翻 ENCR/QO 头区的字节（实测偏移 40）我们同样只打那一行，官方打
   `Corrupt header is found` + `Main archive header is corrupt`；翻成员头区（偏移
@@ -643,14 +787,18 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `Checksum error in the encrypted file hp.rar`。要对齐这几句得仿官方的"加密头校验"
   路径，收益仅是文案，暂不做。
 
-- **只读归档：任何写命令都不许碰，退出码按命令分**：Windows 上 `create_new` 探针对已存在的
-  目录给 5，`ReplaceFileW` 对只读目标给 5，而 `unlink` **无视**只读属性——所以"归档变空就删掉
-  归档"的路径会把用户 `k` 锁过（或光盘拷来）的只读归档直接删了，退出 0。官方 7.23 对只读归档：
-  `a`/`u` 打 `Cannot create <名字>` + 原因、退 9；`d` 打 `<名字> is read-only` 与
-  `Cannot open <名字>`、退 6（归档原样保留）；`ch`/`c`/`rr` 打一行 `<名字> is read-only` 后
-  **退出 0 且不改动**。因此写命令在暂存之前统一过 `ops::read_only_guard`（`ReadOnlyFamily::
-  Create`/`Open`/`Warn`），`lock` 本身要设只读所以不过闸。回归用例在
-  `crates/rar-cli/tests/cli_behavior/parity2.rs`（`deleting_from_a_read_only_archive_leaves_it_untouched` 等三个）。
+- **只读归档：任何写命令都不许碰，退出码按命令分**：Windows 上 `create_new`
+  探针对已存在的 目录给 5，`ReplaceFileW` 对只读目标给 5，而 `unlink`
+  **无视**只读属性——所以"归档变空就删掉 归档"的路径会把用户 `k`
+  锁过（或光盘拷来）的只读归档直接删了，退出 0。官方 7.23 对只读归档： `a`/`u`
+  打 `Cannot create <名字>` + 原因、退 9；`d` 打 `<名字> is read-only` 与
+  `Cannot open <名字>`、退 6（归档原样保留）；`ch`/`c`/`rr` 打一行
+  `<名字> is read-only` 后 **退出 0 且不改动**。因此写命令在暂存之前统一过
+  `ops::read_only_guard`（`ReadOnlyFamily::
+  Create`/`Open`/`Warn`），`lock`
+  本身要设只读所以不过闸。回归用例在
+  `crates/rar-cli/tests/cli_behavior/parity2.rs`（`deleting_from_a_read_only_archive_leaves_it_untouched`
+  等三个）。
 
 ## 恢复与编辑
 
@@ -659,21 +807,58 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **多卷重写失败不提交半成品**：暂存卷集只在写循环全部成功后摘除，失败要恢复
   path/volume 状态并清暂存文件（`ArchiveEditor` 与 `ArchiveWriter` 一样失败即
   abort）。
-- **编辑必须在写任何字节前拒绝数据区越过 EOF 的块（原子性）**：`BlockCursor` 遇到声明数据区超过 `file_len` 的块会置 `done` 却仍返回该块；`plan_rewrite` 必须在这一步报错。否则重写按声明长度逐字拷贝、把成员静默截断，而损坏只在**提交之后**重开新档时才暴露——`apply` 返回 `Err` 却已替换原档，违反「失败的重写不动原档」。回归：`crates/rar/tests/corruption.rs`（`damaged_archives_survive_the_operation_battery`、`multivolume_damage_survives_edits`）。
+- **编辑必须在写任何字节前拒绝数据区越过 EOF 的块（原子性）**：`BlockCursor`
+  遇到声明数据区超过 `file_len` 的块会置 `done` 却仍返回该块；`plan_rewrite`
+  必须在这一步报错。否则重写按声明长度逐字拷贝、把成员静默截断，而损坏只在**提交之后**重开新档时才暴露——`apply`
+  返回 `Err`
+  却已替换原档，违反「失败的重写不动原档」。回归：`crates/rar/tests/corruption.rs`（`damaged_archives_survive_the_operation_battery`、`multivolume_damage_survives_edits`）。
 - **无 ENDARC 的老归档（RAR
   2.9）可编辑**：以最后一个块的结束为重建插入点，重写时补一条新 ENDARC。
 - **`rar r` 的打捞扫描只覆盖 RAR5 与 RAR4 且仅非
   `-hp`**（加密流的块头无法廉价探测），RAR 1.3/1.4 无打捞。
-- **损坏的明文头是「报告」，不是「丢弃」**：打捞扫描（`ScanStrategy` 之外的 `ArchiveReader::open_salvage`）里，块头 CRC 对不上但**块体仍能解析**时，不许把它当垃圾跳过——官方 7.23 会把这个成员按它残存的元数据列出来、照常解出（数据区完好时逐字节一致）、并以 3 退出，只在 stderr 打 `Corrupt header is found` + `<name> - the file header is corrupt`（同一行无结尾换行；RAR5 才有前一句，RAR4 只有后一句）。实现：RAR5 的 `read_block_tolerant` 让 `BlockMeta::damaged` 随 `ArchiveEntry::damaged` 一路传到 CLI 的 `ops::report_damage`/`finish_read`/`finish_test`/`refuse_damaged`；RAR4 走 `EnvelopePolicy::SALVAGE`（`tolerate_crc`）把 `Rar4Block::damaged` 同样标出来。三条硬规则：① 严格打开（`open`）绝不宽容，失败就是失败，调用方自己决定要不要 fallback 到打捞；② 头部加密（`-hp`）的流永不宽容——那里的 CRC 是唯一的密码校验值；③ `t` 的 `Total errors` 每个损坏头记 2 个错误，`rar a`/`u`/`f` 一律拒绝改伤档（`Corrupt archive - use 'Repair' command`，3）。回归：`crates/rar-cli/tests/cli_behavior/regressions.rs`。
-- **一个校验失败的头不能拿来说明「这档是加密的」**：RAR4 主头被打坏时 `flags` 里的 `MHD_PASSWORD` 位可能只是翻错的一位；若照它切进加密模式，`rar r` 会去要口令而不是重建（`RAR4: header-encrypted archive, a password is required to list it`）。真正的 `-hp` 档根本不会以明文块解析成功，所以只有 `!block.damaged` 时 `MHD_PASSWORD` 才可信。
-- **`reconstruct` 必须丢掉 `damaged()` 成员**：`rar r` 要在新档里重写头，而损坏头的名字/元数据是不可信的（`f2.txt` → `�2.txt`），逐字拷贝会把腐蚀带进新档，解码重存也会写出一个假名字；两条路径都过滤器掉 `entry.damaged()`，把损失体现在 `ReconstructReport` 上。
+- **损坏的明文头是「报告」，不是「丢弃」**：打捞扫描（`ScanStrategy` 之外的
+  `ArchiveReader::open_salvage`）里，块头 CRC
+  对不上但**块体仍能解析**时，不许把它当垃圾跳过——官方 7.23
+  会把这个成员按它残存的元数据列出来、照常解出（数据区完好时逐字节一致）、并以 3
+  退出，只在 stderr 打 `Corrupt header is found` +
+  `<name> - the file header is corrupt`（同一行无结尾换行；RAR5 才有前一句，RAR4
+  只有后一句）。实现：RAR5 的 `read_block_tolerant` 让 `BlockMeta::damaged` 随
+  `ArchiveEntry::damaged` 一路传到 CLI 的
+  `ops::report_damage`/`finish_read`/`finish_test`/`refuse_damaged`；RAR4 走
+  `EnvelopePolicy::SALVAGE`（`tolerate_crc`）把 `Rar4Block::damaged`
+  同样标出来。三条硬规则：①
+  严格打开（`open`）绝不宽容，失败就是失败，调用方自己决定要不要 fallback
+  到打捞；② 头部加密（`-hp`）的流永不宽容——那里的 CRC 是唯一的密码校验值；③ `t`
+  的 `Total errors` 每个损坏头记 2 个错误，`rar a`/`u`/`f`
+  一律拒绝改伤档（`Corrupt archive - use 'Repair' command`，3）。回归：`crates/rar-cli/tests/cli_behavior/regressions.rs`。
+- **一个校验失败的头不能拿来说明「这档是加密的」**：RAR4 主头被打坏时 `flags`
+  里的 `MHD_PASSWORD` 位可能只是翻错的一位；若照它切进加密模式，`rar r`
+  会去要口令而不是重建（`RAR4: header-encrypted archive, a password is required to list it`）。真正的
+  `-hp` 档根本不会以明文块解析成功，所以只有 `!block.damaged` 时 `MHD_PASSWORD`
+  才可信。
+- **`reconstruct` 必须丢掉 `damaged()` 成员**：`rar r`
+  要在新档里重写头，而损坏头的名字/元数据是不可信的（`f2.txt` →
+  `�2.txt`），逐字拷贝会把腐蚀带进新档，解码重存也会写出一个假名字；两条路径都过滤器掉
+  `entry.damaged()`，把损失体现在 `ReconstructReport` 上。
 - **legacy RR 定位有两版**：容忍版 `scan_protect_tolerant` **仅 repair
   入口**用，编辑路径仍走严格版（坏归档在那里就该报错）。
 - **恢复记录要检测/修复它自己那个不完整尾扇区**（按前缀零填充算
   tag，只写回前缀部分，绝不改写记录自身字节）；修不动时逐条报
   `cannot recover data` 并询问是否重建。
-- **RAR5 `-hp` 注释块的数据区是加密的**：CMT service 块带 `BLOCK_FLAG_EXTRA_DATA`，extra 区里有一条独立 ENCR 记录（`[rec_size][rec_type=1][version][flags=1][strength][salt16][iv16][checksum12]`），data area 用该记录的 salt/IV 走 AES-256-CBC 加密，header 里的 CRC32 仍是**明文**校验值（所以只置 `ENCR_FLAG_CHECKSUM`，不置 `HASH_MAC`）——与 STM 流记录同一条规则。6.23 写出的 `-ma5 -hp` 档就是这么排的：注释在数据区不可见，`decrypt_data(&data, &keys.key, &params.iv)` 才得到原文。`-p`（只加密成员、不加密头）时注释仍然是明文，别把那条路也「修」了。回归：`crates/rar/src/archive/tests.rs` 的 `hp_archive_comment_is_encrypted_on_disk`。
-- **RAR5 `-hp` 编辑**：重写头走 `write_block_header` 重加密，多卷重写首卷补发明文 ENCR 头；注释块写成「头 frame + 加密 data area」两段（`build_comment_block` 返回 `(frame, payload)`，接受 `Option<&MemberEncryption>`，录加密记录后 `data_size` 取密文长度、`unpacked` 取明文长度）。`-hp` 与内联恢复记录**可以共存**（记录重建，`.rev`
+- **RAR5 `-hp` 注释块的数据区是加密的**：CMT service 块带
+  `BLOCK_FLAG_EXTRA_DATA`，extra 区里有一条独立 ENCR
+  记录（`[rec_size][rec_type=1][version][flags=1][strength][salt16][iv16][checksum12]`），data
+  area 用该记录的 salt/IV 走 AES-256-CBC 加密，header 里的 CRC32
+  仍是**明文**校验值（所以只置 `ENCR_FLAG_CHECKSUM`，不置 `HASH_MAC`）——与 STM
+  流记录同一条规则。6.23 写出的 `-ma5 -hp`
+  档就是这么排的：注释在数据区不可见，`decrypt_data(&data, &keys.key, &params.iv)`
+  才得到原文。`-p`（只加密成员、不加密头）时注释仍然是明文，别把那条路也「修」了。回归：`crates/rar/src/archive/tests.rs`
+  的 `hp_archive_comment_is_encrypted_on_disk`。
+- **RAR5 `-hp` 编辑**：重写头走 `write_block_header`
+  重加密，多卷重写首卷补发明文 ENCR 头；注释块写成「头 frame + 加密 data
+  area」两段（`build_comment_block` 返回 `(frame, payload)`，接受
+  `Option<&MemberEncryption>`，录加密记录后 `data_size` 取密文长度、`unpacked`
+  取明文长度）。`-hp` 与内联恢复记录**可以共存**（记录重建，`.rev`
   可选），`-k`（锁定档）先把整档重写（新 IV 重加密 main header），因此 main
   header 的 flags vint 变宽也能锁。重读 `-hp` 首块时**必须按明文读**（第一个
   块是无密钥的明文 ENCR 头）：已打开的归档再用档案密钥读它会解密密文 失败、报
@@ -689,9 +874,30 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   parity 改坏数据），并在装好新卷后从新卷重建 legacy `.rev`。
   **显式请求新强度（`rar rr <set>` / `-rr`）自 2026-11 起也支持**：
   走整集重打包，按新强度逐卷重建记录并同步重建 `.rev`（见「一致拒绝」）。
-- **RAR4 `-hp` 的注释 payload 也是加密的**：官方把 CMT NEWSUB 的数据区写成**独立**的 `Rar30Cipher::new(password, Some(salt))`（零 IV，覆盖恰好 `add_size` 字节，起点是 `head_size` 向上取整到 16），salt 追加在 `CMT` 名字之后（`head_size = 35 + 8`）、并在 flags 里置 `FHD_SALT`（0x0400）；此时 `packed` 是补齐后的密文长度而 `unpacked` 仍是明文长度，`file_crc` 依旧是明文的 CRC32。早先只加密 35 字节块头、数据区写明文，导致读官方 6.23 写的 `-ma4 -hp` 档时把密文喂进 LZ 解码器（报 `RAR 2.9 stream: RAR PPMd …` / `oversubscribed Huffman table`）。`-p`（只加密成员、不加密头）时注释仍是明文。回归：`crates/rar/src/archive/rar4_edit/tests/hp.rs` 的 `hp_archive_comment_payload_is_encrypted_on_disk`。
-- **注释是 NUL 结尾的字符串，`unpacked`/数据区长度是补齐后的长度**：官方 6.23 写注释时把 ``\0`` 也算进去并补齐到块边界（RAR4 的 AES 块、RAR5 的 16 字节记录填充），所以 `cw` 必须从第一个 NUL 截断（`crate::format::rar4::comment::trim_comment_terminator`）——否则 `-hp` 档会把密文填充当注释输出（5200 字节的注释会多出 16 字节 `00…`）。官方读 RAR4/RAR5 的 `-hp` 注释也按此截断，长度 1/8/15/16/31/32/48/5199/5200 逐一与 `Rar.exe cw -psecret -idq` 字节一致。
-- **非 ASCII 注释走 UTF-16LE + `attr` bit0，两边 `cw` 的终端字节不同不是 bug**：官方对非 ASCII 注释做 UTF-16LE 编码（无 BOM）并置 CMT 的 `attr` bit0；读回时官方 `Rar.exe cw` 按 Windows ANSI 代码页（如 CP936）打印，我们按 UTF-8 打印，所以管道里拿到的字节不同（同一个“中文注释”官方给 `d6d0cec4d7a2cacd0a`、我们给 `e4b8ade69687e6b3a8e9878a0a`）。ASCII 注释两边逐字节一致。判定一致性时比较写入的 payload 字节与控制台代码页，不要直接拿 `cw` 的管道输出 compared。
+- **RAR4 `-hp` 的注释 payload 也是加密的**：官方把 CMT NEWSUB
+  的数据区写成**独立**的 `Rar30Cipher::new(password, Some(salt))`（零
+  IV，覆盖恰好 `add_size` 字节，起点是 `head_size` 向上取整到 16），salt 追加在
+  `CMT` 名字之后（`head_size = 35 + 8`）、并在 flags 里置
+  `FHD_SALT`（0x0400）；此时 `packed` 是补齐后的密文长度而 `unpacked`
+  仍是明文长度，`file_crc` 依旧是明文的 CRC32。早先只加密 35
+  字节块头、数据区写明文，导致读官方 6.23 写的 `-ma4 -hp` 档时把密文喂进 LZ
+  解码器（报 `RAR 2.9 stream: RAR PPMd …` /
+  `oversubscribed Huffman table`）。`-p`（只加密成员、不加密头）时注释仍是明文。回归：`crates/rar/src/archive/rar4_edit/tests/hp.rs`
+  的 `hp_archive_comment_payload_is_encrypted_on_disk`。
+- **注释是 NUL 结尾的字符串，`unpacked`/数据区长度是补齐后的长度**：官方 6.23
+  写注释时把 `\0` 也算进去并补齐到块边界（RAR4 的 AES 块、RAR5 的 16
+  字节记录填充），所以 `cw` 必须从第一个 NUL
+  截断（`crate::format::rar4::comment::trim_comment_terminator`）——否则 `-hp`
+  档会把密文填充当注释输出（5200 字节的注释会多出 16 字节 `00…`）。官方读
+  RAR4/RAR5 的 `-hp` 注释也按此截断，长度 1/8/15/16/31/32/48/5199/5200 逐一与
+  `Rar.exe cw -psecret -idq` 字节一致。
+- **非 ASCII 注释走 UTF-16LE + `attr` bit0，两边 `cw` 的终端字节不同不是
+  bug**：官方对非 ASCII 注释做 UTF-16LE 编码（无 BOM）并置 CMT 的 `attr`
+  bit0；读回时官方 `Rar.exe cw` 按 Windows ANSI 代码页（如 CP936）打印，我们按
+  UTF-8 打印，所以管道里拿到的字节不同（同一个“中文注释”官方给
+  `d6d0cec4d7a2cacd0a`、我们给 `e4b8ade69687e6b3a8e9878a0a`）。ASCII
+  注释两边逐字节一致。判定一致性时比较写入的 payload
+  字节与控制台代码页，不要直接拿 `cw` 的管道输出 compared。
 - **分卷 append（RAR4/RAR5）是整集重打包，不是就地拼最后一卷**：`prepare_append`
   把整个卷集重写到暂存目录（原卷大小 = 除末卷外最小卷长、编号、固实标志、注释、
   逐卷 RR、`.rev` 比例），只留最后一卷的写入流打开，随后普通 `add` 追加；关闭时
@@ -711,9 +917,16 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   自解压器 `rar-sfx`**（与 `rar` 同目录构建，`RAR_SFX_STUB` 可覆盖），回退到
   官方控制台存根（`WinCon.SFX`/`default.sfx`），无需桌面即可自解压。自带存根
   链接 rar-rs，rodata 里含 RAR 签名常量——`detect` 因此按「签名后能解析出合法
-  主头」挑选起点（`detect.rs`），否则会把存根里的假签名当归档开头。这条判定只有一个 owner：`rar s-` 的兜底与 CLI 的 `list::is_rar4_file`/`is_rar13_file` 都走 `detect::find_archive_start`，别再按「文件里哪个签名先出现」重扫——存根 rodata 里 RAR5 常量可能排在 RAR4 之前，那种写法会把 RAR4 SFX 判成 RAR5，还会随编译器排布漂移。存根的 CLI 对齐官方控制台 SFX（`-x`/`-t`/`-v`/`-?`、密码提示、覆盖提示、退出码 11/12）；创建的 SFX 在 Unix 上置可执行位（否则无法直接运行）。
+  主头」挑选起点（`detect.rs`），否则会把存根里的假签名当归档开头。这条判定只有一个
+  owner：`rar s-` 的兜底与 CLI 的 `list::is_rar4_file`/`is_rar13_file` 都走
+  `detect::find_archive_start`，别再按「文件里哪个签名先出现」重扫——存根 rodata
+  里 RAR5 常量可能排在 RAR4 之前，那种写法会把 RAR4 SFX 判成
+  RAR5，还会随编译器排布漂移。存根的 CLI 对齐官方控制台
+  SFX（`-x`/`-t`/`-v`/`-?`、密码提示、覆盖提示、退出码 11/12）；创建的 SFX 在
+  Unix 上置可执行位（否则无法直接运行）。
 - **删光成员后的重建保留档级元数据**：`a` 替换全部成员时 staging 档会被抹掉，
-  `create` 必须把原档的格式（RAR4/RAR5）、卷大小（有 `-v` 时用请求值）、固实标志、注释、`-hp` 和 RR
+  `create` 必须把原档的格式（RAR4/RAR5）、卷大小（有 `-v`
+  时用请求值）、固实标志、注释、`-hp` 和 RR
   重新写回，否则会塌缩成单卷或静默丢注释/加密。`-hp` 重建还要关掉 quick-open
   （二者互斥）；`headers_encrypted()` 不能只读缓存状态（目录扫描会清掉缓存），
   需要探测首块 `ENCR`。RAR5 卷集注释自此也可编辑（`rewrite_multivolume`
@@ -729,15 +942,52 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 
 ## 整数宽度（32 位目标）
 
-`usize` 是**指针宽度**，不是长度类型。在 Debian i386 的 rustc 目标 `i686-unknown-linux-gnu` 上 `usize == u32`，而且 release 构建会把算术溢出**静默回绕**。历史上 rar29 的 VM block start、rar5 的字典上限与编码器字典、rar4 的 `LONG_BLOCK` 收窄、恢复网格等 bug 全是这一形状：一个上界由格式定义（常 > 2³²）的量被放进了 `usize`。CI 的 `test-i686` job 是运行时兜底，跑的正是 `#[cfg(target_pointer_width = "32")]` 那些只有 32 位才存在的测试。
+`usize` 是**指针宽度**，不是长度类型。在 Debian i386 的 rustc 目标
+`i686-unknown-linux-gnu` 上 `usize == u32`，而且 release
+构建会把算术溢出**静默回绕**。历史上 rar29 的 VM block start、rar5
+的字典上限与编码器字典、rar4 的 `LONG_BLOCK` 收窄、恢复网格等 bug
+全是这一形状：一个上界由格式定义（常 > 2³²）的量被放进了 `usize`。CI 的
+`test-i686` job 是运行时兜底，跑的正是 `#[cfg(target_pointer_width = "32")]`
+那些只有 32 位才存在的测试。
 
-- **磁盘/格式量不进 `usize`**：成员大小、偏移、字典尺寸、扇区/块计数一律在 `u64`（或格式字段自身的宽度：RAR5 用 u64、RAR4 用 u32）里算，只在真正下标内存的那一步用 `usize::try_from(..)` 降下来。
-- **收窄一律 `try_from`，禁止裸 `as`**：`as usize` / `as u32` / `as u8` 都可能截断；用 `try_from(..)?`（返回错误）或 `saturating_*`（有明确上限时）。clippy 的 `cast_possible_truncation` 是**目标宽度感知**的——在 x86_64 上也会为 `u64 as usize` 报警（"on targets with 32-bit wide pointers"），不需要 32 位主机就能拦。`format/rar5/sfx.rs` 与 `format/rar5/headers/encrypt.rs` 已用 `#![deny(clippy::cast_possible_truncation)]` 钉住，是照抄的模板；其余模块**清一个、钉一个**。
-- **算术用 `checked_*`/`saturating_*`**：来自文件头或用户 `-md` 的值不要裸 `+ - * <<`；`block_start += 258`、`1usize << log`、`file_pow2 * 2` 都是这样来的。`recovery/legacy.rs` 第 238 行 `usize::try_from(..).unwrap_or(usize::MAX)` 是范例。
-- **32 位回归测试**：能在 64 位也成立的断言就别 `cfg` 掉（`format/rar5/write/layout.rs` 的 multi-GiB 测试是无条件的）；只有 64 位根本复现不了（如 `0xFFFF_FFFF + 258`）才 `#[cfg(target_pointer_width = "32")]`——而每个这样的测试都必须有能跑它的 job。
-- **待清点（burndown）**：`codec/*`、`recovery/{legacy,rev50}.rs`、`format/rar5/write/*` 等仍有大量收窄（多数是有界安全的：位读取 `read_bits(8)? as u8`、掩码后的 `(x & MASK) as u8`、`.min(u32::MAX) as u32`）。加 `#![deny]` 前先清到零；热循环里的有界转换就地写 `#[allow(clippy::cast_possible_truncation)] // 原因`。
-- **「解析成 `usize` 再 `ok()?`」同样是宽度陷阱**：`recovery/rev3/name.rs` 的 `trailing_groups` 把名字里的数字串 `parse::<usize>()`，失败就整条候选丢弃。RAR4 多卷的暂存基名是 `.{base}.rar4tmp-<hex>`，暂存 `.rev` 名再加恢复卷序号，数字串常有 13 位——64 位上溢出成垃圾值但无害，32 位直接 `None`，于是 `rev_name_candidates` 返回空、安装报 `<staged>.rev: not a recovery-volume name`，`rar a -ma4 -v… -rv` 在 i686 上约 1/25 概率失败（回归 `recovery::rev3::tests::old_trailer_names_survive_a_digit_run_past_usize`）。若调用方只关心「有没有数字串 / 串是否为零」，用 `trailing_digits` 这种不转数值的扫描；确实要计数时再用 `u64` 解析并显式限界。
-- **清点时按门禁的 cfg 扫**：`check` 用 `--target x86_64-unknown-linux-gnu` 编译，所以计数也用它（`cargo clippy -p rar-rs --all-features --all-targets --target x86_64-unknown-linux-gnu -- -W clippy::cast_possible_truncation`）；`#[cfg(unix)]`/`#[cfg(windows)]` 分支必须各自的目标各扫一遍——只扫开发机（Windows）会漏掉 unix-only 的收窄。
+- **磁盘/格式量不进 `usize`**：成员大小、偏移、字典尺寸、扇区/块计数一律在
+  `u64`（或格式字段自身的宽度：RAR5 用 u64、RAR4 用
+  u32）里算，只在真正下标内存的那一步用 `usize::try_from(..)` 降下来。
+- **收窄一律 `try_from`，禁止裸 `as`**：`as usize` / `as u32` / `as u8`
+  都可能截断；用 `try_from(..)?`（返回错误）或
+  `saturating_*`（有明确上限时）。clippy 的 `cast_possible_truncation`
+  是**目标宽度感知**的——在 x86_64 上也会为 `u64 as usize` 报警（"on targets with
+  32-bit wide pointers"），不需要 32 位主机就能拦。`format/rar5/sfx.rs` 与
+  `format/rar5/headers/encrypt.rs` 已用
+  `#![deny(clippy::cast_possible_truncation)]`
+  钉住，是照抄的模板；其余模块**清一个、钉一个**。
+- **算术用 `checked_*`/`saturating_*`**：来自文件头或用户 `-md` 的值不要裸
+  `+ - * <<`；`block_start += 258`、`1usize << log`、`file_pow2 * 2`
+  都是这样来的。`recovery/legacy.rs` 第 238 行
+  `usize::try_from(..).unwrap_or(usize::MAX)` 是范例。
+- **32 位回归测试**：能在 64 位也成立的断言就别 `cfg`
+  掉（`format/rar5/write/layout.rs` 的 multi-GiB 测试是无条件的）；只有 64
+  位根本复现不了（如 `0xFFFF_FFFF + 258`）才
+  `#[cfg(target_pointer_width = "32")]`——而每个这样的测试都必须有能跑它的 job。
+- **待清点（burndown）**：`codec/*`、`recovery/{legacy,rev50}.rs`、`format/rar5/write/*`
+  等仍有大量收窄（多数是有界安全的：位读取 `read_bits(8)? as u8`、掩码后的
+  `(x & MASK) as u8`、`.min(u32::MAX) as u32`）。加 `#![deny]`
+  前先清到零；热循环里的有界转换就地写
+  `#[allow(clippy::cast_possible_truncation)] // 原因`。
+- **「解析成 `usize` 再 `ok()?`」同样是宽度陷阱**：`recovery/rev3/name.rs` 的
+  `trailing_groups` 把名字里的数字串
+  `parse::<usize>()`，失败就整条候选丢弃。RAR4 多卷的暂存基名是
+  `.{base}.rar4tmp-<hex>`，暂存 `.rev` 名再加恢复卷序号，数字串常有 13 位——64
+  位上溢出成垃圾值但无害，32 位直接 `None`，于是 `rev_name_candidates`
+  返回空、安装报
+  `<staged>.rev: not a recovery-volume name`，`rar a -ma4 -v… -rv` 在 i686 上约
+  1/25 概率失败（回归
+  `recovery::rev3::tests::old_trailer_names_survive_a_digit_run_past_usize`）。若调用方只关心「有没有数字串
+  / 串是否为零」，用 `trailing_digits` 这种不转数值的扫描；确实要计数时再用
+  `u64` 解析并显式限界。
+- **清点时按门禁的 cfg 扫**：`check` 用 `--target x86_64-unknown-linux-gnu`
+  编译，所以计数也用它（`cargo clippy -p rar-rs --all-features --all-targets --target x86_64-unknown-linux-gnu -- -W clippy::cast_possible_truncation`）；`#[cfg(unix)]`/`#[cfg(windows)]`
+  分支必须各自的目标各扫一遍——只扫开发机（Windows）会漏掉 unix-only 的收窄。
 
 ## 工程与架构
 
@@ -757,8 +1007,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   官方 `-hp[p]`）替换成 `--password=<值>`，所以 `--password-prompt` 必须留在
   `common::switches_after_command` 的放行集里，否则会被当未知选项丢掉。
   读密码统一走 `secret::read_password`：只在 stdin 真是终端时关回声，
-  管道/重定向就按一行读（官方 `rar -p texts.rar *.txt < psw.txt` 的形态），
-  127 字符按**字符**截断，EOF 等于用户中断（退出 255），绝不能退化成空密码。
+  管道/重定向就按一行读（官方 `rar -p texts.rar *.txt < psw.txt` 的形态）， 127
+  字符按**字符**截断，EOF 等于用户中断（退出 255），绝不能退化成空密码。
   `rar-sfx` 复用同一个读取器，只是保留自己带档名的提示语。
 - **选项结构可加性契约**：`ExtractOptions` 字段是
   `pub`，新加字段会打断穷举字面量的调用方——**用 `..Default::default()` 构造**；
@@ -772,29 +1022,48 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **MSRV 是 `1.95`**（根 `Cargo.toml` 的 `rust-version`，三个 crate 都
   `workspace = true` 继承）：`crates/rar/src/archive/reader.rs` 用了
   `AtomicU32::try_update`，那是 1.95 稳定的。`msrv` job 用恰好这个工具链跑
-  `--all-features`，别顺手把新语法写进库代码——比它旧的一版工具链会直接拒绝
-  整个 crate。改依赖时留意：图里最大的 `rust_version` 现在来自 `aes 0.9`（1.89），
+  `--all-features`，别顺手把新语法写进库代码——比它旧的一版工具链会直接拒绝 整个
+  crate。改依赖时留意：图里最大的 `rust_version` 现在来自 `aes 0.9`（1.89），
   低于我们的地板。
-- **手写 SIMD／预取不由 cargo feature 门控**：能选的只有 `cfg(target_arch)`（决定这段代码编不编进来）和 `is_*_feature_detected!`（决定运行时走不走它），回落路径必须存在且逐字节相同。0.17 里那个 `simd` 特性门控的其实只是 `filters.rs` 里一个 16 字节数组窗口，`wide` 删掉后它成了空开关，于是整个特性退役；真正的 `pshufb` 校验行、`mod neon`、`prefetcht0`／`prfm` 从来只按 `target_arch` 编译。同理，32 位 x86 的 addon 与 CLI 也是发布产物，`ssse3` 的门控必须写成 `any(target_arch = "x86", target_arch = "x86_64")`，否则 win32-ia32 静默拿标量核。NEON 只在 AArch64 是基线，ARMv7 上可选，不能照抄。
-- **别在签名里写 `libc::time_t`**：musl 1.2 把它从 32 位移到 64 位，libc
-  crate 于是把**别名**标成 deprecated（`This type is changed to 64-bit in musl
-  1.2.0`，#1848），只有 musl 目标才会报警——glibc 的 `check
-  job` 看不到，日志里那行就是 `crates/rar/src/time.rs` 的
+- **手写 SIMD／预取不由 cargo feature 门控**：能选的只有
+  `cfg(target_arch)`（决定这段代码编不编进来）和
+  `is_*_feature_detected!`（决定运行时走不走它），回落路径必须存在且逐字节相同。0.17
+  里那个 `simd` 特性门控的其实只是 `filters.rs` 里一个 16 字节数组窗口，`wide`
+  删掉后它成了空开关，于是整个特性退役；真正的 `pshufb`
+  校验行、`mod neon`、`prefetcht0`／`prfm` 从来只按 `target_arch` 编译。同理，32
+  位 x86 的 addon 与 CLI 也是发布产物，`ssse3` 的门控必须写成
+  `any(target_arch = "x86", target_arch = "x86_64")`，否则 win32-ia32
+  静默拿标量核。NEON 只在 AArch64 是基线，ARMv7 上可选，不能照抄。
+- **别在签名里写 `libc::time_t`**：musl 1.2 把它从 32 位移到 64 位，libc crate
+  于是把**别名**标成
+  deprecated（`This type is changed to 64-bit in musl
+  1.2.0`，#1848），只有
+  musl 目标才会报警——glibc 的 `check
+  job` 看不到，日志里那行就是
+  `crates/rar/src/time.rs` 的
   `d.as_secs() as libc::time_t`。要的是**参数类型**不是别名，写成
-  `libc::localtime_r(&(secs as _), &mut tm)`：`as _` 从签名推出 `i64`（musl、
-  64 位 glibc）或 `i32`（32 位 glibc），三种都对。
+  `libc::localtime_r(&(secs as _), &mut tm)`：`as _` 从签名推出 `i64`（musl、 64
+  位 glibc）或 `i32`（32 位 glibc），三种都对。
 - **CI 里装工具要按上游包名，别装 meta 包**：`ubuntu-latest` 已经是 26.04，
-`qemu-user-static` 在那儿变成**虚包**（只由 `qemu-user-binfmt`/`-hwe` 提供），
-原来由它装的 `qemu-*-static` 二进制一并消失，于是 `apt-get install -y
-qemu-user-static` 直接 `E: Package 'qemu-user-static' has no installation
-candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64`（上游自己
-的名字，各发行版都这么叫），musl 目标本身是静态的，不需要 static 变体。
+  `qemu-user-static` 在那儿变成**虚包**（只由 `qemu-user-binfmt`/`-hwe` 提供），
+  原来由它装的 `qemu-*-static` 二进制一并消失，于是
+  `apt-get install -y
+qemu-user-static` 直接
+  `E: Package 'qemu-user-static' has no installation
+candidate`，job
+  在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64`（上游自己
+  的名字，各发行版都这么叫），musl 目标本身是静态的，不需要 static 变体。
 - **Windows 上绑定 crate 必须用 MSVC 目标**：`napi-build` 在 windows+gnu
   下要求一个没有发行版会带的 `libnode.dll`。
 - **版本号五处一致**（发布不变式）：三个 crate 的 `[package] version`、
   `crates/rar-napi/package.json`、根 `Cargo.toml` 的 workspace 依赖版本；发布
   tag `vX.Y.Z` 由 Release job 校验。改版本号要同步刷新 `Cargo.lock` 与
-  `fuzz/Cargo.lock`。同理，**改任何依赖都要用 `--locked` 验一遍**：`fuzz/` 不在 workspace 里、有自己的锁，删掉 `wide` 后 workspace 锁刷新了、`fuzz/Cargo.lock` 还钉着 `wide`/`safe_arch`/`bytemuck`，CI 的 `cargo check --manifest-path fuzz/Cargo.toml --locked` 当场报 `cannot update the lock file … because --locked was passed`；而不带 `--locked` 的本地检查会**静默重写**那把锁——本地绿、CI 红，正是这么发生的。
+  `fuzz/Cargo.lock`。同理，**改任何依赖都要用 `--locked` 验一遍**：`fuzz/` 不在
+  workspace 里、有自己的锁，删掉 `wide` 后 workspace 锁刷新了、`fuzz/Cargo.lock`
+  还钉着 `wide`/`safe_arch`/`bytemuck`，CI 的
+  `cargo check --manifest-path fuzz/Cargo.toml --locked` 当场报
+  `cannot update the lock file … because --locked was passed`；而不带 `--locked`
+  的本地检查会**静默重写**那把锁——本地绿、CI 红，正是这么发生的。
 - **测试不在主 CI 里跑**：CI 的确定性 smoke 只跑库 `--all-features` 与 CLI
   `--bins --test cli_behavior --test volume_bare_name`；**生成套件例外**——两个
   job 都先 `python3 scripts/fetch_winrar.py` 拉官方工具再跑它们（Windows 带
@@ -802,7 +1071,8 @@ candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64
   绑定套件仍是本地闸门。**改行为后本地必须自己跑受影响套件**——0.12.0 曾带着
   过期断言发布。
 - **文档一致性靠人工**：面向实现的文档在标题下标注
-  `最后核对：YYYY-MM-DD @ <短 commit>`（清单见 [`README.md`](README.md)），改行为要同步刷新。
+  `最后核对：YYYY-MM-DD @ <短 commit>`（清单见
+  [`README.md`](README.md)），改行为要同步刷新。
   项目**不加**强制校验脚本（已定）。
 - **`MAX_CATALOG_ENTRIES` / `MAX_MEMBER_CHUNKS` 等上限对每一族都要设**：RAR13
   每条 21 字节头也会 push 条目，legacy 跨卷合并同样要查 chunk
@@ -831,8 +1101,9 @@ candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64
   `crate::test_winrar`，同一个 `#[path]` 文件）。铁律：**7.23 不能写 `-ma4`**
   （RAR4 写入上限 6.23）、`cf` 文件注释在 5.00 起被删（上限 4.20）、`rv3` 到
   RAR5 消失（4.20 是最后一个现代布局）、没有任何官方版本能写 v14/v15/v26/v36/v70
-  （用我们自己的 writer 或改 `unp_ver` 字节）。缺工具时打 `SKIP:` 并跳过，工具在场却干不了这活时打 `warning:` 后跳过
-  （2.90 把 POSIX 绝对路径开头的 `/` 当开关、wine 里 `-os` 写不出 NTFS 流——都
+  （用我们自己的 writer 或改 `unp_ver` 字节）。缺工具时打 `SKIP:`
+  并跳过，工具在场却干不了这活时打 `warning:` 后跳过 （2.90 把 POSIX
+  绝对路径开头的 `/` 当开关、wine 里 `-os` 写不出 NTFS 流——都
   是宿主形状的问题，与被测归档无关，判成失败会把 Linux/qemu 上的整套跑红），
   `SA_REQUIRE_WINRAR=1` 把这两种跳过都变回失败——**声称跑过生成套件就带上它**。
   判定统一走 `crates/rar/tests/support/generate.rs` 的 `require_unrar_accepts`
@@ -973,29 +1244,46 @@ candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64
   `RAR_RS_COMMIT=16` 的 +0.53pp/−17% 更划算，两者可叠加）。默认关闭。 见
   [ADR 0011](adr/0011-official-shaped-matcher.md) 的「停滞降档」一节。
 - **步数上限比停滞档位更直接**：`RAR_RS_CUT=<steps>` 把每次下降的预算直接压到
-  该值（`stall_cut(...).min(cut)`），不等空位置累积。ntoskrnl m3 seq（步数确定性，
-  比例确定性；wall time 在本机同一二进制上能漂 ±30 %，不要用单次计时下结论）：
-  默认 72.82 M 步 / 44.56 %；cut16 64.32 M / 44.76 %；cut8 46.04 M / 45.40 %；
-  cut4 29.31 M / 46.27 %。与 `RAR_RS_COMMIT=16` 同一比例档（45.09 % / 46.75 M 步）
-  相比 collect 更便宜（2169 vs 2990 ms）——整位置跳过把剩余搜索集中到贵的位置上，
+  该值（`stall_cut(...).min(cut)`），不等空位置累积。ntoskrnl m3
+  seq（步数确定性， 比例确定性；wall time 在本机同一二进制上能漂 ±30
+  %，不要用单次计时下结论）： 默认 72.82 M 步 / 44.56 %；cut16 64.32 M / 44.76
+  %；cut8 46.04 M / 45.40 %； cut4 29.31 M / 46.27 %。与 `RAR_RS_COMMIT=16`
+  同一比例档（45.09 % / 46.75 M 步） 相比 collect 更便宜（2169 vs 2990
+  ms）——整位置跳过把剩余搜索集中到贵的位置上，
   逐位置压预算则把损失摊匀。停滞档位（`RAR_RS_STALL=4`）只降 2.2 % 步数，因为
   空位置本来就没走满预算。
-- **下降不是延迟瓶颈，交错也没用**：把下降拆成可挂起的 `start`/`step` 后就能直接交错多个
-  下降（`walk_cost_interleaved`，每条通道走自己的一片文件）。`cut=4`→`cut=96` 的斜率只有
-  23.5 ns/步，而一次 DRAM 读要 80–100 ns——比较前对两个字节点地址的预取已经把延迟藏掉了。
-  单通道 33.2 ns/步（ntoskrnl），2/4/8 通道 31.3/33.4/38.6；src.rs 16.9→25.2、ntdll
-  17.6→36.0、docs.md 27.0→83.7，全部不降反升。所以 issue 09 的最后一个杠杆——逐节点
-  调度器——没有可赢的东西，collect 是吞吐受限而不是停等受限。
-- **"不可压缩"分不清随机和"随机的拷贝"**：窗口级跳过（`RAR_RS_SKIP_PCT`，默认 99）
-  用 4 字节窗口去重度判断一个 chunk 是否可省掉解析，但一段**复制的**随机数据在自己的窗口里
-  同样 99 % 唯一，而长程表只覆盖当前窗口（MT 切片更是连别的窗口都看不到）。第一版就是这样
-  把 16 MiB 随机 + 16 MiB 拷贝的成员从 17 MB 变成 34 MB（存 STORE）。两条判据缺一不可：
-  成员级 `member_has_repeats()`（每 1 MiB 取 64 字节样本，重复就整员不跳）挡住"拷贝"，
-  `chunk_repeats_history()`（32 个采样位置查长程表）挡住 solid 链跨成员重复；而且只有长程表
-  已存在（`has_long_range()`）才允许跳——没有表就无从判断。跳过的 chunk 必须把该 chunk 的
-  filter 记录带进首块（流式写入者会把记录交给 chunk，丢了就成了块头缺记录），并且
-  `absorb_skipped()` 要把这批字节塞进长程表、保留近窗尾巴、丢掉无法重基的近邻 finder 帧。
-- **长程探针的锚点和切片的起点必须是同一个位置**：定价 DP 的候选收集按块懒取时，`find_from` 拿到的是**切片**起点的绝对位置（`anchor`），而传进去的字节 `combined[block_start..]` 从**块**起点开始（MT 的 `MT_DP_BLOCK_SIZE` 是 48 KiB），两者差 `block_start - span.start`。漏掉这个偏移，探针就把查询位置放早一个块，产出的每个长程距离都少一个块起点（实测少 49,152）。距离仍在窗口内，所以**不会**报 `match distance … exceeds the … window`，而是写出校验和错的档——我们和官方 `UnRAR` 都判 `checksum error`。回归：`windowed_priced_parse_probes_long_range_with_an_absolute_anchor`（去掉 `origin` 偏移必失败）。
+- **下降不是延迟瓶颈，交错也没用**：把下降拆成可挂起的 `start`/`step`
+  后就能直接交错多个
+  下降（`walk_cost_interleaved`，每条通道走自己的一片文件）。`cut=4`→`cut=96`
+  的斜率只有 23.5 ns/步，而一次 DRAM 读要 80–100
+  ns——比较前对两个字节点地址的预取已经把延迟藏掉了。 单通道 33.2
+  ns/步（ntoskrnl），2/4/8 通道 31.3/33.4/38.6；src.rs 16.9→25.2、ntdll
+  17.6→36.0、docs.md 27.0→83.7，全部不降反升。所以 issue 09
+  的最后一个杠杆——逐节点 调度器——没有可赢的东西，collect
+  是吞吐受限而不是停等受限。
+- **"不可压缩"分不清随机和"随机的拷贝"**：窗口级跳过（`RAR_RS_SKIP_PCT`，默认
+  99） 用 4 字节窗口去重度判断一个 chunk
+  是否可省掉解析，但一段**复制的**随机数据在自己的窗口里 同样 99 %
+  唯一，而长程表只覆盖当前窗口（MT 切片更是连别的窗口都看不到）。第一版就是这样
+  把 16 MiB 随机 + 16 MiB 拷贝的成员从 17 MB 变成 34 MB（存
+  STORE）。两条判据缺一不可： 成员级 `member_has_repeats()`（每 1 MiB 取 64
+  字节样本，重复就整员不跳）挡住"拷贝"， `chunk_repeats_history()`（32
+  个采样位置查长程表）挡住 solid 链跨成员重复；而且只有长程表
+  已存在（`has_long_range()`）才允许跳——没有表就无从判断。跳过的 chunk 必须把该
+  chunk 的 filter 记录带进首块（流式写入者会把记录交给
+  chunk，丢了就成了块头缺记录），并且 `absorb_skipped()`
+  要把这批字节塞进长程表、保留近窗尾巴、丢掉无法重基的近邻 finder 帧。
+- **长程探针的锚点和切片的起点必须是同一个位置**：定价 DP
+  的候选收集按块懒取时，`find_from`
+  拿到的是**切片**起点的绝对位置（`anchor`），而传进去的字节
+  `combined[block_start..]` 从**块**起点开始（MT 的 `MT_DP_BLOCK_SIZE` 是 48
+  KiB），两者差
+  `block_start - span.start`。漏掉这个偏移，探针就把查询位置放早一个块，产出的每个长程距离都少一个块起点（实测少
+  49,152）。距离仍在窗口内，所以**不会**报
+  `match distance … exceeds the … window`，而是写出校验和错的档——我们和官方
+  `UnRAR` 都判
+  `checksum error`。回归：`windowed_priced_parse_probes_long_range_with_an_absolute_anchor`（去掉
+  `origin` 偏移必失败）。
 - **宁可做判据，不要做试验**：forced-combined 一开始是「每 64 KiB 块
   plain/delta/E8/E8E9 各压一遍取最小」，在 ntoskrnl m3 上 5,828,867 → 5,789,172
   B，代价是 3 份 13.9 MB 的 m1 编码、约 1.2 s。改成贪婪哈希覆盖判据后**又小
@@ -1083,16 +1371,18 @@ candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64
   `RarError { code, rarCode }`。契约由
   `error::tests::every_library_category_keeps_its_code_and_status` 与 JS
   `every rejection is a RarError carrying a stable rarCode` 钉住。
-- **密码只有一个类型：`Password`（自擦、不可 `Display`）**： `CreateOptions::password`、
-  `OpenOptions::password`、`WriterOptions::password`、`AppendOptions::password` 与
-  `RarArchive::password` 都是 `Option<Password>`（定义在 `options.rs`，根部
-  `pub use options::Password`）。内部是 `Zeroizing<String>`——`Clone` 也擦、`Drop`
-  也擦；`Debug` 打印 `<redacted>`，**故意不实现 `Display`**；`Deref<Target = str>`
-  只为让 `options.password.as_deref()` 这类既有调用点继续编译，真要正文走
-  `expose()`（好 grep）。`PartialEq` 用 `crypto::constant_time_eq`。**新增字段或新入口时别再退回
-  `String`**：那等于把「随手 clone 一份、`{:?}` 打进日志、drop 后堆里还留着」重新引进来。
-  argv（`-p<值>`）、调用方自己的 `String`、绑定侧 JS 堆里的副本都在本类型之外，
-  文档不许承诺擦掉它们。
+- **密码只有一个类型：`Password`（自擦、不可 `Display`）**：
+  `CreateOptions::password`、
+  `OpenOptions::password`、`WriterOptions::password`、`AppendOptions::password`
+  与 `RarArchive::password` 都是 `Option<Password>`（定义在 `options.rs`，根部
+  `pub use options::Password`）。内部是 `Zeroizing<String>`——`Clone`
+  也擦、`Drop` 也擦；`Debug` 打印 `<redacted>`，**故意不实现
+  `Display`**；`Deref<Target = str>` 只为让 `options.password.as_deref()`
+  这类既有调用点继续编译，真要正文走 `expose()`（好 grep）。`PartialEq` 用
+  `crypto::constant_time_eq`。**新增字段或新入口时别再退回
+  `String`**：那等于把「随手 clone 一份、`{:?}` 打进日志、drop
+  后堆里还留着」重新引进来。 argv（`-p<值>`）、调用方自己的 `String`、绑定侧 JS
+  堆里的副本都在本类型之外， 文档不许承诺擦掉它们。
 - **无标记的错误按 status 判类，不许一律当 internal**：绑定自己做的标量校验
   （`level`/`threads`/`volumeSize`/条目的 `kind`·`path`·`data`）抛的是裸
   `InvalidArg`，那是调用方**能修**的参数错 → `invalid_option`；只有 `internal`
@@ -1166,7 +1456,34 @@ candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64
   与 packed 比例，`--keep` 会把归档留在临时目录好交给官方 `UnRAR`
   对拍——官方的进程启动约 0.10 s，端到端比 `t`/`x`
   必须扣掉这个常数，否则会得出「官方更慢」的假结论）。
-- **legacy 解码器（RAR 2.x/3.x/4.x）的钱在「位读取」和「逐字节匹配拷贝」上**：`codec/legacy/lz.rs` 那一套 `BitReader`/`Huffman`/`History` 同时喂 `rar15`/`rar20`/`rar29`，它早先是**逐比特**的——`peek_bits` 对每一位算 `bit_index / 8`、`bit_index % 8` 再 `input.get` 一次（除法、取余、边界检查各一次），而 `Huffman::decode` 又用 `for len in 1..=15 { code = (code<<1) | bits.read_bit()? }` 走一遍，于是每个符号要十几次慢 peek；`History::copy_match` 则**逐字节**用 `current_pos()` + `raw_byte` 拷，长匹配退化成每字节一次边界检查。改法三件事：①`peek_bits` 一次装载至多 4 字节（`shift+count ≤ 31`），`(word << shift) >> (32-count)` 取出，尾部不足一个窗口时落到 `#[cold] peek_bits_short` 保留原来的 `Error::Truncated` 边界；②`Huffman` 建 10 位前缀表 `quick: Vec<u32>`（`(len<<16)|symbol`，0 = 未命中），命中就 `skip_bits` 直接返回，长码走 `#[cold] decode_slow`——`rar4-m3` 实测 14 190 487 次命中 / 117 469 次走慢路径；③`copy_match` 改成倍增：每轮 `extend_from_within(len-offset..len-offset+step)`，`step = offset.min(剩余)`，`offset=0` 仍按 1 处理、越过 `output_size` 的尾巴照旧进 `pending_match`、源早于 `base_offset` 仍报 `match distance is out of range`。收益（同机 python 交替计时，旧/新二进制各 9 次取最小/中位，`t -idq`）：`rar4-m3` **159.4 → 143.8 ms**（官方 139.5）、`rar4-m5` **161.9 → 143.9**（官方 143.5）、`rar4-m3-s` **202.1 → 142.1**（官方 136.5）；`x`（含落盘，7 次）：165.1 → 149.7 / 167.2 → 150.8 / 209.9 → 153.2。注意**单次跑两次二进制会得出「没变化」的假结论**（这台机器同二进制抖动 ±30%），必须交替跑；正确性靠 `codec::legacy` 的往返测试（`rar15`/`rar20`/`rar29` 编码器逐字节回环，含 PPMd 与滤波），另对官方 4.20 写的四档归档做过 sha256 逐文件比对。快表是按 10 位建的，别只改 `QUICK_BITS` 而不重测 `decode_slow` 的占比。
+- **legacy 解码器（RAR
+  2.x/3.x/4.x）的钱在「位读取」和「逐字节匹配拷贝」上**：`codec/legacy/lz.rs`
+  那一套 `BitReader`/`Huffman`/`History` 同时喂
+  `rar15`/`rar20`/`rar29`，它早先是**逐比特**的——`peek_bits` 对每一位算
+  `bit_index / 8`、`bit_index % 8` 再 `input.get`
+  一次（除法、取余、边界检查各一次），而 `Huffman::decode` 又用
+  `for len in 1..=15 { code = (code<<1) | bits.read_bit()? }`
+  走一遍，于是每个符号要十几次慢 peek；`History::copy_match` 则**逐字节**用
+  `current_pos()` + `raw_byte`
+  拷，长匹配退化成每字节一次边界检查。改法三件事：①`peek_bits` 一次装载至多 4
+  字节（`shift+count ≤ 31`），`(word << shift) >> (32-count)`
+  取出，尾部不足一个窗口时落到 `#[cold] peek_bits_short` 保留原来的
+  `Error::Truncated` 边界；②`Huffman` 建 10 位前缀表
+  `quick: Vec<u32>`（`(len<<16)|symbol`，0 = 未命中），命中就 `skip_bits`
+  直接返回，长码走 `#[cold] decode_slow`——`rar4-m3` 实测 14 190 487 次命中 / 117
+  469 次走慢路径；③`copy_match` 改成倍增：每轮
+  `extend_from_within(len-offset..len-offset+step)`，`step = offset.min(剩余)`，`offset=0`
+  仍按 1 处理、越过 `output_size` 的尾巴照旧进 `pending_match`、源早于
+  `base_offset` 仍报 `match distance is out of range`。收益（同机 python
+  交替计时，旧/新二进制各 9 次取最小/中位，`t -idq`）：`rar4-m3` **159.4 → 143.8
+  ms**（官方 139.5）、`rar4-m5` **161.9 → 143.9**（官方 143.5）、`rar4-m3-s`
+  **202.1 → 142.1**（官方 136.5）；`x`（含落盘，7 次）：165.1 → 149.7 / 167.2 →
+  150.8 / 209.9 →
+  153.2。注意**单次跑两次二进制会得出「没变化」的假结论**（这台机器同二进制抖动
+  ±30%），必须交替跑；正确性靠 `codec::legacy`
+  的往返测试（`rar15`/`rar20`/`rar29` 编码器逐字节回环，含 PPMd
+  与滤波），另对官方 4.20 写的四档归档做过 sha256 逐文件比对。快表是按 10
+  位建的，别只改 `QUICK_BITS` 而不重测 `decode_slow` 的占比。
 - **RAR4 solid 成员搜索可以并行，胜负必须串行裁决**：没开 `parallel` 时的
   `search_solid_member_serial` 是**参照序**，并行版只改“何时算”不改“谁赢”——每个
   候选（plain LZ、逐个 `-mc` 过滤候选、PPMd 试压）都只读进入该成员之前的链状态
@@ -1179,14 +1496,16 @@ candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64
   `RAR29_PARALLEL_MEMBER_THRESHOLD` 时根本不进这条路（它自己的块级并行会把切片
   排到彼此后面）。契约：`solid_search_parallel_matches_serial`（同一链两种跑法逐
   字节相等，并覆盖 PPMd 胜、LZ 过滤胜、STORE 三条分支）。
-- **v20 块级 MT：每块 fresh `ParseState`，按块序写位流**：RAR2.x 成员本就是 LZ 块
-  序列（块间主符号 269 `EndOfBlock`、各自读表），块间唯一依赖是 `ParseState`
+- **v20 块级 MT：每块 fresh `ParseState`，按块序写位流**：RAR2.x 成员本就是 LZ
+  块 序列（块间主符号 269 `EndOfBlock`、各自读表），块间唯一依赖是 `ParseState`
   （`old_offsets`/last-match）。编码时每块用**全新**状态、块窗口取
   `history ++ input[..块首]` 的末尾 `max_match_distance`，所以块间独立、分析可在
   压缩池上并行；解码端 `old_offsets` 虽跨块保留，但块只引用自己推入的偏移（陈旧
-  槽位在编码器里是 0/无效、永不引用），因此字节一致。建表与写块（`write_lz_block`）
-  必须**按块序**串行。契约 `block_mt_matches_sequential`（串行 vs 池化逐字节相等 +
-  解码回环）。**v15 不能这样**：单连续自适应流，没有可分块边界。
+  槽位在编码器里是
+  0/无效、永不引用），因此字节一致。建表与写块（`write_lz_block`）
+  必须**按块序**串行。契约 `block_mt_matches_sequential`（串行 vs
+  池化逐字节相等 + 解码回环）。**v15
+  不能这样**：单连续自适应流，没有可分块边界。
 - **DP 解析的两笔账：价格表只算一次，收敛了就停**：`optimal_parse_tokens` 的每个
   位置、每个长度槽都要问「这个长度的价格区间到哪结束」（`same_price_run_end`），
   早先它每次都回头去扫 `state.reps` 找「该距离是否在缓存里」并重算
@@ -1263,26 +1582,41 @@ candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64
   语义与串行完全一致；重排窗由通道容量限制，不会攒下整档。写失败时先丢弃接收端，
   工作线程的 `send` 失败即退出，`scope` 不会死锁。`chunks.len() == 1` 的限制已
   取消：RAR5 多块/多卷成员按整成员预读，RAR4 由工作线程按 chunk 读卷。
-- **落盘别对新建目标做"暂存+改名"**：`materialize_member_file` 早先对所有成员先写 `.name.N.tmp` 再 `rename` 到目标；Windows 上改名要过一遍过滤驱动（Defender），实测 13.3 MiB 文件 `MoveFileEx` 本身就要 **23 ms**（约 1.7 ms/MiB，写同样字节只要 3 ms），21.33 MiB 的 STORE 档 `x` 因此比官方 UnRAR 慢 34 ms（90 vs 56 ms）。目标不存在时直接 `create_new` 写目标、失败再删，只有**要替换已存在文件**时才走暂存 + `replace_file`（那一步的原子性正是它存在的理由）。改后同机 python 交替计时（各 5 次取最小/中位）：`-m3` 真实档 `x` **143.8 → 107.9 ms**（官方 118.3），STORE 档 **90.1 → 55.2 ms**（官方 56.4）；`t` 本来就快（96.9 vs 112.3），别把端到端差距记到解码器头上。覆盖场景仍有该代价（STORE 档覆盖写 108 ms vs 官方 56 ms），要收就得放弃"失败时旧文件完好"这条。计时也别再用 git-bash 的 `date +%s%N`：MSYS 起进程自带 40–60 ms，官方 `UnRAR -idq` 的"启动"会被量成 84 ms（python `perf_counter` 下 39 ms）。
+- **落盘别对新建目标做"暂存+改名"**：`materialize_member_file`
+  早先对所有成员先写 `.name.N.tmp` 再 `rename` 到目标；Windows
+  上改名要过一遍过滤驱动（Defender），实测 13.3 MiB 文件 `MoveFileEx` 本身就要
+  **23 ms**（约 1.7 ms/MiB，写同样字节只要 3 ms），21.33 MiB 的 STORE 档 `x`
+  因此比官方 UnRAR 慢 34 ms（90 vs 56 ms）。目标不存在时直接 `create_new`
+  写目标、失败再删，只有**要替换已存在文件**时才走暂存 +
+  `replace_file`（那一步的原子性正是它存在的理由）。改后同机 python 交替计时（各
+  5 次取最小/中位）：`-m3` 真实档 `x` **143.8 → 107.9 ms**（官方 118.3），STORE
+  档 **90.1 → 55.2 ms**（官方 56.4）；`t` 本来就快（96.9 vs
+  112.3），别把端到端差距记到解码器头上。覆盖场景仍有该代价（STORE 档覆盖写 108
+  ms vs 官方 56 ms），要收就得放弃"失败时旧文件完好"这条。计时也别再用 git-bash
+  的 `date +%s%N`：MSYS 起进程自带 40–60 ms，官方 `UnRAR -idq` 的"启动"会被量成
+  84 ms（python `perf_counter` 下 39 ms）。
 - **RAR4 的 0x78/0x7a 恢复记录不是唯一的"跨卷"陷阱**：`is_rar4_solid_member` 对
   pre-RAR3 的 codec 依赖 `MHD_SOLID`（这些版本不写 `FHD_SOLID`），并行路径
   必须用同一个判定，否则会把固实链拆到多个线程、解码出垃圾。两种格式的判定统一
   走 `parallel_solid_member`。
 - **临时文件名一律 `.{原名}.tmp`，`.N` 只用于撞名**：所有暂存/落盘/备份/日志名
   都由 `fs::atomic::primitives` 生成，形状固定为 `.{原名}.tmp`（撞名时
-  `.{原名}.1.tmp`，最多到 `.999.tmp`）、`.{原名}.commit.j`、`.{原名}.commit.done`、
+  `.{原名}.1.tmp`，最多到
+  `.999.tmp`）、`.{原名}.commit.j`、`.{原名}.commit.done`、
   `.{原名}.bak`，暂存目录同形（`.{原名}.tmp/`）。三条约束同时成立：名字以点开头
-  （在暂存期间不可见）、`.tmp` 永远在最后（因此**永远不会以数字段结尾**）、撞名只在
-  `.tmp` 前插入计数器。`temp_name(base, attempt, tail)` 把「调用方之后还要追加的尾
+  （在暂存期间不可见）、`.tmp`
+  永远在最后（因此**永远不会以数字段结尾**）、撞名只在 `.tmp`
+  前插入计数器。`temp_name(base, attempt, tail)` 把「调用方之后还要追加的尾
   巴」（最宽的是 `VOLUME_TAIL = ".part16384.rar"`）也计入 255 字节预算，只截断
   `base`，所以任何原本合法的名字都能派生出合法的临时名——0.17.0 之前
   `VOLUME_TAIL_RESERVE` 只留 15 字节，base ≥ 233 的 `-v` 建卷直接报
   `os error 123`。截断按字符边界走（`shortened_to`），CJK 名不会产生半个字符。
   **被截断的只是暂存名**：`PendingCommit::Volumes { tmp_base, final_base }` 用
-  `final_base` 重算最终卷名，安装出去的归档名与用户输入完全一致；真正超长的**最终
-  名**仍然拒绝（截断不是让人写出非法名字的许可）。
-  反例是 0.17.0 之前的 `.vn.rar4tmp-<hex>`：数字段落在**名字末尾**，
-  `recovery::rev3::name` 的 `trailing_groups` 会把它当计数器解析成 `usize`，64
+  `final_base`
+  重算最终卷名，安装出去的归档名与用户输入完全一致；真正超长的**最终
+  名**仍然拒绝（截断不是让人写出非法名字的许可）。 反例是 0.17.0 之前的
+  `.vn.rar4tmp-<hex>`：数字段落在**名字末尾**， `recovery::rev3::name` 的
+  `trailing_groups` 会把它当计数器解析成 `usize`，64
   位下解析成功但值从不被使用，32 位（i686 CI）下越界返回 `None`，整条 `.rev`
   候选被丢弃，`rar a -vn -rv2` 报 `not a recovery-volume name`（约 1/28 的 CI
   作业）。因此：需要「名字里有几段数字/是否为零」时用 `trailing_digits`（不转数
@@ -1304,10 +1638,11 @@ candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64
 - **`create_temp` 返回的句柄必须先关闭再安装**：Windows 上 `replace_file` 移动
   staging 文件时，若同进程还有句柄持有它，会失败为
   `os error 32（另一个程序正在使用此文件）`。`materialize_member_file`、
-  `stage_file`、RAR4 rewrite 都在 `sync_all()` 之后 `drop(file)` 再安装；流式压缩
-  的 spill 则相反——句柄和 `SpillGuard` 都必须活到函数末尾（payload 是在分支之后
-  才回读的），所以 guard 用 `Option<SpillGuard>` 提到函数作用域，spill 路径也在
-  函数作用域里被 `create_temp` 的结果覆盖。
+  `stage_file`、RAR4 rewrite 都在 `sync_all()` 之后 `drop(file)`
+  再安装；流式压缩 的 spill 则相反——句柄和 `SpillGuard`
+  都必须活到函数末尾（payload 是在分支之后 才回读的），所以 guard 用
+  `Option<SpillGuard>` 提到函数作用域，spill 路径也在 函数作用域里被
+  `create_temp` 的结果覆盖。
 - **提取进度的粒度是逐成员，且不许倒退**：成员经临时兄弟文件**原子安装**，中途没有可发布的字节数；因此
   `on_progress` 的 `bytes_written`
   在一个成员落盘后才前进（单个巨成员会长时间只报很少）。终态事件必须重发**库给出的真实总量**，写
@@ -1492,5 +1827,15 @@ candidate`，job 在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64
   362–386 vs 基线同批次 374–460）。代价 DP 会用"短而近"换"长而远"，
   砍掉远候选等于砍掉它的选择空间。要照搬官方行为，得连解析形态一起换（见 ADR
   0012 的两段式），不能只搬退出条件。
-- **定位器位置以主头块起点为锚，不是 `签名 + 8`**：RAR5 主头的 locator 里 QO/RR 偏移相对「主头块起始位置」记数。头加密时 `ENCR` 块夹在签名与主头之间，按 `签名 + 8` 写会整整少掉这段长度（150 KB 的 `-hp` 归档差 38 B）。症状不是读不出来——顺序扫描兜底让 `x` 正常——而是 WinRAR 的 `r` 顺着 locator 找不到 RR，报 `Checksum error in the encrypted file` 后仍靠扫描修出文件却以 12 退出。读写两侧都要以主头块起点为基准。
-- **加密成员的 ENCR 记录只带口令校验位（flags = 0x01）**：WinRAR 自己写的成员头存的是明文 CRC/哈希。把校验位设成 `0x03`（再叠 `0x02` 的 hash-MAC 位）并用 KDF 哈希键去 MAC 存储的 CRC，会让**所有** `-p`/`-hp` 归档在 WinRAR 侧解压时报 `Checksum error in the encrypted file`，而我们自己的读取路径完全正常——自测发现不了。MAC 位只能显式要求（`generate_with_flags`）时用。
+- **定位器位置以主头块起点为锚，不是 `签名 + 8`**：RAR5 主头的 locator 里 QO/RR
+  偏移相对「主头块起始位置」记数。头加密时 `ENCR` 块夹在签名与主头之间，按
+  `签名 + 8` 写会整整少掉这段长度（150 KB 的 `-hp` 归档差 38
+  B）。症状不是读不出来——顺序扫描兜底让 `x` 正常——而是 WinRAR 的 `r` 顺着
+  locator 找不到 RR，报 `Checksum error in the encrypted file`
+  后仍靠扫描修出文件却以 12 退出。读写两侧都要以主头块起点为基准。
+- **加密成员的 ENCR 记录只带口令校验位（flags = 0x01）**：WinRAR
+  自己写的成员头存的是明文 CRC/哈希。把校验位设成 `0x03`（再叠 `0x02` 的
+  hash-MAC 位）并用 KDF 哈希键去 MAC 存储的 CRC，会让**所有** `-p`/`-hp` 归档在
+  WinRAR 侧解压时报
+  `Checksum error in the encrypted file`，而我们自己的读取路径完全正常——自测发现不了。MAC
+  位只能显式要求（`generate_with_flags`）时用。

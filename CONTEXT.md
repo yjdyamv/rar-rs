@@ -1,6 +1,6 @@
 # CONTEXT — rar-rs
 
-> 最后核对：2026-12-06 @ `e849c14b`；实现细节以源码为准。
+> 最后核对：2026-12-12 @ `a9fddbfd`；实现细节以源码为准。
 
 领域词汇（本仓库术语的单一来源）。给架构审查和后续 skill 使用；新术语先查这里，
 模糊了就地改。非词汇信息（模块地图、工程状态、限制）不放这里，见文末指针。
@@ -208,9 +208,9 @@
   仍用 unix 秒）。`engine` 与 `format`
   都经它取头字段，因此同一输入在两平台各产出与官方对应平台一致的元数据。抽取侧
   `extract/dest.rs` 还原同一子集（只读/隐藏/系统/归档/内容未索引 +
-  目录位）。RAR4 的 DOS
-  属性字段也走这里（`rar4_file_attributes`/`rar4_dir_attributes`：Windows
-  直拷文件属性、非 Windows 落 `0x20`/`0x10`）。
+  目录位）。RAR4 的宿主与属性字段也走这里
+  （`rar4_host_os`/`rar4_file_attributes`/`rar4_dir_attributes`：Unix 原始
+  `st_mode` + host 3，Windows DOS 属性 + host 2；`-ai-` 用默认值）。
 - **ExtractionReport（`format/shared/extract/members.rs`，经
   `archive/reader.rs`）** —
   抽取操作的唯一回报值（2026-09）：`written`（真正写出的文件与创建的链接，按归档序）+
@@ -316,7 +316,7 @@
     1.5–4.x**；RAR5 恒新式，标志被忽略）；RAR13 一律旧式。`discover_volumes`
     两族都认（任意卷入口），
     新式集运行期（`rv`/`rc`/编辑）用**首卷**寻址（官方同）。solid repack
-    重发成员时 **保留原 DOS 属性字节**。
+    重发成员时 **保留原 host_os 与原始属性字**（不按当前平台重算）。
 - **RAR4 block envelope（`format/rar4/envelope.rs`）** — RAR 1.5–4.x
   块头的**唯一读取器**（2026-09）。`EnvelopePolicy` 四态：`SCAN`（校验
   CRC、不留原始字节：列表扫描）、`PLAN`（不校验、不留：头已被前次扫描校验过）、`EDIT`（不校验、**保留原始字节**：字节级重写）、`REPAIR`（不校验、不留：损坏归档扫描）。**`-hp`
@@ -371,10 +371,13 @@
   `Rar20Decoder` 跨成员保窗/保表（见 Legacy solid chain）。写侧为 rars 移植的
   `rar20_encoder.rs`（`Unpack20Encoder` + 自含 `Rar20MatchFinder` +
   音频块编码，见 ArchiveVersion）。
-- **PpmdDecoder（`codec/legacy/ppmd.rs`）** — PPMd 变体 H 解码器（rars
-  解码半移植，编码器不移植）：Suballocator（12 B 单元、双端 bump + 空闲桶 +
-  glue）+ 上下文模型（contexts Vec 模拟 C 指针布局）；`decode_init` 由块头 init
-  byte（reset/阶/字典 MB/esc 标记）重启模型，`decode_symbol` 出符号。错误走自带
+- **PpmdDecoder / PpmdEncoder（`codec/legacy/ppmd.rs`）** — PPMd 变体 H
+  编解码器（rars 移植，Apache-2.0）：Suballocator（12 B 单元、双端 bump +
+  空闲桶 + glue）+ 上下文模型（contexts Vec 模拟 C 指针布局）；`decode_init`
+  由块头 init byte（reset/阶/字典 MB/esc 标记）重启模型，`decode_symbol`
+  出符号。写侧 `PpmdEncoder` 复用同一模型，只把 range decoder 换成 range
+  encoder；RAR4 m4/m5 的模型续链与 token 定价在
+  `codec/legacy/rar29_encoder.rs`。错误走自带
   `Error`（InvalidData/NeedMoreInput），rar29 侧 From 映射。
 - **Legacy solid chain（老固态链）** — `format/rar4/extract.rs` 对 RAR4 用常驻
   legacy decoder（`ReadState.legacy`）+ decoded-through 索引镜像 RAR5

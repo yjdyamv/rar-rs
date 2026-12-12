@@ -1,6 +1,6 @@
 # Testing
 
-> Last verified: 2026-12-06 @ `e849c14b`; every timing number here is a
+> Last verified: 2026-12-12 @ `a9fddbfd`; every timing number here is a
 > host-specific snapshot, not a contract.
 
 How the suite is organized, what it costs, and the traps to know before changing
@@ -21,28 +21,28 @@ another) and prints a per-test timing report — the easiest way to find what go
 slow. It is a local convenience only.
 
 **This is the main gate.** CI runs a deterministic **smoke** subset in the
-`test` job — `cargo test -p rar-rs --all-features --locked`, the rar-cli hermetic
-targets (`--bins --test cli_behavior --test volume_bare_name`), and
+`test` job — `cargo test -p rar-rs --all-features --locked`, the rar-cli
+hermetic targets (`--bins --test cli_behavior --test volume_bare_name`), and
 `cargo test -p rar-rs-napi --lib` — with no official-tool interop and no JS/WASI
 binding suite. The interop suites have their own jobs that fetch the official
 builds and set `SA_REQUIRE_OFFICIAL=1` so they execute instead of self-skipping;
 the job graph itself — every job, what it may prove and what it costs — is
 [`ci.md`](ci.md)'s. Two of the choices here are testing's own:
 
-- **`--all-features`, one run rather than a `default`/feature pair.** `crates/rar`
-  declares `default = []` and no test is `cfg(not(feature = ...))`: under `default`
-  the feature-gated code (`extract_all_parallel`, `encode_chunked_mt`) was only
-  ever _compiled_ by the clippy matrix and never executed — which
-  is how a dead progress tracker and a `Collect` policy that silently behaved like
-  `Abort` reached main.
-- **The hermetic CLI targets are named explicitly.** `--bins` covers only the unit
-  tests inside the binaries, so `cli_behavior` (the WinRAR switch contract) and
-  `volume_bare_name` (a regression that only surfaced on Unix) are listed by name,
-  so a new hermetic suite cannot silently stay out of CI.
+- **`--all-features`, one run rather than a `default`/feature pair.**
+  `crates/rar` declares `default = []` and no test is `cfg(not(feature = ...))`:
+  under `default` the feature-gated code (`extract_all_parallel`,
+  `encode_chunked_mt`) was only ever _compiled_ by the clippy matrix and never
+  executed — which is how a dead progress tracker and a `Collect` policy that
+  silently behaved like `Abort` reached main.
+- **The hermetic CLI targets are named explicitly.** `--bins` covers only the
+  unit tests inside the binaries, so `cli_behavior` (the WinRAR switch contract)
+  and `volume_bare_name` (a regression that only surfaced on Unix) are listed by
+  name, so a new hermetic suite cannot silently stay out of CI.
 
 The JS/WASI binding suites stay local on purpose: a red run must mean a
-compile/lint/test-fact failure, not a flake (the WASI suite once blocked a release
-on a non-reproducible `memory access out of bounds`).
+compile/lint/test-fact failure, not a flake (the WASI suite once blocked a
+release on a non-reproducible `memory access out of bounds`).
 
 Everything under "Running" above — the interop suites and the ignored codec
 matrix included — is still yours to run before tagging a release; the Linux half
@@ -60,14 +60,14 @@ scripts/ci-lint.sh --no-tests   # static checks only (fast)
 
 It runs on Linux, macOS and Windows Git Bash, skipping the `cargo deny`,
 actionlint, shellcheck and node steps when those tools are absent (set
-`ACTIONLINT_BIN` to a local binary to include actionlint). What each check is and
-why it is shaped that way is [`ci.md`](ci.md)'s; the guards that used to be
+`ACTIONLINT_BIN` to a local binary to include actionlint). What each check is
+and why it is shaped that way is [`ci.md`](ci.md)'s; the guards that used to be
 copy-pasted now live in `scripts/ci/`, so only the orchestration can drift.
 
 ## The other two platforms
 
-`check`/`test` run on Linux and the `*-windows` jobs only cover Windows, so a green
-run on one says nothing about the other two surfaces. They stay local and
+`check`/`test` run on Linux and the `*-windows` jobs only cover Windows, so a
+green run on one says nothing about the other two surfaces. They stay local and
 check-only (`clippy`/`check` do not link, so no cross toolchain is needed):
 
 ```sh
@@ -99,9 +99,10 @@ RUSTFLAGS="-D warnings" cargo check -p rar-rs --all-features \
   CI's `--workspace` jobs pass. The `wasm32-wasip1-threads` binding additionally
   needs the `EMNAPI_LINK_DIR` that `napi build` injects, so build it with
   `npm run build:wasi` (`--target wasm32-wasip1-threads --no-js`, then
-  `crates/rar-napi/scripts/patch-wasi-loader.mjs` — it must stay the last step: a later native
-  `napi build` regenerates the loader unpatched, and the `--no-js` WASI build
-  prunes the generated `binding.js` that `rar-rs.js` requires).
+  `crates/rar-napi/scripts/patch-wasi-loader.mjs` — it must stay the last step:
+  a later native `napi build` regenerates the loader unpatched, and the
+  `--no-js` WASI build prunes the generated `binding.js` that `rar-rs.js`
+  requires).
 
 ## Dependency gate
 
@@ -138,14 +139,14 @@ bash scripts/wsl/stage12-linux.sh      # legacy streaming vs official unrar
 ```
 
 `ci-linux.sh [FROM] [TO]` runs the Linux half from WSL2 (default `1 20`): `1-13`
-the checks and the workspace test suite (step 12 is the `cargo deny` gate, 13
-the tests), `14` official interop, `15-19` the binding builds and JS tests, `20`
-the optional fuzz smoke. It used to mirror the workflow step for step; it is now
-the wider Linux gate — the full workspace suite, the official-tool interop and
-the binding suites, none of which CI runs. With the rarlab tools present it
-exports `SA_OFFICIAL_*`, so the interop suites run instead of skipping —
-including the binding test that otherwise reports `SA_OFFICIAL_UNRAR is not set`
-(59 passed, 0 skipped, instead of 58 + 1).
+the checks and the workspace test suite (step 11 is the workspace tests, 12 the
+`cargo deny` gate, 13 rustdoc), `14` official interop, `15-19` the binding
+builds and JS tests, `20` the optional fuzz smoke. It used to mirror the
+workflow step for step; it is now the wider Linux gate — the full workspace
+suite, the official-tool interop and the binding suites, none of which CI runs.
+With the rarlab tools present it exports `SA_OFFICIAL_*`, so the interop suites
+run instead of skipping — including the binding test that otherwise reports
+`SA_OFFICIAL_UNRAR is not set` (59 passed, 0 skipped, instead of 58 + 1).
 
 Mirrors were picked from measurements on the author's box; re-measure before
 trusting them elsewhere. (2026-09-17: 8 MiB ranges of the real `rustc` tarball,
@@ -199,13 +200,13 @@ A missing tool prints `SKIPPED` and the suite passes, and so does a tool that
 cannot be executed or do its job here — the `SA_OFFICIAL_*` suites probe the
 binary once (`official_tool`) and the WinRAR cache helpers do the same
 (`winrar_tool`), so a Windows build on a host without wine skips instead of
-panicking at the first spawn: the 2.90 build reads the leading `/` of a
-POSIX path as a switch (exit 7), and `-os` produces no NTFS stream where the
+panicking at the first spawn: the 2.90 build reads the leading `/` of a POSIX
+path as a switch (exit 7), and `-os` produces no NTFS stream where the
 filesystem has none. Those print `warning:` with the tool's own message and the
-test returns early — the archive under test is not implicated. `SA_REQUIRE_WINRAR=1`
-/ `SA_REQUIRE_OFFICIAL=1` turn every one of those into a hard failure, which is
-why the Windows jobs set them: that is the host where the tools run natively. **Pointing
-`SA_OFFICIAL_UNRAR` at 6.23 fails `v70::*` and
+test returns early — the archive under test is not implicated.
+`SA_REQUIRE_WINRAR=1` / `SA_REQUIRE_OFFICIAL=1` turn every one of those into a
+hard failure, which is why the Windows jobs set them: that is the host where the
+tools run natively. **Pointing `SA_OFFICIAL_UNRAR` at 6.23 fails `v70::*` and
 `om_mark_of_the_web_matches_winrar`** — 6.23 predates RAR7 and its MOTW differs.
 That is a version difference, not a regression (confirmed on `1fbfaba`).
 
@@ -278,12 +279,12 @@ a third naming shape that Linux can generate. The host OS field follows the
 writer as well — Windows builds stamp `host_os 2`, Linux ones `3` — so
 assertions about it are per-host. Our own RAR4 writer follows the running
 platform too (`platform::rar4_host_os`, with the raw `st_mode` in the attribute
-word on Unix), so against a native reference on the same host the `host_os`,
-the `attr` word and the file-header checksum covering them come out identical
-and `tests/format_parity.rs` compares those bytes like any other. The
-allowance in `only_the_host_fields_may_follow_the_platform` engages only when
-the two sides really name different hosts (a DOS build under Wine on Linux)
-and then masks `host_os`, `attr` and that checksum, nothing more.
+word on Unix), so against a native reference on the same host the `host_os`, the
+`attr` word and the file-header checksum covering them come out identical and
+`tests/format_parity.rs` compares those bytes like any other. The allowance in
+`only_the_host_fields_may_follow_the_platform` engages only when the two sides
+really name different hosts (a DOS build under Wine on Linux) and then masks
+`host_os`, `attr` and that checksum, nothing more.
 
 Which release serves which format (the _newest_ one that still supports it):
 
