@@ -72,8 +72,7 @@ version`，`crates/rar-napi/package.json` 的 `version`，以及根
 - `model/` — 格式中立模型（`entry.rs` / `chunk.rs`）。
 - `version.rs` — `ArchiveVersion` 单一版本表（v14–v70）；`LegacyCodec`
   （`pub(crate)`）折叠 legacy 别名并做读/写/repack/密码分派。
-- `options.rs` / `error.rs` / `features.rs` / `write_progress.rs` — 选项、错误、
-  能力报告、进度。
+- `options.rs` / `error.rs` / `write_progress.rs` — 选项、错误、进度。
 - `time.rs` — 公开的 legacy 民用时间原语（`days_from_civil` / `civil_from_days`
   / `epoch_to_local_civil` / `local_civil_to_epoch` / `local_civil_now`）： RAR
   1.3–4.x 头字段与 CLI 的 `-ts` 用同一份实现，不再两边各存一份。

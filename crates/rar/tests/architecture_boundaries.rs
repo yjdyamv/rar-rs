@@ -358,8 +358,8 @@ fn layers_below_format_do_not_depend_on_it() {
 }
 
 /// The root vocabulary files are true leaves: `detect`/`version`/`vint`/
-/// `time`/`error`/`platform`/`io_util`/`parallel`/`write_progress`/`crc32`/
-/// `features` must not reference any higher layer. (They have no outbound
+/// `time`/`error`/`platform`/`io_util`/`parallel`/`write_progress`/`crc32`
+/// must not reference any higher layer. (They have no outbound
 /// edges today; a future need must fail here so the ordering is re-reviewed
 /// instead of silently inverted.)
 #[test]
@@ -380,7 +380,6 @@ fn root_vocabulary_files_stay_leaves() {
         "src/parallel.rs",
         "src/write_progress.rs",
         "src/crc32.rs",
-        "src/features.rs",
     ]
     .iter()
     .map(|file| manifest_dir.join(file))
