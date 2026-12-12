@@ -72,8 +72,8 @@ syms=2238852  parse=918ms  huffman=44ms
 - 87 MB 语料 m3 ≤ 2.0 s（现状 4.0 s），m5 ≤ 3.2 s（现状 5.8 s）
 - 输出必须能被官方 UnRAR 解压；`cargo test -p rar-rs --lib codec::` 全绿；
   decode 侧完全不动
-- 基准方法：`target/perf/` 固定语料 + `scripts/bench.sh`（m1/m3/m5 × 固实/非固实
-  × 单文件/目录），记录体积与 wall time
+- 基准方法：`target/perf/` 固定语料（m1/m3/m5 × 固实/非固实 × 单文件/目录），
+  记录体积与 wall time
 
 ## 风险
 
