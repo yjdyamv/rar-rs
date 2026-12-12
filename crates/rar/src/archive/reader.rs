@@ -668,8 +668,12 @@ impl ArchiveReader {
         options: ExtractOptions,
     ) -> RarResult<Vec<u8>> {
         options.validate()?;
-        let index = self.resolve_id(id)?;
-        self.archive.read_at_index_with_options(index, options)
+        let restore = self.install_run_cancel(&options);
+        let result = self
+            .resolve_id(id)
+            .and_then(|index| self.archive.read_at_index_with_options(index, options));
+        self.restore_cancel(restore);
+        result
     }
 
     /// Stream one member into `writer` with the safe default limits.
@@ -685,9 +689,13 @@ impl ArchiveReader {
         options: ExtractOptions,
     ) -> RarResult<u64> {
         options.validate()?;
-        let index = self.resolve_id(id)?;
-        self.archive
-            .read_to_writer_at_index_with_options(index, writer, options)
+        let restore = self.install_run_cancel(&options);
+        let result = self.resolve_id(id).and_then(|index| {
+            self.archive
+                .read_to_writer_at_index_with_options(index, writer, options)
+        });
+        self.restore_cancel(restore);
+        result
     }
 
     /// Extract one member to `destination` with safe default options.
@@ -707,9 +715,13 @@ impl ArchiveReader {
         options: ExtractOptions,
     ) -> RarResult<PathBuf> {
         options.validate()?;
-        let index = self.resolve_id(id)?;
-        self.archive
-            .extract_at_index_with_options(index, destination, options)
+        let restore = self.install_run_cancel(&options);
+        let result = self.resolve_id(id).and_then(|index| {
+            self.archive
+                .extract_at_index_with_options(index, destination, options)
+        });
+        self.restore_cancel(restore);
+        result
     }
 
     /// Verify every non-directory member with safe default limits.
@@ -909,7 +921,10 @@ impl ArchiveReader {
         options: ExtractOptions,
     ) -> RarResult<ExtractionReport> {
         options.validate()?;
-        self.archive.extract_all_with_options(destination, options)
+        let restore = self.install_run_cancel(&options);
+        let result = self.archive.extract_all_with_options(destination, options);
+        self.restore_cancel(restore);
+        result
     }
 
     /// Extract the listed member IDs, returning what was written and what the
@@ -933,6 +948,18 @@ impl ArchiveReader {
         options: ExtractOptions,
     ) -> RarResult<ExtractionReport> {
         options.validate()?;
+        let restore = self.install_run_cancel(&options);
+        let result = self.extract_ids_inner(ids, destination, options);
+        self.restore_cancel(restore);
+        result
+    }
+
+    fn extract_ids_inner(
+        &mut self,
+        ids: &[EntryId],
+        destination: impl AsRef<Path>,
+        options: ExtractOptions,
+    ) -> RarResult<ExtractionReport> {
         let mut total_unpacked = 0u64;
         for &id in ids {
             let entry = self.entry(id)?;
@@ -1001,9 +1028,73 @@ impl ArchiveReader {
         Ok(report)
     }
 
+    /// Extract members by name with safe default options.
+    ///
+    /// Each name must identify exactly one member; a missing name fails with
+    /// [`RarError::MemberNotFound`](crate::RarError::MemberNotFound) and a
+    /// duplicate one with [`RarError::AmbiguousMember`](crate::RarError::AmbiguousMember)
+    /// before anything is written. Names are resolved against the current
+    /// catalog, so call this while the catalog is still valid (entry IDs from
+    /// [`Self::unique_entry`] go stale after an edit).
+    pub fn extract_names<I, S>(
+        &mut self,
+        names: I,
+        destination: impl AsRef<Path>,
+    ) -> RarResult<ExtractionReport>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.extract_names_with_options(names, destination, ExtractOptions::default())
+    }
+
+    /// Extract members by name with explicit options; see
+    /// [`Self::extract_names`] and [`Self::extract_ids_with_options`].
+    pub fn extract_names_with_options<I, S>(
+        &mut self,
+        names: I,
+        destination: impl AsRef<Path>,
+        options: ExtractOptions,
+    ) -> RarResult<ExtractionReport>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let ids = names
+            .into_iter()
+            .map(|name| self.unique_entry(name.as_ref()))
+            .collect::<RarResult<Vec<EntryId>>>()?;
+        self.extract_ids_with_options(&ids, destination, options)
+    }
+
     /// Install or clear a caller-owned cooperative cancellation flag.
+    ///
+    /// Prefer [`ExtractOptions::with_cancel`](crate::ExtractOptions::with_cancel):
+    /// a flag installed here lives as long as the reader and is shared by
+    /// every extraction through it, while the per-call flag is scoped to one
+    /// run and restored afterwards.
+    #[deprecated(
+        note = "pass the flag through ExtractOptions::with_cancel for per-run cancellation"
+    )]
     pub fn set_cancel_flag(&mut self, flag: Option<Arc<AtomicBool>>) {
         self.archive.set_cancel_flag(flag);
+    }
+
+    /// Install the per-call cancellation flag, remembering what to restore.
+    ///
+    /// `None` means the caller did not ask for per-run cancellation, so the
+    /// reader keeps its flag untouched.
+    fn install_run_cancel(&mut self, options: &ExtractOptions) -> Option<Option<Arc<AtomicBool>>> {
+        let flag = options.cancel.clone()?;
+        let previous = self.archive.cancel.clone();
+        self.archive.set_cancel_flag(Some(flag));
+        Some(previous)
+    }
+
+    fn restore_cancel(&mut self, previous: Option<Option<Arc<AtomicBool>>>) {
+        if let Some(previous) = previous {
+            self.archive.set_cancel_flag(previous);
+        }
     }
 
     fn resolve_id(&self, id: EntryId) -> RarResult<usize> {

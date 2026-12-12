@@ -89,6 +89,18 @@ pub use writer::{
 /// Crate-internal (ADR 0006): the public surface is the typed role facades
 /// only. This module is private, so the type is unreachable from outside even
 /// though it stays `pub` for in-crate tests and the facade delegation.
+/// Prefix an I/O failure with the archive path. Semantic errors (wrong
+/// password, locked archive, …) keep their variant so callers can still
+/// match on them.
+fn with_io_path(label: &str, path: &Path, error: RarError) -> RarError {
+    match error {
+        RarError::Io(io) => {
+            RarError::context(format!("{label} {}", path.display()), RarError::Io(io))
+        }
+        other => other,
+    }
+}
+
 pub struct RarArchive {
     pub(crate) path: PathBuf,
     pub(crate) mode: Mode,
@@ -370,19 +382,23 @@ impl RarArchive {
 
     /// Open an existing RAR archive for reading.
     pub fn open(path: impl AsRef<Path>) -> RarResult<Self> {
-        let mut archive = Self::new_for_mode(path.as_ref().to_path_buf(), Mode::Read, None);
-        crate::format::shared::extract::open::open_read(&mut archive)?;
+        let path = path.as_ref();
+        let mut archive = Self::new_for_mode(path.to_path_buf(), Mode::Read, None);
+        crate::format::shared::extract::open::open_read(&mut archive)
+            .map_err(|error| with_io_path("open", path, error))?;
         Ok(archive)
     }
 
     /// Open an existing RAR archive with a password for encrypted content.
     pub fn open_with_password(path: impl AsRef<Path>, password: &str) -> RarResult<Self> {
+        let path = path.as_ref();
         let mut archive = Self::new_for_mode(
-            path.as_ref().to_path_buf(),
+            path.to_path_buf(),
             Mode::Read,
             Some(Password::from(password)),
         );
-        crate::format::shared::extract::open::open_read(&mut archive)?;
+        crate::format::shared::extract::open::open_read(&mut archive)
+            .map_err(|error| with_io_path("open", path, error))?;
         Ok(archive)
     }
 
@@ -401,23 +417,22 @@ impl RarArchive {
         strategy: crate::archive::reader::ScanStrategy,
         max_kdf_strength: u8,
     ) -> RarResult<Self> {
-        let mut archive = Self::new_for_mode(
-            path.as_ref().to_path_buf(),
-            Mode::Read,
-            password.map(Password::from),
-        );
+        let path = path.as_ref();
+        let mut archive =
+            Self::new_for_mode(path.to_path_buf(), Mode::Read, password.map(Password::from));
         archive.read_ctx_mut().extract_options.max_kdf_strength = max_kdf_strength;
-        match strategy {
+        let opened = match strategy {
             crate::archive::reader::ScanStrategy::Full => {
-                crate::format::shared::extract::open::open_read(&mut archive)?
+                crate::format::shared::extract::open::open_read(&mut archive)
             }
             crate::archive::reader::ScanStrategy::PreferQuickOpen => {
-                crate::format::shared::extract::open::open_read_quick(&mut archive)?
+                crate::format::shared::extract::open::open_read_quick(&mut archive)
             }
             crate::archive::reader::ScanStrategy::QuickOpenComplete => {
-                crate::format::shared::extract::open::open_read_complete(&mut archive)?
+                crate::format::shared::extract::open::open_read_complete(&mut archive)
             }
-        }
+        };
+        opened.map_err(|error| with_io_path("open", path, error))?;
         Ok(archive)
     }
 
@@ -426,12 +441,11 @@ impl RarArchive {
     /// that still parse. Used by `rar r`'s reconstruct fallback; other
     /// families are rejected (see `open_read_salvage`).
     pub(crate) fn open_salvage(path: impl AsRef<Path>, password: Option<&str>) -> RarResult<Self> {
-        let mut archive = Self::new_for_mode(
-            path.as_ref().to_path_buf(),
-            Mode::Read,
-            password.map(Password::from),
-        );
-        crate::format::shared::extract::open::open_read_salvage(&mut archive)?;
+        let path = path.as_ref();
+        let mut archive =
+            Self::new_for_mode(path.to_path_buf(), Mode::Read, password.map(Password::from));
+        crate::format::shared::extract::open::open_read_salvage(&mut archive)
+            .map_err(|error| with_io_path("open", path, error))?;
         Ok(archive)
     }
 
@@ -557,11 +571,11 @@ impl RarArchive {
         archive.write_ctx_mut().meta.mtime = save_mtime;
         archive.write_ctx_mut().meta.time_precision_seconds = time_precision_seconds;
         archive.write_ctx_mut().append_volume_size = volume_size;
-        if let Err(error) = crate::format::shared::extract::open::open_read(&mut archive)
-            .and_then(|()| archive.prepare_append())
-        {
+        let appended = crate::format::shared::extract::open::open_read(&mut archive)
+            .and_then(|()| archive.prepare_append());
+        if let Err(error) = appended {
             archive.abort();
-            return Err(error);
+            return Err(with_io_path("append", &archive.path, error));
         }
         // The write context is built from the caller's `CreateOptions`, whose
         // version defaults to RAR5. An append to a legacy container must emit
@@ -954,10 +968,10 @@ impl RarArchive {
         opts: crate::options::CreateOptions,
     ) -> RarResult<Self> {
         let path = path.as_ref().to_path_buf();
-        let mut archive = Self::new_with_options(path, opts)?;
+        let mut archive = Self::new_with_options(path.clone(), opts)?;
         if let Err(error) = archive.open_write() {
             archive.abort();
-            return Err(error);
+            return Err(with_io_path("create", &path, error));
         }
         Ok(archive)
     }

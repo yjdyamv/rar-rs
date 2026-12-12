@@ -553,3 +553,55 @@ fn collect_policy_collects_failures_on_the_id_selected_path() {
     );
     assert_eq!(report.written_count(), 1, "the intact member still landed");
 }
+
+#[test]
+fn extract_names_selects_members_and_reports_missing_names() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("names.rar");
+    let level = CompressionLevel::try_from(0u8).unwrap();
+    let mut writer = ArchiveWriter::create(&path).expect("create");
+    writer
+        .add_bytes(
+            "a.txt",
+            b"a",
+            EntryWriteOptions::new().compression_level(level),
+        )
+        .expect("add a");
+    writer
+        .add_bytes(
+            "b.txt",
+            b"b",
+            EntryWriteOptions::new().compression_level(level),
+        )
+        .expect("add b");
+    writer.finish().expect("close");
+
+    let mut reader = ArchiveReader::open(&path).expect("open");
+    let out = dir.path().join("out");
+    let report = reader
+        .extract_names(["b.txt"], &out)
+        .expect("extract one named member");
+    assert_eq!(report.written_count(), 1);
+    assert_eq!(std::fs::read(out.join("b.txt")).expect("read b"), b"b");
+    assert!(!out.join("a.txt").exists());
+
+    let error = reader
+        .extract_names(["missing.txt"], dir.path().join("out2"))
+        .expect_err("missing name");
+    assert!(
+        matches!(error, RarError::MemberNotFound { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn open_error_names_the_archive_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("nope.rar");
+    let error = ArchiveReader::open(&missing).expect_err("missing archive");
+    let text = error.to_string();
+    assert!(text.contains("nope.rar"), "{text}");
+    assert!(text.contains("open "), "{text}");
+    assert_eq!(error.code(), ErrorCode::Io);
+    assert!(error.io_error().is_some());
+}

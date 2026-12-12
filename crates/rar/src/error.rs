@@ -153,6 +153,18 @@ pub enum RarError {
     Create(String),
     /// Underlying I/O error.
     Io(io::Error),
+    /// A failure annotated with the file or member it happened on.
+    ///
+    /// [`RarError::code`] and [`RarError::io_error`] look through the
+    /// wrapper, so callers keep branching on the stable category while
+    /// `Display` names the path or member.
+    Context {
+        /// What was being done, usually including the path (for example
+        /// `open /tmp/x.rar`).
+        context: String,
+        /// The failure being annotated.
+        source: Box<RarError>,
+    },
 }
 
 /// Constructor functions: the single place that builds a [`RarError`].
@@ -226,6 +238,23 @@ impl RarError {
         }
     }
 
+    /// Annotate `source` with what was being done, usually including the
+    /// file path (for example `open /tmp/x.rar`).
+    ///
+    /// Contexts compose: wrapping an already wrapped error keeps the
+    /// outermost description first.
+    pub fn context(context: impl Into<String>, source: RarError) -> Self {
+        Self::Context {
+            context: context.into(),
+            source: Box::new(source),
+        }
+    }
+
+    /// Annotate an I/O failure with the path it happened on.
+    pub fn io_context(path: &std::path::Path, source: io::Error) -> Self {
+        Self::context(format!("open {}", path.display()), Self::Io(source))
+    }
+
     /// A destination file could not be created (WinRAR's exit 9): a
     /// final-component directory is in the way, or the host refused the name.
     pub fn create(path: &std::path::Path, reason: impl Into<String>) -> Self {
@@ -271,6 +300,7 @@ impl RarError {
             Self::WrongPassword => ErrorCode::WrongPassword,
             Self::Create(_) => ErrorCode::Create,
             Self::Io(_) => ErrorCode::Io,
+            Self::Context { source, .. } => source.code(),
         }
     }
 }
@@ -315,6 +345,7 @@ impl fmt::Display for RarError {
             RarError::WrongPassword => write!(f, "encrypted: wrong password"),
             RarError::Create(msg) => write!(f, "{msg}"),
             RarError::Io(e) => write!(f, "I/O error: {e}"),
+            RarError::Context { context, source } => write!(f, "{context}: {source}"),
         }
     }
 }
@@ -355,10 +386,28 @@ pub fn missing_volume_member(message: &str) -> Option<&str> {
         .map(|(member, _)| member)
 }
 
+impl RarError {
+    /// The underlying [`io::Error`], looking through [`RarError::Context`]
+    /// annotations.
+    ///
+    /// Use this instead of matching [`RarError::Io`] directly when a caller
+    /// classifies I/O failures: an archive open error is wrapped in a
+    /// `Context` that names the archive.
+    #[must_use]
+    pub fn io_error(&self) -> Option<&io::Error> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Context { source, .. } => source.io_error(),
+            _ => None,
+        }
+    }
+}
+
 impl std::error::Error for RarError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             RarError::Io(e) => Some(e),
+            RarError::Context { source, .. } => Some(source.as_ref()),
             _ => None,
         }
     }
@@ -396,6 +445,11 @@ mod tests {
                 ErrorCode::Io,
                 "io",
             ),
+            (
+                RarError::io_context(std::path::Path::new("x.rar"), std::io::Error::other("disk")),
+                ErrorCode::Io,
+                "io",
+            ),
         ];
 
         for (error, expected, text) in cases {
@@ -403,5 +457,32 @@ mod tests {
             assert_eq!(expected.as_str(), text);
             assert_eq!(expected.to_string(), text);
         }
+    }
+
+    #[test]
+    fn io_context_names_the_path_and_exposes_the_operation_error() {
+        let error = RarError::io_context(
+            std::path::Path::new("a.rar"),
+            std::io::Error::new(std::io::ErrorKind::NotFound, "gone"),
+        );
+        assert_eq!(error.to_string(), "open a.rar: I/O error: gone");
+        assert_eq!(error.code(), ErrorCode::Io);
+        assert_eq!(
+            error.io_error().map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound)
+        );
+        assert!(std::error::Error::source(&error).is_some());
+    }
+
+    #[test]
+    fn context_wraps_any_error_and_keeps_its_code() {
+        let error = RarError::context("extract a.rar", RarError::Format("bad header".into()));
+        assert_eq!(
+            error.to_string(),
+            "extract a.rar: RAR format error: bad header"
+        );
+        assert_eq!(error.code(), ErrorCode::Format);
+        assert!(error.io_error().is_none());
+        assert!(std::error::Error::source(&error).is_some());
     }
 }

@@ -39,7 +39,10 @@ pub(crate) fn open_editor_or(
 /// a missing part is refused as "cannot modify volume" because the rebuild
 /// paths need every part.
 fn map_open_error(error: rar_rs::RarError, missing_code: i32) -> CliError {
-    if matches!(&error, rar_rs::RarError::Io(e) if e.kind() == std::io::ErrorKind::NotFound) {
+    if error
+        .io_error()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
         return CliError::silent(missing_code);
     }
     // A set with a missing part cannot be edited: the whole set is repacked,

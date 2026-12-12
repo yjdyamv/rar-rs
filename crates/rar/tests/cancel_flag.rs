@@ -1,6 +1,6 @@
-//! Cancellation flag tests: the role facades' `set_cancel_flag` must abort
-//! create/extract at the next per-member or per-chunk check point with
-//! `RarError::Cancelled`.
+//! Cancellation flag tests: writer/editor `set_cancel_flag` and reader
+//! `ExtractOptions::with_cancel` must abort create/extract at the next
+//! per-member or per-chunk check point with `RarError::Cancelled`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,9 +57,10 @@ fn extract_aborts_immediately_when_flag_already_set() {
     }
     let flag = Arc::new(AtomicBool::new(true));
     let mut rar = rar_rs::ArchiveReader::open(&path).expect("open");
-    rar.set_cancel_flag(Some(flag.clone()));
-    let res =
-        rar.extract_all_with_options(dir.path().join("out"), rar_rs::ExtractOptions::default());
+    let res = rar.extract_all_with_options(
+        dir.path().join("out"),
+        rar_rs::ExtractOptions::default().with_cancel(flag),
+    );
     assert!(
         matches!(res, Err(RarError::Cancelled)),
         "expected Cancelled, got {res:?}"
@@ -128,9 +129,11 @@ fn unset_flag_allows_completion() {
     rar.finish().expect("close");
 
     let mut rar = rar_rs::ArchiveReader::open(&path).expect("open");
-    rar.set_cancel_flag(Some(Arc::new(AtomicBool::new(false))));
-    rar.extract_all_with_options(dir.path().join("out"), rar_rs::ExtractOptions::default())
-        .expect("extract");
+    rar.extract_all_with_options(
+        dir.path().join("out"),
+        rar_rs::ExtractOptions::default().with_cancel(Arc::new(AtomicBool::new(false))),
+    )
+    .expect("extract");
     assert_eq!(
         std::fs::read(dir.path().join("out/a.bin")).expect("read"),
         payload()

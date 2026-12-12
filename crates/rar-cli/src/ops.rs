@@ -300,6 +300,9 @@ fn open_reader_salvage(
     password: Option<&str>,
 ) -> Result<ArchiveReader, rar_rs::RarError> {
     let mut reader = ArchiveReader::open_salvage(path, password)?;
+    // The `-limt` flag covers the whole command, so it is installed on the
+    // reader rather than threaded through every per-call `ExtractOptions`.
+    #[allow(deprecated)]
     reader.set_cancel_flag(time_limit_flag());
     Ok(reader)
 }
@@ -521,6 +524,7 @@ fn open_reader_with_strategy(
     };
     let first = match open(path) {
         Ok(mut rar) => {
+            #[allow(deprecated)]
             rar.set_cancel_flag(time_limit_flag());
             return Ok(rar);
         }
@@ -529,6 +533,7 @@ fn open_reader_with_strategy(
     if !path.exists() && path.extension().is_none() {
         for candidate in inferred_archive_paths(path) {
             if let Ok(mut rar) = open(&candidate) {
+                #[allow(deprecated)]
                 rar.set_cancel_flag(time_limit_flag());
                 return Ok(rar);
             }

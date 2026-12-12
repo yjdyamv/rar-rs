@@ -326,6 +326,7 @@ impl ExtractArchiveOptions {
       },
       // Installed by the task once it has the JS callback; see
       // `ExtractArchiveTask::compute`.
+      cancel: None,
       on_progress: None,
       on_member_bytes: None,
       ignore_attributes: false,

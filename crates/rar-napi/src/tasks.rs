@@ -1172,11 +1172,11 @@ impl Task for ExtractArchiveTask {
         self.opts.password.as_deref(),
         rar_rs::OpenOptions::new(),
       )?;
-      archive.set_cancel_flag(self.cancel.take());
       let dest = Path::new(&self.opts.dest_path);
       fs::create_dir_all(dest)
         .map_err(|err| Error::new(Status::GenericFailure, format!("mkdir: {err}")))?;
       let mut extract_options = self.opts.to_extract_options()?;
+      extract_options.cancel = self.cancel.take();
       // The library's per-member events may not land on the final byte, so the
       // task also has to emit an exact terminal event. Remember the last
       // `(done, total)` the library reported and re-send it once the run is
@@ -1299,7 +1299,6 @@ impl Task for ExtractMemberTask {
         self.password.as_deref(),
         rar_rs::OpenOptions::new(),
       )?;
-      archive.set_cancel_flag(self.cancel.take());
       let id = archive.unique_entry(&self.name).map_err(to_napi_error)?;
       let dest = Path::new(&self.dest_dir);
       if !dest.is_dir() {
@@ -1308,12 +1307,13 @@ impl Task for ExtractMemberTask {
       }
       // Streaming extract: no per-member or total size caps (only the default
       // 4 GiB dictionary cap, matching extract_archive).
-      let extract_opts = rar_rs::ExtractOptions {
+      let mut extract_opts = rar_rs::ExtractOptions {
         max_unpacked_bytes: None,
         max_total_unpacked_bytes: None,
         max_dict_size: Some(rar_rs::ExtractOptions::DEFAULT_MAX_DICT_SIZE),
         ..Default::default()
       };
+      extract_opts.cancel = self.cancel.take();
       let path = archive
         .extract_entry_with_options(id, dest, extract_opts)
         .map_err(to_napi_error)?;

@@ -1,6 +1,8 @@
 //! Public option structs for archive creation and extraction.
 
 use std::ops::Deref;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use zeroize::Zeroizing;
 
@@ -834,6 +836,16 @@ pub struct ExtractOptions {
     /// A run that installs this sink still takes the serial extraction and
     /// verification paths, because the whole-catalog sink is shared.
     pub on_member_bytes: Option<ExtractionMemberBytes>,
+    /// Cooperative cancellation flag for just this run.
+    ///
+    /// Set it with [`ExtractOptions::with_cancel`]; the extraction returns
+    /// [`RarError::Cancelled`] at its next check point after the flag is
+    /// raised. The flag is installed on the reader for the duration of the
+    /// call and the reader's previous flag is restored afterwards, so two
+    /// runs through one reader can be cancelled independently. `None` keeps
+    /// whatever [`ArchiveReader::set_cancel_flag`](crate::ArchiveReader::set_cancel_flag)
+    /// installed.
+    pub cancel: Option<Arc<AtomicBool>>,
     /// Restore stored attributes on extracted members (`-ai` clears this:
     /// WinRAR's "ignore attributes" leaves the filesystem defaults in place).
     pub ignore_attributes: bool,
@@ -875,6 +887,44 @@ impl ExtractOptions {
             }
         }
         Ok(())
+    }
+
+    /// Install a whole-run progress callback: `(bytes_written, bytes_total)`,
+    /// where total is the summed unpacked size of the extracted members.
+    ///
+    /// ```no_run
+    /// # use rar_rs::{ArchiveReader, ExtractOptions};
+    /// # fn main() -> rar_rs::RarResult<()> {
+    /// let mut reader = ArchiveReader::open("archive.rar")?;
+    /// let options = ExtractOptions::default().with_progress(|done, total| {
+    ///     eprintln!("{done}/{total}");
+    /// });
+    /// reader.extract_all_with_options("out", options)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_progress(mut self, progress: impl FnMut(u64, u64) + Send + 'static) -> Self {
+        self.on_progress = Some(Arc::new(std::sync::Mutex::new(Some(Box::new(progress)))));
+        self
+    }
+
+    /// Install the in-flight per-member byte counter; see
+    /// [`Self::on_member_bytes`].
+    #[must_use]
+    pub fn with_member_progress(
+        mut self,
+        progress: impl FnMut(usize, u64, u64) + Send + 'static,
+    ) -> Self {
+        self.on_member_bytes = Some(Arc::new(std::sync::Mutex::new(Some(Box::new(progress)))));
+        self
+    }
+
+    /// Cancel this run when `flag` is raised; see [`Self::cancel`].
+    #[must_use]
+    pub fn with_cancel(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.cancel = Some(flag);
+        self
     }
 
     /// Whether `other` carries the same extraction policy as `self`.
@@ -920,6 +970,7 @@ impl PartialEq for ExtractOptions {
             // Not comparable by design.
             on_progress: _,
             on_member_bytes: _,
+            cancel: _,
         } = self;
         *safe_paths == other.safe_paths
             && *allow_incompatible_names == other.allow_incompatible_names
@@ -996,6 +1047,14 @@ impl std::fmt::Debug for ExtractOptions {
                     "None"
                 },
             )
+            .field(
+                "cancel",
+                &if self.cancel.is_some() {
+                    "Some(flag)"
+                } else {
+                    "None"
+                },
+            )
             .finish()
     }
 }
@@ -1029,6 +1088,7 @@ impl Default for ExtractOptions {
             error_policy: ExtractErrorPolicy::Abort,
             on_progress: None,
             on_member_bytes: None,
+            cancel: None,
             ignore_attributes: false,
         }
     }

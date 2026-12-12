@@ -134,7 +134,7 @@ impl From<std::io::Error> for CliError {
 
 impl From<RarError> for CliError {
     fn from(error: RarError) -> Self {
-        if let RarError::Io(io) = &error
+        if let Some(io) = error.io_error()
             && io.kind() == std::io::ErrorKind::BrokenPipe
         {
             return Self::silent(0);
@@ -144,7 +144,7 @@ impl From<RarError> for CliError {
         // archive (`d`/`ch`/`rr`, reads); the create/update commands answer
         // 9 for the same failure instead, see `run` in `main.rs`. Both were
         // measured against 7.23 on a file held with share mode 0.
-        if let RarError::Io(io) = &error
+        if let Some(io) = error.io_error()
             && open_denied(io)
         {
             return Self::with_code(error.to_string(), EXIT_OPEN);
@@ -192,10 +192,13 @@ pub fn exit_code_for(code: ErrorCode) -> i32 {
 /// mode 0, measured on all three); it reserves 9 for a failure to open the
 /// archive for *writing*, which append reaches through a different path.
 pub fn open_error(error: RarError) -> CliError {
-    if matches!(&error, RarError::Io(e) if e.kind() == std::io::ErrorKind::NotFound) {
+    if error
+        .io_error()
+        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+    {
         return CliError::with_code(error.to_string(), EXIT_NO_FILES);
     }
-    if matches!(&error, RarError::Io(e) if open_denied(e)) {
+    if error.io_error().is_some_and(open_denied) {
         return CliError::with_code(error.to_string(), EXIT_OPEN);
     }
     if matches!(error, RarError::Format(_)) {

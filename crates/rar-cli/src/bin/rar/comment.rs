@@ -104,6 +104,8 @@ pub(crate) fn cmd_comment_write(args: &CommentWriteArgs) -> CliResult<()> {
         }
         Err(error) => return Err(crate::error::open_error(error)),
     };
+    // `cw` is one short command; the time limit applies to the whole run.
+    #[allow(deprecated)]
     rar.set_cancel_flag(crate::ops::time_limit_flag());
     let Some(comment) = rar.comment().map_err(|e| CliError::from(e).context("cw"))? else {
         info!("Comment is not present");
