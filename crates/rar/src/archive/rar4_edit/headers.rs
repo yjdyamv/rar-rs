@@ -18,7 +18,22 @@ use crate::format::rar4::{FHD_COMMENT, FHD_LARGE, FHD_UNICODE, FILE_HEAD};
 /// size) changes. The header CRC16 is recomputed over the reader's
 /// coverage — for FILE_HEAD with a nested comment the coverage stops
 /// before the comment, otherwise it covers the whole header body.
-pub(super) fn rename_file_header(header: &[u8], new_name: &str) -> RarResult<Vec<u8>> {
+/// The fixed fields of a FILE_HEAD that locate its name.
+struct FileHeadFields {
+    flags: u16,
+    /// Offset of the name bytes.
+    name_start: usize,
+    /// Offset just past them.
+    name_end: usize,
+}
+
+/// Validate a FILE_HEAD block and locate its name field.
+///
+/// Every caller that reads the name has to agree on where it starts (the
+/// high-size fields sit between the fixed part and the name when `FHD_LARGE`
+/// is set) and on the length source (the size at offset 26). Keeping the
+/// bounds checks here means they run once per header, not once per caller.
+fn file_head_fields(header: &[u8]) -> RarResult<FileHeadFields> {
     if header.len() < 32 || header[2] != FILE_HEAD {
         return Err(RarError::format("RAR4: file header block is malformed"));
     }
@@ -29,11 +44,25 @@ pub(super) fn rename_file_header(header: &[u8], new_name: &str) -> RarResult<Vec
             "RAR4: file header is missing its name field",
         ));
     }
-    let old_name_size = u16::from_le_bytes([header[26], header[27]]) as usize;
-    let name_end = name_start + old_name_size;
+    let name_size = u16::from_le_bytes([header[26], header[27]]) as usize;
+    let name_end = name_start + name_size;
     if name_end > header.len() {
         return Err(RarError::format("RAR4: file name extends past header"));
     }
+    Ok(FileHeadFields {
+        flags,
+        name_start,
+        name_end,
+    })
+}
+
+pub(super) fn rename_file_header(header: &[u8], new_name: &str) -> RarResult<Vec<u8>> {
+    let FileHeadFields {
+        flags,
+        name_start,
+        name_end,
+    } = file_head_fields(header)?;
+    let old_name_size = name_end - name_start;
 
     let (new_name_bytes, name_flags) = encode_file_name(new_name);
     let new_name_size = new_name_bytes.len();
@@ -75,21 +104,11 @@ pub(super) fn rename_file_header(header: &[u8], new_name: &str) -> RarResult<Vec
 /// Decode a FILE_HEAD block's member name (honoring `FHD_UNICODE`), used by
 /// the name-keyed multi-volume rename.
 pub(super) fn file_header_name(header: &[u8]) -> RarResult<String> {
-    if header.len() < 32 || header[2] != FILE_HEAD {
-        return Err(RarError::format("RAR4: file header block is malformed"));
-    }
-    let flags = u16::from_le_bytes([header[3], header[4]]);
-    let name_start = 32 + if flags & FHD_LARGE != 0 { 8 } else { 0 };
-    if name_start + 2 > header.len() {
-        return Err(RarError::format(
-            "RAR4: file header is missing its name field",
-        ));
-    }
-    let name_size = u16::from_le_bytes([header[26], header[27]]) as usize;
-    let name_end = name_start + name_size;
-    if name_end > header.len() {
-        return Err(RarError::format("RAR4: file name extends past header"));
-    }
+    let FileHeadFields {
+        flags,
+        name_start,
+        name_end,
+    } = file_head_fields(header)?;
     Ok(crate::format::rar4::decode_file_name(
         &header[name_start..name_end],
         flags,
