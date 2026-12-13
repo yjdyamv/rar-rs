@@ -1,6 +1,11 @@
 use super::*;
+use crate::error::{RarError, RarResult};
+use crate::format::rar5::{BLOCK_TYPE_END_ARCHIVE, BLOCK_TYPE_SERVICE_HEADER};
 use crate::format::rar5::{BLOCK_TYPE_FILE_HEADER, RAR5_SIGNATURE};
 use crate::fs::safe_path::sanitize_archive_path;
+use std::fs::File;
+use std::io::Seek;
+use std::path::{Path, PathBuf};
 
 fn assert_invalid_option(result: RarResult<RarArchive>) {
     match result {

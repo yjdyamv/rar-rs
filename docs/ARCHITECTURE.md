@@ -47,8 +47,9 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 - `crc32.rs` — crate 级 CRC32（`pub(crate)`）。
 - `archive/reader.rs` / `writer.rs` / `editor.rs` — 读 / 写 /
   改三个角色门面（共用 `EntryId::resolve` 身份约定与单一 catalog token）。
-- `archive/mod.rs` — `RarArchive` 共享状态与生命周期（模块内部；公开面只有经
-  crate 根 `pub use` 的角色门面）。
+- `archive/mod.rs` — 薄的重导出 seam：子模块声明 + 门面/状态类型导出。
+- `archive/shell.rs` — `RarArchive` 共享状态、入口构造、`stage_file` 与 `Drop`
+  清理（模块内部；公开面只有经 crate 根 `pub use` 的角色门面）。
 - `archive/engine.rs` — 供 `Engine` trait 实现转发的**固有行为**方法
   （`write_block_header`、`on_disk_header_len`、`handle_archive_encrypt_header`、
   `start_next_volume[_rar13]`、`reset_catalog_token`、`check_cancel`、
