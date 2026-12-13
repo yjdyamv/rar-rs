@@ -12,12 +12,22 @@ pub(crate) mod legacy;
 pub(crate) mod modern;
 
 /// Serializes every test that toggles a process-global codec switch: the
-/// matchless fast path, the price-table carry, the price tier, and the
-/// incompressibility screen. They are all process-global, so two tests flipping
+/// matchless fast path and the incompressibility screen. Two tests flipping
 /// different ones still race — a smoke test comparing its "off" arm against its
 /// "on" arm would pick up another test's toggle and report a divergence that
 /// does not exist. The counter deltas (`MATCHLESS_FAST_PATH_USES`) need the same
 /// exclusion for their before/after pairs.
+///
+/// Only switches that are byte-neutral by contract may live here as globals:
+/// the fast path has to pack exactly what the full pricing passes pack, and the
+/// screen may only skip a probe whose verdict is `false`. A switch that *can*
+/// change the packed bytes belongs in the call's data instead —
+/// `SliceToggles`, or `windowed_priced_parse`'s `price_carry` — or, where a
+/// test has to force the value from outside the call, in a thread-local such as
+/// `price_tier_cut`. A process-wide byte-changing override is read by every
+/// encode running at that moment, which is how a price tier set by one test
+/// re-packed another test's member and made
+/// `writer_filter_policy_controls_member_filters` fail one run in five.
 #[cfg(test)]
 pub(crate) fn toggle_test_lock() -> &'static std::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
