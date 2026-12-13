@@ -10,8 +10,8 @@ use std::io::{Read, Seek, SeekFrom};
 use super::super::{Mode, RarArchive};
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::headers::{
-    BlockCursor, block_extra_area, parse_service_block_name, parse_service_recovery_percent,
-    parse_stream_params,
+    BlockCursor, BlockMeta, block_extra_area, parse_service_block_name,
+    parse_service_recovery_percent, parse_stream_params,
 };
 use crate::format::rar5::{ARCHIVE_FLAG_LOCKED, BLOCK_TYPE_END_ARCHIVE, BLOCK_TYPE_SERVICE_HEADER};
 
@@ -251,18 +251,25 @@ impl RarArchive {
         Ok(())
     }
 
-    /// The recovery percent carried by a multi-volume set's own records
-    /// (WinRAR writes the same strength into every volume), or `None` when
-    /// the set has no inline recovery record.
-    fn volume_recovery_percent(&mut self) -> RarResult<Option<u8>> {
+    /// The service block called `service_name` in the archive's first volume.
+    ///
+    /// WinRAR puts the comment and the recovery record in the first volume,
+    /// which is not necessarily the part the caller opened, and both need the
+    /// archive-level encryption state that a plain open does not cache: the
+    /// scan decrypts `-hp` service headers with the archive key. `read` is
+    /// handed the block and a reader on the file, and returns `None` to keep
+    /// scanning or `Some(value)` to stop with that value.
+    fn first_service_block<T>(
+        &mut self,
+        service_name: &str,
+        mut read: impl FnMut(&BlockMeta, &mut File) -> RarResult<Option<T>>,
+    ) -> RarResult<Option<T>> {
         let first = self
             .volume_paths
             .first()
             .cloned()
             .unwrap_or_else(|| self.path.clone());
         let mut reader = File::open(&first)?;
-        // The scan needs the archive-level encryption state (a `-hp` set's
-        // service headers are ciphertext), which a plain open does not cache.
         self.clear_archive_encryption();
         let _ = crate::format::rar5::extract::open::read_main_header(self, &mut reader)?;
         let file_len = reader.metadata().map_err(RarError::Io)?.len();
@@ -275,14 +282,26 @@ impl RarArchive {
                 BLOCK_TYPE_END_ARCHIVE => break,
                 BLOCK_TYPE_SERVICE_HEADER
                     if parse_service_block_name(&meta.raw.header_data)?.as_deref()
-                        == Some("RR") =>
+                        == Some(service_name) =>
                 {
-                    return Ok(parse_service_recovery_percent(&meta.raw.header_data));
+                    if let Some(found) = read(&meta, &mut reader)? {
+                        return Ok(Some(found));
+                    }
                 }
                 _ => {}
             }
         }
         Ok(None)
+    }
+
+    fn volume_recovery_percent(&mut self) -> RarResult<Option<u8>> {
+        // `Some(None)` means the record was found but carries no percent,
+        // which still ends the scan.
+        Ok(self
+            .first_service_block("RR", |meta, _reader| {
+                Ok(Some(parse_service_recovery_percent(&meta.raw.header_data)))
+            })?
+            .flatten())
     }
 
     /// Run one staged edit rewrite (delete mask + rename map) against the
@@ -375,107 +394,76 @@ impl RarArchive {
         if self.is_rar4() {
             return super::super::rar4_edit::read_comment(self);
         }
-        // The comment sits in the first volume (WinRAR's placement), which is
-        // not necessarily the part the caller opened.
-        let first = self
-            .volume_paths
-            .first()
-            .cloned()
-            .unwrap_or_else(|| self.path.clone());
-        let mut reader = File::open(&first)?;
-        // Consume the optional plaintext encryption header (`-hp`) and the
-        // main header in one place, deriving the archive-level encryption
-        // state from the file: a plain open scans members with a per-volume
-        // key and never populates it, so `self.header_encryption` cannot be
-        // trusted here. The walk below then starts at the first member or
-        // service block, decrypted with that key.
-        self.clear_archive_encryption();
-        let _ = crate::format::rar5::extract::open::read_main_header(self, &mut reader)?;
-        let file_len = reader.metadata().map_err(RarError::Io)?.len();
-        let mut blocks = BlockCursor::new(
-            file_len,
-            crate::format::rar5::extract::verify::archive_block_key(self)?,
-        );
-        while let Some(meta) = blocks.next(&mut reader)? {
-            match meta.block_type {
-                BLOCK_TYPE_END_ARCHIVE => break,
-                BLOCK_TYPE_SERVICE_HEADER
-                    if parse_service_block_name(&meta.raw.header_data)?.as_deref()
-                        == Some("CMT") =>
-                {
-                    // The comment size comes from the service header, so it
-                    // is capped before it can drive an allocation (a hand-made
-                    // archive can declare any size and still pass the CRC) and
-                    // narrowed with `try_from` so 32-bit targets report an
-                    // error instead of silently truncating the comment.
-                    let limit = self.read_ctx().extract_options.metadata_limit();
-                    if meta.raw.data_size > limit {
-                        return Err(RarError::limit_exceeded(
-                            limit,
-                            format!("archive comment declares {} bytes", meta.raw.data_size),
-                        ));
-                    }
-                    let declared = usize::try_from(meta.raw.data_size).map_err(|_| {
-                        RarError::limit_exceeded(
-                            limit,
-                            "archive comment size does not fit in usize",
-                        )
-                    })?;
-                    let mut data = vec![0u8; declared];
-                    reader.seek(SeekFrom::Start(meta.data_offset))?;
-                    reader.read_exact(&mut data)?;
-                    // `-hp`: the data area is AES-256-CBC ciphertext whose
-                    // IV/salt live in the block's own encryption record, so
-                    // the archive header key alone does not open it (the
-                    // record's key is the archive key only because WinRAR
-                    // reuses the archive salt).
-                    let extra = block_extra_area(&meta.raw.header_data)?;
-                    let Some(params) = crate::crypto::parse_encryption_extra(&extra)? else {
-                        // A plain `-p` archive keeps the comment in the clear,
-                        // still NUL-terminated and padded to the declared size.
-                        return Ok(Some(crate::format::rar4::comment::trim_comment_terminator(
-                            &data,
-                        )));
-                    };
-                    let password = self.password.clone().ok_or_else(|| {
-                        RarError::encrypted(
-                            "archive comment is encrypted; a password is required to read it",
-                        )
-                    })?;
-                    let keys = params
-                        .derive_and_verify(&password)?
-                        .ok_or(RarError::WrongPassword)?;
-                    let plain = crate::crypto::decrypt_data(&data, &keys.key, &params.iv)?;
-                    // The stored CRC32 and unpacked size describe the
-                    // plaintext: drop the zero-fill padding the cipher added.
-                    let unpacked = parse_stream_params(&meta.raw.header_data)
-                        .map(|(unpacked, _, _, crc)| (unpacked, crc))
-                        .unwrap_or((plain.len() as u64, None));
-                    let len = usize::try_from(unpacked.0).unwrap_or(plain.len());
-                    if len > plain.len() {
-                        return Err(RarError::format(
-                            "archive comment declares more plaintext than its data area holds",
-                        ));
-                    }
-                    let plain = &plain[..len];
-                    if let Some(crc) = unpacked.1
-                        && crc32fast::hash(plain) != crc
-                    {
-                        return Err(RarError::format(
-                            "archive comment failed its plaintext CRC32 check",
-                        ));
-                    }
-                    // WinRAR stores the comment as a NUL-terminated string and
-                    // declares the padded length, so everything from the first
-                    // NUL on is terminator and cipher padding, not comment.
-                    return Ok(Some(crate::format::rar4::comment::trim_comment_terminator(
-                        plain,
-                    )));
-                }
-                _ => {}
+        // The scan below borrows `self` mutably, so the two archive-level
+        // values the visitor needs are read first.
+        let password = self.password.clone();
+        let limit = self.read_ctx().extract_options.metadata_limit();
+        self.first_service_block("CMT", |meta, reader| {
+            // The comment size comes from the service header, so it
+            // is capped before it can drive an allocation (a hand-made
+            // archive can declare any size and still pass the CRC) and
+            // narrowed with `try_from` so 32-bit targets report an
+            // error instead of silently truncating the comment.
+            if meta.raw.data_size > limit {
+                return Err(RarError::limit_exceeded(
+                    limit,
+                    format!("archive comment declares {} bytes", meta.raw.data_size),
+                ));
             }
-        }
-        Ok(None)
+            let declared = usize::try_from(meta.raw.data_size).map_err(|_| {
+                RarError::limit_exceeded(limit, "archive comment size does not fit in usize")
+            })?;
+            let mut data = vec![0u8; declared];
+            reader.seek(SeekFrom::Start(meta.data_offset))?;
+            reader.read_exact(&mut data)?;
+            // `-hp`: the data area is AES-256-CBC ciphertext whose
+            // IV/salt live in the block's own encryption record, so
+            // the archive header key alone does not open it (the
+            // record's key is the archive key only because WinRAR
+            // reuses the archive salt).
+            let extra = block_extra_area(&meta.raw.header_data)?;
+            let Some(params) = crate::crypto::parse_encryption_extra(&extra)? else {
+                // A plain `-p` archive keeps the comment in the clear,
+                // still NUL-terminated and padded to the declared size.
+                return Ok(Some(crate::format::rar4::comment::trim_comment_terminator(
+                    &data,
+                )));
+            };
+            let password = password.clone().ok_or_else(|| {
+                RarError::encrypted(
+                    "archive comment is encrypted; a password is required to read it",
+                )
+            })?;
+            let keys = params
+                .derive_and_verify(&password)?
+                .ok_or(RarError::WrongPassword)?;
+            let plain = crate::crypto::decrypt_data(&data, &keys.key, &params.iv)?;
+            // The stored CRC32 and unpacked size describe the
+            // plaintext: drop the zero-fill padding the cipher added.
+            let unpacked = parse_stream_params(&meta.raw.header_data)
+                .map(|(unpacked, _, _, crc)| (unpacked, crc))
+                .unwrap_or((plain.len() as u64, None));
+            let len = usize::try_from(unpacked.0).unwrap_or(plain.len());
+            if len > plain.len() {
+                return Err(RarError::format(
+                    "archive comment declares more plaintext than its data area holds",
+                ));
+            }
+            let plain = &plain[..len];
+            if let Some(crc) = unpacked.1
+                && crc32fast::hash(plain) != crc
+            {
+                return Err(RarError::format(
+                    "archive comment failed its plaintext CRC32 check",
+                ));
+            }
+            // WinRAR stores the comment as a NUL-terminated string and
+            // declares the padded length, so everything from the first
+            // NUL on is terminator and cipher padding, not comment.
+            Ok(Some(crate::format::rar4::comment::trim_comment_terminator(
+                plain,
+            )))
+        })
     }
 
     /// Parse the main archive header and report whether the archive is
