@@ -23,7 +23,7 @@ rar-rs 支持创建 RAR 1.5 / 2.x / 3.x-4.x（unp_ver
 
 > PPMd 不是独立开关：`-m0` = STORE（WinRAR 定义）；PPMd 由 RAR29 编码器在
 > `-m4`/`-m5`（非 solid）按候选竞争，solid 链内作为与 LZ 并行的模型链、赢者推进
-> （见 `codec/legacy/rar29_encoder.rs`）。方法字节仍按 `-m`
+> （见 `codec/legacy/rar29_encoder/`）。方法字节仍按 `-m`
 > 级写（`0x30+m`），块内首个标志位指示 PPMd。**续模型**：首个 PPMd
 > 成员发新模型头（0xA7），其后连续的 PPMd
 > 成员发续模型头（0x87）并共享模型，中间夹 LZ 成员则回到新模型；官方 6.23 与

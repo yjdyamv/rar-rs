@@ -39,20 +39,11 @@ pub(crate) use state::{
 /// Larger values are rejected at decode time to bound window allocations.
 pub(crate) const MAX_DICT_SIZE_LOG: u8 = 15;
 
-/// Parallel batch compression (feature `parallel`): members up to this
-/// size are compressed whole in Rayon waves; larger non-solid files are
-/// compressed in parallel chunks with bounded memory.
-#[cfg(feature = "parallel")]
-pub(crate) const PARALLEL_COMPRESS_MAX_MEMBER: u64 = 64 * 1024 * 1024;
 /// Members at least this large take the streaming compressed path in
 /// `add_file_rar5`: input is compressed in bounded chunks into a
 /// temporary spill file and then streamed into the archive, so memory
 /// stays bounded for any file size (P4: >4 GiB single-file creation).
 pub(crate) const STREAM_COMPRESS_THRESHOLD: u64 = 64 * 1024 * 1024;
-/// Total input bytes buffered per parallel compression wave (feature
-/// `parallel`).
-#[cfg(feature = "parallel")]
-pub(crate) const PARALLEL_COMPRESS_WAVE_BUDGET: u64 = 256 * 1024 * 1024;
 
 /// A seekable read/write sink for archive streams: `File` in production,
 /// `Cursor<Vec<u8>>` for in-memory archives (tests, future `-si` support).

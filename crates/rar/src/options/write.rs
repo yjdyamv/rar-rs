@@ -225,8 +225,11 @@ pub(crate) struct CreateOptions {
     /// of the process-global setting; `None` uses the process-global
     /// [`crate::parallel::set_compression_threads`] setting. Scoped to the archive: concurrent
     /// archives with different thread counts each run on their own pool and
-    /// never interfere. This field is only consulted when the `parallel`
-    /// feature is enabled; without it compression is sequential regardless.
+    /// never interfere, and every member-level MT path resolves that same pool
+    /// (the batch wave and the slices inside one member share it), so the count
+    /// is a bound on the archive's total compression workers. This field is
+    /// only consulted when the `parallel` feature is enabled; without it
+    /// compression is sequential regardless.
     pub threads: Option<usize>,
 }
 

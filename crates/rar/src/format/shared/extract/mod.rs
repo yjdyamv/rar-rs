@@ -59,7 +59,7 @@ pub(crate) fn check_chunk_cap(count: usize, max: usize, member: &str) -> RarResu
 /// RAR 1.3/1.4 keeps the streaming path: its rolling 16-bit checksum is
 /// produced by the streaming decoder and is not recomputable from the
 /// decoded bytes.
-#[cfg(feature = "parallel")]
+#[cfg_attr(not(feature = "parallel"), allow(dead_code))]
 pub(crate) fn supports_parallel_extract(cx: &dyn Engine) -> bool {
     !cx.is_rar13()
 }

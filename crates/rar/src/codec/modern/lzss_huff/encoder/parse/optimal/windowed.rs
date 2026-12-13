@@ -10,7 +10,6 @@ use super::*;
 /// match (`committed_through`). Candidates depend only on the position — every
 /// source is read against the block's *entry* distance cache, not the DP state
 /// — so filling on demand produces exactly the candidates the eager pass did.
-#[cfg(feature = "parallel")]
 pub(crate) struct LazySources<'a, F> {
     pub(crate) matches: BlockMatches,
     pub(crate) combined: &'a [u8],
@@ -29,7 +28,6 @@ pub(crate) struct LazySources<'a, F> {
     pub(crate) filled: usize,
 }
 
-#[cfg(feature = "parallel")]
 impl<F> LazySources<'_, F>
 where
     F: FnMut(usize, &[u32; DIST_CACHE_SIZE], &mut Vec<(u32, u32)>),
@@ -51,7 +49,6 @@ where
     }
 }
 
-#[cfg(feature = "parallel")]
 impl<F> BlockSource for LazySources<'_, F>
 where
     F: FnMut(usize, &[u32; DIST_CACHE_SIZE], &mut Vec<(u32, u32)>),
@@ -143,7 +140,6 @@ where
 ///
 /// MT-only: the driver is `chunked::mt_slice_symbols_row_index`, which is
 /// compiled only with the `parallel` feature.
-#[cfg(feature = "parallel")]
 #[allow(clippy::too_many_arguments)] // the parse's inputs plus the two out-params
 pub(crate) fn windowed_priced_parse<F>(
     combined: &[u8],
@@ -271,10 +267,9 @@ where
 
 /// Test seam: stop a DP block from handing its price table to the next one,
 /// so a test can measure what the hand-off buys.
-#[cfg(feature = "parallel")]
 pub(crate) static PRICE_CARRY_DISABLED: AtomicBool = AtomicBool::new(false);
 
-#[cfg(all(test, feature = "parallel"))]
+#[cfg(test)]
 pub(crate) fn set_price_carry_enabled(enabled: bool) {
     PRICE_CARRY_DISABLED.store(!enabled, Ordering::Relaxed);
 }

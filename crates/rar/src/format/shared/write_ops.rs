@@ -308,6 +308,38 @@ fn add_directory_inner(
     Ok(())
 }
 
+/// Run the container's parallel batch path when it is eligible.
+///
+/// `Some` means the wave wrote every member; `None` sends the caller to the
+/// serial loop below. Only `parallel` builds have a pool, so the serial loop is
+/// the whole path otherwise and this fn does not exist there.
+#[cfg(feature = "parallel")]
+fn add_batch_parallel(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarResult<Option<()>> {
+    if !cx.is_legacy()
+        && !cx.write_ctx().solid.mode
+        && !cx.write_ctx().meta.streams
+        && !entries.is_empty()
+    {
+        return crate::format::rar5::write::batch::add_batch_parallel_rar5(cx, entries).map(Some);
+    }
+    // RAR4: independent non-solid file members compress in parallel waves too
+    // (solid runs stay sequential - shared window; a deferred solid append
+    // buffers its additions for the close-time repack and must never
+    // stream-write).
+    if cx.is_rar4()
+        && !cx.write_ctx().solid.mode
+        && !cx.write_ctx().rar4.solid_append
+        && !entries.is_empty()
+    {
+        // The parallel path writes member headers directly, so the queued
+        // archive comment has to go out first (a legacy archive splices it
+        // into the main header).
+        crate::format::rar4::write::member::emit_pending_rar4_comment(cx)?;
+        return crate::format::rar4::write::batch::add_batch_parallel_rar4(cx, entries).map(Some);
+    }
+    Ok(None)
+}
+
 /// One batch through the container's parallel path when eligible,
 /// otherwise the sequential fallback; archive order is always preserved.
 pub(crate) fn add_batch(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarResult<()> {
@@ -315,29 +347,8 @@ pub(crate) fn add_batch(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarR
     set_rar4_dict_bits(cx, entries)?;
     set_rar5_solid_dict_basis(cx, entries)?;
     #[cfg(feature = "parallel")]
-    {
-        if !cx.is_legacy()
-            && !cx.write_ctx().solid.mode
-            && !cx.write_ctx().meta.streams
-            && !entries.is_empty()
-        {
-            return crate::format::rar5::write::batch::add_batch_parallel(cx, entries);
-        }
-        // RAR4: independent non-solid file members compress in parallel
-        // waves too (solid runs stay sequential - shared window; a
-        // deferred solid append buffers its additions for the close-time
-        // repack and must never stream-write).
-        if cx.is_rar4()
-            && !cx.write_ctx().solid.mode
-            && !cx.write_ctx().rar4.solid_append
-            && !entries.is_empty()
-        {
-            // The parallel path writes member headers directly, so the queued
-            // archive comment has to go out first (a legacy archive splices it
-            // into the main header).
-            crate::format::rar4::write::member::emit_pending_rar4_comment(cx)?;
-            return crate::format::rar4::write::batch::add_batch_parallel_rar4(cx, entries);
-        }
+    if add_batch_parallel(cx, entries)?.is_some() {
+        return Ok(());
     }
     progress_set_batch_total(cx, entries)?;
     for (i, entry) in entries.iter().enumerate() {

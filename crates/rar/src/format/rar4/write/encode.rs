@@ -47,7 +47,7 @@ pub(super) fn encode_rar4_member(
                 LegacySolidEncoder::Rar15(Box::new(encoder.clone_for_trial()))
             }
             Some(LegacySolidEncoder::Rar20(encoder)) => LegacySolidEncoder::Rar20(encoder.clone()),
-            None => build_legacy_solid_encoder(codec, level)?,
+            None => build_legacy_solid_encoder(codec, level, cx.effective_threads())?,
         };
         let packed = match &mut trial {
             LegacySolidEncoder::Rar15(encoder) => encoder.encode_member(data)?,
@@ -58,7 +58,7 @@ pub(super) fn encode_rar4_member(
         }
         packed
     } else {
-        encode_legacy_codec_member(data, level, codec)?
+        encode_legacy_codec_member(data, level, codec, cx.effective_threads())?
     };
     if packed.len() < data.len() {
         Ok((packed, method))
@@ -125,7 +125,7 @@ fn encode_rar29_member(cx: &mut dyn Engine, data: &[u8], level: u8) -> RarResult
         let filters = cx.write_ctx().compression.filters;
         let max_distance = rar4_max_match_distance(cx, data.len(), level);
         return Ok(
-            match best_rar29_member(data, level, filters, max_distance)? {
+            match best_rar29_member(data, level, filters, max_distance, cx.effective_threads())? {
                 Some(best) => best,
                 None => (data.to_vec(), crate::format::rar4::RAR4_METHOD_STORE),
             },
@@ -147,12 +147,13 @@ fn encode_rar29_member(cx: &mut dyn Engine, data: &[u8], level: u8) -> RarResult
         .flat_map(|records| group_by_kind(records))
         .collect();
     let max_distance = rar4_max_match_distance(cx, data.len(), level);
+    let threads = cx.effective_threads();
     let encoder = cx
         .write_ctx_mut()
         .solid
         .rar4_encoder
         .get_or_insert_with(|| {
-            let mut options = options_for_level(level);
+            let mut options = options_for_level(level).with_threads(threads);
             options.max_match_distance = options.max_match_distance.min(max_distance);
             Unpack29Encoder::with_options(options)
         });
@@ -226,12 +227,13 @@ pub(super) fn encode_legacy_codec_member(
     data: &[u8],
     level: u8,
     codec: LegacyCodec,
+    threads: usize,
 ) -> RarResult<Vec<u8>> {
     match codec {
         LegacyCodec::Rar20 => Ok(
             crate::codec::legacy::rar20_encoder::unpack20_encode_auto_with_options(
                 data,
-                legacy_rar20_options(level),
+                legacy_rar20_options(level).with_threads(threads),
             )?,
         ),
         LegacyCodec::Rar15 => Ok(
@@ -253,12 +255,13 @@ pub(super) fn encode_legacy_codec_member(
 fn build_legacy_solid_encoder(
     codec: LegacyCodec,
     level: u8,
+    threads: usize,
 ) -> RarResult<crate::engine::LegacySolidEncoder> {
     use crate::engine::LegacySolidEncoder;
     match codec {
         LegacyCodec::Rar20 => Ok(LegacySolidEncoder::Rar20(
             crate::codec::legacy::rar20_encoder::Unpack20Encoder::with_options(
-                legacy_rar20_options(level),
+                legacy_rar20_options(level).with_threads(threads),
             ),
         )),
         LegacyCodec::Rar15 => Ok(LegacySolidEncoder::Rar15(Box::new(
@@ -453,12 +456,13 @@ pub(super) fn best_rar29_member(
     level: u8,
     policy: crate::options::FilterOptions,
     max_distance: usize,
+    threads: usize,
 ) -> RarResult<Option<(Vec<u8>, u8)>> {
     use crate::codec::legacy::rar29_encoder::{Unpack29Encoder, options_for_level};
     if !(1..=5).contains(&level) {
         return Ok(None);
     }
-    let mut options = options_for_level(level);
+    let mut options = options_for_level(level).with_threads(threads);
     options.max_match_distance = options.max_match_distance.min(max_distance);
     let method = crate::format::rar4::RAR4_METHOD_STORE + level;
     // Measured against WinRAR 6.23 on a 13.9 MB kernel image: its `-m1` archive
@@ -475,7 +479,7 @@ pub(super) fn best_rar29_member(
             .into_iter()
             .collect()
     };
-    if crate::tuning::var_os("RAR_RS_MTTIME").is_some() {
+    if crate::tuning::present("RAR_RS_MTTIME") {
         eprintln!("MTTIME rar29 candidates={}", candidates.len());
     }
     let with_ppmd = level >= 4 && !data.is_empty();
@@ -490,7 +494,7 @@ pub(super) fn best_rar29_member(
     let mut results: Vec<Option<Vec<u8>>> = (0..candidates.len() + 1 + usize::from(with_ppmd))
         .map(|_| None)
         .collect();
-    let clock = crate::tuning::var_os("RAR_RS_MTTIME").is_some();
+    let clock = crate::tuning::present("RAR_RS_MTTIME");
     let started = std::time::Instant::now();
     let plain = Unpack29Encoder::with_options(options).encode_member(data)?;
     if clock {

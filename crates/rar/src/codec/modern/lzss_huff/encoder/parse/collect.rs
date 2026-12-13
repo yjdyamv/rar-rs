@@ -47,7 +47,7 @@ fn verify_cap() -> usize {
 /// answers most positions, the tree spends its steps on the rest.
 fn hash4_mode() -> bool {
     static MODE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| crate::tuning::var_os("RAR_RS_HASH4").is_some_and(|v| v != "0"))
+    crate::tuning::switch(&MODE, "RAR_RS_HASH4", false)
 }
 
 /// Length at or above which the table's match stands in for the tree descent.
@@ -147,7 +147,7 @@ impl Chains {
     /// original's `FUN_1400468d4` returns before the next position is priced.
     fn first_improvement() -> bool {
         static FIRST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *FIRST.get_or_init(|| crate::tuning::var_os("RAR_RS_CHAIN_FIRST").is_some_and(|v| v != "0"))
+        crate::tuning::switch(&FIRST, "RAR_RS_CHAIN_FIRST", false)
     }
 
     fn span() -> u32 {

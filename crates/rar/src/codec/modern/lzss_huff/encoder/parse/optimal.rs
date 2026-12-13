@@ -23,7 +23,6 @@ pub(super) use super::super::emit::{
     apply_length_bonus, cache_find, cache_push, cache_touch, encode_distance_slot,
     encode_length_slot, remove_length_bonus,
 };
-pub(super) use super::super::profile;
 pub(super) use super::collect::{
     BlockMatches, BlockSource, DISABLE_MATCHLESS_FAST_PATH, FAST_RECOVER_INTERVAL,
     NICE_MATCH_LENGTH, RELAXED_MATCHLESS_MAX_LEN, SearchState, ShortFinder, collect_block_matches,

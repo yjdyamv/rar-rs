@@ -18,6 +18,119 @@ use crate::codec::legacy::encode_core::{
 };
 use crate::error::{RarError, RarResult};
 
+/// Least member size encoded as independent LZ blocks so the block analyses can
+/// run on the compression pool. Below it the whole member is one block.
+#[cfg(feature = "parallel")]
+const RAR20_PARALLEL_MEMBER_THRESHOLD: usize = 4 * 1024 * 1024;
+
+/// Bytes per block in the blocked encoder. Each block repeats the flat table
+/// header, so it is larger than the 64 KiB streaming window.
+#[cfg(feature = "parallel")]
+const RAR20_MT_BLOCK_SIZE: usize = 2 * 1024 * 1024;
+
+/// One block's tokens and flat table, produced independently of every other
+/// block: the repeat-offset state starts fresh per block, so the block only
+/// references offsets it pushes itself. (The decoder's `old_offsets` ring
+/// carries across the block boundary, but a slot the block did not fill holds
+/// a stale value it never reads — the same reasoning the RAR29 block MT relies
+/// on.)
+#[cfg(feature = "parallel")]
+struct BlockAnalysis {
+    tokens: Vec<EncodeToken>,
+}
+
+/// Tokenize one block against `history` with a fresh repeat-offset state. The
+/// table is built and the block written later, in order (see
+/// [`serialize_block`]), so this is the independent unit the pool runs.
+#[cfg(feature = "parallel")]
+fn analyze_block(block: &[u8], history: &[u8], options: EncodeOptions) -> RarResult<BlockAnalysis> {
+    let mut state = ParseState::default();
+    let tokens = encode_tokens_with_state(block, history, options, None, None, &mut state)?;
+    Ok(BlockAnalysis { tokens })
+}
+
+/// Build one block's table over the tokens (plus the `EndOfBlock` 269 between
+/// blocks) and append a fresh header + that table + the tokens. The table must
+/// cover 269, so it is computed here where `is_last` is known.
+#[cfg(feature = "parallel")]
+fn serialize_block(
+    bits: &mut BitWriter,
+    analysis: &BlockAnalysis,
+    is_last: bool,
+    table: FixedEncodeTable,
+) -> RarResult<()> {
+    let mut tokens = Vec::with_capacity(analysis.tokens.len() + 1);
+    tokens.extend_from_slice(&analysis.tokens);
+    if !is_last {
+        tokens.push(EncodeToken::EndOfBlock);
+    }
+    let table_lengths = table_lengths_for_tokens(&tokens, Some(table))?;
+    write_lz_block(bits, &tokens, &table_lengths, true)
+}
+
+/// Route large members through the block-parallel encoder.
+#[cfg(feature = "parallel")]
+fn encode_large(
+    encoder: &mut Unpack20Encoder,
+    input: &[u8],
+    table: FixedEncodeTable,
+) -> RarResult<Option<Vec<u8>>> {
+    if input.len() < RAR20_PARALLEL_MEMBER_THRESHOLD {
+        return Ok(None);
+    }
+    let threads = crate::parallel::compression_threads_scoped(encoder.options.threads);
+    let packed = encode_member_blocks(input, &encoder.history, encoder.options, table, threads)?;
+    encoder.remember(input);
+    Ok(Some(packed))
+}
+
+/// Encode `input` as independent blocks (`threads > 1` analyses them on the
+/// compression pool, `threads <= 1` runs them one at a time), then write every
+/// block in order into one bit stream. Both paths produce identical bytes: a
+/// block only reads `history ++ input[..start]` and its own fresh repeat state.
+#[cfg(feature = "parallel")]
+fn encode_member_blocks(
+    input: &[u8],
+    history: &[u8],
+    options: EncodeOptions,
+    table: FixedEncodeTable,
+    threads: usize,
+) -> RarResult<Vec<u8>> {
+    let mut combined = Vec::with_capacity(history.len() + input.len());
+    combined.extend_from_slice(history);
+    combined.extend_from_slice(input);
+    let hist_len = history.len();
+    let block_size = RAR20_MT_BLOCK_SIZE.max(1);
+    let block_count = input.len().div_ceil(block_size).max(1);
+    let analyze_at = |k: usize| {
+        let start = hist_len + k * block_size;
+        let end = (hist_len + (k + 1) * block_size).min(combined.len());
+        analyze_block(&combined[start..end], &combined[..start], options)
+    };
+    let analyses: Vec<BlockAnalysis> = if threads <= 1 {
+        (0..block_count)
+            .map(analyze_at)
+            .collect::<RarResult<Vec<_>>>()?
+    } else {
+        crate::parallel::compression_pool_scoped(threads).install(|| {
+            use rayon::prelude::*;
+            (0..block_count)
+                .into_par_iter()
+                .map(analyze_at)
+                .collect::<RarResult<Vec<_>>>()
+        })?
+    };
+    let mut bits = BitWriter::default();
+    for (k, analysis) in analyses.iter().enumerate() {
+        serialize_block(&mut bits, analysis, k + 1 == block_count, table)?;
+    }
+    Ok(bits.into_bytes())
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  table_lengths_for_tokens
+// ═══════════════════════════════════════════════════════════════════════════
+
 // ── Table geometry ─────────────────────────────────────────────────────────
 
 const MAIN_COUNT: usize = 298;
@@ -62,6 +175,9 @@ pub struct EncodeOptions {
     /// encode time, so it belongs at the top of the level ladder.
     pub optimal_parse: bool,
     pub try_audio: bool,
+    /// Worker count this member may use, mirroring the RAR29 option: `0`
+    /// means the process-global compression setting applies.
+    pub threads: usize,
 }
 
 impl EncodeOptions {
@@ -73,7 +189,15 @@ impl EncodeOptions {
             lazy_lookahead: 1,
             optimal_parse: false,
             try_audio: true,
+            threads: 0,
         }
+    }
+
+    /// Bound this member's block wave to the archive's worker count.
+    #[must_use]
+    pub const fn with_threads(mut self, threads: usize) -> Self {
+        self.threads = threads;
+        self
     }
 
     pub const fn with_lazy_matching(mut self, enabled: bool) -> Self {
@@ -144,13 +268,7 @@ impl Unpack20Encoder {
             }
         };
         #[cfg(feature = "parallel")]
-        if input.len() >= RAR20_PARALLEL_MEMBER_THRESHOLD {
-            // Large members are encoded as independent LZ blocks so the block
-            // analyses can run on the compression pool; the output is identical
-            // to the serial block loop.
-            let threads = crate::parallel::compression_pool().current_num_threads();
-            let packed = encode_member_blocks(input, &self.history, self.options, table, threads)?;
-            self.remember(input);
+        if let Some(packed) = encode_large(self, input, table)? {
             return Ok(packed);
         }
         let packed = encode_member(input, &self.history, Some(table), self.options, progress)?;
@@ -270,103 +388,6 @@ fn encode_member(
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  Blocked member encoding (multi-threaded)
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// Least member size encoded as independent LZ blocks so the block analyses can
-/// run on the compression pool. Below it the whole member is one block.
-#[cfg(feature = "parallel")]
-const RAR20_PARALLEL_MEMBER_THRESHOLD: usize = 4 * 1024 * 1024;
-
-/// Bytes per block in the blocked encoder. Each block repeats the flat table
-/// header, so it is larger than the 64 KiB streaming window.
-#[cfg(feature = "parallel")]
-const RAR20_MT_BLOCK_SIZE: usize = 2 * 1024 * 1024;
-
-/// One block's tokens and flat table, produced independently of every other
-/// block: the repeat-offset state starts fresh per block, so the block only
-/// references offsets it pushes itself. (The decoder's `old_offsets` ring
-/// carries across the block boundary, but a slot the block did not fill holds
-/// a stale value it never reads — the same reasoning the RAR29 block MT relies
-/// on.)
-#[cfg(feature = "parallel")]
-struct BlockAnalysis {
-    tokens: Vec<EncodeToken>,
-}
-
-/// Tokenize one block against `history` with a fresh repeat-offset state. The
-/// table is built and the block written later, in order (see
-/// [`serialize_block`]), so this is the independent unit the pool runs.
-#[cfg(feature = "parallel")]
-fn analyze_block(block: &[u8], history: &[u8], options: EncodeOptions) -> RarResult<BlockAnalysis> {
-    let mut state = ParseState::default();
-    let tokens = encode_tokens_with_state(block, history, options, None, None, &mut state)?;
-    Ok(BlockAnalysis { tokens })
-}
-
-/// Build one block's table over the tokens (plus the `EndOfBlock` 269 between
-/// blocks) and append a fresh header + that table + the tokens. The table must
-/// cover 269, so it is computed here where `is_last` is known.
-#[cfg(feature = "parallel")]
-fn serialize_block(
-    bits: &mut BitWriter,
-    analysis: &BlockAnalysis,
-    is_last: bool,
-    table: FixedEncodeTable,
-) -> RarResult<()> {
-    let mut tokens = Vec::with_capacity(analysis.tokens.len() + 1);
-    tokens.extend_from_slice(&analysis.tokens);
-    if !is_last {
-        tokens.push(EncodeToken::EndOfBlock);
-    }
-    let table_lengths = table_lengths_for_tokens(&tokens, Some(table))?;
-    write_lz_block(bits, &tokens, &table_lengths, true)
-}
-
-/// Encode `input` as independent blocks (`threads > 1` analyses them on the
-/// compression pool, `threads <= 1` runs them one at a time), then write every
-/// block in order into one bit stream. Both paths produce identical bytes: a
-/// block only reads `history ++ input[..start]` and its own fresh repeat state.
-#[cfg(feature = "parallel")]
-fn encode_member_blocks(
-    input: &[u8],
-    history: &[u8],
-    options: EncodeOptions,
-    table: FixedEncodeTable,
-    threads: usize,
-) -> RarResult<Vec<u8>> {
-    let mut combined = Vec::with_capacity(history.len() + input.len());
-    combined.extend_from_slice(history);
-    combined.extend_from_slice(input);
-    let hist_len = history.len();
-    let block_size = RAR20_MT_BLOCK_SIZE.max(1);
-    let block_count = input.len().div_ceil(block_size).max(1);
-    let analyze_at = |k: usize| {
-        let start = hist_len + k * block_size;
-        let end = (hist_len + (k + 1) * block_size).min(combined.len());
-        analyze_block(&combined[start..end], &combined[..start], options)
-    };
-    let analyses: Vec<BlockAnalysis> = if threads <= 1 {
-        (0..block_count)
-            .map(analyze_at)
-            .collect::<RarResult<Vec<_>>>()?
-    } else {
-        crate::parallel::compression_pool().install(|| {
-            use rayon::prelude::*;
-            (0..block_count)
-                .into_par_iter()
-                .map(analyze_at)
-                .collect::<RarResult<Vec<_>>>()
-        })?
-    };
-    let mut bits = BitWriter::default();
-    for (k, analysis) in analyses.iter().enumerate() {
-        serialize_block(&mut bits, analysis, k + 1 == block_count, table)?;
-    }
-    Ok(bits.into_bytes())
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-//  table_lengths_for_tokens
 // ═══════════════════════════════════════════════════════════════════════════
 
 fn table_lengths_for_tokens(
@@ -1435,6 +1456,32 @@ fn offset_slot_index(offset: usize) -> usize {
         .unwrap_or(OFFSET_BITS.len() - 1)
 }
 
+/// Whether a candidate beats the incumbent on geometry alone: the longer match
+/// wins, and on equal length the smaller offset does.
+///
+/// Both match loops (`best_match` over the finder's chain, `best_old_offset_match`
+/// over the repeat slots) decide with this, and so does the priced comparison
+/// below when two candidates price the same — so the ordering is written once
+/// and a change cannot leave one loop preferring what the other rejects.
+fn beats_on_geometry(length: usize, offset: usize, best: (usize, usize)) -> bool {
+    let (best_length, best_offset) = best;
+    length > best_length || (length == best_length && offset < best_offset)
+}
+
+/// Whether a priced candidate beats the incumbent: the higher price wins, and an
+/// equal price defers to [`beats_on_geometry`] rather than letting the model
+/// reorder equal matches.
+fn beats_with_price(
+    candidate_score: isize,
+    length: usize,
+    offset: usize,
+    best_score: isize,
+    best: (usize, usize),
+) -> bool {
+    candidate_score > best_score
+        || (candidate_score == best_score && beats_on_geometry(length, offset, best))
+}
+
 fn is_better_fresh_match(
     cost_model: Option<&CostModel<'_>>,
     input: &[u8],
@@ -1458,11 +1505,15 @@ fn is_better_fresh_match(
         let best_score = cost_model
             .selected_score(best, input, pos)
             .unwrap_or(isize::MIN);
-        return candidate_score > best_score
-            || (candidate_score == best_score
-                && (length > best_length || (length == best_length && offset < best_offset)));
+        return beats_with_price(
+            candidate_score,
+            length,
+            offset,
+            best_score,
+            (best_length, best_offset),
+        );
     }
-    length > best_length || (length == best_length && offset < best_offset)
+    beats_on_geometry(length, offset, (best_length, best_offset))
 }
 
 fn best_old_offset_match(
@@ -1517,11 +1568,15 @@ fn is_better_old_offset_match(
         let best_score = cost_model
             .selected_score(best, input, pos)
             .unwrap_or(isize::MIN);
-        return candidate_score > best_score
-            || (candidate_score == best_score
-                && (length > best_length || (length == best_length && offset < best_offset)));
+        return beats_with_price(
+            candidate_score,
+            length,
+            offset,
+            best_score,
+            (best_length, best_offset),
+        );
     }
-    length > best_length || (length == best_length && offset < best_offset)
+    beats_on_geometry(length, offset, (best_length, best_offset))
 }
 
 fn best_short_offset_match(input: &[u8], pos: usize, end: usize) -> Option<SelectedMatch> {
@@ -2014,6 +2069,7 @@ impl Rar20MatchFinder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::codec::legacy::rar20::Rar20Decoder;
 
     /// A fixed corpus mixing structured, constant, x86-shaped and random
@@ -2054,6 +2110,7 @@ mod tests {
     #[cfg(feature = "parallel")]
     #[test]
     fn block_mt_matches_sequential() {
+        use super::encode_member_blocks;
         let corpus = golden_corpus();
         // Larger than one 2 MiB block so there is more than one to fan out.
         let data: Vec<u8> = corpus.iter().copied().cycle().take(5_000_000).collect();

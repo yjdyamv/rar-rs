@@ -213,14 +213,7 @@ impl RarArchive {
     /// Effective compression worker count for this archive: the per-archive
     /// override when set, otherwise the process-global default.
     pub(crate) fn effective_threads(&self) -> usize {
-        #[cfg(feature = "parallel")]
-        {
-            crate::parallel::compression_threads_for(self.write_ctx().compression.threads)
-        }
-        #[cfg(not(feature = "parallel"))]
-        {
-            1
-        }
+        crate::parallel::effective_threads(self.write_ctx().compression.threads)
     }
 
     /// Check the cancellation flag; returns [`crate::RarError::Cancelled`]

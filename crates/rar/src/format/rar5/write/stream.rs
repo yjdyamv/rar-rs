@@ -22,6 +22,69 @@ use crate::format::shared::engine::{CountingWriter, CrcSink, ProgressWriter, Spi
 use crate::model::{DataChunk, FileHeader};
 use crate::options::FilterMode;
 
+/// Streaming-to-pool handoff: the floor below which a window is not worth
+/// splitting.
+///
+/// Read together with [`mt_window_bytes`], which decides when the writer
+/// buffers a window at all. A window reaches the pool once it is that large,
+/// and `encode_window` still declines to split one under three chunks' worth —
+/// fewer slices than a pool has workers cannot fill it, and the serial chunk
+/// loop produces the same bytes more cheaply. Changing one threshold without
+/// the other moves where a member switches from serial to pooled mid-file.
+#[cfg(feature = "parallel")]
+const MT_MIN_WINDOW: usize = 3 * crate::codec::DEFAULT_CHUNK_SIZE;
+
+/// Buffer size at which the writer flushes one window to the MT encoder.
+///
+/// Eight MiB per worker (at least two workers' worth), clamped to 24–64 MiB,
+/// so a flush hands the pool several slices instead of one.
+#[cfg(feature = "parallel")]
+fn mt_window_bytes(threads: usize) -> usize {
+    (threads.max(2) * 8 * 1024 * 1024).clamp(24 * 1024 * 1024, 64 * 1024 * 1024)
+}
+
+/// Encode one buffered window across the pool's workers.
+///
+/// `None` means "too small to split, or a single worker": the caller then runs
+/// the byte-for-byte sequential chunk loop. Only `parallel` builds have a pool,
+/// so the serial loop is the whole path otherwise.
+#[cfg(feature = "parallel")]
+#[allow(clippy::too_many_arguments)]
+fn encode_window(
+    work: &[u8],
+    is_final: bool,
+    threads: usize,
+    method: u8,
+    dsl: u8,
+    dict_bytes: Option<u64>,
+    state: &mut Option<crate::codec::EncoderState>,
+    window_records: &[lzss_huff::FilterSpec],
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> RarResult<Option<Vec<u8>>> {
+    // Solid windows take the MT path as well: the shared state still carries
+    // the previous window's tail and long-range table into the parallel
+    // slices, so the chain survives.
+    if work.len() < MT_MIN_WINDOW || threads <= 1 {
+        return Ok(None);
+    }
+    let packed = crate::codec::lzss_huff::encode_chunked_mt_with_progress(
+        work,
+        crate::codec::lzss_huff::EncodeSpec {
+            method,
+            dict_size_log: dsl,
+            chunk_size: crate::codec::DEFAULT_CHUNK_SIZE,
+            is_final,
+            variant: crate::version::ArchiveVersion::from_v70(dict_bytes.is_some()),
+            filter_records: window_records,
+        },
+        state.get_or_insert_with(Default::default),
+        threads,
+        None,
+        cancel,
+    )?;
+    Ok(Some(packed))
+}
+
 #[cfg(windows)]
 use crate::fs::windows;
 use crate::vint;
@@ -542,6 +605,7 @@ pub(super) fn add_file_streaming(
         /// window's first emitted block, and their positions are
         /// written relative to `window_start` because the decoder
         /// adds its current write position when it reads each record.
+        #[cfg_attr(not(feature = "parallel"), allow(unused_variables))]
         #[allow(clippy::too_many_arguments)]
         fn flush_window(
             work: &mut Vec<u8>,
@@ -574,31 +638,18 @@ pub(super) fn add_file_streaming(
                         .collect()
                 })
                 .unwrap_or_default();
-            #[cfg(not(feature = "parallel"))]
-            let _ = threads;
             #[cfg(feature = "parallel")]
-            const MT_MIN: usize = 3 * crate::codec::DEFAULT_CHUNK_SIZE;
-            // Solid windows take the MT path as well: the shared state
-            // still carries the previous window's tail and long-range
-            // table into the parallel slices, so the chain survives —
-            // only the parse tier (documented MT divergence) differs.
-            #[cfg(feature = "parallel")]
-            if work.len() >= MT_MIN && threads > 1 {
-                let packed = crate::codec::lzss_huff::encode_chunked_mt_with_progress(
-                    work,
-                    crate::codec::lzss_huff::EncodeSpec {
-                        method,
-                        dict_size_log: dsl,
-                        chunk_size: crate::codec::DEFAULT_CHUNK_SIZE,
-                        is_final,
-                        variant: crate::version::ArchiveVersion::from_v70(dict_bytes.is_some()),
-                        filter_records: &window_records,
-                    },
-                    state.get_or_insert_with(Default::default),
-                    threads,
-                    None,
-                    cancel,
-                )?;
+            if let Some(packed) = encode_window(
+                work,
+                is_final,
+                threads,
+                method,
+                dsl,
+                dict_bytes,
+                state,
+                &window_records,
+                cancel,
+            )? {
                 spill.write_all(&packed)?;
                 *packed_size += packed.len() as u64;
                 work.clear();
@@ -660,8 +711,9 @@ pub(super) fn add_file_streaming(
         }
 
         #[cfg(feature = "parallel")]
-        let mt_window =
-            (threads.max(2) * 8 * 1024 * 1024).clamp(24 * 1024 * 1024, 64 * 1024 * 1024);
+        let mt_window = mt_window_bytes(threads);
+        // No pool in this build: flush per read chunk, as the serial chunk
+        // loop expects.
         #[cfg(not(feature = "parallel"))]
         let mt_window = 0usize;
 

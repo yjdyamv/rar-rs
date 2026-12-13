@@ -21,6 +21,23 @@ use super::{ExtractionReport, RarArchive};
 /// The per-run write-progress tracker an extraction loop reports through.
 type ExtractionProgressTracker = Arc<Mutex<ProgressTracker>>;
 
+/// Verify the listed archive-order member indices on the Rayon pool.
+///
+/// `None` means the archive is ineligible (solid chain, progress callbacks, a
+/// set below the parallel threshold), so the caller runs its serial loop
+/// unchanged. Each entry is `(crc index, the crc's verdict)`, already reported
+/// (progress, cancel) by the worker that produced it.
+#[cfg(feature = "parallel")]
+impl RarArchive {
+    pub(crate) fn verify_indices_parallel(
+        &mut self,
+        indices: &[usize],
+        opts: &crate::options::ExtractOptions,
+    ) -> RarResult<Option<crate::format::shared::extract::members::VerifyBatch>> {
+        crate::format::shared::extract::members::verify_indices_parallel(self, indices, opts)
+    }
+}
+
 impl RarArchive {
     /// Read an entry selected by its archive-order catalog index.
     pub(crate) fn read_at_index_with_options(
@@ -77,21 +94,6 @@ impl RarArchive {
         crate::format::shared::extract::members::extract_index_with_options(
             self, idx, dest_dir, opts, report,
         )
-    }
-
-    /// Verify the listed archive-order member indices on the Rayon pool.
-    ///
-    /// `None` means the archive is ineligible (solid chain, progress
-    /// callbacks, a set below the parallel threshold), so the caller runs its
-    /// serial loop unchanged. Each entry is `(crc index, the crc's verdict)`,
-    /// already reported (progress, cancel) by the worker that produced it.
-    #[cfg(feature = "parallel")]
-    pub(crate) fn verify_indices_parallel(
-        &mut self,
-        indices: &[usize],
-        opts: &crate::options::ExtractOptions,
-    ) -> RarResult<Option<crate::format::shared::extract::members::VerifyBatch>> {
-        crate::format::shared::extract::members::verify_indices_parallel(self, indices, opts)
     }
 
     /// Whether the archive's headers are encrypted (`-hp`).

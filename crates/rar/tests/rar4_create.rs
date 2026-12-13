@@ -2406,6 +2406,31 @@ fn rar4_batch_matches_sequential_bytes() {
         archive.add_batch(&entries).expect("add_batch");
         archive.finish().expect("close");
     }
+    // The same batch under an explicit 2-worker budget: the archive's own
+    // thread count bounds the wave and the members' internal waves, and must
+    // never change a byte of output.
+    let mt2_arc = dir.path().join("batch-mt2.rar");
+    {
+        let opts = WriterOptions::default()
+            .compression(ArchiveVersion::V29)
+            .thread_count(rar_rs::ThreadCount::try_from(2).unwrap());
+        let mut archive = ArchiveWriter::create_with(&mt2_arc, opts).expect("create");
+        let mut entries: Vec<rar_rs::WriteEntry<'_>> = Vec::new();
+        entries.push(rar_rs::WriteEntry::File {
+            path: &bin,
+            name: None,
+            options: ewo(3),
+        });
+        for (p, _) in &paths {
+            entries.push(rar_rs::WriteEntry::File {
+                path: p,
+                name: None,
+                options: ewo(5),
+            });
+        }
+        archive.add_batch(&entries).expect("add_batch");
+        archive.finish().expect("close");
+    }
     let seq = std::fs::read(&seq_arc).unwrap();
     let bat = std::fs::read(&bat_arc).unwrap();
     assert_eq!(
@@ -2416,6 +2441,11 @@ fn rar4_batch_matches_sequential_bytes() {
     assert_eq!(
         seq, bat,
         "batch (parallel-capable) must be byte-identical to sequential"
+    );
+    let mt2 = std::fs::read(&mt2_arc).unwrap();
+    assert_eq!(
+        seq, mt2,
+        "an archive-local thread count must not change the bytes"
     );
 }
 

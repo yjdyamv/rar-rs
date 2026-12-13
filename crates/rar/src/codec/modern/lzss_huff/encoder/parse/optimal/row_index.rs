@@ -14,7 +14,6 @@ use super::*;
 /// build far faster (the docs measured 16 bits at 32 ms against 20 bits at
 /// 95 ms), at the cost of more hash collisions inside a bucket, which the
 /// `depth` walk then rejects one by one. `RAR_RS_RI_BITS` sweeps it.
-#[cfg(feature = "parallel")]
 pub(crate) fn row_index_hash_bits() -> u32 {
     static BITS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *BITS.get_or_init(|| {
@@ -27,13 +26,11 @@ pub(crate) fn row_index_hash_bits() -> u32 {
 }
 
 /// Default [`row_index_hash_bits`]: what the DP tier's measurements settled on.
-#[cfg(feature = "parallel")]
 pub(crate) const DEFAULT_ROW_INDEX_HASH_BITS: u32 = 20;
 
 /// The hash the chain and its head table share. It is deliberately the same one
 /// [`RowIndex`] uses, which is what makes the two report identical candidates at
 /// the same depth (`prev4_candidates_match_the_row_index` checks exactly that).
-#[cfg(feature = "parallel")]
 pub(crate) fn prev4_hash(data: &[u8], pos: usize) -> usize {
     let value = u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
     (value.wrapping_mul(0x9E37_79B1) >> (32 - row_index_hash_bits())) as usize
@@ -45,7 +42,6 @@ pub(crate) fn prev4_hash(data: &[u8], pos: usize) -> usize {
 /// range builds correctly as long as `heads` already covers everything before
 /// `from`. That is what lets the MT driver build wave by wave instead of paying
 /// the whole pass before the parse starts.
-#[cfg(feature = "parallel")]
 pub(crate) fn prev4_extend(heads: &mut [u32], data: &[u8], out: &mut [u32], from: usize) {
     for (offset, slot) in out.iter_mut().enumerate() {
         let pos = from + offset;
@@ -84,7 +80,6 @@ pub(crate) fn prev4_extend(heads: &mut [u32], data: &[u8], out: &mut [u32], from
 /// start empty and a walk stops at that range's first occurrence of a prefix
 /// (measured on 9,251,209 B of markdown: exact 244,419 B, 2 ranges 393,459,
 /// 8 ranges 1,231,478).
-#[cfg(feature = "parallel")]
 pub(crate) struct Prev4Builder {
     pub(crate) heads: Vec<u32>,
     pub(crate) prev: Vec<u32>,
@@ -92,7 +87,6 @@ pub(crate) struct Prev4Builder {
     pub(crate) built: usize,
 }
 
-#[cfg(feature = "parallel")]
 impl Prev4Builder {
     pub(crate) fn new(len: usize) -> Self {
         Self {
@@ -120,7 +114,6 @@ impl Prev4Builder {
 /// much farther than the best so far is not worth extending unless it is also
 /// much longer — which is what keeps a chain walk at 2-3 links on average
 /// instead of the full budget.
-#[cfg(feature = "parallel")]
 pub(crate) fn prev4_collect(
     prev: &[u32],
     data: &[u8],
@@ -186,18 +179,15 @@ pub(crate) fn prev4_collect(
 
 /// Whether the walk takes its four-byte candidates from [`Prev4Builder`]
 /// (`RAR_RS_PREV4`, off by default) instead of the counting-sorted row index.
-#[cfg(feature = "parallel")]
 pub(crate) fn prev4_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::tuning::var("RAR_RS_PREV4").is_ok_and(|value| value != "0"))
+    crate::tuning::switch(&ON, "RAR_RS_PREV4", false)
 }
 
 /// Most workers the split build will use. Past a handful the merge traffic and
 /// the per-worker cursor tables eat the gain (the build is bandwidth-bound).
-#[cfg(feature = "parallel")]
 pub(crate) const BUILD_MAX_PARTS: usize = 8;
 /// Smallest position range worth handing to its own worker.
-#[cfg(feature = "parallel")]
 pub(crate) const BUILD_MIN_PART: usize = 1 << 20;
 
 /// Placement targets of [`RowIndex::build_split`], shared by the workers.
@@ -207,7 +197,6 @@ pub(crate) const BUILD_MIN_PART: usize = 1 << 20;
 /// same cell — but that is not expressible with one `&mut [u32]` per array, so
 /// the base pointers travel in a `Send` wrapper and each worker reconstitutes
 /// the whole slice.
-#[cfg(feature = "parallel")]
 #[derive(Clone, Copy)]
 pub(crate) struct PlaceTargets {
     pub(crate) positions: *mut u32,
@@ -216,7 +205,6 @@ pub(crate) struct PlaceTargets {
     pub(crate) len: usize,
 }
 
-#[cfg(feature = "parallel")]
 impl PlaceTargets {
     /// Rebuild the two output slices from the shared base pointers and hand
     /// them to `f`.
@@ -239,9 +227,7 @@ impl PlaceTargets {
 
 // SAFETY: the pointers are only dereferenced inside `with_slices`, and the
 // split build keeps every concurrent write disjoint (see the type's docs).
-#[cfg(feature = "parallel")]
 unsafe impl Send for PlaceTargets {}
-#[cfg(feature = "parallel")]
 unsafe impl Sync for PlaceTargets {}
 /// A shared, read-only row index over one member buffer: every position grouped
 /// by the hash of its first three bytes, as a counting-sorted CSR.
@@ -255,7 +241,6 @@ unsafe impl Sync for PlaceTargets {}
 ///
 /// MT-only: built by `chunked::mt_slice_symbols_row_index` and queried by
 /// [`windowed_priced_parse`], both `parallel`-gated.
-#[cfg(feature = "parallel")]
 pub(crate) struct RowIndex {
     pub(crate) positions: Vec<u32>,
     /// Index of every position inside `positions`, i.e. its own slot in the
@@ -272,7 +257,6 @@ pub(crate) struct RowIndex {
     pub(crate) avail: Vec<u16>,
 }
 
-#[cfg(feature = "parallel")]
 impl RowIndex {
     /// Build the index in two passes (count, then place). O(n) at memory
     /// bandwidth, paid once per member instead of per slice.
@@ -289,12 +273,11 @@ impl RowIndex {
     /// earlier workers already placed in that bucket. The result is
     /// bit-identical to the serial build; only the wall time changes.
     pub(crate) fn build_with_threads(data: &[u8], threads: usize) -> Self {
-        #[cfg(feature = "parallel")]
         {
             let count = data.len().saturating_sub(3);
             let parts = threads.min(BUILD_MAX_PARTS).min(count / BUILD_MIN_PART);
             if parts >= 2 {
-                return Self::build_split(data, count, parts);
+                return Self::build_split(data, count, parts, threads);
             }
         }
         let _ = threads;
@@ -335,12 +318,13 @@ impl RowIndex {
 
     /// Split build: per-worker count tables, one serial merge of the bucket
     /// starts, then parallel placement.
-    #[cfg(feature = "parallel")]
-    pub(crate) fn build_split(data: &[u8], count: usize, parts: usize) -> Self {
+    pub(crate) fn build_split(data: &[u8], count: usize, parts: usize, threads: usize) -> Self {
         let buckets = 1usize << row_index_hash_bits();
         let chunk = count.div_ceil(parts);
         let range = |part: usize| (part * chunk).min(count)..(((part + 1) * chunk).min(count));
-        let pool = crate::parallel::compression_pool();
+        // The calling archive's pool (`threads`), not the process default:
+        // the index is built inside the member's MT step, past any wave.
+        let pool = crate::parallel::compression_pool_scoped(threads);
         let mut tables: Vec<Vec<u32>> = (0..parts).map(|_| vec![0u32; buckets + 1]).collect();
         pool.scope(|scope| {
             for (part, table) in tables.iter_mut().enumerate() {
@@ -500,5 +484,4 @@ impl RowIndex {
 /// hot set from 8 MiB to 1.5 MiB.
 ///
 /// MT-only, like its only reader [`windowed_priced_parse`].
-#[cfg(feature = "parallel")]
 pub(crate) const MT_DP_BLOCK_SIZE: usize = 48 * 1024;

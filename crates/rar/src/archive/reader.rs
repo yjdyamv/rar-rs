@@ -80,6 +80,53 @@ impl VerificationReport {
     }
 }
 
+/// Verify `ids` on the pool.
+///
+/// `None` means the archive is ineligible (solid chain, progress callbacks, or
+/// a set below the parallel threshold); the caller's serial loop handles those
+/// unchanged, including the cancellation behaviour. Only `parallel` builds have
+/// a pool, so this fn does not exist otherwise.
+#[cfg(feature = "parallel")]
+fn verify_parallel(
+    reader: &mut ArchiveReader,
+    ids: &[EntryId],
+    options: &crate::options::ExtractOptions,
+) -> RarResult<Option<VerificationReport>> {
+    let mut failures = Vec::new();
+    let resolved: Option<Vec<usize>> = ids.iter().map(|id| reader.resolve_id(*id).ok()).collect();
+    let Some(indices) = resolved else {
+        return Ok(None);
+    };
+    if indices.len() != ids.len() {
+        return Ok(None);
+    }
+    let Some(results) = reader.archive.verify_indices_parallel(&indices, options)? else {
+        return Ok(None);
+    };
+    for (idx, result) in results {
+        if let Err(error) = result {
+            if matches!(error, RarError::Cancelled) {
+                return Err(error);
+            }
+            let id = indices
+                .iter()
+                .position(|candidate| *candidate == idx)
+                .map(|slot| ids[slot])
+                .ok_or_else(|| {
+                    RarError::invalid_state("parallel verification reported an unknown member")
+                })?;
+            failures.push(VerificationFailure {
+                entry_id: id,
+                error,
+            });
+        }
+    }
+    Ok(Some(VerificationReport {
+        checked: ids.len(),
+        failures,
+    }))
+}
+
 /// Read-only archive role with duplicate-safe member identities.
 ///
 /// This type wraps the existing `RarArchive` implementation but deliberately
@@ -513,38 +560,8 @@ impl ArchiveReader {
         // callbacks, oversized sets) and the serial loop below handles those
         // unchanged, including the cancellation behaviour.
         #[cfg(feature = "parallel")]
-        {
-            let resolved: Option<Vec<usize>> =
-                ids.iter().map(|id| self.resolve_id(*id).ok()).collect();
-            if let Some(indices) = resolved
-                && indices.len() == ids.len()
-                && let Some(results) = self.archive.verify_indices_parallel(&indices, &options)?
-            {
-                for (idx, result) in results {
-                    if let Err(error) = result {
-                        if matches!(error, RarError::Cancelled) {
-                            return Err(error);
-                        }
-                        let id = indices
-                            .iter()
-                            .position(|candidate| *candidate == idx)
-                            .map(|slot| ids[slot])
-                            .ok_or_else(|| {
-                                RarError::invalid_state(
-                                    "parallel verification reported an unknown member",
-                                )
-                            })?;
-                        failures.push(VerificationFailure {
-                            entry_id: id,
-                            error,
-                        });
-                    }
-                }
-                return Ok(VerificationReport {
-                    checked: ids.len(),
-                    failures,
-                });
-            }
+        if let Some(report) = verify_parallel(self, ids, &options)? {
+            return Ok(report);
         }
 
         let mut sink = std::io::sink();

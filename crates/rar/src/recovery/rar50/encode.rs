@@ -12,6 +12,28 @@ use super::{Error, Result, shared_gf16};
 use crate::write_progress::ProgressReporter;
 use crate::write_progress::{WriteOperation, WriteProgressEvent};
 
+/// Apply `apply` to every parity row.
+///
+/// The rows are independent, so the pool arm below runs the same calls spread
+/// across threads; a build without the `parallel` feature runs the identical
+/// serial loop.
+fn apply_rows(parity: &mut [Vec<u8>], apply: &(impl Fn(usize, &mut [u8]) + Sync)) {
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        parity
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(j, row)| apply(j, row.as_mut_slice()));
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        for (j, row) in parity.iter_mut().enumerate() {
+            apply(j, row.as_mut_slice());
+        }
+    }
+}
+
 pub(super) fn encode_inline_recovery_parity_with_progress(
     archive_prefix: &[u8],
     recovery_percent: u64,
@@ -531,18 +553,7 @@ pub(crate) fn build_structural_inline_recovery_data_streaming<R: Read>(
             let (low, high) = mul_tables(gf, col);
             xor_row_scalar(&buf, parity, &low, &high);
         };
-        #[cfg(feature = "parallel")]
-        {
-            use rayon::prelude::*;
-            parity
-                .par_iter_mut()
-                .enumerate()
-                .for_each(|(j, parity)| apply(j, parity));
-        }
-        #[cfg(not(feature = "parallel"))]
-        for (j, parity) in parity.iter_mut().enumerate() {
-            apply(j, parity);
-        }
+        apply_rows(&mut parity, &apply);
     }
 
     // Deterministic stand-in for WinRAR's random nonce (see the buffered path).

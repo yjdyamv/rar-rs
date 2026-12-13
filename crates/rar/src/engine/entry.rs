@@ -1,8 +1,6 @@
 //! Public archive entry types: the metadata view returned by listing and
 //! the input description used by batch addition.
 
-#[cfg(feature = "parallel")]
-use super::MemberPlan;
 use crate::codec::lzss_huff::method_name;
 use crate::model::{DataChunk, FileHeader};
 use crate::version::ArchiveVersion;
@@ -64,9 +62,12 @@ pub enum BatchEntry<'a> {
 
 /// A fully prepared member: the emission plan plus its packed (and
 /// encrypted) payload, ready to be written in archive order.
+///
+/// Only the parallel batch writer prepares members off-thread, so this lives
+/// behind the same gate as the wave that fills it.
 #[cfg(feature = "parallel")]
 pub(crate) struct PreparedEntry {
-    pub(crate) plan: MemberPlan,
+    pub(crate) plan: crate::engine::MemberPlan,
     pub(crate) payload: Vec<u8>,
 }
 

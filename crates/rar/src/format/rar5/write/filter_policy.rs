@@ -88,7 +88,7 @@ pub(super) fn encode_with_filter_policy(
             .map(|v| v != "0")
             .unwrap_or(true);
         if combined {
-            let clock = crate::tuning::var_os("RAR_RS_MTTIME").is_some();
+            let clock = crate::tuning::present("RAR_RS_MTTIME");
             let pick_started = std::time::Instant::now();
             // Speed-first default: the per-block scan measures 213 blocks x 13
             // candidate channels and costs 44-58 ms of a member's wall time, but
@@ -126,6 +126,7 @@ pub(super) fn encode_with_filter_policy(
                     None,
                     lzss_huff::FILTER_E8E9,
                     trial_method,
+                    threads,
                 )
             } else {
                 // `-m1`/`-m2` keep the whole-member E8E9 record: on the kernel image

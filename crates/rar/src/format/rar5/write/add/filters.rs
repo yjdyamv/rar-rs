@@ -143,7 +143,16 @@ pub(super) fn try_solid_filters(
     // filtered whole-member). Both decisions are state-independent, so a
     // fallback re-decides without disturbing the chain.
     let per_block = (auto && scan).then(|| {
-        lzss_huff::best_combined_specs(data, method, dsl, variant, None, lzss_huff::FILTER_E8E9, 1)
+        lzss_huff::best_combined_specs(
+            data,
+            method,
+            dsl,
+            variant,
+            None,
+            lzss_huff::FILTER_E8E9,
+            1,
+            threads,
+        )
     });
     let specs = match per_block {
         Some(specs) if !specs.is_empty() => specs,

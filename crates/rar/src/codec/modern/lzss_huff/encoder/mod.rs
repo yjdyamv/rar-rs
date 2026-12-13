@@ -31,7 +31,7 @@ pub(crate) use chunked::encode_chunked_raw_with_lead;
 pub(crate) use chunked::set_dp_tier;
 pub use chunked::{
     DEFAULT_CHUNK_SIZE, MT_MIN_MEMBER_SIZE, encode_chunked_mt, encode_chunked_raw, encode_raw,
-    encode_with_progress_raw,
+    encode_with_progress_raw, mt_min_len,
 };
 pub use filter::{
     FILTER_PROBE_LEN, FilterProbe, MAX_FILTER_BLOCK_LENGTH, best_combined_specs,

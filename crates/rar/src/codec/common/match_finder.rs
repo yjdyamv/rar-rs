@@ -578,67 +578,6 @@ impl<'a> MatchFinder<'a> {
         }
     }
 
-    /// Rebuild a finder over fresh `data` reusing preallocated `head`/`prev`
-    /// arrays (the two multi-MiB allocations of [`MatchFinder::new`]). The
-    /// caller hands back the arrays via [`MatchFinder::into_parts`] and
-    /// caches them across parses.
-    ///
-    /// The arrays keep their contents; the position epoch advances instead.
-    /// Clearing is what stale entries used to need: `head` maps a hash to a
-    /// position, and a position from an earlier parse looks like a real
-    /// candidate whose distance can still fall inside the window, so the chain
-    /// walk's distance check does not reject it. Every stored position now
-    /// carries `base`, so a slot from an earlier epoch reads as less than
-    /// `base` and the walk stops on it. That turns two multi-MiB `fill`s into a
-    /// counter bump — measured at 18.3 ns/B on a 13.9 MB kernel image, 19% of
-    /// the run. A full clear only happens when the base would overflow `i32`,
-    /// which takes thousands of reuses.
-    ///
-    /// `base` must be handed back through [`MatchFinder::into_parts`] with the
-    /// arrays.
-    #[cfg(feature = "parallel")]
-    #[allow(clippy::too_many_arguments)]
-    pub fn reuse(
-        data: &'a [u8],
-        min_match: usize,
-        max_match: usize,
-        chain_len: usize,
-        window: usize,
-        mut head: Vec<i32>,
-        mut prev: Vec<i32>,
-        base: i32,
-    ) -> Self {
-        let prev_size = window.min(data.len()).next_power_of_two().max(1 << 17);
-        let step = data.len() as i64 + 1;
-        let (head, prev, base) = if i64::from(base) + step > i64::from(i32::MAX) {
-            (vec![0; HASH_SIZE], vec![0; prev_size], 1)
-        } else {
-            head.resize(HASH_SIZE, 0);
-            prev.resize(prev_size, 0);
-            (head, prev, base + step as i32)
-        };
-        MatchFinder {
-            data,
-            size: data.len(),
-            head,
-            prev,
-            min_match,
-            max_match,
-            chain_len,
-            window,
-            hash_mask: HASH_SIZE - 1,
-            prev_mask: prev_size - 1,
-            base,
-        }
-    }
-
-    /// Hand back the `head`/`prev` arrays and the position epoch for caching
-    /// across parses.
-    #[cfg(feature = "parallel")]
-    pub fn into_parts(self) -> (Vec<i32>, Vec<i32>, i32) {
-        (self.head, self.prev, self.base)
-    }
-
     /// Read the 4 bytes at `pos` as a little-endian word.
     ///
     /// # Safety
@@ -665,60 +604,6 @@ impl<'a> MatchFinder<'a> {
         let h = self.hash4(pos);
         self.prev[pos & self.prev_mask] = self.head[h];
         self.head[h] = pos as i32 + self.base;
-    }
-
-    /// Insert `pos` and report the candidates there the way
-    /// `RowIndex::collect` does: one `(length, distance)` run per chain link
-    /// that beats the best length so far, nearest first, at most `depth` links
-    /// compared.
-    ///
-    /// [`find_match`](Self::find_match) only ever hands back the single best
-    /// match, which is enough for the greedy tiers but not for a walk that
-    /// trades a shorter near match against a longer far one. This is that same
-    /// chain walk with the frontier kept, and it is what lets a per-slice
-    /// chain stand in for the member-wide row index.
-    #[cfg(feature = "parallel")]
-    pub fn collect_candidates(
-        &mut self,
-        pos: usize,
-        max_distance: usize,
-        max_length: usize,
-        depth: usize,
-        out: &mut Vec<(u32, u32)>,
-    ) {
-        out.clear();
-        if pos + 3 >= self.size {
-            return;
-        }
-        let h = self.hash4(pos);
-        let mut candidate = self.head[h];
-        self.prev[pos & self.prev_mask] = candidate;
-        self.head[h] = pos as i32 + self.base;
-
-        let data = self.data;
-        let limit = max_length.min(self.size - pos);
-        let reach = max_distance.min(self.window);
-        let mut best_length = 0usize;
-        let mut steps = depth;
-        while candidate >= self.base && steps > 0 {
-            let cand = (candidate - self.base) as usize;
-            let distance = pos.saturating_sub(cand);
-            if distance == 0 || distance > reach {
-                break;
-            }
-            candidate = self.prev[cand & self.prev_mask];
-            steps -= 1;
-            if best_length == 0 || data[cand + best_length] == data[pos + best_length] {
-                let length = match_length(data, cand, pos, 0, limit);
-                if length >= 4 && length > best_length {
-                    out.push((length as u32, distance as u32));
-                    best_length = length;
-                    if length == limit {
-                        break;
-                    }
-                }
-            }
-        }
     }
 
     /// Find the best match at `pos`. Returns (distance, length) or (0, 0).
@@ -885,6 +770,121 @@ impl<'a> MatchFinder<'a> {
             (best_cache_dist, best_cache_len)
         } else {
             (normal_dist, normal_len)
+        }
+    }
+
+    /// Rebuild a finder over fresh `data` reusing preallocated `head`/`prev`
+    /// arrays (the two multi-MiB allocations of [`MatchFinder::new`]). The
+    /// caller hands back the arrays via [`MatchFinder::into_parts`] and
+    /// caches them across parses.
+    ///
+    /// The arrays keep their contents; the position epoch advances instead.
+    /// Clearing is what stale entries used to need: `head` maps a hash to a
+    /// position, and a position from an earlier parse looks like a real
+    /// candidate whose distance can still fall inside the window, so the chain
+    /// walk's distance check does not reject it. Every stored position now
+    /// carries `base`, so a slot from an earlier epoch reads as less than
+    /// `base` and the walk stops on it. That turns two multi-MiB `fill`s into a
+    /// counter bump — measured at 18.3 ns/B on a 13.9 MB kernel image, 19% of
+    /// the run. A full clear only happens when the base would overflow `i32`,
+    /// which takes thousands of reuses.
+    ///
+    /// `base` must be handed back through [`MatchFinder::into_parts`] with the
+    /// arrays.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(feature = "parallel")]
+    pub fn reuse(
+        data: &'a [u8],
+        min_match: usize,
+        max_match: usize,
+        chain_len: usize,
+        window: usize,
+        mut head: Vec<i32>,
+        mut prev: Vec<i32>,
+        base: i32,
+    ) -> Self {
+        let prev_size = window.min(data.len()).next_power_of_two().max(1 << 17);
+        let step = data.len() as i64 + 1;
+        let (head, prev, base) = if i64::from(base) + step > i64::from(i32::MAX) {
+            (vec![0; HASH_SIZE], vec![0; prev_size], 1)
+        } else {
+            head.resize(HASH_SIZE, 0);
+            prev.resize(prev_size, 0);
+            (head, prev, base + step as i32)
+        };
+        MatchFinder {
+            data,
+            size: data.len(),
+            head,
+            prev,
+            min_match,
+            max_match,
+            chain_len,
+            window,
+            hash_mask: HASH_SIZE - 1,
+            prev_mask: prev_size - 1,
+            base,
+        }
+    }
+
+    /// Hand back the `head`/`prev` arrays and the position epoch for caching
+    /// across parses.
+    #[cfg(feature = "parallel")]
+    pub fn into_parts(self) -> (Vec<i32>, Vec<i32>, i32) {
+        (self.head, self.prev, self.base)
+    }
+
+    /// Insert `pos` and report the candidates there the way
+    /// `RowIndex::collect` does: one `(length, distance)` run per chain link
+    /// that beats the best length so far, nearest first, at most `depth` links
+    /// compared.
+    ///
+    /// [`find_match`](Self::find_match) only ever hands back the single best
+    /// match, which is enough for the greedy tiers but not for a walk that
+    /// trades a shorter near match against a longer far one. This is that same
+    /// chain walk with the frontier kept, and it is what lets a per-slice
+    /// chain stand in for the member-wide row index.
+    #[cfg(feature = "parallel")]
+    pub fn collect_candidates(
+        &mut self,
+        pos: usize,
+        max_distance: usize,
+        max_length: usize,
+        depth: usize,
+        out: &mut Vec<(u32, u32)>,
+    ) {
+        out.clear();
+        if pos + 3 >= self.size {
+            return;
+        }
+        let h = self.hash4(pos);
+        let mut candidate = self.head[h];
+        self.prev[pos & self.prev_mask] = candidate;
+        self.head[h] = pos as i32 + self.base;
+
+        let data = self.data;
+        let limit = max_length.min(self.size - pos);
+        let reach = max_distance.min(self.window);
+        let mut best_length = 0usize;
+        let mut steps = depth;
+        while candidate >= self.base && steps > 0 {
+            let cand = (candidate - self.base) as usize;
+            let distance = pos.saturating_sub(cand);
+            if distance == 0 || distance > reach {
+                break;
+            }
+            candidate = self.prev[cand & self.prev_mask];
+            steps -= 1;
+            if best_length == 0 || data[cand + best_length] == data[pos + best_length] {
+                let length = match_length(data, cand, pos, 0, limit);
+                if length >= 4 && length > best_length {
+                    out.push((length as u32, distance as u32));
+                    best_length = length;
+                    if length == limit {
+                        break;
+                    }
+                }
+            }
         }
     }
 }

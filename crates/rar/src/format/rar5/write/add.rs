@@ -35,6 +35,28 @@ use meta::{mtime_record, owner_extra_for, rar5_time_fields, time_extra_for, unix
 
 /// RAR5 filesystem-file member writer (the neutral dispatcher lives in
 /// `format::shared::write_ops`).
+/// Worker budget for preparing one member.
+///
+/// A build without the `parallel` feature has no pool, so it always asks for
+/// the serial path.
+fn member_threads(cx: &dyn Engine) -> usize {
+    #[cfg(feature = "parallel")]
+    {
+        cx.effective_threads()
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = cx;
+        1
+    }
+}
+
+/// Whether the MT tier pays for one member: it needs more than one worker and
+/// a member at or above the slice-size floor.
+fn use_mt(threads: usize, len: usize) -> bool {
+    threads > 1 && len >= crate::codec::mt_min_len()
+}
+
 pub(crate) fn add_file_rar5(
     cx: &mut dyn Engine,
     path: &Path,
@@ -190,26 +212,8 @@ pub(crate) fn add_file_rar5(
     crate::format::shared::write_ops::maybe_reset_solid_for_extension(cx, &name);
     let (dsl, dict_bytes) = solid_dict_params(cx, dsl, dict_bytes);
     let chain_solid = cx.begin_solid_member();
-    #[cfg(feature = "parallel")]
-    let mt_min = crate::tuning::var("RAR_RS_MT_MIN")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(crate::codec::MT_MIN_MEMBER_SIZE);
-    #[cfg(feature = "parallel")]
-    let threads = cx.effective_threads();
-    #[cfg(not(feature = "parallel"))]
-    let threads = 1usize;
-    let use_mt = {
-        #[cfg(feature = "parallel")]
-        {
-            threads > 1 && whole.len() >= mt_min
-        }
-        #[cfg(not(feature = "parallel"))]
-        {
-            let _ = threads;
-            false
-        }
-    };
+    let threads = member_threads(cx);
+    let use_mt = use_mt(threads, whole.len());
 
     // Try the automatic delta (multimedia) filter first, then the x86
     // (E8/E8E9) filter. Ordering matters: real x86 code is not

@@ -15,7 +15,9 @@
 //!   `main` before any call into this crate).
 //! - Each call site still owns the parsing rules for its value and falls back
 //!   to its built-in default when the value is absent or unparsable, exactly
-//!   as when it read `std::env` directly.
+//!   as when it read `std::env` directly. Boolean knobs do not each invent a
+//!   reading: they share [`switch`], where an empty value means "as if unset",
+//!   `0` means off and anything else means on.
 //! - Presence checks keep their `std::env` meaning: an exported variable with
 //!   an empty value counts as set.
 //!
@@ -129,6 +131,41 @@ pub(crate) fn var(name: &str) -> Result<String, VarError> {
 pub(crate) fn var_os(name: &str) -> Option<OsString> {
     debug_assert!(KNOBS.contains(&name), "unlisted RAR_RS_* knob: {name}");
     snapshot().get(OsStr::new(name)).cloned()
+}
+
+/// Read one on/off knob through this module's single spelling of "off".
+///
+/// An unset knob and an empty value keep `default`; `0` turns the knob off;
+/// any other value turns it on. Every boolean knob reads through here so a new
+/// switch cannot invent a different meaning for "set to zero" — the call sites
+/// used to disagree on whether an empty value meant on or off.
+///
+/// The other shape is [`present`]: a probe where the signal is that the knob
+/// was exported at all (`RAR_RS_PROFILE`, `RAR_RS_MTTIME`), not its text. A
+/// call site uses one of these two and nothing else, so "on" cannot mean three
+/// different things depending on which file you are in.
+pub(crate) fn switch(cell: &'static OnceLock<bool>, name: &str, default: bool) -> bool {
+    *cell.get_or_init(|| match var_os(name) {
+        None => default,
+        Some(text) => {
+            let text = text.to_string_lossy();
+            let text = text.trim();
+            if text.is_empty() {
+                default
+            } else {
+                text != "0"
+            }
+        }
+    })
+}
+
+/// Whether the knob was exported at all, whatever its text.
+///
+/// For probes that only need to know if somebody asked for the extra output —
+/// an empty value counts as set, unlike [`switch`]. `switch` is still the right
+/// call for anything a user is meant to turn off with `0`.
+pub(crate) fn present(name: &str) -> bool {
+    var_os(name).is_some()
 }
 
 #[cfg(test)]

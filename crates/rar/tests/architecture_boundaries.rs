@@ -1,4 +1,4 @@
-//! Layering invariants, checked on the shipped source lines.
+//! Layering invariants, checked on the parsed shipped source.
 //!
 //! The dependency direction is `archive` → `format` → `engine` →
 //! `{codec, crypto, fs, model, options}` (see `docs/ARCHITECTURE.md`), with
@@ -413,4 +413,320 @@ fn environment_reads_go_through_tuning() {
         offenders.is_empty(),
         "environment reads must go through crate::tuning: {offenders:?}"
     );
+}
+/// The `parallel` feature is a compile-time capability seam: pool code sits
+/// behind `#[cfg(feature = "parallel")]` **in the same file** as the serial
+/// path it accelerates, and the serial path stays the authority for the bytes
+/// produced.
+///
+/// Two properties are enforced here:
+/// * no `rayon` reference may appear outside a gated item, block or
+///   statement, so a non-`parallel` build never sees the pool API; and
+/// * a parallel path owns a single file — the seam files the old design split
+///   it into (`mt.rs`, `serial.rs`) may not come back, so an edit cannot land
+///   in the arm nobody reads.
+#[test]
+fn parallel_code_sits_behind_one_gate_in_one_file() {
+    struct Gates {
+        gated: bool,
+        offenders: Vec<String>,
+    }
+
+    fn is_parallel_gate(attr: &syn::Attribute) -> bool {
+        // `cfg_attr` only toggles another attribute (`allow(unused_variables)`),
+        // it does not gate the code, so it is not a seam decision.
+        if !attr.path().is_ident("cfg") {
+            return false;
+        }
+        let syn::Meta::List(list) = &attr.meta else {
+            return false;
+        };
+        let text = list.tokens.to_string();
+        // Test-only gates are fine: they never ship in a library build.
+        text.contains("feature") && text.contains("parallel") && !text.contains("test")
+    }
+
+    fn gate_in(attrs: &[syn::Attribute]) -> bool {
+        attrs.iter().any(is_parallel_gate)
+    }
+
+    fn is_test_gate(attr: &syn::Attribute) -> bool {
+        attr.path().is_ident("cfg")
+            && matches!(&attr.meta, syn::Meta::List(list) if list.tokens.to_string().contains("test"))
+    }
+
+    fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
+        match item {
+            syn::Item::Const(item) => &item.attrs,
+            syn::Item::Enum(item) => &item.attrs,
+            syn::Item::ExternCrate(item) => &item.attrs,
+            syn::Item::Fn(item) => &item.attrs,
+            syn::Item::ForeignMod(item) => &item.attrs,
+            syn::Item::Impl(item) => &item.attrs,
+            syn::Item::Macro(item) => &item.attrs,
+            syn::Item::Mod(item) => &item.attrs,
+            syn::Item::Static(item) => &item.attrs,
+            syn::Item::Struct(item) => &item.attrs,
+            syn::Item::Trait(item) => &item.attrs,
+            syn::Item::TraitAlias(item) => &item.attrs,
+            syn::Item::Type(item) => &item.attrs,
+            syn::Item::Union(item) => &item.attrs,
+            syn::Item::Use(item) => &item.attrs,
+            _ => &[],
+        }
+    }
+
+    impl<'ast> Visit<'ast> for Gates {
+        fn visit_item(&mut self, item: &'ast syn::Item) {
+            let attrs = item_attrs(item);
+            // Test modules are not part of a library build; skip them whole.
+            if attrs.iter().any(is_test_gate) {
+                return;
+            }
+            let outer = self.gated;
+            self.gated |= gate_in(attrs);
+            syn::visit::visit_item(self, item);
+            self.gated = outer;
+        }
+
+        fn visit_expr_if(&mut self, expr: &'ast syn::ExprIf) {
+            let outer = self.gated;
+            self.gated |= gate_in(&expr.attrs);
+            syn::visit::visit_expr_if(self, expr);
+            self.gated = outer;
+        }
+
+        fn visit_expr_block(&mut self, expr: &'ast syn::ExprBlock) {
+            let outer = self.gated;
+            self.gated |= gate_in(&expr.attrs);
+            syn::visit::visit_expr_block(self, expr);
+            self.gated = outer;
+        }
+
+        fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+            let outer = self.gated;
+            if let syn::Stmt::Local(local) = stmt {
+                self.gated |= gate_in(&local.attrs);
+            }
+            syn::visit::visit_stmt(self, stmt);
+            self.gated = outer;
+        }
+
+        fn visit_path(&mut self, path: &'ast syn::Path) {
+            if !self.gated
+                && let Some(first) = path.segments.first()
+                && first.ident == "rayon"
+            {
+                let path_text = path
+                    .segments
+                    .iter()
+                    .map(|segment| segment.ident.to_string())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                self.offenders.push(format!("`{path_text}`"));
+            }
+            syn::visit::visit_path(self, path);
+        }
+    }
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = manifest_dir.join("src");
+    let mut sources = Vec::new();
+    rust_sources_below(&src, &mut sources);
+
+    let mut bad = Vec::new();
+    let mut seams = Vec::new();
+    for path in sources {
+        let rel = path
+            .strip_prefix(&src)
+            .expect("source below src")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        if file_name == "mt.rs" || file_name == "serial.rs" {
+            seams.push(rel);
+            continue;
+        }
+        // Test-only files are not part of a library build.
+        if rel.ends_with("tests.rs") || rel == "parallel.rs" {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("read source");
+        let file = syn::parse_file(&text).expect("parse source");
+        let mut gates = Gates {
+            gated: false,
+            offenders: Vec::new(),
+        };
+        gates.visit_file(&file);
+        if !gates.offenders.is_empty() {
+            bad.push(format!("{rel}: {:?}", gates.offenders));
+        }
+    }
+
+    assert!(
+        bad.is_empty(),
+        "pool code must sit behind a `feature = \"parallel\"` gate\n\
+         unexpected: {bad:#?}"
+    );
+    assert!(
+        seams.is_empty(),
+        "a parallel path lives in one file: put the pool arm and the serial arm \
+         in the same file as the code they serve\nfound seam files: {seams:#?}"
+    );
+}
+
+/// The serial arm of a feature-dependent decision is a `#[cfg(not(feature =
+/// "parallel"))]` block in the same function as the pool arm, so a reader
+/// opening the function sees both answers; the split layout that hid it in a
+/// whole `serial.rs` file is what the gate above forbids.
+#[test]
+fn serial_arm_is_a_block_in_one_function() {
+    struct Arms {
+        parallel: bool,
+        serial: bool,
+    }
+
+    /// Record which arm a `cfg` attribute selects, ignoring test-only gates.
+    fn note_arm(arms: &mut Arms, attr: &syn::Attribute) {
+        if !attr.path().is_ident("cfg") {
+            return;
+        }
+        let syn::Meta::List(list) = &attr.meta else {
+            return;
+        };
+        let text = list.tokens.to_string();
+        if !text.contains("parallel") || text.contains("test") {
+            return;
+        }
+        if text.contains("not") {
+            arms.serial = true;
+        } else {
+            arms.parallel = true;
+        }
+    }
+
+    impl<'ast> Visit<'ast> for Arms {
+        /// `#[cfg(...)] { … }` as a block statement or an expression tail.
+        fn visit_expr_block(&mut self, block: &'ast syn::ExprBlock) {
+            for attr in &block.attrs {
+                note_arm(self, attr);
+            }
+            syn::visit::visit_expr_block(self, block);
+        }
+
+        /// `#[cfg(...)] let out = …;` — the arms of `fn … -> T` that return a
+        /// value bind it and return it once at the end.
+        fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+            if let syn::Stmt::Local(local) = stmt {
+                for attr in &local.attrs {
+                    note_arm(self, attr);
+                }
+            }
+            syn::visit::visit_stmt(self, stmt);
+        }
+    }
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = manifest_dir.join("src");
+    let mut sources = Vec::new();
+    rust_sources_below(&src, &mut sources);
+
+    // (a) A `mod` gated `not(feature = "parallel")` is the split layout under
+    //     another name: the reader following the call lands in a file nobody
+    //     diffs against the other arm.
+    let mut gated_mods = Vec::new();
+    // (b) `#[path = "…"]` on a parallel seam is the same trick with the module
+    //     name unchanged.
+    let mut path_seams = Vec::new();
+    for path in &sources {
+        let text = std::fs::read_to_string(path).expect("read source");
+        let rel = path
+            .strip_prefix(&src)
+            .expect("source below src")
+            .to_string_lossy()
+            .replace('\\', "/");
+        for line in text.lines() {
+            let Some(value) = line.split("#[path =").nth(1) else {
+                continue;
+            };
+            let value = value.trim().trim_matches('"');
+            if value.ends_with("mt.rs") || value.ends_with("serial.rs") {
+                path_seams.push(format!("{rel}: {value}"));
+            }
+        }
+        let lines: Vec<&str> = text.lines().collect();
+        for (idx, line) in lines.iter().enumerate() {
+            let not_parallel = line.contains("cfg(not(feature = \"parallel\"))");
+            if !not_parallel {
+                continue;
+            }
+            let next = lines[idx + 1..]
+                .iter()
+                .find(|candidate| !candidate.trim_start().starts_with("#["));
+            if next.is_some_and(|next| {
+                next.trim_start()
+                    .trim_start_matches("pub")
+                    .trim_start()
+                    .starts_with("mod ")
+            }) {
+                gated_mods.push(format!("{rel}:{}", idx + 1));
+            }
+        }
+    }
+    assert!(
+        gated_mods.is_empty(),
+        "the serial arm is a block in the function, not a gated module\n{gated_mods:#?}"
+    );
+    assert!(
+        path_seams.is_empty(),
+        "no `#[path]` seam for the parallel arm\n{path_seams:#?}"
+    );
+
+    // (c) The entry points that pick "pool or stream" carry both arms.
+    /// The public entries whose `threads`/`cancel` arguments mean "maybe the
+    /// pool": each must decide in one body, so the serial answer sits next to
+    /// the pool one instead of in a second declaration further down.
+    const FEATURE_DECISIONS: &[&str] = &[
+        "encode_chunked_mt",
+        "encode_with_filters_continue",
+        "encode_with_filters_mt",
+        "extract_all_parallel",
+        "verify_indices_parallel",
+    ];
+    let mut seen = Vec::new();
+    for path in &sources {
+        let text = std::fs::read_to_string(path).expect("read source");
+        let file = syn::parse_file(&text).expect("parse source");
+        for item in &file.items {
+            let name = match item {
+                syn::Item::Fn(item) => Some((item.sig.ident.to_string(), &item.block)),
+                _ => None,
+            };
+            let Some((name, block)) = name else { continue };
+            if !FEATURE_DECISIONS.contains(&name.as_str()) {
+                continue;
+            }
+            let mut arms = Arms {
+                parallel: false,
+                serial: false,
+            };
+            arms.visit_block(block);
+            assert!(
+                arms.parallel && arms.serial,
+                "`{name}` must decide in one body: one `feature = \"parallel\"` arm \
+                 and one `not(...)` arm (found parallel={}, serial={})",
+                arms.parallel,
+                arms.serial
+            );
+            seen.push(name);
+        }
+    }
+    let missing: Vec<&&str> = FEATURE_DECISIONS
+        .iter()
+        .filter(|name| !seen.iter().any(|seen| seen == *name))
+        .collect();
+    assert!(missing.is_empty(), "decision points not found: {missing:?}");
 }

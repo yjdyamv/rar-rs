@@ -22,9 +22,9 @@ struct CopyJob {
     len: u64,
 }
 
-/// Bounded producer thread that prefetches verbatim block data ahead of
-/// the writer, overlapping source reads with destination writes (and, for
-/// solid chains, with the CPU-bound recompression).
+/// Bounded producer thread that prefetches verbatim block data ahead of the
+/// writer, overlapping source reads with destination writes (and, for solid
+/// chains, with the CPU-bound recompression).
 #[cfg(feature = "parallel")]
 struct CopyPipeline {
     rx: std::sync::mpsc::Receiver<Result<Vec<u8>, RarError>>,
@@ -83,11 +83,41 @@ impl CopyPipeline {
         }
     }
 
-    fn finish(&mut self) {
+    fn finish(mut self) {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
     }
+}
+
+/// Start the read-ahead pipeline when the verbatim copy volume justifies it.
+/// Serial builds never start one, they read each block inline.
+#[cfg(feature = "parallel")]
+fn pipeline_for(plan: &RewritePlan, src_path: &Path) -> Option<CopyPipeline> {
+    const PARALLEL_MIN_COPY: u64 = 32 * 1024 * 1024;
+    let total_copy: u64 = plan
+        .ops
+        .iter()
+        .map(|op| match op {
+            RewriteOp::CopyBlock { len, .. } => *len,
+            RewriteOp::Recompress { .. } | RewriteOp::Replace { .. } => 0,
+        })
+        .sum();
+    if total_copy < PARALLEL_MIN_COPY || plan.ops.len() < 4 {
+        return None;
+    }
+    let jobs: Vec<CopyJob> = plan
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RewriteOp::CopyBlock { src_data, len, .. } => Some(CopyJob {
+                src: *src_data,
+                len: *len,
+            }),
+            RewriteOp::Recompress { .. } | RewriteOp::Replace { .. } => None,
+        })
+        .collect();
+    Some(CopyPipeline::start(src_path, &jobs))
 }
 
 impl RarArchive {
@@ -130,37 +160,9 @@ impl RarArchive {
         }
 
         // Prefetch every verbatim block with a background reader when the
-        // total volume justifies the thread (parallel feature).
+        // total volume justifies the thread; serial builds read inline.
         #[cfg(feature = "parallel")]
-        let mut pipeline: Option<CopyPipeline> = None;
-        #[cfg(not(feature = "parallel"))]
-        let pipeline: Option<()> = None;
-        #[cfg(feature = "parallel")]
-        {
-            const PARALLEL_MIN_COPY: u64 = 32 * 1024 * 1024;
-            let total_copy: u64 = plan
-                .ops
-                .iter()
-                .map(|op| match op {
-                    RewriteOp::CopyBlock { len, .. } => *len,
-                    RewriteOp::Recompress { .. } | RewriteOp::Replace { .. } => 0,
-                })
-                .sum();
-            if total_copy >= PARALLEL_MIN_COPY && plan.ops.len() >= 4 {
-                let jobs: Vec<CopyJob> = plan
-                    .ops
-                    .iter()
-                    .filter_map(|op| match op {
-                        RewriteOp::CopyBlock { src_data, len, .. } => Some(CopyJob {
-                            src: *src_data,
-                            len: *len,
-                        }),
-                        RewriteOp::Recompress { .. } | RewriteOp::Replace { .. } => None,
-                    })
-                    .collect();
-                pipeline = Some(CopyPipeline::start(src_path, &jobs));
-            }
-        }
+        let pipeline = pipeline_for(plan, src_path);
         let mut reader = File::open(src_path)?;
         let mut chain: Option<super::solid::SolidChainState> = None;
         // Rewrite progress: `(processed_input_bytes, total_bytes)` where
@@ -208,23 +210,28 @@ impl RarArchive {
                         self.stream.as_mut().unwrap().write_all(header_bytes)?;
                     }
                     processed += len;
-                    #[cfg_attr(not(feature = "parallel"), allow(unused_mut))]
-                    let mut left = *len;
+                    // Prefetched in waves when the pipeline runs; anything the
+                    // pipeline did not cover (or every byte, without it) is
+                    // read straight from the source below.
                     #[cfg(feature = "parallel")]
-                    if let Some(pipe) = &pipeline {
-                        while left > 0 {
-                            let buf = pipe.take()?.ok_or_else(|| {
-                                RarError::Io(io::Error::new(
-                                    io::ErrorKind::UnexpectedEof,
-                                    "copy pipeline ended early",
-                                ))
-                            })?;
-                            self.stream.as_mut().unwrap().write_all(&buf)?;
-                            left -= buf.len() as u64;
+                    let left = {
+                        let mut left = *len;
+                        if let Some(pipe) = &pipeline {
+                            while left > 0 {
+                                let buf = pipe.take()?.ok_or_else(|| {
+                                    RarError::Io(io::Error::new(
+                                        io::ErrorKind::UnexpectedEof,
+                                        "copy pipeline ended early",
+                                    ))
+                                })?;
+                                self.stream.as_mut().unwrap().write_all(&buf)?;
+                                left -= buf.len() as u64;
+                            }
                         }
-                    }
+                        left
+                    };
                     #[cfg(not(feature = "parallel"))]
-                    let _ = &pipeline;
+                    let left = *len;
                     if left > 0 {
                         reader.seek(SeekFrom::Start(*src_data))?;
                         let mut limited = (&mut reader).take(left);
@@ -297,11 +304,9 @@ impl RarArchive {
             }
         }
         #[cfg(feature = "parallel")]
-        if let Some(mut pipe) = pipeline {
+        if let Some(pipe) = pipeline {
             pipe.finish();
         }
-        #[cfg(not(feature = "parallel"))]
-        let _ = pipeline;
 
         if self.progress.is_some() {
             self.report_progress(processed, total_bytes);

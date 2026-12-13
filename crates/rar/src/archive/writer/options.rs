@@ -556,7 +556,10 @@ impl WriterOptions {
     }
 
     /// Set a per-archive compression thread count (requires the `parallel`
-    /// feature; otherwise compression stays sequential).
+    /// feature; otherwise compression stays sequential). The count bounds the
+    /// whole archive: the batch wave that runs independent members and the
+    /// slices a single member fans out into share one pool, so a member never
+    /// adds workers beyond this budget.
     #[must_use]
     pub fn thread_count(mut self, count: ThreadCount) -> Self {
         self.thread_count = Some(count);
@@ -808,7 +811,8 @@ impl AppendOptions {
     }
 
     /// Set a per-archive compression thread count (requires the `parallel`
-    /// feature; otherwise compression stays sequential).
+    /// feature; otherwise compression stays sequential). The count bounds the
+    /// whole archive, including the slices one member fans out into.
     #[must_use]
     pub fn thread_count(mut self, count: ThreadCount) -> Self {
         self.thread_count = Some(count);

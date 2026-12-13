@@ -153,6 +153,34 @@ pub(crate) fn compression_pool() -> std::sync::Arc<rayon::ThreadPool> {
     compression_pool_for(default_compression_threads())
 }
 
+/// The pool for one archive's encode step: `threads` is that archive's
+/// effective worker count (`-mt` / `WriterOptions::threads`), and `0` means
+/// "no archive-local override", so the process-global default applies.
+///
+/// Every member-level MT path resolves its pool through this instead of
+/// [`compression_pool`], so an archive's thread count bounds *all* of its
+/// workers — the batch wave and the slices a member fans out into — and both
+/// run on the same pool, which keeps a nested `install` from blocking a wave
+/// worker on a second, larger pool.
+#[cfg(feature = "parallel")]
+pub(crate) fn compression_pool_scoped(threads: usize) -> std::sync::Arc<rayon::ThreadPool> {
+    if threads == 0 {
+        compression_pool()
+    } else {
+        compression_pool_for(threads)
+    }
+}
+
+/// The worker count [`compression_pool_scoped`] resolves `threads` to.
+#[cfg(feature = "parallel")]
+pub(crate) fn compression_threads_scoped(threads: usize) -> usize {
+    if threads == 0 {
+        default_compression_threads()
+    } else {
+        capped_threads(threads)
+    }
+}
+
 #[cfg(feature = "parallel")]
 fn build_compression_pool(threads: usize) -> rayon::ThreadPool {
     build_pool(threads, "rar5-compress")
@@ -222,10 +250,12 @@ fn build_pool(threads: usize, prefix: &'static str) -> rayon::ThreadPool {
         .expect("a single-thread rayon pool always builds")
 }
 
-// Set while a Rayon worker is preparing batch members. Nested parallelism
-// (filter candidate probing, BLAKE2sp leaves) is disabled for small members
-// on these threads: workers already parallelize across members, and nested
-// tasks oversubscribe the pool.
+// Set while a Rayon worker is preparing batch members. BLAKE2sp consults it
+// (`format/rar5/blake2sp.rs`) to keep the leaf hashes of a small member on
+// the worker that is already preparing it: the wave parallelizes across
+// members, and a nested `install` would only queue leaves behind each other.
+// Codec paths that fan out on their own pool do not consult it — they resolve
+// their pool through `compression_pool_scoped`, which is the archive's pool.
 #[cfg(feature = "parallel")]
 thread_local! {
     static IN_BATCH_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -324,5 +354,43 @@ mod tests {
         let a = compression_pool_for(usize::MAX);
         let b = compression_pool_for(usize::MAX - 1);
         assert!(std::sync::Arc::ptr_eq(&a, &b));
+    }
+
+    /// `threads == 0` means "no archive-local override", so a scoped lookup
+    /// must resolve to the process-global pool/count; a positive count must
+    /// resolve to exactly the pool `compression_pool_for` builds for it. Every
+    /// codec MT path relies on this to stay inside one archive's worker
+    /// budget instead of fanning out on the global pool.
+    #[test]
+    fn scoped_lookup_uses_the_archive_count_or_the_default() {
+        let scoped = compression_pool_scoped(0);
+        assert!(std::sync::Arc::ptr_eq(&scoped, &compression_pool()));
+        assert_eq!(compression_threads_scoped(0), default_compression_threads());
+
+        let scoped = compression_pool_scoped(2);
+        assert!(std::sync::Arc::ptr_eq(&scoped, &compression_pool_for(2)));
+        assert_eq!(compression_threads_scoped(2), capped_threads(2));
+    }
+}
+
+/// Parallel batch compression: members up to this size are compressed whole
+/// in Rayon waves; larger non-solid files use parallel chunks instead.
+#[cfg(feature = "parallel")]
+pub(crate) const PARALLEL_COMPRESS_MAX_MEMBER: u64 = 64 * 1024 * 1024;
+
+/// Total input bytes buffered per parallel compression wave.
+#[cfg(feature = "parallel")]
+pub(crate) const PARALLEL_COMPRESS_WAVE_BUDGET: u64 = 256 * 1024 * 1024;
+
+/// Effective worker count for one archive: per-archive override, else global.
+pub(crate) fn effective_threads(override_threads: Option<usize>) -> usize {
+    #[cfg(feature = "parallel")]
+    {
+        compression_threads_for(override_threads)
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = override_threads;
+        1
     }
 }

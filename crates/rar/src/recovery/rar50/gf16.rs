@@ -175,6 +175,65 @@ pub fn make_encoder_matrix(data_shards: usize, recovery_shards: usize) -> Result
     Ok(matrix)
 }
 
+/// Accumulate one recovery row over every data shard.
+///
+/// This is the single copy of the parity math: both arms of `parity_rows`
+/// below call it, and only the driver differs. Any change to the row bytes
+/// belongs here.
+fn parity_row(row: &[u16], data: &[&[u8]], gf: &Gf16, width: usize) -> Vec<u8> {
+    let mut shard = vec![0u8; width];
+    for word_offset in (0..width).step_by(2) {
+        let mut symbol = 0u16;
+        for (data_index, shard_data) in data.iter().enumerate() {
+            let data_symbol =
+                u16::from_le_bytes([shard_data[word_offset], shard_data[word_offset + 1]]);
+            symbol ^= gf.mul(row[data_index], data_symbol);
+        }
+        shard[word_offset..word_offset + 2].copy_from_slice(&symbol.to_le_bytes());
+    }
+    shard
+}
+
+/// Encode the parity rows for `data`.
+///
+/// Rows are independent, so the pool arm below spreads the same
+/// `parity_row` calls across threads; a build without the `parallel` feature
+/// runs them in order. Both arms produce the same bytes and report the same
+/// total progress.
+fn parity_rows(
+    data: &[&[u8]],
+    matrix: &[Vec<u16>],
+    gf: &Gf16,
+    progress: &mut impl FnMut(u64),
+) -> Result<Vec<Vec<u8>>> {
+    let Some(first) = data.first() else {
+        return Err(Error::TooManyShards);
+    };
+    let width = first.len();
+    #[cfg(feature = "parallel")]
+    let parity: Vec<Vec<u8>> = {
+        use rayon::prelude::*;
+        let parity: Vec<Vec<u8>> = matrix
+            .par_iter()
+            .map(|row| parity_row(row, data, gf, width))
+            .collect();
+        progress((parity.len() * width) as u64);
+        parity
+    };
+    #[cfg(not(feature = "parallel"))]
+    let parity: Vec<Vec<u8>> = {
+        let parity: Vec<Vec<u8>> = matrix
+            .iter()
+            .map(|row| parity_row(row, data, gf, width))
+            .collect();
+        for done in 1..=matrix.len() {
+            progress((done * width) as u64);
+        }
+        parity
+    };
+    Ok(parity)
+}
+
 pub fn encode_parity_shards(data: &[&[u8]], recovery_shards: usize) -> Result<Vec<Vec<u8>>> {
     encode_parity_shards_with_progress(data, recovery_shards, |_| {})
 }
@@ -196,50 +255,5 @@ pub(super) fn encode_parity_shards_with_progress(
 
     let matrix = make_encoder_matrix(data.len(), recovery_shards)?;
     let gf = shared_gf16();
-    #[cfg(feature = "parallel")]
-    {
-        use rayon::prelude::*;
-
-        // Every parity row is independent; the parallel result is
-        // identical to the sequential loop.
-        let parity: Vec<Vec<u8>> = (0..recovery_shards)
-            .into_par_iter()
-            .map(|recovery_index| {
-                let row = &matrix[recovery_index];
-                let mut shard = vec![0u8; first.len()];
-                for word_offset in (0..first.len()).step_by(2) {
-                    let mut symbol = 0u16;
-                    for (data_index, shard_data) in data.iter().enumerate() {
-                        let data_symbol = u16::from_le_bytes([
-                            shard_data[word_offset],
-                            shard_data[word_offset + 1],
-                        ]);
-                        symbol ^= gf.mul(row[data_index], data_symbol);
-                    }
-                    shard[word_offset..word_offset + 2].copy_from_slice(&symbol.to_le_bytes());
-                }
-                shard
-            })
-            .collect();
-        progress((recovery_shards * first.len()) as u64);
-        Ok(parity)
-    }
-    #[cfg(not(feature = "parallel"))]
-    {
-        let mut parity = vec![vec![0u8; first.len()]; recovery_shards];
-        for (recovery_index, row) in matrix.iter().enumerate() {
-            for word_offset in (0..first.len()).step_by(2) {
-                let mut symbol = 0u16;
-                for (data_index, shard) in data.iter().enumerate() {
-                    let data_symbol =
-                        u16::from_le_bytes([shard[word_offset], shard[word_offset + 1]]);
-                    symbol ^= gf.mul(row[data_index], data_symbol);
-                }
-                parity[recovery_index][word_offset..word_offset + 2]
-                    .copy_from_slice(&symbol.to_le_bytes());
-            }
-            progress(((recovery_index + 1) * first.len()) as u64);
-        }
-        Ok(parity)
-    }
+    parity_rows(data, &matrix, gf, &mut progress)
 }

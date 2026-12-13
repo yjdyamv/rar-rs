@@ -1,6 +1,7 @@
 //! The shared walkers, short sources and the sequential optimal driver.
 
 use super::*;
+use crate::codec::modern::lzss_huff::encoder::profile;
 
 /// Frequency vectors for the four Huffman tables, counted the same way the
 /// block writer counts them.
@@ -8,467 +9,6 @@ pub(crate) type TokenFrequencies = (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>);
 
 /// Symbols plus their frequency vectors, as produced by [`convert_tokens`].
 pub(crate) type ConvertedTokens = (Vec<Symbol>, TokenFrequencies);
-
-/// Whether the MT parsers consult the [`ShortHeads`] near 2-/3-byte sources.
-/// `RAR_RS_WALK_SHORT=0` restores the row-index-only behaviour for A/B.
-#[cfg(feature = "parallel")]
-pub(crate) fn short_sources_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::tuning::var("RAR_RS_WALK_SHORT").map_or(true, |value| value != "0"))
-}
-
-/// Whether the walk may replace its longest match with a shorter but nearer
-/// one. Off by default: measured on three corpora, keeping the longest is
-/// smaller everywhere (kernel image 6,273,184 -> 6,129,621 B, Rust sources
-/// 1,097,055 -> 1,078,670 B, markdown 250,825 -> 244,018 B), which is also
-/// what the official chain rule does — it only ever *grows* the best match
-/// (`len > best+1 || dist>>5 <= best_dist`). `RAR_RS_WALK_NEAR=1` restores the
-/// old nearer-is-better pick for A/B.
-#[cfg(feature = "parallel")]
-pub(crate) fn walk_near_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::tuning::var("RAR_RS_WALK_NEAR").is_ok_and(|value| value != "0"))
-}
-
-/// Whether the walk uses the official's *acceptance gates* instead of simply
-/// keeping the longest candidate (`RAR_RS_WALK_GATES`, **off by default:
-/// measured worse**).
-///
-/// This is `FUN_140044794`'s rule, read off the disassembly: a candidate only
-/// becomes the new best when it clears a distance-weighted gate —
-/// `prev2` (a 3-byte match) needs `dist <= 0x2000` and `best < 2 || dist <
-/// best_dist << 7`, `prev4` (4 bytes) needs `dist <= 0x40000` and `best < 3 ||
-/// dist < best_dist << 6`, and the hash chain accepts a length `> 4` only when
-/// `len > best + 1 || dist >> 5 <= best_dist`. The effect is that a *much*
-/// nearer short match beats a longer far one.
-///
-/// That is exactly the shape the histograms show we are missing: the official
-/// emits far more 2- and 3-byte matches and 4KB-inside distances, and fewer
-/// 4-15 byte matches, than a longest-wins walk does.
-///
-/// Implemented faithfully, though, it is *worse* for us: `-m3` goes 6,217,902
-/// (44.68%) to 6,252,827 (44.93%). Its gates are tuned around the official's
-/// own candidate classes (`prev1`/`prev2`/`prev4` plus a five-byte chain) and
-/// its adaptive prices; against a four-byte bucket plus two head tables the
-/// distance preference just discards length we could have used.
-#[cfg(feature = "parallel")]
-pub(crate) fn walk_gates_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::tuning::var("RAR_RS_WALK_GATES").is_ok_and(|value| value != "0"))
-}
-
-/// Whether the walk chooses its candidate by estimated bit *saving* instead of
-/// by length (`RAR_RS_WALK_PRICED`, **off by default: measured worse**).
-///
-/// The histograms say the ratio gap is short and near matches — on the kernel
-/// image the official emits 60k more two-byte and 61k more three-byte matches
-/// and 154k more inside 4 KB, against 140k fewer literals — and our walk only
-/// reaches for a short match when nothing longer exists. So the idea was to let
-/// them compete on what they save.
-///
-/// It does not work with a slot-cost proxy: `-m3` goes 6,217,902 (44.68%) to
-/// 6,291,522 (45.21%). The slot index is not a code length, and a 2-byte match
-/// that "saves" 8 bits by the proxy also costs the four bytes of match it
-/// displaces. This is the same shape as the one-step-back experiment on the
-/// non-DP walk branch: a greedy needs a real entropy model to price against,
-/// and the priced DP — which has one — is the rung we keep for ratio.
-#[cfg(feature = "parallel")]
-pub(crate) fn walk_priced_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::tuning::var("RAR_RS_WALK_PRICED").is_ok_and(|value| value != "0"))
-}
-
-/// Rough bit cost of one match from its slots alone — the walk carries no
-/// entropy model to price with. `8 * length` for the literals it replaces minus
-/// this is the saving the match has to justify.
-#[cfg(feature = "parallel")]
-pub(crate) fn estimated_match_bits(
-    length: u32,
-    distance: u32,
-    variant: ArchiveVersion,
-    cached: bool,
-) -> u32 {
-    let length_slot = encode_length_slot(length);
-    let length_bits = length_slot as u32 + slot_extra_bits(length_slot);
-    let distance_bits = if cached {
-        2
-    } else {
-        let (slot, _, extra) = encode_distance_slot(distance, variant);
-        slot as u32 + extra as u32
-    };
-    length_bits + distance_bits
-}
-
-/// Nearest-previous-position heads that give the walk its 2- and 3-byte
-/// candidates.
-///
-/// The row index is keyed by four bytes, so it can only report matches of
-/// length >= 4: our MT walk emitted literally **one** short match on the
-/// 13.9 MB kernel image, against ~275k in the official encoder's stream (and
-/// ~155k in our own sequential one). Those cheap near matches matter because a
-/// fresh match of raw length 2 still needs a distance <= 0x100 and one of raw
-/// length 3 a distance <= 0x2000 (see [`length_bonus`]), i.e. they live inside
-/// a tiny window and cost almost nothing to find.
-///
-/// Two direct-mapped tables — the nearest position with the same first byte
-/// (`prev1`) and the same two bytes (`prev2`) — reproduce the official's two
-/// short sources in O(1) per position, with tables that stay in L1/L2.
-#[cfg(feature = "parallel")]
-pub(crate) struct ShortHeads {
-    pub(crate) head1: Vec<u32>,
-    pub(crate) head2: Vec<u32>,
-}
-
-#[cfg(feature = "parallel")]
-impl ShortHeads {
-    pub(crate) const NO: u32 = u32::MAX;
-    /// Farthest back the tables need seeding: a raw-length-3 match is only
-    /// encodable within 0x2000 bytes, and raw-length-2 only within 0x100.
-    pub(crate) const BACK: usize = 0x2000;
-
-    pub(crate) fn new() -> Self {
-        Self {
-            head1: vec![Self::NO; 256],
-            head2: vec![Self::NO; 1 << 16],
-        }
-    }
-
-    #[inline]
-    pub(crate) fn insert(&mut self, data: &[u8], pos: usize) {
-        if pos + 2 <= data.len() {
-            self.head1[data[pos] as usize] = pos as u32;
-            self.head2[usize::from(data[pos]) | (usize::from(data[pos + 1]) << 8)] = pos as u32;
-        }
-    }
-
-    /// The `prev1` 2-byte candidate, then the `prev2` 3-byte one. Longer
-    /// matches are left to the row index, so the lengths are capped at 2 and 3
-    /// (a candidate that reaches further is reported there).
-    #[inline]
-    pub(crate) fn candidates(&self, data: &[u8], pos: usize, out: &mut Vec<(u32, u32)>) {
-        out.clear();
-        if pos + 3 > data.len() {
-            return;
-        }
-        let c = self.head1[data[pos] as usize];
-        if c != Self::NO {
-            let candidate = c as usize;
-            let distance = pos.wrapping_sub(candidate);
-            if candidate < pos && distance <= 0x100 && data[candidate + 1] == data[pos + 1] {
-                out.push((2, distance as u32));
-            }
-        }
-        let c = self.head2[usize::from(data[pos]) | (usize::from(data[pos + 1]) << 8)];
-        if c != Self::NO {
-            let candidate = c as usize;
-            let distance = pos.wrapping_sub(candidate);
-            if candidate < pos && distance <= 0x2000 && data[candidate + 2] == data[pos + 2] {
-                out.push((3, distance as u32));
-            }
-        }
-    }
-}
-
-/// The `-m1` tier's parse: a greedy walk with a one-step lazy lookahead over
-/// the shared row index plus the [`ShortHeads`] near 2-/3-byte sources.
-///
-/// The priced DP costs 1.9x the wall time of this walk for about 1.5% of ratio
-/// on a kernel image, which is the wrong trade on the fastest rung. Candidates
-/// come from the same row index, so the walk sees what the DP sees; it commits
-/// to the local choice instead of pricing every reachable position.
-#[cfg(feature = "parallel")]
-pub(crate) fn windowed_walk_parse<F>(
-    combined: &[u8],
-    span: std::ops::Range<usize>,
-    dist_cache: &mut [u32; DIST_CACHE_SIZE],
-    last_length: &mut u32,
-    limits: super::super::MatchLimits,
-    lazy_thresh: u32,
-    mut emit: F,
-) -> Vec<Symbol>
-where
-    F: FnMut(usize, &[u32; DIST_CACHE_SIZE], &mut Vec<(u32, u32)>),
-{
-    // Two states: the walk needs a live cache to rank candidates, and
-    // `convert_tokens` derives its own as it emits. Running them separately
-    // keeps the emitted cache transitions exactly the decoder's, instead of
-    // applying every remembered distance twice.
-    let mut decide = EncoderMatchState::new(*dist_cache, *last_length);
-    let mut encode_state = EncoderMatchState::new(*dist_cache, *last_length);
-    let mut tokens: Vec<(u32, u32)> = Vec::new();
-    let mut runs: Vec<(u32, u32)> = Vec::new();
-    let mut short: Vec<(u32, u32)> = Vec::new();
-    // The match parked for one position (see the loop below): length, distance
-    // and the position it starts at.
-    let mut pending: Option<(u32, u32, usize)> = None;
-    // The near 2-/3-byte sources, seeded from the lookbehind window so a slice
-    // starts with the same history the sequential encoder would have.
-    let short_enabled = short_sources_enabled();
-    let mut heads = if short_enabled {
-        Some(ShortHeads::new())
-    } else {
-        None
-    };
-    let mut inserted = span.start;
-    if let Some(heads) = heads.as_mut() {
-        let seed_from = span.start.saturating_sub(ShortHeads::BACK);
-        for p in seed_from..span.start {
-            heads.insert(combined, p);
-        }
-    }
-    let mut pos = span.start;
-    while pos < span.end {
-        if let Some(heads) = heads.as_mut() {
-            while inserted < pos {
-                heads.insert(combined, inserted);
-                inserted += 1;
-            }
-            heads.candidates(combined, pos, &mut short);
-        } else {
-            short.clear();
-        }
-        let best = walk_best(
-            &mut emit,
-            combined,
-            &decide.reps,
-            pos,
-            limits.window.min(pos),
-            limits.max_match.min(span.end - pos),
-            limits.variant,
-            &mut runs,
-            &short,
-        );
-        // The official parks a match for one position instead of committing it:
-        // `FUN_140044794` writes it into a pending slot and only emits it once the
-        // *next* position fails to beat it. That deferral is worth 1.68 pp — the
-        // sequential parser's ablation puts its interleaved form at 48.71% with
-        // it disabled and 47.03% with it, on the kernel image at `-m3` — and the
-        // walk had the same one-position lookahead but threw the match away.
-        if let Some((held_len, held_dist, held_at)) = pending {
-            // Replace the parked match when the new one is longer, or when it is
-            // just as long and at least four times nearer. Measured against the
-            // walk without parking (kernel image, `-md32m -mt24`): -18,007 /
-            // -17,517 / -16,642 B at `-m1`/`-m3`/`-m5` (-0.13 pp) and neutral on
-            // the source and markdown corpora. The stricter rule (two bytes
-            // longer or four times the distance) gains 0.16 pp on the kernel but
-            // gives back 5 KB on markdown, `FUN_1400478e0`'s "keeps growing" test
-            // loses on both, and "strictly longer only" reproduces the old walk
-            // byte for byte, which is how this port was checked.
-            let displace = best.0 >= 2
-                && (best.0 > held_len
-                    || (best.0 >= held_len && (best.1 as u64) * 4 < held_dist as u64));
-            if displace {
-                // Give up the parked match for the single byte it was holding and
-                // park this one in its place.
-                tokens.push((0, u32::from(combined[held_at])));
-                pending = Some((best.0, best.1, pos));
-                pos += 1;
-                continue;
-            }
-            // Commit the parked match; the bytes it covers are never searched.
-            tokens.push((held_len, held_dist));
-            decide.remember(held_len, held_dist);
-            pending = None;
-            pos = held_at + held_len as usize;
-            continue;
-        }
-        if best.0 >= 2 {
-            // Short matches are parked so the next position can displace them;
-            // a long one is committed at once, because at that length the next
-            // position almost never beats it and the probe is pure cost.
-            if pend_rule() && best.0 < lazy_thresh && pos + 1 < span.end {
-                pending = Some((best.0, best.1, pos));
-                pos += 1;
-                continue;
-            }
-            tokens.push(best);
-            decide.remember(best.0, best.1);
-            pos += best.0 as usize;
-        } else {
-            // A literal token, not a skipped byte: `convert_tokens` walks the
-            // block by the tokens it is given, so an omitted literal would
-            // desynchronise every distance after it.
-            tokens.push((0, u32::from(combined[pos])));
-            pos += 1;
-        }
-    }
-    // A match still parked at the end covers the member's last bytes.
-    if let Some((held_len, held_dist, _)) = pending {
-        tokens.push((held_len, held_dist));
-    }
-    let (symbols, _) = convert_tokens(&tokens, combined, span, &mut encode_state, limits.variant);
-    *dist_cache = encode_state.reps;
-    *last_length = encode_state.last_length;
-    symbols
-}
-
-/// Whether the walk parks a match for one position so the next one can displace
-/// it (`RAR_RS_WALK_PEND=0` restores the old commit-immediately form for A/B).
-#[cfg(feature = "parallel")]
-pub(crate) fn pend_rule() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::tuning::var("RAR_RS_WALK_PEND").map_or(true, |value| value != "0"))
-}
-
-/// The walk's decision at one position: the candidate it would commit to.
-///
-/// `short` carries the near 2-/3-byte candidates the row index cannot report
-/// (see [`ShortHeads`]); they compete with `runs` on equal terms.
-#[cfg(feature = "parallel")]
-#[allow(clippy::too_many_arguments)] // the two candidate sources plus their buffers
-pub(crate) fn walk_best<F>(
-    emit: &mut F,
-    combined: &[u8],
-    reps: &[u32; DIST_CACHE_SIZE],
-    pos: usize,
-    max_distance: usize,
-    max_length: usize,
-    variant: ArchiveVersion,
-    runs: &mut Vec<(u32, u32)>,
-    short: &[(u32, u32)],
-) -> (u32, u32)
-where
-    F: FnMut(usize, &[u32; DIST_CACHE_SIZE], &mut Vec<(u32, u32)>),
-{
-    if max_distance == 0 || max_length < 2 {
-        return (0, 0);
-    }
-    runs.clear();
-    emit(pos, reps, runs);
-    let encodable = |length: u32, distance: u32| {
-        reps.contains(&distance) || (length as usize) >= len_bonus_tiers(distance) as usize + 2
-    };
-    let mut longest = (0u32, 0u32);
-    for &(length, distance) in runs.iter() {
-        let length = length.min(max_length as u32);
-        if encodable(length, distance) && length > longest.0 {
-            longest = (length, distance);
-        }
-    }
-    // The row index reports only matches of length >= 4, so a short candidate
-    // is a pure fallback: it is reached for only where those found nothing.
-    // Letting it compete turned a 2-byte match at a tiny distance into the
-    // "nearest nearly-as-long" pick over a real match, which measurably lost
-    // ratio (46.11% against 45.75% on the kernel image).
-    if longest.0 < 2 {
-        for &(length, distance) in short.iter() {
-            let length = length.min(max_length as u32);
-            if encodable(length, distance) && length > longest.0 {
-                longest = (length, distance);
-            }
-        }
-    }
-    if walk_gates_enabled() {
-        // The official's acceptance gates, in its own order: the 2-byte
-        // source, the 3-byte one, then the four-byte chain.
-        let mut best = (0u32, usize::MAX);
-        // Both picks must fit the span that is left, or the match runs past the
-        // block and every distance after it desynchronises.
-        if max_length >= 2
-            && let Some(&(2, distance)) = short.iter().find(|&&(length, _)| length == 2)
-        {
-            let distance = distance as usize;
-            if distance <= 0x100 {
-                best = (2, distance);
-            }
-        }
-        if max_length >= 3
-            && let Some(&(3, distance)) = short.iter().find(|&&(length, _)| length == 3)
-        {
-            let distance = distance as usize;
-            if distance <= 0x2000 && (best.0 < 2 || distance < best.1.saturating_mul(0x80)) {
-                best = (3, distance);
-            }
-        }
-        for &(length, distance) in runs.iter() {
-            let length = length.min(max_length as u32);
-            let distance = distance as usize;
-            if !encodable(length, distance as u32) {
-                continue;
-            }
-            let better = if length == 4 {
-                best.0 < 3 || distance < best.1.saturating_mul(0x40)
-            } else {
-                length > 4 && (length > best.0 + 1 || (distance >> 5) <= best.1)
-            };
-            if better {
-                best = (length, distance);
-            }
-        }
-        if best.0 >= 2 {
-            return (best.0, best.1 as u32);
-        }
-    }
-    if longest.0 < 2 {
-        return (0, 0);
-    }
-    if walk_priced_enabled() {
-        let mut best = (0u32, 0u32);
-        let mut best_saving = i64::MIN;
-        for &(length, distance) in short.iter().chain(runs.iter()) {
-            let length = length.min(max_length as u32);
-            if length < 2 || !encodable(length, distance) {
-                continue;
-            }
-            let cached = reps.contains(&distance);
-            let cost = i64::from(estimated_match_bits(length, distance, variant, cached));
-            let saving = 8 * i64::from(length) - cost;
-            if saving > best_saving || (saving == best_saving && length > best.0) {
-                best_saving = saving;
-                best = (length, distance);
-            }
-        }
-        if best.0 >= 2 {
-            // The comparison already weighed the rep cache, so the post-hoc rep
-            // pass below would only second-guess it.
-            return best;
-        }
-    }
-    // Prefer the nearest candidate that reaches nearly as far: a shorter
-    // distance costs fewer bits, so a slightly shorter match can be cheaper.
-    let mut pick = longest;
-    if !runs.is_empty() && walk_near_enabled() {
-        let mut pick_distance = u32::MAX;
-        for &(length, distance) in runs.iter() {
-            let length = length.min(max_length as u32);
-            if encodable(length, distance)
-                && (length * 4 >= longest.0 * 3 || length.saturating_add(3) >= longest.0)
-                && distance < pick_distance
-            {
-                pick = (length, distance);
-                pick_distance = distance;
-            }
-        }
-    }
-    // A remembered distance costs fewer bits than a fresh one, so a `repeat`
-    // that reaches nearly as far is the better commit. The boundary rules come
-    // from the official encoder: shorter by one, two or three bytes is only
-    // worth it while the fresh distance is still cheap to encode.
-    for &repeat in reps.iter() {
-        if repeat == 0 || repeat as usize > max_distance {
-            continue;
-        }
-        let length = match_length_at(combined, pos, repeat as usize, max_length) as u32;
-        if length < 2 {
-            continue;
-        }
-        let near = pick.0.saturating_sub(3) <= length || pick.0 * 3 <= length * 4;
-        let boundary_ok = if length + 1 == pick.0 {
-            pick.1 > 0xff
-        } else if length + 2 == pick.0 {
-            pick.1 > 0x7ff
-        } else if length + 3 == pick.0 {
-            pick.1 > 0x7fff
-        } else {
-            true
-        };
-        if near && boundary_ok {
-            pick = (length, repeat);
-            break;
-        }
-    }
-    pick
-}
 
 /// Convert a token stream into symbols with a live cache walk, counting
 /// symbol frequencies at the same time (the block writer counts them the
@@ -543,34 +83,6 @@ pub(crate) fn convert_tokens(
         pos += length as usize;
     }
     (symbols, (nc_freq, dc_freq, ldc_freq, rc_freq))
-}
-
-/// Build code lengths for the four tables from frequency vectors, matching
-/// the block writer exactly.
-///
-/// Only the parallel parse prices from frequencies; the serial passes use it
-/// indirectly, so keep it to that build to avoid dead code.
-#[cfg(feature = "parallel")]
-pub(crate) fn prices_from_frequencies(
-    nc_freq: &[u32],
-    dc_freq: &[u32],
-    ldc_freq: &[u32],
-    rc_freq: &[u32],
-) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
-    let mut nc = nc_freq.to_vec();
-    let mut dc = dc_freq.to_vec();
-    let mut ldc = ldc_freq.to_vec();
-    let mut rc = rc_freq.to_vec();
-    ensure_nonzero(&mut nc);
-    ensure_nonzero(&mut dc);
-    ensure_nonzero(&mut ldc);
-    ensure_nonzero(&mut rc);
-    (
-        build_code_lengths_from_freqs(&nc, MAX_CODE_LENGTH),
-        build_code_lengths_from_freqs(&dc, MAX_CODE_LENGTH),
-        build_code_lengths_from_freqs(&ldc, MAX_CODE_LENGTH),
-        build_code_lengths_from_freqs(&rc, MAX_CODE_LENGTH),
-    )
 }
 
 /// Find matches for `chunk` with the optimal parse (levels 2-5), searching
@@ -849,16 +361,10 @@ pub(crate) fn parse_one_block(
             limits,
             spec.chain_len,
         );
-        crate::codec::modern::lzss_huff::encoder::profile::add(
-            crate::codec::modern::lzss_huff::encoder::profile::PARSE_DP,
-            parse_started,
-        );
+        profile::add(profile::PARSE_DP, parse_started);
         let convert_started = Instant::now();
         let (symbols, _) = convert_tokens(&tokens, combined, block, state, variant);
-        crate::codec::modern::lzss_huff::encoder::profile::add(
-            crate::codec::modern::lzss_huff::encoder::profile::PARSE_CONVERT,
-            convert_started,
-        );
+        profile::add(profile::PARSE_CONVERT, convert_started);
         return symbols;
     }
     let collect_started = Instant::now();
@@ -871,10 +377,7 @@ pub(crate) fn parse_one_block(
         spec,
         matches,
     );
-    crate::codec::modern::lzss_huff::encoder::profile::add(
-        crate::codec::modern::lzss_huff::encoder::profile::PARSE_COLLECT,
-        collect_started,
-    );
+    profile::add(profile::PARSE_COLLECT, collect_started);
 
     // Fast path: a block with no match candidates at all parses to pure
     // literals, deterministically — the pricing passes would price the
@@ -967,16 +470,10 @@ pub(crate) fn parse_one_block(
     if lazy_config() {
         let parse_started = Instant::now();
         let tokens = lazy_tokens(combined, &block, matches, state, limits);
-        crate::codec::modern::lzss_huff::encoder::profile::add(
-            crate::codec::modern::lzss_huff::encoder::profile::PARSE_DP,
-            parse_started,
-        );
+        profile::add(profile::PARSE_DP, parse_started);
         let convert_started = Instant::now();
         let (symbols, _) = convert_tokens(&tokens, combined, block, state, variant);
-        crate::codec::modern::lzss_huff::encoder::profile::add(
-            crate::codec::modern::lzss_huff::encoder::profile::PARSE_CONVERT,
-            convert_started,
-        );
+        profile::add(profile::PARSE_CONVERT, convert_started);
         return symbols;
     }
 
@@ -991,30 +488,17 @@ pub(crate) fn parse_one_block(
         initial,
         arrays,
     );
-    crate::codec::modern::lzss_huff::encoder::profile::add(
-        crate::codec::modern::lzss_huff::encoder::profile::PARSE_DP,
-        parse_started,
-    );
+    profile::add(profile::PARSE_DP, parse_started);
     let convert_started = Instant::now();
     let (symbols, _) = convert_tokens(&tokens, combined, block.clone(), state, variant);
-    crate::codec::modern::lzss_huff::encoder::profile::add(
-        crate::codec::modern::lzss_huff::encoder::profile::PARSE_CONVERT,
-        convert_started,
-    );
+    profile::add(profile::PARSE_CONVERT, convert_started);
     symbols
 }
 /// Whether the block parser interleaves search and parse, skipping the bytes
 /// a match covers (`RAR_RS_INTERLEAVE`).
 pub(crate) fn interleave_config() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        crate::tuning::var("RAR_RS_INTERLEAVE")
-            .map(|value| {
-                let value = value.trim();
-                !(value.is_empty() || value == "0")
-            })
-            .unwrap_or(false)
-    })
+    crate::tuning::switch(&ON, "RAR_RS_INTERLEAVE", false)
 }
 
 /// The official's main loop, fused: search one position, decide with the
@@ -1027,6 +511,17 @@ pub(crate) fn interleave_config() -> bool {
 /// half the positions. The cost is that skipped positions are never inserted
 /// into the tree, so later matches lose those candidates — the ratio price this
 /// knob measures.
+/// Whether a repeat-distance slot can still yield a token worth taking.
+///
+/// A zero slot is unused, one past the window cannot match, and one that equals
+/// the distance the arm already picked would only duplicate that token. Both
+/// repeat loops (`interleaved_tokens`, `lazy_tokens`) skip with this, so the
+/// arms cannot disagree about which slots they consider.
+fn repeat_slot_usable(repeat: u32, max_distance: usize, picked_distance: u32) -> bool {
+    let repeat_len = repeat as usize;
+    repeat_len != 0 && repeat_len <= max_distance && repeat != picked_distance
+}
+
 #[allow(clippy::too_many_arguments)] // the finder, its tables and the block's limits
 pub(crate) fn interleaved_tokens(
     finder: &mut match_finder::TreeMatchFinder,
@@ -1059,17 +554,17 @@ pub(crate) fn interleaved_tokens(
     // see whether the next position extends it. The official's loop is greedy
     // (`FUN_140044794`: `pos += best_len`), and the per-token search count is
     // what separates its 3.4 M searches from our 5.8 M.
-    let greedy = crate::tuning::var_os("RAR_RS_GREEDY").is_some();
-    let lazy2 = crate::tuning::var_os("RAR_RS_LAZY2").is_some();
+    let greedy = crate::tuning::present("RAR_RS_GREEDY");
+    let lazy2 = crate::tuning::present("RAR_RS_LAZY2");
     // Pick by length (nearest wins ties) instead of by estimated price: the
     // official records a candidate only when it is longer than the best so far
     // and accepts a farther one only when it is longer (`dist >> 5`).
-    let pick_longest = crate::tuning::var_os("RAR_RS_PICKLONG").is_some();
+    let pick_longest = crate::tuning::present("RAR_RS_PICKLONG");
     // The official refuses short matches at long distances outright: its 2-, 3-
     // and 4-byte chains are only ever read inside 0x100 / 0x2000 / 0x40000 (see
     // the gates in `FUN_140044794`). Its 5-byte chain is what reaches the far
     // distances, so a match of five or more bytes needs no gate.
-    let length_gate = crate::tuning::var_os("RAR_RS_LENGATE").is_some();
+    let length_gate = crate::tuning::present("RAR_RS_LENGATE");
     // `RAR_RS_FUSED_CHAIN=<depth>`: take the long candidates from the
     // official's 5-byte hash chains instead of the BT4 tree. The chain walk is
     // bounded and exits as soon as the distance passes the best accepted one,
@@ -1100,7 +595,7 @@ pub(crate) fn interleaved_tokens(
     // `+0x300dc` / `+0x300d0`.
     let mut pending: Option<(u32, u32)> = None;
     while pos < block.end {
-        super::super::super::profile::count(super::super::super::profile::POS, 1);
+        profile::count(profile::POS, 1);
         let max_distance = pos.min(window);
         let available = (block.end - pos).min(max_match);
         let mut best = (0u32, 0u32);
@@ -1141,7 +636,7 @@ pub(crate) fn interleaved_tokens(
             {
                 // Link the positions the loop stepped over (a match's span) so
                 // the history has no holes, then walk the 5-byte chain.
-                super::super::super::profile::count(super::super::super::profile::SEARCH, 1);
+                profile::count(profile::SEARCH, 1);
                 chain.link_through(combined, pos);
                 chain.probe(
                     combined,
@@ -1169,7 +664,7 @@ pub(crate) fn interleaved_tokens(
                     finder.prefetch_node_for(combined, pos + 16);
                 }
                 scratch.clear();
-                super::super::super::profile::count(super::super::super::profile::SEARCH, 1);
+                profile::count(profile::SEARCH, 1);
                 let cut = if len_limit >= NICE_MATCH_LENGTH {
                     fused_cut
                 } else {
@@ -1196,10 +691,10 @@ pub(crate) fn interleaved_tokens(
             }
             let mut pick = (1u32, 0u32);
             for &repeat in reps.iter() {
-                let repeat_len = repeat as usize;
-                if repeat_len == 0 || repeat_len > max_distance || repeat == best.1 {
+                if !repeat_slot_usable(repeat, max_distance, best.1) {
                     continue;
                 }
+                let repeat_len = repeat as usize;
                 let length = match_length_at(combined, pos, repeat_len, available) as u32;
                 if length > pick.0 && length >= 2 {
                     pick = (length, repeat);
@@ -1290,15 +785,7 @@ pub(crate) fn interleaved_tokens(
         match pending.take() {
             Some((length, distance)) => {
                 tokens.push((length, distance));
-                if !(distance == reps[0] && length == last_length) {
-                    if let Some(index) = reps.iter().position(|&d| d == distance) {
-                        reps[..=index].rotate_right(1);
-                    } else {
-                        reps.rotate_right(1);
-                    }
-                    reps[0] = distance;
-                    last_length = length;
-                }
+                remember_match(&mut reps, &mut last_length, length, distance);
                 // Skip the bytes the match covers (the official's `pos += len`);
                 // the match started at `pos - 1`, where it was parked.
                 pos = pos - 1 + length as usize;
@@ -1310,15 +797,7 @@ pub(crate) fn interleaved_tokens(
                     // only to re-derive the same match and then skip it.
                     let (length, distance) = best;
                     tokens.push(best);
-                    if !(distance == reps[0] && length == last_length) {
-                        if let Some(index) = reps.iter().position(|&d| d == distance) {
-                            reps[..=index].rotate_right(1);
-                        } else {
-                            reps.rotate_right(1);
-                        }
-                        reps[0] = distance;
-                        last_length = length;
-                    }
+                    remember_match(&mut reps, &mut last_length, length, distance);
                     pos += length as usize;
                 } else if best.0 >= 2 {
                     pending = Some(best);
@@ -1340,14 +819,7 @@ pub(crate) fn interleaved_tokens(
 /// the price-driven DP (`RAR_RS_LAZY`).
 pub(crate) fn lazy_config() -> bool {
     static LAZY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *LAZY.get_or_init(|| {
-        crate::tuning::var("RAR_RS_LAZY")
-            .map(|value| {
-                let value = value.trim();
-                !(value.is_empty() || value == "0")
-            })
-            .unwrap_or(false)
-    })
+    crate::tuning::switch(&LAZY, "RAR_RS_LAZY", false)
 }
 
 /// One-step lazy walk over the block's candidates, shaped after WinRAR's
@@ -1364,14 +836,7 @@ pub(crate) fn lazy_config() -> bool {
 /// four-byte one.
 pub(crate) fn near_first() -> bool {
     static NEAR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *NEAR.get_or_init(|| {
-        crate::tuning::var("RAR_RS_LAZY_NEAR")
-            .map(|value| {
-                let value = value.trim();
-                !(value.is_empty() || value == "0")
-            })
-            .unwrap_or(false)
-    })
+    crate::tuning::switch(&NEAR, "RAR_RS_LAZY_NEAR", false)
 }
 
 /// One-step lazy walk over the block's candidates, shaped after WinRAR's
@@ -1435,10 +900,10 @@ pub(crate) fn lazy_tokens(
             }
             let mut pick = (1u32, 0u32);
             for &repeat in reps.iter() {
-                let repeat_len = repeat as usize;
-                if repeat_len == 0 || repeat_len > max_distance || repeat == best.1 {
+                if !repeat_slot_usable(repeat, max_distance, best.1) {
                     continue;
                 }
+                let repeat_len = repeat as usize;
                 let length = match_length_at(combined, pos, repeat_len, max_length) as u32;
                 let near_enough = best.0.saturating_sub(3) <= length || best.0 * 3 <= length * 4;
                 let cheaper = (length + 1 != best.0 || best.1 > 0xff)
@@ -1454,17 +919,9 @@ pub(crate) fn lazy_tokens(
         }
         if best.0 >= 2 {
             tokens.push(best);
-            // Mirror the cache update `convert_tokens` applies, so the rule
-            // above sees the cache the emission will.
-            if !(best.1 == reps[0] && best.0 == last_length) {
-                if let Some(index) = reps.iter().position(|&d| d == best.1) {
-                    reps[..=index].rotate_right(1);
-                } else {
-                    reps.rotate_right(1);
-                }
-                reps[0] = best.1;
-                last_length = best.0;
-            }
+            // Apply the cache update `convert_tokens` will, so the rule above
+            // sees the cache the emission does.
+            remember_match(&mut reps, &mut last_length, best.0, best.1);
             pos += best.0 as usize;
         } else {
             tokens.push((0, combined[pos] as u32));
@@ -1472,4 +929,516 @@ pub(crate) fn lazy_tokens(
         }
     }
     tokens
+}
+
+#[cfg(feature = "parallel")]
+use super::super::MatchLimits;
+/// Whether the MT parsers consult the [`ShortHeads`] near 2-/3-byte sources.
+/// `RAR_RS_WALK_SHORT=0` restores the row-index-only behaviour for A/B.
+#[cfg(feature = "parallel")]
+pub(crate) fn short_sources_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::tuning::switch(&ON, "RAR_RS_WALK_SHORT", true)
+}
+/// Whether the walk may replace its longest match with a shorter but nearer
+/// one. Off by default: measured on three corpora, keeping the longest is
+/// smaller everywhere (kernel image 6,273,184 -> 6,129,621 B, Rust sources
+/// 1,097,055 -> 1,078,670 B, markdown 250,825 -> 244,018 B), which is also
+/// what the official chain rule does — it only ever *grows* the best match
+/// (`len > best+1 || dist>>5 <= best_dist`). `RAR_RS_WALK_NEAR=1` restores the
+/// old nearer-is-better pick for A/B.
+#[cfg(feature = "parallel")]
+pub(crate) fn walk_near_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::tuning::switch(&ON, "RAR_RS_WALK_NEAR", false)
+}
+/// Whether the walk uses the official's *acceptance gates* instead of simply
+/// keeping the longest candidate (`RAR_RS_WALK_GATES`, **off by default:
+/// measured worse**).
+///
+/// This is `FUN_140044794`'s rule, read off the disassembly: a candidate only
+/// becomes the new best when it clears a distance-weighted gate —
+/// `prev2` (a 3-byte match) needs `dist <= 0x2000` and `best < 2 || dist <
+/// best_dist << 7`, `prev4` (4 bytes) needs `dist <= 0x40000` and `best < 3 ||
+/// dist < best_dist << 6`, and the hash chain accepts a length `> 4` only when
+/// `len > best + 1 || dist >> 5 <= best_dist`. The effect is that a *much*
+/// nearer short match beats a longer far one.
+///
+/// That is exactly the shape the histograms show we are missing: the official
+/// emits far more 2- and 3-byte matches and 4KB-inside distances, and fewer
+/// 4-15 byte matches, than a longest-wins walk does.
+///
+/// Implemented faithfully, though, it is *worse* for us: `-m3` goes 6,217,902
+/// (44.68%) to 6,252,827 (44.93%). Its gates are tuned around the official's
+/// own candidate classes (`prev1`/`prev2`/`prev4` plus a five-byte chain) and
+/// its adaptive prices; against a four-byte bucket plus two head tables the
+/// distance preference just discards length we could have used.
+#[cfg(feature = "parallel")]
+pub(crate) fn walk_gates_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::tuning::switch(&ON, "RAR_RS_WALK_GATES", false)
+}
+/// Whether the walk chooses its candidate by estimated bit *saving* instead of
+/// by length (`RAR_RS_WALK_PRICED`, **off by default: measured worse**).
+///
+/// The histograms say the ratio gap is short and near matches — on the kernel
+/// image the official emits 60k more two-byte and 61k more three-byte matches
+/// and 154k more inside 4 KB, against 140k fewer literals — and our walk only
+/// reaches for a short match when nothing longer exists. So the idea was to let
+/// them compete on what they save.
+///
+/// It does not work with a slot-cost proxy: `-m3` goes 6,217,902 (44.68%) to
+/// 6,291,522 (45.21%). The slot index is not a code length, and a 2-byte match
+/// that "saves" 8 bits by the proxy also costs the four bytes of match it
+/// displaces. This is the same shape as the one-step-back experiment on the
+/// non-DP walk branch: a greedy needs a real entropy model to price against,
+/// and the priced DP — which has one — is the rung we keep for ratio.
+#[cfg(feature = "parallel")]
+pub(crate) fn walk_priced_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::tuning::switch(&ON, "RAR_RS_WALK_PRICED", false)
+}
+/// Rough bit cost of one match from its slots alone — the walk carries no
+/// entropy model to price with. `8 * length` for the literals it replaces minus
+/// this is the saving the match has to justify.
+#[cfg(feature = "parallel")]
+pub(crate) fn estimated_match_bits(
+    length: u32,
+    distance: u32,
+    variant: ArchiveVersion,
+    cached: bool,
+) -> u32 {
+    let length_slot = encode_length_slot(length);
+    let length_bits = length_slot as u32 + slot_extra_bits(length_slot);
+    let distance_bits = if cached {
+        2
+    } else {
+        let (slot, _, extra) = encode_distance_slot(distance, variant);
+        slot as u32 + extra as u32
+    };
+    length_bits + distance_bits
+}
+/// Nearest-previous-position heads that give the walk its 2- and 3-byte
+/// candidates.
+///
+/// The row index is keyed by four bytes, so it can only report matches of
+/// length >= 4: our MT walk emitted literally **one** short match on the
+/// 13.9 MB kernel image, against ~275k in the official encoder's stream (and
+/// ~155k in our own sequential one). Those cheap near matches matter because a
+/// fresh match of raw length 2 still needs a distance <= 0x100 and one of raw
+/// length 3 a distance <= 0x2000 (see [`length_bonus`]), i.e. they live inside
+/// a tiny window and cost almost nothing to find.
+///
+/// Two direct-mapped tables — the nearest position with the same first byte
+/// (`prev1`) and the same two bytes (`prev2`) — reproduce the official's two
+/// short sources in O(1) per position, with tables that stay in L1/L2.
+#[cfg(feature = "parallel")]
+pub(crate) struct ShortHeads {
+    pub(crate) head1: Vec<u32>,
+    pub(crate) head2: Vec<u32>,
+}
+#[cfg(feature = "parallel")]
+impl ShortHeads {
+    pub(crate) const NO: u32 = u32::MAX;
+    /// Farthest back the tables need seeding: a raw-length-3 match is only
+    /// encodable within 0x2000 bytes, and raw-length-2 only within 0x100.
+    pub(crate) const BACK: usize = 0x2000;
+    pub(crate) fn new() -> Self {
+        Self {
+            head1: vec![Self::NO; 256],
+            head2: vec![Self::NO; 1 << 16],
+        }
+    }
+    #[inline]
+    pub(crate) fn insert(&mut self, data: &[u8], pos: usize) {
+        if pos + 2 <= data.len() {
+            self.head1[data[pos] as usize] = pos as u32;
+            self.head2[usize::from(data[pos]) | (usize::from(data[pos + 1]) << 8)] = pos as u32;
+        }
+    }
+    /// The `prev1` 2-byte candidate, then the `prev2` 3-byte one. Longer
+    /// matches are left to the row index, so the lengths are capped at 2 and 3
+    /// (a candidate that reaches further is reported there).
+    #[inline]
+    pub(crate) fn candidates(&self, data: &[u8], pos: usize, out: &mut Vec<(u32, u32)>) {
+        out.clear();
+        if pos + 3 > data.len() {
+            return;
+        }
+        let c = self.head1[data[pos] as usize];
+        if c != Self::NO {
+            let candidate = c as usize;
+            let distance = pos.wrapping_sub(candidate);
+            if candidate < pos && distance <= 0x100 && data[candidate + 1] == data[pos + 1] {
+                out.push((2, distance as u32));
+            }
+        }
+        let c = self.head2[usize::from(data[pos]) | (usize::from(data[pos + 1]) << 8)];
+        if c != Self::NO {
+            let candidate = c as usize;
+            let distance = pos.wrapping_sub(candidate);
+            if candidate < pos && distance <= 0x2000 && data[candidate + 2] == data[pos + 2] {
+                out.push((3, distance as u32));
+            }
+        }
+    }
+}
+/// The `-m1` tier's parse: a greedy walk with a one-step lazy lookahead over
+/// the shared row index plus the [`ShortHeads`] near 2-/3-byte sources.
+///
+/// The priced DP costs 1.9x the wall time of this walk for about 1.5% of ratio
+/// on a kernel image, which is the wrong trade on the fastest rung. Candidates
+/// come from the same row index, so the walk sees what the DP sees; it commits
+/// to the local choice instead of pricing every reachable position.
+#[cfg(feature = "parallel")]
+pub(crate) fn windowed_walk_parse<F>(
+    combined: &[u8],
+    span: std::ops::Range<usize>,
+    dist_cache: &mut [u32; DIST_CACHE_SIZE],
+    last_length: &mut u32,
+    limits: MatchLimits,
+    lazy_thresh: u32,
+    mut emit: F,
+) -> Vec<Symbol>
+where
+    F: FnMut(usize, &[u32; DIST_CACHE_SIZE], &mut Vec<(u32, u32)>),
+{
+    // Two states: the walk needs a live cache to rank candidates, and
+    // `convert_tokens` derives its own as it emits. Running them separately
+    // keeps the emitted cache transitions exactly the decoder's, instead of
+    // applying every remembered distance twice.
+    let mut decide = EncoderMatchState::new(*dist_cache, *last_length);
+    let mut encode_state = EncoderMatchState::new(*dist_cache, *last_length);
+    let mut tokens: Vec<(u32, u32)> = Vec::new();
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    let mut short: Vec<(u32, u32)> = Vec::new();
+    // The match parked for one position (see the loop below): length, distance
+    // and the position it starts at.
+    let mut pending: Option<(u32, u32, usize)> = None;
+    // The near 2-/3-byte sources, seeded from the lookbehind window so a slice
+    // starts with the same history the sequential encoder would have.
+    let short_enabled = short_sources_enabled();
+    let mut heads = if short_enabled {
+        Some(ShortHeads::new())
+    } else {
+        None
+    };
+    let mut inserted = span.start;
+    if let Some(heads) = heads.as_mut() {
+        let seed_from = span.start.saturating_sub(ShortHeads::BACK);
+        for p in seed_from..span.start {
+            heads.insert(combined, p);
+        }
+    }
+    let mut pos = span.start;
+    while pos < span.end {
+        if let Some(heads) = heads.as_mut() {
+            while inserted < pos {
+                heads.insert(combined, inserted);
+                inserted += 1;
+            }
+            heads.candidates(combined, pos, &mut short);
+        } else {
+            short.clear();
+        }
+        let best = walk_best(
+            &mut emit,
+            combined,
+            &decide.reps,
+            pos,
+            limits.window.min(pos),
+            limits.max_match.min(span.end - pos),
+            limits.variant,
+            &mut runs,
+            &short,
+        );
+        // The official parks a match for one position instead of committing it:
+        // `FUN_140044794` writes it into a pending slot and only emits it once the
+        // *next* position fails to beat it. That deferral is worth 1.68 pp — the
+        // sequential parser's ablation puts its interleaved form at 48.71% with
+        // it disabled and 47.03% with it, on the kernel image at `-m3` — and the
+        // walk had the same one-position lookahead but threw the match away.
+        if let Some((held_len, held_dist, held_at)) = pending {
+            // Replace the parked match when the new one is longer, or when it is
+            // just as long and at least four times nearer. Measured against the
+            // walk without parking (kernel image, `-md32m -mt24`): -18,007 /
+            // -17,517 / -16,642 B at `-m1`/`-m3`/`-m5` (-0.13 pp) and neutral on
+            // the source and markdown corpora. The stricter rule (two bytes
+            // longer or four times the distance) gains 0.16 pp on the kernel but
+            // gives back 5 KB on markdown, `FUN_1400478e0`'s "keeps growing" test
+            // loses on both, and "strictly longer only" reproduces the old walk
+            // byte for byte, which is how this port was checked.
+            let displace = best.0 >= 2
+                && (best.0 > held_len
+                    || (best.0 >= held_len && (best.1 as u64) * 4 < held_dist as u64));
+            if displace {
+                // Give up the parked match for the single byte it was holding and
+                // park this one in its place.
+                tokens.push((0, u32::from(combined[held_at])));
+                pending = Some((best.0, best.1, pos));
+                pos += 1;
+                continue;
+            }
+            // Commit the parked match; the bytes it covers are never searched.
+            tokens.push((held_len, held_dist));
+            decide.remember(held_len, held_dist);
+            pending = None;
+            pos = held_at + held_len as usize;
+            continue;
+        }
+        if best.0 >= 2 {
+            // Short matches are parked so the next position can displace them;
+            // a long one is committed at once, because at that length the next
+            // position almost never beats it and the probe is pure cost.
+            if pend_rule() && best.0 < lazy_thresh && pos + 1 < span.end {
+                pending = Some((best.0, best.1, pos));
+                pos += 1;
+                continue;
+            }
+            tokens.push(best);
+            decide.remember(best.0, best.1);
+            pos += best.0 as usize;
+        } else {
+            // A literal token, not a skipped byte: `convert_tokens` walks the
+            // block by the tokens it is given, so an omitted literal would
+            // desynchronise every distance after it.
+            tokens.push((0, u32::from(combined[pos])));
+            pos += 1;
+        }
+    }
+    // A match still parked at the end covers the member's last bytes.
+    if let Some((held_len, held_dist, _)) = pending {
+        tokens.push((held_len, held_dist));
+    }
+    let (symbols, _) = convert_tokens(&tokens, combined, span, &mut encode_state, limits.variant);
+    *dist_cache = encode_state.reps;
+    *last_length = encode_state.last_length;
+    symbols
+}
+/// Whether the walk parks a match for one position so the next one can displace
+/// it (`RAR_RS_WALK_PEND=0` restores the old commit-immediately form for A/B).
+#[cfg(feature = "parallel")]
+pub(crate) fn pend_rule() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::tuning::switch(&ON, "RAR_RS_WALK_PEND", true)
+}
+/// The walk's decision at one position: the candidate it would commit to.
+///
+/// `short` carries the near 2-/3-byte candidates the row index cannot report
+/// (see [`ShortHeads`]); they compete with `runs` on equal terms.
+#[allow(clippy::too_many_arguments)] // the two candidate sources plus their buffers
+#[cfg(feature = "parallel")]
+pub(crate) fn walk_best<F>(
+    emit: &mut F,
+    combined: &[u8],
+    reps: &[u32; DIST_CACHE_SIZE],
+    pos: usize,
+    max_distance: usize,
+    max_length: usize,
+    variant: ArchiveVersion,
+    runs: &mut Vec<(u32, u32)>,
+    short: &[(u32, u32)],
+) -> (u32, u32)
+where
+    F: FnMut(usize, &[u32; DIST_CACHE_SIZE], &mut Vec<(u32, u32)>),
+{
+    if max_distance == 0 || max_length < 2 {
+        return (0, 0);
+    }
+    runs.clear();
+    emit(pos, reps, runs);
+    let encodable = |length: u32, distance: u32| {
+        reps.contains(&distance) || (length as usize) >= len_bonus_tiers(distance) as usize + 2
+    };
+    let mut longest = (0u32, 0u32);
+    for &(length, distance) in runs.iter() {
+        let length = length.min(max_length as u32);
+        if encodable(length, distance) && length > longest.0 {
+            longest = (length, distance);
+        }
+    }
+    // The row index reports only matches of length >= 4, so a short candidate
+    // is a pure fallback: it is reached for only where those found nothing.
+    // Letting it compete turned a 2-byte match at a tiny distance into the
+    // "nearest nearly-as-long" pick over a real match, which measurably lost
+    // ratio (46.11% against 45.75% on the kernel image).
+    if longest.0 < 2 {
+        for &(length, distance) in short.iter() {
+            let length = length.min(max_length as u32);
+            if encodable(length, distance) && length > longest.0 {
+                longest = (length, distance);
+            }
+        }
+    }
+    if walk_gates_enabled() {
+        // The official's acceptance gates, in its own order: the 2-byte
+        // source, the 3-byte one, then the four-byte chain.
+        let mut best = (0u32, usize::MAX);
+        // Both picks must fit the span that is left, or the match runs past the
+        // block and every distance after it desynchronises.
+        if max_length >= 2
+            && let Some(&(2, distance)) = short.iter().find(|&&(length, _)| length == 2)
+        {
+            let distance = distance as usize;
+            if distance <= 0x100 {
+                best = (2, distance);
+            }
+        }
+        if max_length >= 3
+            && let Some(&(3, distance)) = short.iter().find(|&&(length, _)| length == 3)
+        {
+            let distance = distance as usize;
+            if distance <= 0x2000 && (best.0 < 2 || distance < best.1.saturating_mul(0x80)) {
+                best = (3, distance);
+            }
+        }
+        for &(length, distance) in runs.iter() {
+            let length = length.min(max_length as u32);
+            let distance = distance as usize;
+            if !encodable(length, distance as u32) {
+                continue;
+            }
+            let better = if length == 4 {
+                best.0 < 3 || distance < best.1.saturating_mul(0x40)
+            } else {
+                length > 4 && (length > best.0 + 1 || (distance >> 5) <= best.1)
+            };
+            if better {
+                best = (length, distance);
+            }
+        }
+        if best.0 >= 2 {
+            return (best.0, best.1 as u32);
+        }
+    }
+    if longest.0 < 2 {
+        return (0, 0);
+    }
+    if walk_priced_enabled() {
+        let mut best = (0u32, 0u32);
+        let mut best_saving = i64::MIN;
+        for &(length, distance) in short.iter().chain(runs.iter()) {
+            let length = length.min(max_length as u32);
+            if length < 2 || !encodable(length, distance) {
+                continue;
+            }
+            let cached = reps.contains(&distance);
+            let cost = i64::from(estimated_match_bits(length, distance, variant, cached));
+            let saving = 8 * i64::from(length) - cost;
+            if saving > best_saving || (saving == best_saving && length > best.0) {
+                best_saving = saving;
+                best = (length, distance);
+            }
+        }
+        if best.0 >= 2 {
+            // The comparison already weighed the rep cache, so the post-hoc rep
+            // pass below would only second-guess it.
+            return best;
+        }
+    }
+    // Prefer the nearest candidate that reaches nearly as far: a shorter
+    // distance costs fewer bits, so a slightly shorter match can be cheaper.
+    let mut pick = longest;
+    if !runs.is_empty() && walk_near_enabled() {
+        let mut pick_distance = u32::MAX;
+        for &(length, distance) in runs.iter() {
+            let length = length.min(max_length as u32);
+            if encodable(length, distance)
+                && (length * 4 >= longest.0 * 3 || length.saturating_add(3) >= longest.0)
+                && distance < pick_distance
+            {
+                pick = (length, distance);
+                pick_distance = distance;
+            }
+        }
+    }
+    // A remembered distance costs fewer bits than a fresh one, so a `repeat`
+    // that reaches nearly as far is the better commit. The boundary rules come
+    // from the official encoder: shorter by one, two or three bytes is only
+    // worth it while the fresh distance is still cheap to encode.
+    for &repeat in reps.iter() {
+        if repeat == 0 || repeat as usize > max_distance {
+            continue;
+        }
+        let length = match_length_at(combined, pos, repeat as usize, max_length) as u32;
+        if length < 2 {
+            continue;
+        }
+        let near = pick.0.saturating_sub(3) <= length || pick.0 * 3 <= length * 4;
+        let boundary_ok = if length + 1 == pick.0 {
+            pick.1 > 0xff
+        } else if length + 2 == pick.0 {
+            pick.1 > 0x7ff
+        } else if length + 3 == pick.0 {
+            pick.1 > 0x7fff
+        } else {
+            true
+        };
+        if near && boundary_ok {
+            pick = (length, repeat);
+            break;
+        }
+    }
+    pick
+}
+/// Build code lengths for the four tables from frequency vectors, matching
+/// the block writer exactly.
+///
+/// Only the parallel parse prices from frequencies; the serial passes use it
+/// indirectly, so keep it to that build to avoid dead code.
+#[cfg(feature = "parallel")]
+pub(crate) fn prices_from_frequencies(
+    nc_freq: &[u32],
+    dc_freq: &[u32],
+    ldc_freq: &[u32],
+    rc_freq: &[u32],
+) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+    let mut nc = nc_freq.to_vec();
+    let mut dc = dc_freq.to_vec();
+    let mut ldc = ldc_freq.to_vec();
+    let mut rc = rc_freq.to_vec();
+    ensure_nonzero(&mut nc);
+    ensure_nonzero(&mut dc);
+    ensure_nonzero(&mut ldc);
+    ensure_nonzero(&mut rc);
+    (
+        build_code_lengths_from_freqs(&nc, MAX_CODE_LENGTH),
+        build_code_lengths_from_freqs(&dc, MAX_CODE_LENGTH),
+        build_code_lengths_from_freqs(&ldc, MAX_CODE_LENGTH),
+        build_code_lengths_from_freqs(&rc, MAX_CODE_LENGTH),
+    )
+}
+#[cfg(feature = "parallel")]
+pub(super) fn len_bonus_tiers(distance: u32) -> u32 {
+    match len_bonus_ladder() {
+        1 => {
+            u32::from(distance > 0x100)
+                + u32::from(distance > 0x2000)
+                + u32::from(distance > 0x20000)
+                + u32::from(distance > 0x200000)
+        }
+        2 => {
+            u32::from(distance > 0x80)
+                + u32::from(distance > 0x800)
+                + u32::from(distance > 0x8000)
+                + u32::from(distance > 0x80000)
+                + u32::from(distance > 0x800000)
+        }
+        _ => {
+            u32::from(distance > 0x100)
+                + u32::from(distance > 0x2000)
+                + u32::from(distance > 0x40000)
+        }
+    }
+}
+/// Which [`len_bonus_tiers`] ladder to use (`RAR_RS_LEN_BONUS`, 0 = shipped).
+#[cfg(feature = "parallel")]
+pub(super) fn len_bonus_ladder() -> u32 {
+    static LADDER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *LADDER.get_or_init(|| {
+        crate::tuning::var("RAR_RS_LEN_BONUS")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(0)
+    })
 }

@@ -6,156 +6,17 @@
 
 use super::dest;
 
-#[cfg(feature = "parallel")]
-use crate::format::rar5::extract::{capped_dict_bytes, verify_integrity_for};
-
 use std::fs::{self, File};
 use std::io::Write;
 
 use crate::extract_progress::MemberByteCounter;
 use std::path::{Path, PathBuf};
 
-#[cfg(feature = "parallel")]
-use crate::engine::DecryptedPayload;
 use crate::engine::Engine;
 use crate::engine::{ArchiveEntry, MAX_DICT_SIZE_LOG};
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::{create_temp, replace_file};
 use crate::fs::safe_path::sanitize_archive_path_corrected;
-#[cfg(feature = "parallel")]
-use crate::model::FileHeader;
-#[cfg(feature = "parallel")]
-use crate::parallel::extraction_pool;
-
-/// Memory budget for the optional parallel path: pre-read packed payloads
-/// plus the decoded buffers of the members that decode at the same time.
-/// Archives whose estimated peak exceeds it stream sequentially.
-#[cfg(feature = "parallel")]
-const PARALLEL_PEAK_BUDGET: u64 = 512 * 1024 * 1024;
-
-/// Worker count the pool would use if the budget allowed it.
-#[cfg(feature = "parallel")]
-fn parallel_workers(opts: &crate::options::ExtractOptions) -> usize {
-    extraction_pool(opts.threads).current_num_threads().max(1)
-}
-
-/// How many members may decode at once without exceeding the budget: the
-/// pre-read payloads stay resident for the whole run, so the remaining
-/// budget is filled with the largest decoded buffers first (the worst case
-/// for a pool that picks up members in arbitrary order). Returns `0` when
-/// not even one member fits.
-#[cfg(feature = "parallel")]
-fn live_workers_for(packed_total: u64, sizes: &[u64], workers: usize, budget: u64) -> usize {
-    let mut largest: Vec<u64> = sizes.to_vec();
-    largest.sort_unstable_by(|a, b| b.cmp(a));
-    let mut resident = packed_total;
-    let mut live = 0usize;
-    for size in largest {
-        if live == workers {
-            break;
-        }
-        let next = resident.saturating_add(size);
-        if next > budget {
-            break;
-        }
-        resident = next;
-        live += 1;
-    }
-    live
-}
-/// Per-member verify outcome keyed by catalog index.
-#[cfg(feature = "parallel")]
-pub(crate) type VerifyBatch = Vec<(usize, RarResult<()>)>;
-
-/// Where a parallel worker gets a member's payload from.
-#[cfg(feature = "parallel")]
-enum ParallelPayload {
-    /// RAR5: pre-read and decrypted through the single engine cursor.
-    Modern(DecryptedPayload),
-    /// Legacy: the worker opens volume 0 itself and the reader pulls the
-    /// split chunks (and later volumes) it needs.
-    Legacy,
-}
-
-/// State shared by the legacy parallel workers.
-#[cfg(feature = "parallel")]
-struct LegacyParallelContext {
-    volume_paths: Vec<PathBuf>,
-    password: Option<String>,
-    max_packed_bytes: u64,
-}
-
-/// Whether `idx` belongs to a solid run in either family. Solid chains
-/// share decoder state and must stay on the sequential path.
-#[cfg(feature = "parallel")]
-fn parallel_solid_member(cx: &dyn Engine, idx: usize) -> bool {
-    if cx.is_legacy() {
-        crate::format::rar4::extract::is_rar4_solid_member(cx, idx)
-    } else {
-        crate::format::rar5::extract::solid::is_solid_chain_member(cx, idx)
-    }
-}
-
-#[cfg(feature = "parallel")]
-fn legacy_parallel_context(cx: &mut dyn Engine) -> Option<LegacyParallelContext> {
-    if !cx.is_legacy() {
-        return None;
-    }
-    let (volume_paths, password) = {
-        let p = cx.parts();
-        (p.volume_paths.to_vec(), p.password.map(str::to_owned))
-    };
-    Some(LegacyParallelContext {
-        volume_paths,
-        password,
-        max_packed_bytes: crate::format::shared::extract::max_packed_bytes(cx),
-    })
-}
-
-/// Decode one non-solid legacy member from its own volume handle: reads
-/// and decrypts the packed chunks (later volumes on demand), decodes, and
-/// verifies the header CRC32.
-#[cfg(feature = "parallel")]
-fn decode_legacy_parallel(
-    ctx: &LegacyParallelContext,
-    hdr: &FileHeader,
-    chunks: &[crate::model::DataChunk],
-    opts: &crate::options::ExtractOptions,
-) -> RarResult<Vec<u8>> {
-    if let Some(limit) = opts.max_unpacked_bytes
-        && hdr.unpacked_size > limit
-    {
-        return Err(RarError::limit_exceeded(
-            limit,
-            format!(
-                "{}: unpacked size {} exceeds limit",
-                hdr.name, hdr.unpacked_size
-            ),
-        ));
-    }
-    let mut file = File::open(&ctx.volume_paths[0])?;
-    let data = crate::format::rar4::decode_member_bytes(
-        &mut file,
-        &ctx.volume_paths,
-        chunks,
-        hdr,
-        crate::format::rar4::MemberDecodeOptions {
-            password: ctx.password.as_deref(),
-            decoder: None,
-            max_alloc_packed_bytes: ctx.max_packed_bytes,
-            max_stream_packed_bytes: ctx.max_packed_bytes,
-        },
-    )?;
-    crate::format::rar4::extract::verify_member_crc(hdr, crc32fast::hash(&data))?;
-    Ok(data)
-}
-
-/// Parallel extraction only engages for at least this many members...
-#[cfg(feature = "parallel")]
-const PARALLEL_MIN_MEMBERS: usize = 4;
-/// ...and at least this much total unpacked data (Rayon overhead amortized).
-#[cfg(feature = "parallel")]
-const PARALLEL_MIN_UNPACKED: u64 = 8 * 1024 * 1024;
 
 /// Destination resolution outcome for one member; the serial and parallel
 /// extraction paths share it so `-e`, `-o-` and `-or` behave identically.
@@ -596,9 +457,17 @@ impl ExtractionReport {
     }
 }
 
-/// Validate per-entry header limits against the current extract options.
-pub(crate) fn validate_entry_limits(cx: &dyn Engine, idx: usize) -> RarResult<()> {
-    let hdr = &cx.entries()[idx].header;
+/// Reject a member whose declared limits the current options cannot serve.
+///
+/// The dictionary-size log and the unpacked size are checked here once for
+/// every extract path: the serial validation, both parallel decode phases and
+/// the reuse of a cached member. Keeping the two rules together is what stops
+/// one path admitting a member another rejects — the parallel phases call this
+/// with the same `opts` the serial path validated with.
+fn check_member_limits(
+    hdr: &crate::model::FileHeader,
+    opts: &crate::options::ExtractOptions,
+) -> RarResult<()> {
     if hdr.comp_dict_size > MAX_DICT_SIZE_LOG {
         return Err(RarError::limit_exceeded(
             MAX_DICT_SIZE_LOG as u64,
@@ -608,7 +477,7 @@ pub(crate) fn validate_entry_limits(cx: &dyn Engine, idx: usize) -> RarResult<()
             ),
         ));
     }
-    if let Some(limit) = cx.read_ctx().extract_options.max_unpacked_bytes
+    if let Some(limit) = opts.max_unpacked_bytes
         && hdr.unpacked_size > limit
     {
         return Err(RarError::limit_exceeded(
@@ -620,6 +489,11 @@ pub(crate) fn validate_entry_limits(cx: &dyn Engine, idx: usize) -> RarResult<()
         ));
     }
     Ok(())
+}
+
+/// Validate per-entry header limits against the current extract options.
+pub(crate) fn validate_entry_limits(cx: &dyn Engine, idx: usize) -> RarResult<()> {
+    check_member_limits(&cx.entries()[idx].header, &cx.read_ctx().extract_options)
 }
 
 /// Start the per-run progress tracker for `on_progress`, reporting against
@@ -715,10 +589,7 @@ pub(crate) fn extract_all_with_options(
 ) -> RarResult<ExtractionReport> {
     let dest = dest_dir.as_ref();
     fs::create_dir_all(dest)?;
-    cx.read_ctx_mut().extract_options = opts.clone();
-    // A quick-open catalog carries no "STM" service records: replace it
-    // with the scanned catalog before extraction restores streams.
-    crate::format::shared::extract::ensure_full_catalog(cx)?;
+    prepare_extraction(cx, &opts)?;
 
     // The progress total is the whole catalog's uncompressed size, known only
     // after the full catalog exists.
@@ -729,11 +600,8 @@ pub(crate) fn extract_all_with_options(
         .fold(0u64, u64::saturating_add);
     let progress = start_progress(opts.on_progress.take(), total);
 
-    #[cfg(feature = "parallel")]
-    {
-        if let Some(report) = extract_all_parallel(cx, dest, opts.clone())? {
-            return Ok(report);
-        }
+    if let Some(report) = extract_all_parallel(cx, dest, opts.clone())? {
+        return Ok(report);
     }
 
     let mut total_unpacked = 0u64;
@@ -777,442 +645,15 @@ pub(crate) fn extract_all_with_options(
     Ok(report)
 }
 
-/// Parallel extraction for eligible archives (optional `parallel`
-/// feature).
+/// Install the caller's options and make the catalog extractable from.
 ///
-/// Eligible: at least [`PARALLEL_MIN_MEMBERS`] members, no solid chains,
-/// no progress callback, and total packed + unpacked sizes within a
-/// bounded memory budget. RAR5 payloads are read and decrypted
-/// sequentially (one engine cursor); legacy workers open their own volume
-/// handle, so split and multi-volume members parallelize too. Decoded
-/// members are integrity-checked on Rayon workers and the writes are
-/// replayed in archive order, overlapping I/O with the decode of later
-/// members. Ineligible archives fall back to the sequential path
-/// unchanged.
-#[cfg(feature = "parallel")]
-fn extract_all_parallel(
-    cx: &mut dyn Engine,
-    dest: &Path,
-    opts: crate::options::ExtractOptions,
-) -> RarResult<Option<ExtractionReport>> {
-    use rayon::prelude::*;
-
-    if !crate::format::shared::extract::supports_parallel_extract(cx) {
-        return Ok(None);
-    }
-    // The prompt is interactive and order-sensitive: keep it on the serial
-    // path so answers apply in archive order.
-    if opts.prompt_overwrite {
-        return Ok(None);
-    }
-    // Per-member outcomes need archive order and a decision per member: the
-    // parallel path decodes every member up front, so `Abort` could not stop
-    // at the first failure and `Collect` would report a failure the serial
-    // ordering had already passed. Both go to the serial path.
-    if opts.error_policy != crate::options::ExtractErrorPolicy::Abort {
-        return Ok(None);
-    }
-    // Progress is per-member, so it needs the serial ordering this path
-    // gives up; a run that asked for progress reports from the serial loop.
-    if cx.progress_slot().is_some()
-        || opts.on_progress.is_some()
-        || opts.on_member_bytes.is_some()
-        // `-kb` must install the bytes that did decode before the failure is
-        // reported; the parallel path buffers whole members and would drop them.
-        || opts.keep_broken
-        || cx.entries().len() < PARALLEL_MIN_MEMBERS
-    {
-        return Ok(None);
-    }
-    for i in 0..cx.entries().len() {
-        if parallel_solid_member(cx, i) {
-            return Ok(None);
-        }
-    }
-    let rar5 = !cx.is_legacy();
-    let mut total_packed = 0u64;
-    let mut total_unpacked = 0u64;
-    let mut sizes = Vec::with_capacity(cx.entries().len());
-    for e in cx.entries() {
-        total_packed = total_packed.saturating_add(e.header.packed_size);
-        total_unpacked = total_unpacked.saturating_add(e.header.unpacked_size);
-        sizes.push(e.header.unpacked_size);
-    }
-    let packed_budget = if rar5 { total_packed } else { 0 };
-    // Throttle concurrency to the memory budget instead of sending the whole
-    // archive to the serial path: 8×90 MB members with 200 MB of pre-read
-    // payloads run three at a time instead of one after another.
-    let live = live_workers_for(
-        packed_budget,
-        &sizes,
-        parallel_workers(&opts),
-        PARALLEL_PEAK_BUDGET,
-    );
-    if live < 2 {
-        return Ok(None);
-    }
-    if total_unpacked < PARALLEL_MIN_UNPACKED {
-        return Ok(None);
-    }
-    if let Some(limit) = opts.max_total_unpacked_bytes
-        && total_unpacked > limit
-    {
-        return Err(RarError::limit_exceeded(
-            limit,
-            "total unpacked size exceeds limit",
-        ));
-    }
-
-    // Phase 1 (RAR5 only): read + decrypt all payloads sequentially. A
-    // legacy worker needs no such pass: it opens volume 0 itself.
-    let legacy_ctx = legacy_parallel_context(cx);
-    let payloads: Vec<(usize, ParallelPayload)> = if legacy_ctx.is_some() {
-        (0..cx.entries().len())
-            .map(|i| (i, ParallelPayload::Legacy))
-            .collect()
-    } else {
-        let mut payloads = Vec::with_capacity(cx.entries().len());
-        for i in 0..cx.entries().len() {
-            payloads.push((
-                i,
-                ParallelPayload::Modern(crate::format::rar5::extract::decode::read_packed_data(
-                    cx, i,
-                )?),
-            ));
-        }
-        payloads
-    };
-    let headers: Vec<FileHeader> = cx.entries().iter().map(|e| e.header.clone()).collect();
-    let legacy_chunks: Vec<Vec<crate::model::DataChunk>> = if legacy_ctx.is_some() {
-        cx.entries().iter().map(|e| e.chunks.clone()).collect()
-    } else {
-        Vec::new()
-    };
-
-    /// One member decoded in phase 2: `error` carries the failure that
-    /// interrupted the decode, with `data` holding the bytes produced so
-    /// far so the replay can honor `-kb`.
-    struct DecodedMember {
-        idx: usize,
-        data: Vec<u8>,
-        error: Option<RarError>,
-    }
-
-    // Phase 2+3: decode and integrity-check on the Rayon pool while this
-    // thread replays the finished members in archive order. Writes stay
-    // single-threaded (all `-o-`/`-kb`/overwrite semantics live here), but
-    // they overlap with the decode of later members instead of starting
-    // after a full parallel pass — on write-bound runs the wall time is
-    // then roughly the write time, not decode + write. Results arrive out
-    // of order; `pending` re-orders them and holds at most a small window
-    // because the workers block on the bounded channel.
-    let keep_broken = cx.read_ctx().extract_options.keep_broken;
-    let payload_count = payloads.len();
-    let window = crate::parallel::pool_threads(4).max(1) * 2;
-    let (tx, rx) = std::sync::mpsc::sync_channel::<DecodedMember>(window);
-    let mut pending: std::collections::BTreeMap<usize, DecodedMember> =
-        std::collections::BTreeMap::new();
-    let mut next = 0usize;
-    let mut report = ExtractionReport::default();
-    let replay = |cx: &mut dyn Engine,
-                  report: &mut ExtractionReport,
-                  member: DecodedMember|
-     -> RarResult<()> {
-        let idx = member.idx;
-        // `resolve_member_target` and `finish_member` need the archive, so
-        // the entry is cloned out of the catalog first (the serial loop
-        // keeps a whole-catalog snapshot for the same reason).
-        let entry = cx.entries()[idx].clone();
-        // The directory/redirect/skip prelude is shared with the serial path.
-        let dest_path = match resolve_member_target(cx, &entry, dest, report)? {
-            MemberTarget::Done(_) => return Ok(()),
-            MemberTarget::File(path) => path,
-        };
-        if let Some(err) = member.error {
-            // Report the failure through the closure: that is what makes
-            // `materialize_member_file` apply the `-kb` policy to the
-            // decoded bytes (returning `Ok` here would install them even
-            // without `-kb`). A staging I/O error would win over `err`.
-            let staged = materialize_member_file(&dest_path, keep_broken, |file| {
-                file.write_all(&member.data)?;
-                Err(err)
-            });
-            return match staged {
-                Err(e) => Err(e),
-                // Unreachable: the closure above never reports success.
-                Ok(()) => Err(RarError::invalid_state("failed member staged as complete")),
-            };
-        }
-        materialize_member_file(&dest_path, keep_broken, |file| {
-            file.write_all(&member.data)?;
-            Ok(())
-        })?;
-        finish_member(cx, idx, &entry, dest_path, report)?;
-        Ok(())
-    };
-    let outcome: RarResult<()> = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            payloads
-                .into_par_iter()
-                .for_each_with(tx, |tx, (i, payload)| {
-                    let hdr = &headers[i];
-                    // The one member decoder (STORE bound, decode, size check)
-                    // the serial paths use; the Vec sink keeps the decoded bytes
-                    // for the ordered replay on the other side of the channel.
-                    let mut data = Vec::new();
-                    let mut error = None;
-                    let decoded = (|| -> RarResult<()> {
-                        if let Some(limit) = opts.max_unpacked_bytes
-                            && hdr.unpacked_size > limit
-                        {
-                            return Err(RarError::limit_exceeded(
-                                limit,
-                                format!(
-                                    "{}: unpacked size {} exceeds limit",
-                                    hdr.name, hdr.unpacked_size
-                                ),
-                            ));
-                        }
-                        match payload {
-                            ParallelPayload::Modern(payload) => {
-                                if hdr.comp_dict_size > MAX_DICT_SIZE_LOG {
-                                    return Err(RarError::limit_exceeded(
-                                        MAX_DICT_SIZE_LOG as u64,
-                                        format!(
-                                            "{}: dictionary size log {} exceeds supported maximum {}",
-                                            hdr.name, hdr.comp_dict_size, MAX_DICT_SIZE_LOG
-                                        ),
-                                    ));
-                                }
-                                let _ = capped_dict_bytes(hdr, opts.max_dict_size)?;
-                                if hdr.packed_size != 0 || hdr.unpacked_size != 0 {
-                                    crate::format::rar5::payload::decode_member(
-                                        hdr, &payload, None, &mut data,
-                                    )?;
-                                }
-                                let crc = crc32fast::hash(&data);
-                                let blake = hdr
-                                    .hash_value
-                                    .map(|_| crate::format::rar5::blake2sp::hash(&data));
-                                verify_integrity_for(
-                                    hdr,
-                                    crc,
-                                    blake,
-                                    payload.params.as_ref(),
-                                    payload.keys.as_ref(),
-                                )
-                            }
-                            ParallelPayload::Legacy => {
-                                let ctx = legacy_ctx.as_ref().ok_or_else(|| {
-                                    RarError::invalid_state("legacy parallel context missing")
-                                })?;
-                                data = decode_legacy_parallel(ctx, hdr, &legacy_chunks[i], &opts)?;
-                                Ok(())
-                            }
-                        }
-                    })();
-                    if let Err(e) = decoded {
-                        error = Some(e);
-                    }
-                    // A closed receiver means the run already failed; dropping
-                    // the member and stopping is correct.
-                    let _ = tx.send(DecodedMember {
-                        idx: i,
-                        data,
-                        error,
-                    });
-                })
-        });
-        for member in rx.iter() {
-            pending.insert(member.idx, member);
-            while let Some(member) = pending.remove(&next) {
-                replay(cx, &mut report, member)?;
-                next += 1;
-            }
-        }
-        Ok(())
-    });
-    outcome?;
-    if !pending.is_empty() || next != payload_count {
-        return Err(RarError::invalid_state(
-            "parallel extraction lost a member result",
-        ));
-    }
-    Ok(Some(report))
-}
-
-/// Verify the listed catalog indices in parallel, or `None` when the
-/// archive is not eligible (callers then take the serial path).
-///
-/// The gates mirror [`extract_all_parallel`]: RAR5, at least
-/// [`PARALLEL_MIN_MEMBERS`] members, single-chunk non-solid members, no
-/// progress callback (progress is per-member and ordered), and a bounded
-/// in-memory budget. Packed payloads are read sequentially because a single
-/// `Engine` cursor cannot be shared across workers; decoding and integrity
-/// checking — the CPU-bound part — then runs on the Rayon pool.
-///
-/// Results are returned in the caller's index order with the decoded bytes
-/// discarded, so a `t` run holds at most the packed payloads plus the
-/// largest member buffer per worker.
-#[cfg(feature = "parallel")]
-pub(crate) fn verify_indices_parallel(
-    cx: &mut dyn Engine,
-    indices: &[usize],
-    opts: &crate::options::ExtractOptions,
-) -> RarResult<Option<VerifyBatch>> {
-    use rayon::prelude::*;
-
-    if !crate::format::shared::extract::supports_parallel_extract(cx)
-        || indices.len() < PARALLEL_MIN_MEMBERS
-        || cx.progress_slot().is_some()
-        || opts.on_progress.is_some()
-        || opts.on_member_bytes.is_some()
-    {
-        return Ok(None);
-    }
-    if opts.prompt_overwrite {
-        return Ok(None);
-    }
-    let rar5 = !cx.is_legacy();
-    let mut total_packed = 0u64;
-    let mut total_unpacked = 0u64;
-    let mut sizes = Vec::with_capacity(indices.len());
-    for &idx in indices {
-        let Some(entry) = cx.entries().get(idx) else {
-            return Ok(None);
-        };
-        if parallel_solid_member(cx, idx) {
-            return Ok(None);
-        }
-        total_packed = total_packed.saturating_add(entry.header.packed_size);
-        total_unpacked = total_unpacked.saturating_add(entry.header.unpacked_size);
-        sizes.push(entry.header.unpacked_size);
-    }
-    let packed_budget = if rar5 { total_packed } else { 0 };
-    // Throttle concurrency to the memory budget instead of sending the whole
-    // archive to the serial path: 8×90 MB members with 200 MB of pre-read
-    // payloads run three at a time instead of one after another.
-    let live = live_workers_for(
-        packed_budget,
-        &sizes,
-        parallel_workers(opts),
-        PARALLEL_PEAK_BUDGET,
-    );
-    if live < 2 {
-        return Ok(None);
-    }
-    if total_unpacked < PARALLEL_MIN_UNPACKED {
-        return Ok(None);
-    }
-    if let Some(limit) = opts.max_total_unpacked_bytes
-        && total_unpacked > limit
-    {
-        return Err(RarError::limit_exceeded(
-            limit,
-            "total unpacked size exceeds limit",
-        ));
-    }
-
-    // Phase 1 (RAR5 only): read + decrypt payloads through the single
-    // engine cursor. Legacy workers read their own volume instead.
-    let legacy_ctx = legacy_parallel_context(cx);
-    let payloads: Vec<(usize, ParallelPayload)> = if legacy_ctx.is_some() {
-        indices
-            .iter()
-            .map(|&idx| (idx, ParallelPayload::Legacy))
-            .collect()
-    } else {
-        let mut payloads = Vec::with_capacity(indices.len());
-        for &idx in indices {
-            cx.check_cancel()?;
-            payloads.push((
-                idx,
-                ParallelPayload::Modern(crate::format::rar5::extract::decode::read_packed_data(
-                    cx, idx,
-                )?),
-            ));
-        }
-        payloads
-    };
-    let headers: Vec<FileHeader> = payloads
-        .iter()
-        .map(|(idx, _)| cx.entries()[*idx].header.clone())
-        .collect();
-    let legacy_chunks: Vec<Vec<crate::model::DataChunk>> = if legacy_ctx.is_some() {
-        payloads
-            .iter()
-            .map(|(idx, _)| cx.entries()[*idx].chunks.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    // Phase 2: decode + integrity-check in parallel. Every worker owns its
-    // header/payload and drops the decoded bytes as soon as the hashes are
-    // computed.
-    let results = extraction_pool(Some(live)).install(|| {
-        payloads
-            .into_par_iter()
-            .enumerate()
-            .map(|(slot, (idx, payload))| {
-                let hdr = &headers[slot];
-                let outcome = (|| -> RarResult<()> {
-                    if let Some(limit) = opts.max_unpacked_bytes
-                        && hdr.unpacked_size > limit
-                    {
-                        return Err(RarError::limit_exceeded(
-                            limit,
-                            format!(
-                                "{}: unpacked size {} exceeds limit",
-                                hdr.name, hdr.unpacked_size
-                            ),
-                        ));
-                    }
-                    match payload {
-                        ParallelPayload::Modern(payload) => {
-                            if hdr.comp_dict_size > MAX_DICT_SIZE_LOG {
-                                return Err(RarError::limit_exceeded(
-                                    MAX_DICT_SIZE_LOG as u64,
-                                    format!(
-                                        "{}: dictionary size log {} exceeds supported maximum {}",
-                                        hdr.name, hdr.comp_dict_size, MAX_DICT_SIZE_LOG
-                                    ),
-                                ));
-                            }
-                            let _ = capped_dict_bytes(hdr, opts.max_dict_size)?;
-                            let mut data = Vec::new();
-                            if hdr.packed_size != 0 || hdr.unpacked_size != 0 {
-                                crate::format::rar5::payload::decode_member(
-                                    hdr, &payload, None, &mut data,
-                                )?;
-                            }
-                            let crc = crc32fast::hash(&data);
-                            let blake = hdr
-                                .hash_value
-                                .map(|_| crate::format::rar5::blake2sp::hash(&data));
-                            verify_integrity_for(
-                                hdr,
-                                crc,
-                                blake,
-                                payload.params.as_ref(),
-                                payload.keys.as_ref(),
-                            )
-                        }
-                        ParallelPayload::Legacy => {
-                            let ctx = legacy_ctx.as_ref().ok_or_else(|| {
-                                RarError::invalid_state("legacy parallel context missing")
-                            })?;
-                            decode_legacy_parallel(ctx, hdr, &legacy_chunks[slot], opts)?;
-                            Ok(())
-                        }
-                    }
-                })();
-                (idx, outcome)
-            })
-            .collect()
-    });
-    cx.check_cancel()?;
-    Ok(Some(results))
+/// A quick-open catalog carries no "STM" service records, so it is replaced by
+/// the scanned catalog before extraction restores streams — and the options go
+/// in first, because the rescan reads them. Every extraction entry point starts
+/// with this pair in this order, so it lives in one function.
+fn prepare_extraction(cx: &mut dyn Engine, opts: &crate::options::ExtractOptions) -> RarResult<()> {
+    cx.read_ctx_mut().extract_options = opts.clone();
+    crate::format::shared::extract::ensure_full_catalog(cx)
 }
 
 /// Extract an entry selected by its archive-order catalog index.
@@ -1248,10 +689,7 @@ pub(crate) fn extract_index_with_options(
     let rebuilt = cx.read_ctx().quick_open_catalog;
     let dest = dest_dir.as_ref();
     fs::create_dir_all(dest)?;
-    cx.read_ctx_mut().extract_options = opts.clone();
-    // A quick-open catalog carries no "STM" service records: replace it
-    // with the scanned catalog before extraction restores streams.
-    crate::format::shared::extract::ensure_full_catalog(cx)?;
+    prepare_extraction(cx, &opts)?;
     let idx = if rebuilt {
         data_offset
             .and_then(|offset| {
@@ -1555,30 +993,34 @@ fn resolve_member_target(
     dest_dir: &Path,
     report: &mut ExtractionReport,
 ) -> RarResult<MemberTarget> {
+    // One read of the policy: all four branches below must agree on whether a
+    // member reports its outcome, so the guard is computed once here instead of
+    // once per branch, where one could drift.
+    let reports = reports_outcome(entry, &cx.read_ctx().extract_options);
     let dest_path = match resolve_dest_path(cx, entry, dest_dir)? {
         Destination::Extract {
             path,
             corrected,
             create_corrected,
         } => {
-            if corrected && reports_outcome(entry, &cx.read_ctx().extract_options) {
+            if corrected && reports {
                 report.record_corrected(entry.name().to_string());
             }
             if let Some(literal) = create_corrected
-                && reports_outcome(entry, &cx.read_ctx().extract_options)
+                && reports
             {
                 report.record_create_corrected(literal);
             }
             path
         }
         Destination::Skip(path) => {
-            if reports_outcome(entry, &cx.read_ctx().extract_options) {
+            if reports {
                 report.record_skipped(path.clone());
             }
             return Ok(MemberTarget::Done(path));
         }
         Destination::CreateRefused(path) => {
-            if reports_outcome(entry, &cx.read_ctx().extract_options) {
+            if reports {
                 report.record_create_refused(path.clone());
             }
             return Ok(MemberTarget::Done(path));
@@ -1703,4 +1145,556 @@ mod parallel_budget_tests {
         // Fewer members than workers: everything may run at once.
         assert_eq!(live_workers_for(0, &[1, 2, 3], 24, 8), 3);
     }
+}
+
+#[cfg(feature = "parallel")]
+use crate::engine::DecryptedPayload;
+#[cfg(feature = "parallel")]
+use crate::format::rar5::extract::{capped_dict_bytes, verify_integrity_for};
+#[cfg(feature = "parallel")]
+use crate::model::FileHeader;
+#[cfg(feature = "parallel")]
+use crate::parallel::extraction_pool;
+/// Memory budget for the optional parallel path: pre-read packed payloads
+/// plus the decoded buffers of the members that decode at the same time.
+/// Archives whose estimated peak exceeds it stream sequentially.
+#[cfg(feature = "parallel")]
+const PARALLEL_PEAK_BUDGET: u64 = 512 * 1024 * 1024;
+/// Worker count the pool would use if the budget allowed it.
+#[cfg(feature = "parallel")]
+fn parallel_workers(opts: &crate::options::ExtractOptions) -> usize {
+    extraction_pool(opts.threads).current_num_threads().max(1)
+}
+/// How many members may decode at once without exceeding the budget: the
+/// pre-read payloads stay resident for the whole run, so the remaining
+/// budget is filled with the largest decoded buffers first (the worst case
+/// for a pool that picks up members in arbitrary order). Returns `0` when
+/// not even one member fits.
+#[cfg(feature = "parallel")]
+pub(super) fn live_workers_for(
+    packed_total: u64,
+    sizes: &[u64],
+    workers: usize,
+    budget: u64,
+) -> usize {
+    let mut largest: Vec<u64> = sizes.to_vec();
+    largest.sort_unstable_by(|a, b| b.cmp(a));
+    let mut resident = packed_total;
+    let mut live = 0usize;
+    for size in largest {
+        if live == workers {
+            break;
+        }
+        let next = resident.saturating_add(size);
+        if next > budget {
+            break;
+        }
+        resident = next;
+        live += 1;
+    }
+    live
+}
+/// Per-member verify outcome keyed by catalog index.
+pub(crate) type VerifyBatch = Vec<(usize, RarResult<()>)>;
+/// Where a parallel worker gets a member's payload from.
+#[cfg(feature = "parallel")]
+enum ParallelPayload {
+    /// RAR5: pre-read and decrypted through the single engine cursor.
+    Modern(DecryptedPayload),
+    /// Legacy: the worker opens volume 0 itself and the reader pulls the
+    /// split chunks (and later volumes) it needs.
+    Legacy,
+}
+/// State shared by the legacy parallel workers.
+#[cfg(feature = "parallel")]
+struct LegacyParallelContext {
+    volume_paths: Vec<PathBuf>,
+    password: Option<String>,
+    max_packed_bytes: u64,
+}
+/// Whether `idx` belongs to a solid run in either family. Solid chains
+/// share decoder state and must stay on the sequential path.
+#[cfg(feature = "parallel")]
+fn parallel_solid_member(cx: &dyn Engine, idx: usize) -> bool {
+    if cx.is_legacy() {
+        crate::format::rar4::extract::is_rar4_solid_member(cx, idx)
+    } else {
+        crate::format::rar5::extract::solid::is_solid_chain_member(cx, idx)
+    }
+}
+#[cfg(feature = "parallel")]
+fn legacy_parallel_context(cx: &mut dyn Engine) -> Option<LegacyParallelContext> {
+    if !cx.is_legacy() {
+        return None;
+    }
+    let (volume_paths, password) = {
+        let p = cx.parts();
+        (p.volume_paths.to_vec(), p.password.map(str::to_owned))
+    };
+    Some(LegacyParallelContext {
+        volume_paths,
+        password,
+        max_packed_bytes: crate::format::shared::extract::max_packed_bytes(cx),
+    })
+}
+/// Decode one non-solid legacy member from its own volume handle: reads
+/// and decrypts the packed chunks (later volumes on demand), decodes, and
+/// verifies the header CRC32.
+#[cfg(feature = "parallel")]
+fn decode_legacy_parallel(
+    ctx: &LegacyParallelContext,
+    hdr: &FileHeader,
+    chunks: &[crate::model::DataChunk],
+    opts: &crate::options::ExtractOptions,
+) -> RarResult<Vec<u8>> {
+    check_member_limits(hdr, opts)?;
+    let mut file = File::open(&ctx.volume_paths[0])?;
+    let data = crate::format::rar4::decode_member_bytes(
+        &mut file,
+        &ctx.volume_paths,
+        chunks,
+        hdr,
+        crate::format::rar4::MemberDecodeOptions {
+            password: ctx.password.as_deref(),
+            decoder: None,
+            max_alloc_packed_bytes: ctx.max_packed_bytes,
+            max_stream_packed_bytes: ctx.max_packed_bytes,
+        },
+    )?;
+    crate::format::rar4::extract::verify_member_crc(hdr, crc32fast::hash(&data))?;
+    Ok(data)
+}
+
+/// Decode one member inside a pool worker and verify it — the per-member body
+/// both parallel extract phases run.
+///
+/// `data` receives the decoded bytes, because a member that fails mid-decode is
+/// still written under `keep_broken`; the caller decides whether to keep it.
+/// `chunks` is the member's split-chunk list (legacy workers open the volume
+/// What one parallel pass decodes, in the order the pass wants it.
+///
+/// A legacy archive reads nothing up front — each worker opens the volume
+/// itself — so its payloads are placeholders and `legacy_chunks` carries the
+/// members' data chunks instead. RAR5 reads every member's packed bytes once,
+/// through the single engine cursor, before any worker starts.
+#[cfg(feature = "parallel")]
+struct ParallelInputs {
+    legacy_ctx: Option<LegacyParallelContext>,
+    payloads: Vec<(usize, ParallelPayload)>,
+    headers: Vec<FileHeader>,
+    legacy_chunks: Vec<Vec<crate::model::DataChunk>>,
+}
+
+/// Read what one parallel pass decodes, for the members in `order`.
+///
+/// Extraction walks the whole archive, verification only the requested
+/// indices; both build their inputs here, so the two passes read the same bytes
+/// through the same cursor in the same order.
+#[cfg(feature = "parallel")]
+fn read_parallel_inputs(cx: &mut dyn Engine, order: &[usize]) -> RarResult<ParallelInputs> {
+    let legacy_ctx = legacy_parallel_context(cx);
+    let mut payloads = Vec::with_capacity(order.len());
+    for &idx in order {
+        cx.check_cancel()?;
+        let payload = if legacy_ctx.is_some() {
+            ParallelPayload::Legacy
+        } else {
+            ParallelPayload::Modern(crate::format::rar5::extract::decode::read_packed_data(
+                cx, idx,
+            )?)
+        };
+        payloads.push((idx, payload));
+    }
+    let headers: Vec<FileHeader> = payloads
+        .iter()
+        .map(|(idx, _)| cx.entries()[*idx].header.clone())
+        .collect();
+    let legacy_chunks: Vec<Vec<crate::model::DataChunk>> = if legacy_ctx.is_some() {
+        payloads
+            .iter()
+            .map(|(idx, _)| cx.entries()[*idx].chunks.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(ParallelInputs {
+        legacy_ctx,
+        payloads,
+        headers,
+        legacy_chunks,
+    })
+}
+
+/// themselves) and is unused for RAR5 payloads. `legacy_ctx` and a
+/// [`ParallelPayload::Legacy`] are built in the same phase, so a legacy payload
+/// without a context is an internal error, not a user-facing failure.
+#[cfg(feature = "parallel")]
+fn decode_parallel_member(
+    hdr: &FileHeader,
+    payload: &ParallelPayload,
+    chunks: &[crate::model::DataChunk],
+    legacy_ctx: Option<&LegacyParallelContext>,
+    opts: &crate::options::ExtractOptions,
+    data: &mut Vec<u8>,
+) -> RarResult<()> {
+    check_member_limits(hdr, opts)?;
+    match payload {
+        ParallelPayload::Modern(payload) => {
+            let _ = capped_dict_bytes(hdr, opts.max_dict_size)?;
+            if hdr.packed_size != 0 || hdr.unpacked_size != 0 {
+                crate::format::rar5::payload::decode_member(hdr, payload, None, data)?;
+            }
+            let crc = crc32fast::hash(data);
+            let blake = hdr
+                .hash_value
+                .map(|_| crate::format::rar5::blake2sp::hash(data));
+            verify_integrity_for(
+                hdr,
+                crc,
+                blake,
+                payload.params.as_ref(),
+                payload.keys.as_ref(),
+            )
+        }
+        ParallelPayload::Legacy => {
+            let ctx = legacy_ctx
+                .ok_or_else(|| RarError::invalid_state("legacy parallel context missing"))?;
+            *data = decode_legacy_parallel(ctx, hdr, chunks, opts)?;
+            Ok(())
+        }
+    }
+}
+/// Parallel extraction only engages for at least this many members...
+#[cfg(feature = "parallel")]
+const PARALLEL_MIN_MEMBERS: usize = 4;
+/// ...and at least this much total unpacked data (Rayon overhead amortized).
+#[cfg(feature = "parallel")]
+const PARALLEL_MIN_UNPACKED: u64 = 8 * 1024 * 1024;
+
+/// What a pooled run needs to know before it starts.
+#[cfg(feature = "parallel")]
+struct PoolPlan {
+    /// Unpacked bytes across the batch, for the caller's
+    /// `max_total_unpacked_bytes` check.
+    unpacked: u64,
+    /// Workers the memory budget allows; at least 2 whenever a plan exists.
+    live: usize,
+}
+
+/// Whether the pool pays for this batch, and how wide it may run.
+///
+/// Both pooled paths — extraction and verification — decide this the same way,
+/// so the gates live here instead of being restated per path: the format
+/// supports pooled work, the batch has at least [`PARALLEL_MIN_MEMBERS`]
+/// members, progress is off (it is ordered and per-member), no overwrite prompt
+/// is pending (interactive and order-sensitive), no member continues a solid
+/// chain, the batch reaches [`PARALLEL_MIN_UNPACKED`], and the memory budget
+/// leaves at least two workers.
+///
+/// `members` yields `(catalog index, header)` in processing order. `None` means
+/// "stay sequential", which is what every gate amounts to.
+#[cfg(feature = "parallel")]
+fn pool_plan<'a>(
+    cx: &dyn Engine,
+    opts: &crate::options::ExtractOptions,
+    count: usize,
+    members: impl Iterator<Item = (usize, &'a crate::model::FileHeader)>,
+) -> Option<PoolPlan> {
+    if !crate::format::shared::extract::supports_parallel_extract(cx)
+        || count < PARALLEL_MIN_MEMBERS
+        || cx.progress_slot().is_some()
+        || opts.on_progress.is_some()
+        || opts.on_member_bytes.is_some()
+        || opts.prompt_overwrite
+    {
+        return None;
+    }
+    let rar5 = !cx.is_legacy();
+    let mut total_packed = 0u64;
+    let mut total_unpacked = 0u64;
+    let mut sizes = Vec::with_capacity(count);
+    for (idx, hdr) in members {
+        if parallel_solid_member(cx, idx) {
+            return None;
+        }
+        total_packed = total_packed.saturating_add(hdr.packed_size);
+        total_unpacked = total_unpacked.saturating_add(hdr.unpacked_size);
+        sizes.push(hdr.unpacked_size);
+    }
+    if total_unpacked < PARALLEL_MIN_UNPACKED {
+        return None;
+    }
+    let packed_budget = if rar5 { total_packed } else { 0 };
+    // Throttle concurrency to the memory budget instead of sending the whole
+    // archive to the serial path: 8x90 MB members with 200 MB of pre-read
+    // payloads run three at a time instead of one after another.
+    let live = live_workers_for(
+        packed_budget,
+        &sizes,
+        parallel_workers(opts),
+        PARALLEL_PEAK_BUDGET,
+    );
+    (live >= 2).then_some(PoolPlan {
+        unpacked: total_unpacked,
+        live,
+    })
+}
+/// Parallel extraction for eligible archives (optional `parallel`
+/// feature).
+///
+/// Eligible when [`pool_plan`] says so (member count, no solid chains, no
+/// progress callback, a bounded memory budget), and on this path only for an
+/// aborting error policy without `-kb` — see the gates below. RAR5 payloads are read and decrypted
+/// sequentially (one engine cursor); legacy workers open their own volume
+/// handle, so split and multi-volume members parallelize too. Decoded
+/// members are integrity-checked on Rayon workers and the writes are
+/// replayed in archive order, overlapping I/O with the decode of later
+/// members. Ineligible archives fall back to the sequential path
+/// unchanged.
+#[cfg_attr(not(feature = "parallel"), allow(unused_variables, dead_code))]
+pub(crate) fn extract_all_parallel(
+    cx: &mut dyn Engine,
+    dest: &Path,
+    opts: crate::options::ExtractOptions,
+) -> RarResult<Option<ExtractionReport>> {
+    #[cfg(feature = "parallel")]
+    let out = {
+        use rayon::prelude::*;
+        // Per-member outcomes need archive order and a decision per member: the
+        // parallel path decodes every member up front, so `Abort` could not stop
+        // at the first failure and `Collect` would report a failure the serial
+        // ordering had already passed. Both go to the serial path.
+        if opts.error_policy != crate::options::ExtractErrorPolicy::Abort {
+            return Ok(None);
+        }
+        // `-kb` must install the bytes that did decode before the failure is
+        // reported; the parallel path buffers whole members and would drop them.
+        if opts.keep_broken {
+            return Ok(None);
+        }
+        let entries = cx.entries();
+        let Some(plan) = pool_plan(
+            cx,
+            &opts,
+            entries.len(),
+            entries.iter().enumerate().map(|(i, e)| (i, &e.header)),
+        ) else {
+            return Ok(None);
+        };
+        let total_unpacked = plan.unpacked;
+        if let Some(limit) = opts.max_total_unpacked_bytes
+            && total_unpacked > limit
+        {
+            return Err(RarError::limit_exceeded(
+                limit,
+                "total unpacked size exceeds limit",
+            ));
+        }
+        // Phase 1 (RAR5 only): read + decrypt all payloads sequentially. A
+        // legacy worker needs no such pass: it opens volume 0 itself.
+        let order: Vec<usize> = (0..cx.entries().len()).collect();
+        let ParallelInputs {
+            legacy_ctx,
+            payloads,
+            headers,
+            legacy_chunks,
+        } = read_parallel_inputs(cx, &order)?;
+        /// One member decoded in phase 2: `error` carries the failure that
+        /// interrupted the decode, with `data` holding the bytes produced so
+        /// far so the replay can honor `-kb`.
+        struct DecodedMember {
+            idx: usize,
+            data: Vec<u8>,
+            error: Option<RarError>,
+        }
+        // Phase 2+3: decode and integrity-check on the Rayon pool while this
+        // thread replays the finished members in archive order. Writes stay
+        // single-threaded (all `-o-`/`-kb`/overwrite semantics live here), but
+        // they overlap with the decode of later members instead of starting
+        // after a full parallel pass — on write-bound runs the wall time is
+        // then roughly the write time, not decode + write. Results arrive out
+        // of order; `pending` re-orders them and holds at most a small window
+        // because the workers block on the bounded channel.
+        let keep_broken = cx.read_ctx().extract_options.keep_broken;
+        let payload_count = payloads.len();
+        let window = crate::parallel::pool_threads(4).max(1) * 2;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<DecodedMember>(window);
+        let mut pending: std::collections::BTreeMap<usize, DecodedMember> =
+            std::collections::BTreeMap::new();
+        let mut next = 0usize;
+        let mut report = ExtractionReport::default();
+        let replay = |cx: &mut dyn Engine,
+                      report: &mut ExtractionReport,
+                      member: DecodedMember|
+         -> RarResult<()> {
+            let idx = member.idx;
+            // `resolve_member_target` and `finish_member` need the archive, so
+            // the entry is cloned out of the catalog first (the serial loop
+            // keeps a whole-catalog snapshot for the same reason).
+            let entry = cx.entries()[idx].clone();
+            // The directory/redirect/skip prelude is shared with the serial path.
+            let dest_path = match resolve_member_target(cx, &entry, dest, report)? {
+                MemberTarget::Done(_) => return Ok(()),
+                MemberTarget::File(path) => path,
+            };
+            if let Some(err) = member.error {
+                // Report the failure through the closure: that is what makes
+                // `materialize_member_file` apply the `-kb` policy to the
+                // decoded bytes (returning `Ok` here would install them even
+                // without `-kb`). A staging I/O error would win over `err`.
+                let staged = materialize_member_file(&dest_path, keep_broken, |file| {
+                    file.write_all(&member.data)?;
+                    Err(err)
+                });
+                return match staged {
+                    Err(e) => Err(e),
+                    // Unreachable: the closure above never reports success.
+                    Ok(()) => Err(RarError::invalid_state("failed member staged as complete")),
+                };
+            }
+            materialize_member_file(&dest_path, keep_broken, |file| {
+                file.write_all(&member.data)?;
+                Ok(())
+            })?;
+            finish_member(cx, idx, &entry, dest_path, report)?;
+            Ok(())
+        };
+        let outcome: RarResult<()> = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                payloads.into_par_iter().enumerate().for_each_with(
+                    tx,
+                    |tx, (slot, (idx, payload))| {
+                        // `headers` and `legacy_chunks` are in payload order, so the
+                        // slot — not the entry index — is what indexes them; the
+                        // replay needs the entry index (`idx`) to look the entry up
+                        // in the catalog.
+                        let hdr = &headers[slot];
+                        let mut data = Vec::new();
+                        let chunks = legacy_chunks
+                            .get(slot)
+                            .map(|chunks| chunks.as_slice())
+                            .unwrap_or(&[]);
+                        let error = decode_parallel_member(
+                            hdr,
+                            &payload,
+                            chunks,
+                            legacy_ctx.as_ref(),
+                            &opts,
+                            &mut data,
+                        )
+                        .err();
+                        // A closed receiver means the run already failed; dropping
+                        // the member and stopping is correct.
+                        let _ = tx.send(DecodedMember { idx, data, error });
+                    },
+                )
+            });
+            for member in rx.iter() {
+                pending.insert(member.idx, member);
+                while let Some(member) = pending.remove(&next) {
+                    replay(cx, &mut report, member)?;
+                    next += 1;
+                }
+            }
+            Ok(())
+        });
+        outcome?;
+        if !pending.is_empty() || next != payload_count {
+            return Err(RarError::invalid_state(
+                "parallel extraction lost a member result",
+            ));
+        }
+        Ok(Some(report))
+    };
+    #[cfg(not(feature = "parallel"))]
+    // No parallel path exists in this build; the caller streams.
+    let out = Ok(None);
+    out
+}
+
+/// Verify the listed catalog indices in parallel, or `None` when the
+/// archive is not eligible (callers then take the serial path).
+///
+/// The gates are [`pool_plan`]'s — the same ones [`extract_all_parallel`]
+/// applies: enough members, no solid chains, no progress callback (progress is
+/// per-member and ordered), and a bounded in-memory budget. Packed payloads are
+/// read sequentially because a single `Engine` cursor cannot be shared across
+/// workers; decoding and integrity checking — the CPU-bound part — then runs on
+/// the Rayon pool.
+///
+/// Results are returned in the caller's index order with the decoded bytes
+/// discarded, so a `t` run holds at most the packed payloads plus the
+/// largest member buffer per worker.
+#[cfg_attr(not(feature = "parallel"), allow(unused_variables, dead_code))]
+pub(crate) fn verify_indices_parallel(
+    cx: &mut dyn Engine,
+    indices: &[usize],
+    opts: &crate::options::ExtractOptions,
+) -> RarResult<Option<VerifyBatch>> {
+    #[cfg(feature = "parallel")]
+    let out = {
+        use rayon::prelude::*;
+        if indices.iter().any(|&idx| idx >= cx.entries().len()) {
+            return Ok(None);
+        }
+        let entries = cx.entries();
+        let Some(plan) = pool_plan(
+            cx,
+            opts,
+            indices.len(),
+            indices.iter().map(|&idx| (idx, &entries[idx].header)),
+        ) else {
+            return Ok(None);
+        };
+        let live = plan.live;
+        let total_unpacked = plan.unpacked;
+        if let Some(limit) = opts.max_total_unpacked_bytes
+            && total_unpacked > limit
+        {
+            return Err(RarError::limit_exceeded(
+                limit,
+                "total unpacked size exceeds limit",
+            ));
+        }
+        // Phase 1 (RAR5 only): read + decrypt payloads through the single
+        // engine cursor. Legacy workers read their own volume instead.
+        let ParallelInputs {
+            legacy_ctx,
+            payloads,
+            headers,
+            legacy_chunks,
+        } = read_parallel_inputs(cx, indices)?;
+        // Phase 2: decode + integrity-check in parallel. Every worker owns its
+        // header/payload and drops the decoded bytes as soon as the hashes are
+        // computed.
+        let results = extraction_pool(Some(live)).install(|| {
+            payloads
+                .into_par_iter()
+                .enumerate()
+                .map(|(slot, (idx, payload))| {
+                    let hdr = &headers[slot];
+                    let chunks = legacy_chunks
+                        .get(slot)
+                        .map(|chunks| chunks.as_slice())
+                        .unwrap_or(&[]);
+                    let mut data = Vec::new();
+                    let outcome = decode_parallel_member(
+                        hdr,
+                        &payload,
+                        chunks,
+                        legacy_ctx.as_ref(),
+                        opts,
+                        &mut data,
+                    );
+                    (idx, outcome)
+                })
+                .collect()
+        });
+        cx.check_cancel()?;
+        Ok(Some(results))
+    };
+    #[cfg(not(feature = "parallel"))]
+    // No parallel path exists in this build; the caller checks inline.
+    let out = Ok(None);
+    out
 }

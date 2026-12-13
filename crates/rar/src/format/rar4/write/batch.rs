@@ -11,10 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::emit::{Rar4SplitParams, emit_rar4_segment, emit_rar4_split};
 use super::encode::{best_rar29_member, encode_legacy_codec_member, rar4_member_encrypt};
 use super::member::push_rar4_entry;
-use crate::engine::{
-    BatchEntry, Engine, PARALLEL_COMPRESS_MAX_MEMBER, PARALLEL_COMPRESS_WAVE_BUDGET,
-};
+use crate::engine::{BatchEntry, Engine};
 use crate::error::{RarError, RarResult};
+use crate::parallel::{PARALLEL_COMPRESS_MAX_MEMBER, PARALLEL_COMPRESS_WAVE_BUDGET};
 use crate::version::LegacyCodec;
 pub(crate) struct Rar4PreparedMember {
     pub name: String,
@@ -49,6 +48,9 @@ pub(crate) fn prepare_rar4_file_member(
     save_atime: bool,
     precision_seconds: bool,
     ignore_attributes: bool,
+    // Archive-local worker bound for this member's codec (`0` = process
+    // default).
+    threads: usize,
 ) -> RarResult<Rar4PreparedMember> {
     let meta = fs::metadata(path)?;
     let file_size = meta.len();
@@ -84,14 +86,14 @@ pub(crate) fn prepare_rar4_file_member(
         if crate::format::shared::write_ops::whole_member_is_incompressible(&data, level) {
             (data, crate::format::rar4::RAR4_METHOD_STORE)
         } else if (1..=5).contains(&level) && codec != LegacyCodec::Rar29 {
-            let packed = encode_legacy_codec_member(&data, level, codec)?;
+            let packed = encode_legacy_codec_member(&data, level, codec, threads)?;
             if packed.len() < data.len() {
                 (packed, crate::format::rar4::RAR4_METHOD_STORE + level)
             } else {
                 (data, crate::format::rar4::RAR4_METHOD_STORE)
             }
         } else if (1..=5).contains(&level) {
-            match best_rar29_member(&data, level, filters, max_distance)? {
+            match best_rar29_member(&data, level, filters, max_distance, threads)? {
                 Some(best) => best,
                 None => (data, crate::format::rar4::RAR4_METHOD_STORE),
             }
@@ -331,6 +333,7 @@ pub(crate) fn add_batch_parallel_rar4(
                             save_atime,
                             precision_seconds,
                             ignore_attributes,
+                            threads,
                         )
                         .map(|p| (idx, p))
                     })

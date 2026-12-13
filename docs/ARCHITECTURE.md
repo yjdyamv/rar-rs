@@ -84,8 +84,14 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
   `fs/windows.rs` 是 Windows NTFS 流与创建/访问时间的 FFI 叶子——格式层只调用它，
   不直接碰 Win32。
 - `parallel.rs` — `parallel` 特性的 Rayon 池（线程数等旋钮经 `tuning` 读取，
-  不直接碰环境）。`detect.rs` — **签名表的唯一归属** （RAR5/RAR4/RAR13 签名）与
-  SFX 扫描。
+  不直接碰环境）。`compression_pool` 是进程全局默认池，`compression_pool_scoped(threads)`
+  是某份归档自己的池（`0` = 无归档级覆盖，回落到全局），成员级 MT 一律走后者。
+  并行实现和它加速的串行实现**同处一个文件**：串行路径是产出的字节基准，
+  池路径只允许改变"谁来算"，不允许改变"算出来是什么"。门有两种写法，都在
+  调用点可见——`#[cfg(feature = "parallel")]` 标注整个函数/`impl`/`struct`
+  （池专属，非并行构建里不存在），或标注调用处的那一条语句；两种写法都不拆文件。
+  `parallel.rs` 只含池与调度原语，不含算法。
+- `detect.rs` — **签名表的唯一归属** （RAR5/RAR4/RAR13 签名）与 SFX 扫描。
 - `tuning.rs` — `RAR_RS_*` 调优旋钮的进程内冻结快照（`OnceLock` 缓存）：
   `codec`、`format`、`parallel` 只经它读环境变量，保证一次操作内策略不变；
   它不依赖任何上层模块，是 `std::env` 的唯一边界。
@@ -231,13 +237,12 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
   就会漂移；同一个 `Password` 值的等值比较也用 `crypto::constant_time_eq`，
   而不是另写一份逐字节比较。两条同级边都记在 `docs/dependency-matrix.txt`。
 
-以上每条都由 `tests/architecture_boundaries.rs` 在源码行级别钉住。
+以上每条都由 `tests/architecture_boundaries.rs` 在语法树层面钉住。
 
 **公开面分三层。** 根导出只允许两类：受支持的
-API（三个门面、`options`、`error`、`features`、`version`、`codec`
-的公开编解码入口）与常驻 `wire`
-的低层工具；后者包含块信封、varint、模型结构、加密原语，以及恢复卷构建与 inline
-RR 插入（与 `wire::build_recovery_volume_file`
+API（三个门面、`options`、`error`、`version`、`codec` 的公开编解码入口）与常驻
+`wire` 的低层工具；后者包含块信封、varint、模型结构、加密原语，以及恢复卷构建与
+inline RR 插入（与 `wire::build_recovery_volume_file`
 同类）。CLI、基准和集成测试共用的工作区事务接缝（staging 拷贝、`EncoderState`
 续跑）放在 `#[doc(hidden)] rar_rs::internal`：它们 public 只是为了绕过 Rust 没有
 `pub(workspace)`，不是
@@ -290,7 +295,7 @@ solid 链同样走 chunk 级 MT（`encode_chunked_mt`）：窗口经共享 tail
 与长距离表延续，只有解析层与顺序路径分歧（已文档化的小幅 ratio 差异）。非 solid
 成员各自独立窗口， `add_batch_parallel` 只在非 solid 时启用；RAR4 老编码器的
 solid 链保持串行。压缩性能的契约与已否决方向见 [`../PLAN.md`](../PLAN.md)
-的「性能」 段。
+的「性能」 段。每个成员级 MT 路径都经 `parallel::compression_pool_scoped(归档线程数)` 取池：批量波（`add_batch_parallel`）和单个成员内部的切片共用同一个池，所以归档自己的 `-mt<N>` / `WriterOptions::thread_count` 是整份归档压缩并发数的上界，不会在全局池上再叠一层；`threads = 0` 表示没有归档级覆盖，回落到进程全局默认池。
 
 **Quick-open 与取消。** `open_quick` 只读主头 + QO 记录；没有 QO 时回退全扫。
 **QO 记录不是完整目录**：官方自动模式只缓存数据块 > 4096

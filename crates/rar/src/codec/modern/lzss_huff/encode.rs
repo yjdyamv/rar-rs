@@ -19,7 +19,7 @@ pub use super::encoder::{
     MAX_FILTER_BLOCK_LENGTH, MT_MIN_MEMBER_SIZE, encode_chunked_mt, encode_chunked_raw, encode_raw,
     encode_with_auto_delta_filter, encode_with_auto_x86_filter, encode_with_filters,
     encode_with_filters_continue, encode_with_filters_mt, encode_with_progress_raw,
-    filter_transform_wins, member_filter_probes, pick_delta_channel,
+    filter_transform_wins, member_filter_probes, mt_min_len, pick_delta_channel,
 };
 
 use super::{COMP_METHOD_BEST, COMP_METHOD_FASTEST, COMP_METHOD_NORMAL, COMP_METHOD_STORE};

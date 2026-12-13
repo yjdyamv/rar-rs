@@ -711,9 +711,9 @@ mod avx2_tests {
 /// SSE2 four-lane kernel: the fallback for x86 without AVX2, and the x86
 /// (32-bit) kernel.
 ///
-/// Like [`neon`] it covers four leaves per call, so `update_group` issues two
+/// Like the NEON kernel it covers four leaves per call, so `update_group` issues two
 /// calls per 512-byte group. SSE2 is baseline on x86_64 but not guaranteed on
-/// 32-bit x86, so callers must check [`available`] first.
+/// 32-bit x86, so callers must check `available()` first.
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 mod sse2 {
     #[cfg(target_arch = "x86")]
@@ -959,10 +959,25 @@ mod sse2_tests {
     }
 }
 
-/// Compute the BLAKE2sp hash of `input`.
 pub(crate) fn hash(input: &[u8]) -> [u8; OUT_BYTES] {
     #[cfg(feature = "parallel")]
-    {
+    if let Some(digest) = hash_parallel(input) {
+        return digest;
+    }
+    let mut hasher = Hasher::new();
+    hasher.update(input);
+    hasher.finalize()
+}
+
+/// Hash `input` on the pool when it is large enough to pay for the split.
+///
+/// The parallel arm hashes each leaf's blocks independently and folds the leaf
+/// digests into the same root the serial [`Hasher`] produces. A build without
+/// the `parallel` feature never reaches here: [`hash`] streams instead, so
+/// there is no fallback arm to keep in sync.
+#[cfg(feature = "parallel")]
+fn hash_parallel(input: &[u8]) -> Option<[u8; OUT_BYTES]> {
+    Some({
         if crate::parallel::in_batch_worker() {
             // Batch workers already parallelize across members; hash
             // sequentially there to avoid nested pool oversubscription.
@@ -974,7 +989,7 @@ pub(crate) fn hash(input: &[u8]) -> [u8; OUT_BYTES] {
 
             // Each leaf owns every 512-byte group's `leaf_index`-th block and
             // the matching slice of the final partial group, so the result is
-            // identical to the streaming Hasher below.
+            // identical to the streaming Hasher used by `hash`.
             let group_bytes = BLOCK_BYTES * PARALLELISM;
             let full_groups = input.len() / group_bytes;
             let full_end = full_groups * group_bytes;
@@ -1004,13 +1019,7 @@ pub(crate) fn hash(input: &[u8]) -> [u8; OUT_BYTES] {
             }
             root.finalize()
         }
-    }
-    #[cfg(not(feature = "parallel"))]
-    {
-        let mut hasher = Hasher::new();
-        hasher.update(input);
-        hasher.finalize()
-    }
+    })
 }
 
 fn g(v: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, x: u32, y: u32) {

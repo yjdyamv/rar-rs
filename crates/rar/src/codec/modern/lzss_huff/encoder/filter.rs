@@ -114,7 +114,9 @@ pub fn encode_with_filters(
     variant: ArchiveVersion,
 ) -> RarResult<Vec<u8>> {
     let mut state = EncoderState::default();
-    encode_with_filters_into(data, method, dict_size_log, filters, variant, &mut state)
+    // No archive-local thread count here (the sequential entry point): the
+    // transform may use the process default, exactly as before.
+    encode_with_filters_into(data, method, dict_size_log, filters, variant, &mut state, 0)
 }
 
 /// Like [`encode_with_filters`] but continues an existing solid chain.
@@ -124,6 +126,10 @@ pub fn encode_with_filters(
 /// path. Filter records stay member-relative; the decoder adds the member
 /// start when it sees them, so a filtered member can sit anywhere in a
 /// solid chain (that is how WinRAR writes solid archives).
+/// `threads` is the calling archive's worker count (`0` = no archive-local
+/// override): the filter transform is the only parallel step here, and it
+/// runs on that archive's pool.
+#[allow(clippy::too_many_arguments)]
 pub fn encode_with_filters_into(
     data: &[u8],
     method: u8,
@@ -131,6 +137,7 @@ pub fn encode_with_filters_into(
     filters: &[FilterSpec],
     variant: ArchiveVersion,
     state: &mut EncoderState,
+    threads: usize,
 ) -> RarResult<Vec<u8>> {
     validate_filter_specs(data.len(), filters)?;
     if data.is_empty() {
@@ -150,22 +157,10 @@ pub fn encode_with_filters_into(
     }
 
     // Split over-long regions: RARLAB readers reject filter blocks above
-    // MAX_FILTER_BLOCK_LENGTH. Each piece is an independent filter record
-    // with its own transform state, so splitting is byte-exact.
-    let mut specs: Vec<FilterSpec> = Vec::new();
-    for f in filters {
-        let mut start = f.block_start;
-        let mut remaining = f.block_length;
-        while remaining > 0 {
-            let len = remaining.min(MAX_FILTER_BLOCK_LENGTH);
-            specs.push(FilterSpec::new(f.filter_type, f.channels, start, len));
-            start = start.saturating_add(len);
-            remaining = remaining.saturating_sub(len);
-        }
-    }
-
+    // MAX_FILTER_BLOCK_LENGTH (see `split_filter_specs`).
+    let specs = split_filter_specs(filters);
     // 1. Forward-transform each region (shared with the MT path).
-    let transformed = forward_transform(data, &specs);
+    let transformed = forward_transform(data, &specs, threads);
 
     // 2. Match-find on the transformed data in bounded chunks with a
     //    persistent window, mirroring the unfiltered chunked path. The
@@ -187,6 +182,8 @@ pub fn encode_with_filters_into(
     // window from the position it has produced, so a record must stay within
     // one dictionary window of the data it describes. Front-loading the whole
     // member only worked while the dictionary covered the whole member.
+    // `slice_records` owns that rule for this path and for the MT slice path,
+    // so the two cannot hand a record to different chunks.
     //
     // That is also why the chunk shrinks under a small dictionary: the chunk is
     // the granularity a record can be emitted at, so it has to fit inside the
@@ -196,22 +193,11 @@ pub fn encode_with_filters_into(
     } else {
         DEFAULT_CHUNK_SIZE.min((dict_size / 2).max(64 * 1024))
     };
-    let mut spec_idx = 0usize;
     while chunk_start < transformed.len() {
         let chunk_end = (chunk_start + chunk_cap).min(transformed.len());
         let chunk = &transformed[chunk_start..chunk_end];
         let is_final = chunk_end >= transformed.len();
-        let mut lead: Vec<Symbol> = Vec::new();
-        while spec_idx < specs.len() && (specs[spec_idx].block_start as usize) < chunk_end {
-            let f = &specs[spec_idx];
-            lead.push(Symbol::Filter {
-                block_start: (f.block_start as usize).saturating_sub(chunk_start) as u32,
-                block_length: f.block_length,
-                filter_type: f.filter_type,
-                channels: f.channels,
-            });
-            spec_idx += 1;
-        }
+        let mut lead = super::chunked::slice_records(&specs, chunk_start, chunk_end);
         // Levels 2-5 use the optimal parse, like the unfiltered path.
         let mut symbols = if level >= 2 {
             find_matches_optimal(
@@ -277,25 +263,7 @@ pub fn encode_with_filters_into(
 /// Multi-threaded `encode_with_filters_into`: the transform runs first,
 /// then the transformed member is encoded across the pool while `state`
 /// carries the solid chain.
-#[cfg(not(feature = "parallel"))]
-#[allow(clippy::too_many_arguments)]
-pub fn encode_with_filters_continue(
-    data: &[u8],
-    method: u8,
-    dict_size_log: u8,
-    filters: &[FilterSpec],
-    variant: ArchiveVersion,
-    _threads: usize,
-    state: &mut EncoderState,
-    _cancel: Option<&std::sync::atomic::AtomicBool>,
-) -> RarResult<Vec<u8>> {
-    encode_with_filters_into(data, method, dict_size_log, filters, variant, state)
-}
-
-/// Multi-threaded `encode_with_filters_into`: the transform runs first,
-/// then the transformed member is encoded across the pool while `state`
-/// carries the solid chain.
-#[cfg(feature = "parallel")]
+#[cfg_attr(not(feature = "parallel"), allow(unused_variables))]
 #[allow(clippy::too_many_arguments)]
 pub fn encode_with_filters_continue(
     data: &[u8],
@@ -307,13 +275,63 @@ pub fn encode_with_filters_continue(
     state: &mut EncoderState,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> RarResult<Vec<u8>> {
-    if threads <= 1 || filters.is_empty() {
-        return encode_with_filters_into(data, method, dict_size_log, filters, variant, state);
-    }
-    validate_filter_specs(data.len(), filters)?;
-    if data.is_empty() {
-        return Ok(encode_empty_block(variant));
-    }
+    #[cfg(feature = "parallel")]
+    let out = {
+        if threads <= 1 || filters.is_empty() {
+            return encode_with_filters_into(
+                data,
+                method,
+                dict_size_log,
+                filters,
+                variant,
+                state,
+                threads,
+            );
+        }
+        validate_filter_specs(data.len(), filters)?;
+        if data.is_empty() {
+            return Ok(encode_empty_block(variant));
+        }
+        let specs = split_filter_specs(filters);
+        let transformed = forward_transform(data, &specs, threads);
+        encode_chunked_mt_with_progress(
+            &transformed,
+            EncodeSpec {
+                method,
+                dict_size_log,
+                chunk_size: DEFAULT_CHUNK_SIZE,
+                is_final: true,
+                variant,
+                filter_records: &specs,
+            },
+            state,
+            threads,
+            None,
+            cancel,
+        )
+    };
+    #[cfg(not(feature = "parallel"))]
+    let out = encode_with_filters_into(
+        data,
+        method,
+        dict_size_log,
+        filters,
+        variant,
+        state,
+        threads,
+    );
+    out
+}
+
+/// Split over-long regions into records a RARLAB reader accepts.
+///
+/// A filter block above [`MAX_FILTER_BLOCK_LENGTH`] is rejected by the reader,
+/// so one region can become several records: each piece carries its own
+/// transform state and is positioned independently, which makes the split
+/// byte-exact. Every encode path (sequential, solid-continuation, standalone
+/// MT) calls this one function, so the piece size and the offset arithmetic
+/// cannot drift between them.
+fn split_filter_specs(filters: &[FilterSpec]) -> Vec<FilterSpec> {
     let mut specs: Vec<FilterSpec> = Vec::new();
     for f in filters {
         let mut start = f.block_start;
@@ -325,22 +343,7 @@ pub fn encode_with_filters_continue(
             remaining = remaining.saturating_sub(len);
         }
     }
-    let transformed = forward_transform(data, &specs);
-    encode_chunked_mt_with_progress(
-        &transformed,
-        EncodeSpec {
-            method,
-            dict_size_log,
-            chunk_size: DEFAULT_CHUNK_SIZE,
-            is_final: true,
-            variant,
-            filter_records: &specs,
-        },
-        state,
-        threads,
-        None,
-        cancel,
-    )
+    specs
 }
 
 /// Filter specs for a member that will continue a solid chain.
@@ -438,16 +441,131 @@ pub(crate) fn solid_filter_specs(
     ))
 }
 
+/// Measure every forced-filter block across the pool's workers.
+///
+/// `None` means a single worker (or no pool at all): the caller then measures
+/// the blocks itself in order. Only `parallel` builds have a pool, so this fn
+/// does not exist otherwise.
+#[cfg(feature = "parallel")]
+fn block_stats_parallel(
+    data: &[u8],
+    measure: &(impl Fn(usize, &[u8]) -> BlockStats + Sync),
+    clock: bool,
+    threads: usize,
+) -> Option<Vec<BlockStats>> {
+    use rayon::prelude::*;
+
+    // The archive's pool, not the process default: `-mt2` has to mean two
+    // workers for the whole member, this sweep included.
+    let pool = crate::parallel::compression_pool_scoped(threads);
+    if pool.current_num_threads() <= 1 {
+        return None;
+    }
+    let started = std::time::Instant::now();
+    let blocks: Vec<&[u8]> = data.chunks(FORCED_FILTER_BLOCK).collect();
+    let threads = pool.current_num_threads();
+    let stats: Vec<BlockStats> = pool.install(|| {
+        blocks
+            .par_iter()
+            .enumerate()
+            .map(|(index, chunk)| measure(index, chunk))
+            .collect()
+    });
+    if clock {
+        eprintln!(
+            "MTTIME block_stats_all={}ms blocks={} threads={threads}",
+            started.elapsed().as_millis(),
+            blocks.len()
+        );
+    }
+    Some(stats)
+}
+
+/// Apply the specs to `transformed` across the compression pool: the regions
+/// are independent, so each one transforms its own slice.
+///
+/// `Some(())` means the buffer is transformed in place. `None` means the specs
+/// are not a sorted, disjoint set of in-bounds regions (the forced
+/// single-region modes and any hand-built spec list keep the serial path, and
+/// so keep its bytes), the pool has a single worker, or the caller asked for a
+/// dump — the caller's serial loop below then does the work.
+#[cfg(feature = "parallel")]
+fn forward_transform_parallel(
+    transformed: &mut [u8],
+    specs: &[FilterSpec],
+    threads: usize,
+) -> Option<()> {
+    use rayon::prelude::*;
+
+    // Same pool as the member's encode, so an archive's thread count bounds
+    // the transform too and a nested `install` stays on one pool.
+    let pool = crate::parallel::compression_pool_scoped(threads);
+    if pool.current_num_threads() <= 1 || specs.len() < 2 {
+        return None;
+    }
+    static PARALLEL_TRANSFORM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !crate::tuning::switch(&PARALLEL_TRANSFORM, "RAR_RS_PT", true) {
+        return None;
+    }
+    for pair in specs.windows(2) {
+        let previous_end = pair[0].block_start as usize + pair[0].block_length as usize;
+        if previous_end > pair[1].block_start as usize {
+            return None;
+        }
+    }
+
+    // Split the buffer into the disjoint slices the specs describe. Anything
+    // the guard above did not prove (order, bounds) aborts before any write.
+    let len = transformed.len();
+    let mut parts: Vec<(&mut [u8], FilterSpec)> = Vec::with_capacity(specs.len());
+    let mut rest: Option<&mut [u8]> = Some(transformed);
+    let mut consumed = 0usize;
+    for f in specs {
+        let start = f.block_start as usize;
+        if start < consumed {
+            return None;
+        }
+        let end = (start + f.block_length as usize).min(len);
+        if start >= end {
+            continue;
+        }
+        let remaining = rest.take().expect("parts cover the buffer once");
+        let (_, after) = remaining.split_at_mut(start - consumed);
+        let (mid, tail) = after.split_at_mut(end - start);
+        parts.push((mid, *f));
+        rest = Some(tail);
+        consumed = end;
+    }
+    if parts.len() != specs.len() {
+        return None;
+    }
+
+    parts.par_iter_mut().for_each(|(out, f)| {
+        let t = apply_filter_encode(f.filter_type, out, f.channels, f.block_start as u64);
+        out.copy_from_slice(&t);
+    });
+    Some(())
+}
+
 /// Forward-transform `data` per filter spec, in place on a copy. Regions
 /// must be disjoint; the transform reads only its own slice, and E8/ARM
 /// file offsets are member-relative positions. Shared by the sequential
 /// and multi-threaded filtered encoders.
-fn forward_transform(data: &[u8], specs: &[FilterSpec]) -> Vec<u8> {
+///
+/// `threads` is the calling archive's worker count (`0` = no archive-local
+/// override, use the process default); the parallel transform runs on that
+/// pool, so it never exceeds what the archive asked for.
+#[cfg_attr(not(feature = "parallel"), allow(unused_variables))]
+fn forward_transform(data: &[u8], specs: &[FilterSpec], threads: usize) -> Vec<u8> {
     let mut transformed = data.to_vec();
     let dump = crate::tuning::var("RAR_RS_DUMP_SPECS").is_ok();
+    // The pool arm below rewrites the buffer in place; the serial loop is the
+    // authority for the bytes and runs whenever the pool declines.
     #[cfg(feature = "parallel")]
-    if !dump && forward_transform_parallel(&mut transformed, specs) {
-        return transformed;
+    {
+        if !dump && forward_transform_parallel(&mut transformed, specs, threads).is_some() {
+            return transformed;
+        }
     }
     for f in specs {
         let start = f.block_start as usize;
@@ -475,89 +593,15 @@ fn forward_transform(data: &[u8], specs: &[FilterSpec]) -> Vec<u8> {
     transformed
 }
 
-/// Apply the specs to `transformed` across the compression pool: the regions
-/// are independent, so each one transforms its own slice.
-///
-/// This used to be the serial piece in front of the encoder — on ntoskrnl
-/// (~88% of the member filtered, 213 blocks) about 21 ms of the run. Returns
-/// `false` and leaves the caller's serial loop to it when the specs are not a
-/// sorted, disjoint set of in-bounds regions (the forced single-region modes
-/// and any hand-built spec list keep the old path, and so keeps its bytes).
-#[cfg(feature = "parallel")]
-fn forward_transform_parallel(transformed: &mut [u8], specs: &[FilterSpec]) -> bool {
-    use rayon::prelude::*;
-
-    let pool = crate::parallel::compression_pool();
-    if pool.current_num_threads() <= 1 || specs.len() < 2 {
-        return false;
-    }
-    if crate::tuning::var("RAR_RS_PT").is_ok_and(|value| value == "0") {
-        return false;
-    }
-    for pair in specs.windows(2) {
-        let previous_end = pair[0].block_start as usize + pair[0].block_length as usize;
-        if previous_end > pair[1].block_start as usize {
-            return false;
-        }
-    }
-
-    // Split the buffer into the disjoint slices the specs describe. Anything
-    // the guard above did not prove (order, bounds) aborts before any write.
-    let len = transformed.len();
-    let mut parts: Vec<(&mut [u8], FilterSpec)> = Vec::with_capacity(specs.len());
-    let mut rest: Option<&mut [u8]> = Some(transformed);
-    let mut consumed = 0usize;
-    for f in specs {
-        let start = f.block_start as usize;
-        if start < consumed {
-            return false;
-        }
-        let end = (start + f.block_length as usize).min(len);
-        if start >= end {
-            continue;
-        }
-        let remaining = rest.take().expect("parts cover the buffer once");
-        let (_, after) = remaining.split_at_mut(start - consumed);
-        let (mid, tail) = after.split_at_mut(end - start);
-        parts.push((mid, *f));
-        rest = Some(tail);
-        consumed = end;
-    }
-    if parts.len() != specs.len() {
-        return false;
-    }
-
-    parts.par_iter_mut().for_each(|(out, f)| {
-        let t = apply_filter_encode(f.filter_type, out, f.channels, f.block_start as u64);
-        out.copy_from_slice(&t);
-    });
-    true
-}
-
+/// [`encode_with_filters`] using up to `threads` workers, honouring `cancel`
+/// between chunks; the output is byte-identical to the single-threaded call.
 /// Multi-threaded variant of [`encode_with_filters`]: the forward transform
 /// is identical, then the transformed member is encoded across the
 /// compression pool (the filter records lead the first slice's symbol
 /// stream). `threads == 1` keeps the sequential path (byte-identical to
 /// [`encode_with_filters`]); the MT slices reset the repeat-distance cache
 /// per slice, the documented MT divergence.
-#[cfg(not(feature = "parallel"))]
-pub fn encode_with_filters_mt(
-    data: &[u8],
-    method: u8,
-    dict_size_log: u8,
-    filters: &[FilterSpec],
-    variant: ArchiveVersion,
-    _threads: usize,
-    _cancel: Option<&std::sync::atomic::AtomicBool>,
-) -> RarResult<Vec<u8>> {
-    // Without the pool, fall back to the sequential encode; the caller's
-    // member-level logic (threads == 1 or no pool) makes this equivalent.
-    encode_with_filters(data, method, dict_size_log, filters, variant)
-}
-
-/// [`encode_with_filters`] using up to `threads` workers, honouring `cancel`
-/// between chunks; the output is byte-identical to the single-threaded call.
-#[cfg(feature = "parallel")]
+#[cfg_attr(not(feature = "parallel"), allow(unused_variables))]
 pub fn encode_with_filters_mt(
     data: &[u8],
     method: u8,
@@ -567,54 +611,64 @@ pub fn encode_with_filters_mt(
     threads: usize,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> RarResult<Vec<u8>> {
-    validate_filter_specs(data.len(), filters)?;
-    if data.is_empty() {
-        return Ok(encode_empty_block(variant));
-    }
-    if threads <= 1 || filters.is_empty() {
-        return encode_with_filters(data, method, dict_size_log, filters, variant);
-    }
-    // The MT tier pays for slices: with a 2 MiB slice floor a member under
-    // The MT tier pays for slices: below a few slices' worth it is both slower
-    // per byte than the sequential parse and can be slightly worse (its
-    // candidate depth is bounded, the sequential path descends the tree). The
-    // measured crossover is around a mebibyte; see `MT_MIN` in
-    // `format/rar5/write/add.rs` for the size curve behind the threshold.
-    let mt_min_len = crate::tuning::var("RAR_RS_MT_MIN_LEN")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(MT_MIN_MEMBER_SIZE);
-    if data.len() < mt_min_len {
-        return encode_with_filters(data, method, dict_size_log, filters, variant);
-    }
-    let mut specs: Vec<FilterSpec> = Vec::new();
-    for f in filters {
-        let mut start = f.block_start;
-        let mut remaining = f.block_length;
-        while remaining > 0 {
-            let len = remaining.min(MAX_FILTER_BLOCK_LENGTH);
-            specs.push(FilterSpec::new(f.filter_type, f.channels, start, len));
-            start = start.saturating_add(len);
-            remaining = remaining.saturating_sub(len);
+    #[cfg(feature = "parallel")]
+    let out = {
+        validate_filter_specs(data.len(), filters)?;
+        if data.is_empty() {
+            return Ok(encode_empty_block(variant));
         }
-    }
-    let transformed = forward_transform(data, &specs);
-    let mut state = EncoderState::default();
-    encode_chunked_mt_with_progress(
-        &transformed,
-        EncodeSpec {
-            method,
-            dict_size_log,
-            chunk_size: DEFAULT_CHUNK_SIZE,
-            is_final: true,
-            variant,
-            filter_records: &specs,
-        },
-        &mut state,
-        threads,
-        None,
-        cancel,
-    )
+        if threads <= 1 || filters.is_empty() {
+            return encode_with_filters_into(
+                data,
+                method,
+                dict_size_log,
+                filters,
+                variant,
+                &mut EncoderState::default(),
+                threads,
+            );
+        }
+        // The MT tier pays for slices: below a few slices' worth it is both slower
+        // per byte than the sequential parse and can be slightly worse (its
+        // candidate depth is bounded, the sequential path descends the tree). The
+        // measured crossover is around a mebibyte; see `MT_MIN` in
+        // `format/rar5/write/add.rs` for the size curve behind the threshold.
+        let mt_min_len = super::chunked::mt_min_len();
+        if data.len() < mt_min_len {
+            return encode_with_filters_into(
+                data,
+                method,
+                dict_size_log,
+                filters,
+                variant,
+                &mut EncoderState::default(),
+                threads,
+            );
+        }
+        let specs = split_filter_specs(filters);
+        let transformed = forward_transform(data, &specs, threads);
+        let mut state = EncoderState::default();
+        encode_chunked_mt_with_progress(
+            &transformed,
+            EncodeSpec {
+                method,
+                dict_size_log,
+                chunk_size: DEFAULT_CHUNK_SIZE,
+                is_final: true,
+                variant,
+                filter_records: &specs,
+            },
+            &mut state,
+            threads,
+            None,
+            cancel,
+        )
+    };
+    #[cfg(not(feature = "parallel"))]
+    let out = // Without the pool, fall back to the sequential encode; the caller's
+    // member-level logic (threads == 1 or no pool) makes this equivalent.
+    encode_with_filters(data, method, dict_size_log, filters, variant);
+    out
 }
 
 /// Piecewise delta transform for one window of a streaming member.
@@ -1066,46 +1120,28 @@ fn block_stats(
 /// The x86 opcode set is a member-level decision, so
 /// the per-block x86 coverage is kept for every candidate type and the choice
 /// is made by summing it — no second sweep over the member.
+#[cfg_attr(not(feature = "parallel"), allow(unused_variables))]
 fn block_stats_all(
     data: &[u8],
     x86_types: &[u8],
     delta_override: Option<u8>,
     want_h1: bool,
+    threads: usize,
 ) -> Vec<BlockStats> {
     // Blocks are independent, and this sweep is the one serial piece left in
     // front of the encoder: on ntoskrnl at `-mt8` it was 354 ms of a 1714 ms
     // run (measured as mt8 with filters minus mt8 `-mc-`). Hand the blocks to
     // the pool; the measurement per block is unchanged, so the decision is
     // byte-identical.
-    let clock = crate::tuning::var_os("RAR_RS_MTTIME").is_some();
+    let clock = crate::tuning::present("RAR_RS_MTTIME");
     let started = std::time::Instant::now();
     let measure = |index: usize, chunk: &[u8]| {
         let start = (index * FORCED_FILTER_BLOCK) as u32;
         block_stats(chunk, start, want_h1, x86_types, delta_override)
     };
     #[cfg(feature = "parallel")]
-    {
-        use rayon::prelude::*;
-        let pool = crate::parallel::compression_pool();
-        if pool.current_num_threads() > 1 {
-            let blocks: Vec<&[u8]> = data.chunks(FORCED_FILTER_BLOCK).collect();
-            let threads = pool.current_num_threads();
-            let stats: Vec<BlockStats> = pool.install(|| {
-                blocks
-                    .par_iter()
-                    .enumerate()
-                    .map(|(index, chunk)| measure(index, chunk))
-                    .collect()
-            });
-            if clock {
-                eprintln!(
-                    "MTTIME block_stats_all={}ms blocks={} threads={threads}",
-                    started.elapsed().as_millis(),
-                    blocks.len()
-                );
-            }
-            return stats;
-        }
+    if let Some(stats) = block_stats_parallel(data, &measure, clock, threads) {
+        return stats;
     }
     let stats = data
         .chunks(FORCED_FILTER_BLOCK)
@@ -1176,7 +1212,7 @@ fn heuristic_spec(
     // kernel32.dll while every real win on ntoskrnl was 10 %+.
     let delta_margin = env_u64("RAR_RS_HEUR_DELTA_MARGIN", 80);
     let x86_margin = env_u64("RAR_RS_HEUR_MARGIN", 0);
-    let no_delta = crate::tuning::var_os("RAR_RS_HEUR_NO_DELTA").is_some();
+    let no_delta = crate::tuning::present("RAR_RS_HEUR_NO_DELTA");
     let raw = stats.cover_raw;
     let mut best_cover = raw;
     let mut best: Option<FilterSpec> = None;
@@ -1221,6 +1257,7 @@ fn heuristic_spec(
 /// `RAR_RS_HEUR_X86=0|1|2` (force the member-level x86 type),
 /// `RAR_RS_TRIAL_X86`, `RAR_RS_TRIAL_NO_PLAIN`, `RAR_RS_TRIAL_DELTA_CH` (same
 /// for the trial picker), `RAR_RS_FILTER_STATS=2` (dump every block).
+#[allow(clippy::too_many_arguments)] // the map's knobs are independent switches
 pub fn best_combined_specs(
     data: &[u8],
     method: u8,
@@ -1229,8 +1266,11 @@ pub fn best_combined_specs(
     channels: Option<u8>,
     x86_type: u8,
     trial_method: u8,
+    threads: usize,
 ) -> Vec<FilterSpec> {
-    let env_flag = |name: &str| crate::tuning::var_os(name).is_some();
+    // Debug toggles in this function are presence knobs: exporting one asks for
+    // the extra output even when the value is `0`.
+    let present = crate::tuning::present;
     // A zero trial method means "same as the real encode".
     let trial_method = if trial_method == 0 {
         method
@@ -1274,24 +1314,23 @@ pub fn best_combined_specs(
             x86_types.push(x86_type);
         }
     }
-    let allow_plain = !env_flag("RAR_RS_TRIAL_NO_PLAIN");
+    let allow_plain = !present("RAR_RS_TRIAL_NO_PLAIN");
     // The trial-free pick: the same geometry, but the decision comes from
     // `block_stats` instead of three trial encodes.
     // Default: decide by `block_stats`/coverage (no trial encodes). The
     // trial path stays available for experiments (`RAR_RS_FILTER_TRIAL=1`).
-    let heur = crate::tuning::var("RAR_RS_FILTER_TRIAL").map_or_else(
-        |_| crate::tuning::var("RAR_RS_FILTER_HEUR").map_or(true, |v| v != "0"),
-        |_| false,
-    );
+    static FILTER_HEUR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let heur = crate::tuning::var("RAR_RS_FILTER_TRIAL").is_err()
+        && crate::tuning::switch(&FILTER_HEUR, "RAR_RS_FILTER_HEUR", true);
     let forced_delta = crate::tuning::var("RAR_RS_TRIAL_DELTA_CH")
         .ok()
         .and_then(|v| v.parse::<u8>().ok())
         .or(channels);
-    let csv = env_flag("RAR_RS_TRIAL_DUMP");
+    let csv = present("RAR_RS_TRIAL_DUMP");
     // One measuring sweep over the member decides both the opcode set and
     // every block's filter; the old version swept the member a second time
     // just to pick the opcode set.
-    let all_stats = heur.then(|| block_stats_all(data, &x86_types, forced_delta, csv));
+    let all_stats = heur.then(|| block_stats_all(data, &x86_types, forced_delta, csv, threads));
     let member_x86 = all_stats
         .as_ref()
         .and_then(|stats| pick_member_x86(stats, &x86_types));

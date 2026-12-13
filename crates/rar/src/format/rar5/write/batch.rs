@@ -5,44 +5,29 @@
 //! progress/entry helpers here.
 
 use std::fs;
-#[cfg(feature = "parallel")]
 use std::io;
-#[cfg(feature = "parallel")]
 use std::path::Path;
-#[cfg(feature = "parallel")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(feature = "parallel")]
 use super::add::meta::{mtime_record, owner_extra_cfg, time_extra_cfg, unix_time_secs_u32};
-#[cfg(feature = "parallel")]
 use super::layout::{DICT_BASE_FLOOR, dict_params_for, sample_is_incompressible};
-#[cfg(feature = "parallel")]
 use crate::codec::lzss_huff;
 use crate::engine::BatchEntry;
-#[cfg(feature = "parallel")]
 use crate::engine::Engine;
-#[cfg(feature = "parallel")]
 use crate::engine::MemberPlan;
-#[cfg(feature = "parallel")]
-use crate::engine::{
-    BatchPrepareCtx, PARALLEL_COMPRESS_MAX_MEMBER, PARALLEL_COMPRESS_WAVE_BUDGET, PreparedEntry,
-};
-#[cfg(feature = "parallel")]
+use crate::engine::{BatchPrepareCtx, PreparedEntry};
 use crate::error::RarError;
 use crate::error::RarResult;
-#[cfg(feature = "parallel")]
 use crate::format::rar5::{COMP_METHOD_STORE, level_to_method};
-#[cfg(feature = "parallel")]
 use crate::format::shared::write_ops::archive_name_from_path;
-#[cfg(feature = "parallel")]
 use crate::parallel::BatchWorkerGuard;
-#[cfg(feature = "parallel")]
+use crate::parallel::{PARALLEL_COMPRESS_MAX_MEMBER, PARALLEL_COMPRESS_WAVE_BUDGET};
 use crate::write_progress::ProgressTracker;
 
 /// Counts how often a batch member took the per-member MT branch. Test seam:
 /// the gate is a routing decision, so it needs a counter rather than a byte
 /// comparison (MT bytes are deliberately not pinned).
-#[cfg(all(test, feature = "parallel"))]
+#[cfg(test)]
 pub(crate) static MEMBER_MT_USES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
@@ -51,7 +36,6 @@ pub(crate) static MEMBER_MT_USES: std::sync::atomic::AtomicUsize =
 /// has spare workers for its own MT slices when the wave is smaller than the
 /// pool; otherwise it keeps the three-chunk floor that kept member-level MT
 /// from nesting inside a saturated pool.
-#[cfg(feature = "parallel")]
 fn member_mt_min_len(threads: usize, wave_len: usize) -> Option<usize> {
     (threads > 1).then_some(if wave_len < threads {
         crate::codec::DEFAULT_CHUNK_SIZE
@@ -60,8 +44,16 @@ fn member_mt_min_len(threads: usize, wave_len: usize) -> Option<usize> {
     })
 }
 
-#[cfg(feature = "parallel")]
-pub(crate) fn add_batch_parallel(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarResult<()> {
+/// RAR5 pooled batch writer.
+///
+/// The eligibility gate and the format dispatch live in
+/// `shared::write_ops::add_batch_parallel`; this writes one wave at a time once
+/// that decided to. `add_batch_parallel_rar4` is its RAR4 sibling, so the two
+/// pooled writers share the suffix and the plain name belongs to the gate.
+pub(crate) fn add_batch_parallel_rar5(
+    cx: &mut dyn Engine,
+    entries: &[BatchEntry<'_>],
+) -> RarResult<()> {
     crate::format::shared::write_ops::progress_set_batch_total(cx, entries)?;
     let progress = cx.progress_slot().map(|(tracker, _)| tracker);
     let mut i = 0usize;
@@ -126,7 +118,6 @@ pub(crate) fn add_batch_parallel(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]
     Ok(())
 }
 
-#[cfg(feature = "parallel")]
 fn prepare_batch_wave(
     cx: &dyn Engine,
     wave: &[(usize, BatchEntry<'_>)],
@@ -222,7 +213,6 @@ fn prepare_batch_wave(
 /// per chunk) instead of `add_bytes_rar5` (one shared window pass).
 /// `member` and `progress` route per-chunk deltas into the shared tracker
 /// so the parallel wave reports live progress.
-#[cfg(feature = "parallel")]
 #[allow(clippy::too_many_arguments)]
 fn prepare_data_entry(
     ctx: &BatchPrepareCtx<'_>,
@@ -511,7 +501,6 @@ fn prepare_data_entry(
     )
 }
 
-#[cfg(feature = "parallel")]
 fn prepare_file_entry(
     ctx: &BatchPrepareCtx<'_>,
     path: &Path,
@@ -584,7 +573,6 @@ fn prepare_file_entry(
 /// Turn a plaintext payload (raw data or compressed stream) into a
 /// [`PreparedEntry`], deriving the header checksum/extra records and
 /// applying encryption exactly like the sequential `add*` paths.
-#[cfg(feature = "parallel")]
 #[allow(clippy::too_many_arguments)] // the prepare fields come from the batch entry
 fn prepared_from_payload(
     ctx: &BatchPrepareCtx<'_>,
@@ -621,7 +609,6 @@ fn prepared_from_payload(
     Ok(PreparedEntry { plan, payload })
 }
 
-#[cfg(feature = "parallel")]
 fn write_prepared_entry(cx: &mut dyn Engine, entry: PreparedEntry) -> RarResult<()> {
     // Safety net: every member's bytes must enter the shared tracker
     // exactly once. Compression already reported most of them (LZSS per
@@ -648,7 +635,7 @@ fn write_prepared_entry(cx: &mut dyn Engine, entry: PreparedEntry) -> RarResult<
     Ok(())
 }
 
-#[cfg(all(test, feature = "parallel"))]
+#[cfg(test)]
 mod tests {
     use super::member_mt_min_len;
 

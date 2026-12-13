@@ -9,23 +9,12 @@
 
 use super::*;
 
-#[cfg(feature = "parallel")]
-use std::sync::atomic::Ordering;
-
 use super::FilterSpec;
 use super::emit::{encode_block, encode_empty_block, encode_literal_blocks};
-#[cfg(feature = "parallel")]
-use super::parse::find_matches_in_range;
-#[cfg(feature = "parallel")]
-use super::parse::{EncoderMatchState, convert_tokens};
 use super::parse::{
     emitted_block_cap, find_block_end_adaptive, find_matches_optimal, find_matches_with_tail,
 };
 
-#[cfg(feature = "parallel")]
-use crate::codec::common::match_finder;
-#[cfg(feature = "parallel")]
-use crate::error::RarError;
 use crate::error::RarResult;
 use crate::version::ArchiveVersion;
 
@@ -53,14 +42,23 @@ pub const DEFAULT_CHUNK_SIZE: usize = 4 * 1024 * 1024;
 /// faster and within noise on ratio (one case 0.9% worse, two cases better).
 pub const MT_MIN_MEMBER_SIZE: usize = 1024 * 1024;
 
-/// Longest slice the parallel parse cuts, in bytes.
+/// Smallest member the pooled encode is allowed to take: one worker must have
+/// a slice at or above [`MT_MIN_MEMBER_SIZE`] before the pool is worth it.
 ///
-/// Slices exist to spread work, but a slice that spans megabytes turns every
-/// candidate probe into a cold dictionary read; capping them keeps the working
-/// set near L2/L3 and also shortens the distance distribution a little. See the
-/// measurement table at the use site in `encode_chunked_mt_with_progress`.
-#[cfg(feature = "parallel")]
-const MT_MAX_SLICE: usize = 512 * 1024;
+/// Every encode path that decides "pool or sequential" asks this function, so
+/// an experiment knob moves the threshold everywhere at once. `RAR_RS_MT_MIN_LEN`
+/// is the current spelling; `RAR_RS_MT_MIN` is the older one and is still
+/// accepted (checked second) so existing A/B runs keep working.
+pub fn mt_min_len() -> usize {
+    let read = |name: &str| {
+        crate::tuning::var(name)
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+    };
+    read("RAR_RS_MT_MIN_LEN")
+        .or_else(|| read("RAR_RS_MT_MIN"))
+        .unwrap_or(MT_MIN_MEMBER_SIZE)
+}
 
 /// The encode dimensions a chunked call runs under: the compression method and
 /// dictionary, the chunking, the stream's finality and distance table, plus the
@@ -95,80 +93,6 @@ pub(crate) struct EncodeSpec<'a> {
     /// different area than intended — the archive decodes without a structural
     /// error and fails its CRC instead.
     pub filter_records: &'a [FilterSpec],
-}
-
-/// One multi-threaded wave's fixed parameters: everything every worker slice of
-/// the wave needs that is not per-slice geometry. Built once per slice by
-/// `encode_chunked_mt_with_progress` and read (never mutated) by the worker.
-#[cfg(feature = "parallel")]
-#[derive(Clone, Copy)]
-struct MtJob<'a> {
-    /// Hash-chain budget for the low-step tier.
-    chain_len: usize,
-    /// Lazy-matcher threshold for the low-step tier.
-    lazy_thresh: usize,
-    /// Candidates compared per position (the row-index tier's level dial).
-    depth: usize,
-    /// How far back the walk's candidates may reach (see `RAR_RS_WALK_REACH`).
-    reach: usize,
-    /// Lazy lookahead for the walk (see [`WALK_LAZY_MAX`]).
-    walk_lazy: u32,
-    /// Shared read-only row index over the whole member (issue 15 step ③):
-    /// every MT slice parses against it, which is what makes a slice
-    /// self-sufficient. `None` selects the low-step chain tier (the fallback
-    /// for callers that do not have one — the sequential-quality probe and
-    /// tests).
-    index: Option<&'a super::parse::RowIndex>,
-    /// Position-indexed chain, the `RAR_RS_PREV4` alternative to `index` for
-    /// the walk: same candidates, but a linear pass with sequential writes
-    /// instead of the row index's counting sort. A plain slice, not the owning
-    /// type, because the driver builds it wave by wave: wave `w` may read
-    /// exactly what is built when it starts.
-    prev4: Option<&'a [u32]>,
-    /// This slice carries the member's last block.
-    is_last_block_of_member: bool,
-    /// Filter records of this member, as absolute offsets: every slice emits
-    /// the records that start inside it (see [`slice_records`]).
-    records: &'a [FilterSpec],
-    /// Seed the lookbehind even when its sampled windows look random. The
-    /// incompressibility probe only measures whether the tail repeats *inside
-    /// itself*, which says nothing about how the slice relates to bytes from an
-    /// earlier member of a solid chain (or an earlier window). Skipping the
-    /// seed there leaves a hole: the near finder never sees those positions and
-    /// the long-range table rejects the same distances, because its `min_dist`
-    /// assumes the near finder covered them — cross-member duplicates then
-    /// silently stop compressing.
-    force_seed_tail: bool,
-    /// Run the `-m1` walk instead of the priced DP. Same candidates, no
-    /// per-position pricing: the fastest rung trades ratio for wall time.
-    walk: bool,
-}
-
-/// One multi-threaded worker slice: the buffer, the half-open range inside it,
-/// and the parse geometry every worker shares. Bundled because the three slice
-/// helpers ([`mt_slice_symbols_row_index`], [`mt_slice_symbols_low_step`],
-/// [`encode_mt_slice`]) carry the same ten values.
-#[cfg(feature = "parallel")]
-#[derive(Clone, Copy)]
-struct MtSlice<'a> {
-    /// The whole slice buffer (tail context + this slice's bytes).
-    data: &'a [u8],
-    /// Start of the slice inside `data`.
-    s0: usize,
-    /// End of the slice inside `data`.
-    e0: usize,
-    /// Absolute stream position of `s0` (the worker slices' long-range anchor).
-    entry_len: usize,
-    /// The shared, read-only long-range table.
-    lr_shared: &'a match_finder::LongRange,
-    /// Longest match the encoder may emit.
-    max_match: usize,
-    /// Dictionary size in bytes.
-    dict_size: usize,
-    /// Whether this level runs the long-range search at all.
-    long_range: bool,
-    /// RAR5 or RAR7 (v70) distance table.
-    variant: ArchiveVersion,
 }
 
 /// Encode raw data into RAR5/RAR7 compressed format. `variant` selects
@@ -259,22 +183,6 @@ pub(crate) fn encode_chunked_raw_with_lead(
 // travels in `spec` (see [`EncodeSpec`]); only the progress callback and the
 // carried encoder state stay separate (the callback is not `Copy`, and the
 // state is borrowed mutably).
-/// Coarse probe of a long-range history: whether any sampled 4-byte window of
-/// `chunk` already occurs there (see `EncoderState::chunk_repeats_history`).
-#[cfg(feature = "parallel")]
-fn repeats_history(lr: &match_finder::LongRange, chunk: &[u8]) -> bool {
-    const SAMPLES: usize = 32;
-    let stride = (chunk.len() / SAMPLES).max(1);
-    let mut pos = 0usize;
-    while pos + 4 <= chunk.len() {
-        if lr.find(chunk, pos, 0, 8).is_some() {
-            return true;
-        }
-        pos += stride;
-    }
-    false
-}
-
 /// Share of distinct sampled 4-byte windows above which a chunk is treated as
 /// incompressible and its parse is skipped (issue 04). `0` disables the screen
 /// entirely; `RAR_RS_SKIP_PCT` overrides it for measurements.
@@ -396,17 +304,7 @@ fn encode_chunked_raw_inner(
     // shift). Folding is idempotent: the take leaves both fields empty, and
     // `find_matches_optimal` indexes each chunk itself as it goes. Without the
     // feature nothing ever sets those fields, so there is nothing to fold.
-    #[cfg(feature = "parallel")]
-    {
-        let skipped = std::mem::take(&mut state.pending_skipped);
-        let pending = std::mem::take(&mut state.pending);
-        if long_range && let Some(lr) = state.long_range.as_mut() {
-            if skipped > 0 {
-                lr.skip(skipped);
-            }
-            lr.push(&pending);
-        }
-    }
+    fold_pending(state, long_range);
     let chunk_size = chunk_size.max(1);
 
     let mut output = Vec::new();
@@ -518,21 +416,16 @@ fn encode_chunked_raw_inner(
         }
 
         let emit_started = std::time::Instant::now();
-        let mut block_start = 0usize;
-        while block_start < symbols.len() {
-            let (block_end, _) =
-                find_block_end_adaptive(&symbols, block_start, emitted_block_cap());
-            let is_last = is_final && chunk_end >= data.len() && block_end >= symbols.len();
-            let block_data = encode_block(&symbols[block_start..block_end], is_last, variant);
-            output.extend(block_data);
-            // Early bail-out: once the compressed stream already exceeds
-            // the input size it can never beat STORE — stop before wasting
-            // more time (callers fall back to STORE on oversized output).
-            if !is_last && output.len() > data.len() {
-                break;
-            }
-            block_start = block_end;
-        }
+        // Early bail-out: once the compressed stream already exceeds the input
+        // size it can never beat STORE — stop before wasting more time
+        // (callers fall back to STORE on oversized output).
+        emit_symbol_blocks(
+            &symbols,
+            is_final && chunk_end >= data.len(),
+            variant,
+            &mut output,
+            Some(data.len()),
+        );
         super::profile::add(super::profile::EMIT, emit_started);
         if output.len() > data.len() {
             break;
@@ -553,37 +446,7 @@ fn encode_chunked_raw_inner(
 
 /// Multi-threaded encoding of one contiguous window of a member (see
 /// `encode_chunked_mt_with_progress`; this is the no-progress form).
-#[cfg(not(feature = "parallel"))]
-#[allow(clippy::too_many_arguments)] // public API: the historical positional form
-pub fn encode_chunked_mt(
-    data: &[u8],
-    method: u8,
-    dict_size_log: u8,
-    chunk_size: usize,
-    seed: &mut EncoderState,
-    _threads: usize,
-    is_final: bool,
-    variant: ArchiveVersion,
-) -> Vec<u8> {
-    // Without the pool this path is unreachable (callers gate on `use_mt`),
-    // but it must compile: encode sequentially over the window.
-    encode_chunked_raw(
-        data,
-        method,
-        dict_size_log,
-        chunk_size,
-        Some(seed),
-        is_final,
-        None,
-        variant,
-    )
-    .unwrap_or_default()
-}
-
-/// Multi-threaded chunked encode: each chunk is compressed on the pool and the
-/// bitstream is written in chunk order, so the result is byte-identical to the
-/// single-threaded path.
-#[cfg(feature = "parallel")]
+#[cfg_attr(not(feature = "parallel"), allow(unused_variables))]
 #[allow(clippy::too_many_arguments)] // public API: the historical positional form
 pub fn encode_chunked_mt(
     data: &[u8],
@@ -595,26 +458,252 @@ pub fn encode_chunked_mt(
     is_final: bool,
     variant: ArchiveVersion,
 ) -> Vec<u8> {
-    // No cancel flag: the no-progress form is used by tooling/examples that
-    // never pass one, so this can only fail on an internal error.
-    encode_chunked_mt_with_progress(
+    #[cfg(feature = "parallel")]
+    let out = {
+        // No cancel flag: the no-progress form is used by tooling/examples that
+        // never pass one, so this can only fail on an internal error.
+        encode_chunked_mt_with_progress(
+            data,
+            EncodeSpec {
+                method,
+                dict_size_log,
+                chunk_size,
+                is_final,
+                variant,
+                filter_records: &[],
+            },
+            seed,
+            threads,
+            None,
+            None,
+        )
+        .expect("MT encode cannot fail without a cancel flag")
+    };
+    #[cfg(not(feature = "parallel"))]
+    // Without the pool this path is unreachable (callers gate on `use_mt`),
+    // but it must compile: encode sequentially over the window.
+    let out = encode_chunked_raw(
         data,
-        EncodeSpec {
-            method,
-            dict_size_log,
-            chunk_size,
-            is_final,
-            variant,
-            filter_records: &[],
-        },
-        seed,
-        threads,
+        method,
+        dict_size_log,
+        chunk_size,
+        Some(seed),
+        is_final,
         None,
-        None,
+        variant,
     )
-    .expect("MT encode cannot fail without a cancel flag")
+    .unwrap_or_default();
+    out
 }
 
+#[cfg(all(test, feature = "parallel"))]
+pub(crate) static DP_TIER_FORCED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(all(test, feature = "parallel"))]
+pub(crate) fn set_dp_tier(enabled: bool) {
+    DP_TIER_FORCED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Probe the solid chain's sampled long-range table at `pos`, keeping a hit.
+///
+/// Both MT candidate collectors — the row-index probe and the prev4/chain arm —
+/// ask the table the same question with the same bounds: the slice's bytes, the
+/// offset inside them, the anchor the table was seeded at, and `pos + 1` as how
+/// far back an answer may reach. Keeping that arithmetic in one place is what
+/// stops the two collectors ranking different long matches for one position.
+#[cfg(feature = "parallel")]
+fn push_long_range_hit(
+    lr_q: Option<(&match_finder::LongRange, usize, usize)>,
+    data: &[u8],
+    s0: usize,
+    e0: usize,
+    pos: usize,
+    max_match: usize,
+    runs: &mut Vec<(u32, u32)>,
+) {
+    if let Some((long_range, near_reach, anchor)) = lr_q
+        && pos + 4 <= e0
+    {
+        let chunk_off = pos - s0;
+        if let Some((long_distance, long_length)) = long_range.find_from(
+            &data[s0..e0],
+            chunk_off,
+            anchor,
+            near_reach + chunk_off + 1,
+            max_match,
+        ) {
+            runs.push((long_length as u32, long_distance));
+        }
+    }
+}
+
+/// Emit `symbols` as encoded blocks.
+///
+/// `is_last` is what tells the decoder the member's stream ends with that
+/// block, so the flag has to agree with the member's final chunk or slice. Both
+/// the serial chunk loop and the MT slice loop push their symbols through this
+/// one emitter for that reason. `bail_len` stops the emit as soon as the output
+/// passes it: the serial path bails out early because a stream already larger
+/// than the input cannot beat STORE (the caller falls back to it), while the MT
+/// slices collect the whole window before that comparison is meaningful.
+fn emit_symbol_blocks(
+    symbols: &[Symbol],
+    last_chunk: bool,
+    variant: ArchiveVersion,
+    output: &mut Vec<u8>,
+    bail_len: Option<usize>,
+) {
+    let mut start = 0usize;
+    while start < symbols.len() {
+        let (end, _) = find_block_end_adaptive(symbols, start, emitted_block_cap());
+        let is_last = last_chunk && end >= symbols.len();
+        output.extend(encode_block(&symbols[start..end], is_last, variant));
+        if let Some(limit) = bail_len
+            && !is_last
+            && output.len() > limit
+        {
+            break;
+        }
+        start = end;
+    }
+}
+
+/// Filter records owned by one slice `[from, to)`, as deltas from the slice
+/// start — the position the reader has produced when it decodes the slice's
+/// first symbol.
+///
+/// Splitting this way keeps every record within one slice of the bytes it
+/// transforms, which the reader requires: it resolves `BlockStart` modulo the
+/// window from the current produced position, so front-loading the member's
+/// records at offset zero only works while the dictionary covers the member.
+///
+/// Both filter encode paths call this to pick the records a chunk leads with:
+/// the sequential chunk loop in `filter.rs::encode_with_filters_into` and the
+/// MT slice path in `encode_chunked_mt_with_progress`. A record belongs to the
+/// slice that contains its start, so the split is a property of the region
+/// list alone and the two paths cannot disagree about it.
+pub(super) fn slice_records(records: &[FilterSpec], from: usize, to: usize) -> Vec<Symbol> {
+    records
+        .iter()
+        .filter(|f| {
+            let start = f.block_start as usize;
+            start >= from && start < to
+        })
+        .map(|f| Symbol::Filter {
+            block_start: (f.block_start as usize).saturating_sub(from) as u32,
+            block_length: f.block_length,
+            filter_type: f.filter_type,
+            channels: f.channels,
+        })
+        .collect()
+}
+
+#[cfg(feature = "parallel")]
+use super::super::*;
+#[cfg(feature = "parallel")]
+use super::parse::{EncoderMatchState, convert_tokens, find_matches_in_range};
+#[cfg(feature = "parallel")]
+use crate::codec::common::match_finder;
+#[cfg(feature = "parallel")]
+use crate::error::RarError;
+#[cfg(feature = "parallel")]
+use std::sync::atomic::Ordering;
+/// Longest slice the parallel parse cuts, in bytes.
+///
+/// Slices exist to spread work, but a slice that spans megabytes turns every
+/// candidate probe into a cold dictionary read; capping them keeps the working
+/// set near L2/L3 and also shortens the distance distribution a little. See the
+/// measurement table at the use site in `encode_chunked_mt_with_progress`.
+#[cfg(feature = "parallel")]
+const MT_MAX_SLICE: usize = 512 * 1024;
+/// One multi-threaded wave's fixed parameters: everything every worker slice of
+/// the wave needs that is not per-slice geometry. Built once per slice by
+/// `encode_chunked_mt_with_progress` and read (never mutated) by the worker.
+#[derive(Clone, Copy)]
+#[cfg(feature = "parallel")]
+struct MtJob<'a> {
+    /// Hash-chain budget for the low-step tier.
+    chain_len: usize,
+    /// Lazy-matcher threshold for the low-step tier.
+    lazy_thresh: usize,
+    /// Candidates compared per position (the row-index tier's level dial).
+    depth: usize,
+    /// How far back the walk's candidates may reach (see `RAR_RS_WALK_REACH`).
+    reach: usize,
+    /// Lazy lookahead for the walk (see [`WALK_LAZY_MAX`]).
+    walk_lazy: u32,
+    /// Shared read-only row index over the whole member (issue 15 step ③):
+    /// every MT slice parses against it, which is what makes a slice
+    /// self-sufficient. `None` selects the low-step chain tier (the fallback
+    /// for callers that do not have one — the sequential-quality probe and
+    /// tests).
+    index: Option<&'a super::parse::RowIndex>,
+    /// Position-indexed chain, the `RAR_RS_PREV4` alternative to `index` for
+    /// the walk: same candidates, but a linear pass with sequential writes
+    /// instead of the row index's counting sort. A plain slice, not the owning
+    /// type, because the driver builds it wave by wave: wave `w` may read
+    /// exactly what is built when it starts.
+    prev4: Option<&'a [u32]>,
+    /// This slice carries the member's last block.
+    is_last_block_of_member: bool,
+    /// Filter records of this member, as absolute offsets: every slice emits
+    /// the records that start inside it (see [`slice_records`]).
+    records: &'a [FilterSpec],
+    /// Seed the lookbehind even when its sampled windows look random. The
+    /// incompressibility probe only measures whether the tail repeats *inside
+    /// itself*, which says nothing about how the slice relates to bytes from an
+    /// earlier member of a solid chain (or an earlier window). Skipping the
+    /// seed there leaves a hole: the near finder never sees those positions and
+    /// the long-range table rejects the same distances, because its `min_dist`
+    /// assumes the near finder covered them — cross-member duplicates then
+    /// silently stop compressing.
+    force_seed_tail: bool,
+    /// Run the `-m1` walk instead of the priced DP. Same candidates, no
+    /// per-position pricing: the fastest rung trades ratio for wall time.
+    walk: bool,
+}
+/// One multi-threaded worker slice: the buffer, the half-open range inside it,
+/// and the parse geometry every worker shares. Bundled because the three slice
+/// helpers ([`mt_slice_symbols_row_index`], [`mt_slice_symbols_low_step`],
+/// [`encode_mt_slice`]) carry the same ten values.
+#[derive(Clone, Copy)]
+#[cfg(feature = "parallel")]
+struct MtSlice<'a> {
+    /// The whole slice buffer (tail context + this slice's bytes).
+    data: &'a [u8],
+    /// Start of the slice inside `data`.
+    s0: usize,
+    /// End of the slice inside `data`.
+    e0: usize,
+    /// Absolute stream position of `s0` (the worker slices' long-range anchor).
+    entry_len: usize,
+    /// The shared, read-only long-range table.
+    lr_shared: &'a match_finder::LongRange,
+    /// Longest match the encoder may emit.
+    max_match: usize,
+    /// Dictionary size in bytes.
+    dict_size: usize,
+    /// Whether this level runs the long-range search at all.
+    long_range: bool,
+    /// RAR5 or RAR7 (v70) distance table.
+    variant: ArchiveVersion,
+}
+/// Coarse probe of a long-range history: whether any sampled 4-byte window of
+/// `chunk` already occurs there (see `EncoderState::chunk_repeats_history`).
+#[cfg(feature = "parallel")]
+fn repeats_history(lr: &match_finder::LongRange, chunk: &[u8]) -> bool {
+    const SAMPLES: usize = 32;
+    let stride = (chunk.len() / SAMPLES).max(1);
+    let mut pos = 0usize;
+    while pos + 4 <= chunk.len() {
+        if lr.find(chunk, pos, 0, 8).is_some() {
+            return true;
+        }
+        pos += stride;
+    }
+    false
+}
 /// Splits `data` into per-worker slices (chunk-size aligned) and encodes
 /// them concurrently on the compression pool. Each worker matches against
 /// the preceding plaintext — up to `near_window_max()` bytes ending at its
@@ -633,8 +722,8 @@ pub fn encode_chunked_mt(
 /// `filter_records` carries the member's filter records in buffer coordinates;
 /// each chunk or slice emits the records that start inside it (see
 /// [`slice_records`] and [`EncodeSpec::filter_records`]).
-#[cfg(feature = "parallel")]
 #[allow(clippy::too_many_arguments)] // data, spec, seed, threads, progress, cancel
+#[cfg(feature = "parallel")]
 pub(crate) fn encode_chunked_mt_with_progress(
     data: &[u8],
     spec: EncodeSpec<'_>,
@@ -653,7 +742,7 @@ pub(crate) fn encode_chunked_mt_with_progress(
     } = spec;
     let level = (method as usize).clamp(1, 5);
     let (chain_len, lazy_thresh, max_match) = LEVEL_PARAMS[level];
-    let dict_size = super::dict_size_bytes(dict_size_log);
+    let dict_size = dict_size_bytes(dict_size_log);
     let long_range = level >= 2;
     // Speed-first ladder: the walk parses every rung, and `RAR_RS_MT_DP=1`
     // puts the priced DP back under `-m4`/`-m5` for anyone who wants our best
@@ -661,7 +750,7 @@ pub(crate) fn encode_chunked_mt_with_progress(
     // may look — measured on the kernel image, 8 MB costs 492 bytes over a full
     // reach while 512 KB costs 1.27 pp — so the rungs widen with the level.
     // `RAR_RS_MT_WALK` forces the walk even over the DP.
-    let force_walk = crate::tuning::var("RAR_RS_MT_WALK").is_ok_and(|value| value != "0");
+    let force_walk = force_walk_requested();
     let dp_rung = priced_dp_requested() && level >= 4;
     let walk_tier = force_walk || (level <= WALK_MAX_LEVEL && !dp_rung);
     // How far back the walk's candidates may reach. **Full window by default**:
@@ -760,7 +849,6 @@ pub(crate) fn encode_chunked_mt_with_progress(
         let waves = ((wanted + workers / 2) / workers).max(1);
         data.len().div_ceil(waves * workers)
     };
-
     // Shared long-range table over entry history plus this window; built
     // once, read-only afterwards (workers query with absolute anchors).
     // Take over the existing history instead of copying it: each wave used
@@ -792,7 +880,6 @@ pub(crate) fn encode_chunked_mt_with_progress(
     // `data`, so they count here even though the push is still to come.
     let entry_len = lr_shared.total_pushed() + pending_skipped + pending.len();
     let seed_tail = std::mem::take(&mut seed.tail);
-
     // Slice boundaries: one fixed chunk per slice keeps the near-window
     // reach (tail + slice) identical to the sequential path, so the
     // long-range band stays live; slices run in waves of `threads` with
@@ -814,7 +901,6 @@ pub(crate) fn encode_chunked_mt_with_progress(
         bounds.push(data.len());
     }
     let n = bounds.len() - 1;
-
     // Issue 15 step ③: one shared, read-only row index over the whole buffer,
     // built once per call. With it the workers never build a lookbehind frame,
     // so the per-slice insert of up to 8 MiB per 2 MiB slice disappears and the
@@ -823,8 +909,11 @@ pub(crate) fn encode_chunked_mt_with_progress(
     // neither reads the other: run them at once instead of one after the
     // other. Serial they cost 28 ms + 100 ms of the member's wall time; the
     // pair takes the longer of the two.
-    let mt_clock = crate::tuning::var_os("RAR_RS_MTTIME").is_some();
-    let pool = crate::parallel::compression_pool();
+    let mt_clock = crate::tuning::present("RAR_RS_MTTIME");
+    // The archive's own pool: a batch worker that already runs on it calls
+    // `install`/`scope` on the same pool, so the slices share those workers
+    // instead of stacking a second, process-wide pool on top of them.
+    let pool = crate::parallel::compression_pool_for(n_workers);
     // The row index is the member-wide candidate structure every worker queries.
     // `RAR_RS_NOINDEX` drops it and falls back to the per-slice chain tier,
     // which pays its lookbehind insert per slice instead of a whole-member
@@ -1045,7 +1134,6 @@ pub(crate) fn encode_chunked_mt_with_progress(
         }
         first = last;
     }
-
     if two_phase {
         // ADR 0012 phase 2: walk the slices in order with ONE repeat cache, so
         // a distance that repeats what the previous slice emitted stays a
@@ -1062,23 +1150,15 @@ pub(crate) fn encode_chunked_mt_with_progress(
                 lead.append(&mut symbols);
                 symbols = lead;
             }
-            let mut bs = 0usize;
-            while bs < symbols.len() {
-                let (be, _) = find_block_end_adaptive(&symbols, bs, emitted_block_cap());
-                let is_last = is_final && k + 1 == n && be >= symbols.len();
-                output.extend(encode_block(&symbols[bs..be], is_last, variant));
-                bs = be;
-            }
+            emit_symbol_blocks(&symbols, is_final && k + 1 == n, variant, &mut output, None);
         }
     }
-
     if mt_clock {
         eprintln!(
             "MTTIME waves={}ms slices={n} workers={n_workers}",
             mt_waves.elapsed().as_millis()
         );
     }
-
     // Continue the chain after this window: tail = suffix of the window
     // (seeded with the entry tail so it spans windows like sequential
     // mode), long-range state swaps in the shared table, repeat-distance
@@ -1118,7 +1198,6 @@ pub(crate) fn encode_chunked_mt_with_progress(
     seed.combined_len = 0;
     Ok(output)
 }
-
 /// Cheap per-slice probe: would inserting this tail into the low-step
 /// finder ever pay off? A tail whose sampled 4-byte windows are (almost)
 /// all distinct has no long repeats, so seeding it is wasted work — random
@@ -1134,7 +1213,6 @@ fn mt_tail_is_incompressible(tail: &[u8]) -> bool {
     crate::codec::common::incompressible::distinct_window_percent(probe)
         .is_some_and(|percent| percent >= DISTINCT_PERCENT)
 }
-
 /// Candidates the MT row-index parse compares per position, by level: this is
 /// the MT tier's speed/ratio dial, the job the chain budget did for the old
 /// greedy tier, and what makes `-m` mean something under `-mt` again.
@@ -1174,12 +1252,10 @@ fn mt_tail_is_incompressible(tail: &[u8]) -> bool {
 /// MT-only, like the row-index parse whose level dial it is.
 #[cfg(feature = "parallel")]
 const MT_ROW_INDEX_DEPTH: [usize; 6] = [0, 16, 32, 64, 128, 384];
-
 /// Highest level that takes the position-indexed candidate table instead of the
 /// sorted row index (see [`PREV4_DEPTH`]).
 #[cfg(feature = "parallel")]
 const PREV4_MAX_LEVEL: usize = 3;
-
 /// Candidate depth for the position-indexed rungs. Their chain is a pointer
 /// chase, so cost climbs quickly with depth — best of five at `-m1` on the
 /// kernel image: depth 1 198 ms / 48.21%, 2 **183** / 47.14%, 3 206 / 46.64%,
@@ -1189,14 +1265,12 @@ const PREV4_MAX_LEVEL: usize = 3;
 /// cheapest point that still improves on the rung below.
 #[cfg(feature = "parallel")]
 const PREV4_DEPTH: [usize; 6] = [0, 2, 4, 8, 0, 0];
-
 /// Highest level the walk parses. Every rung: the walk is what lets each level
 /// match the official's time for that level (measured at `-md32m -mt24`,
 /// 249/261/269/321/359 ms against the official's 138/195/239/377/388 ms), and
 /// the priced DP costs 1.6-1.8x that for 1.5-2.2 pp of ratio.
 #[cfg(feature = "parallel")]
 const WALK_MAX_LEVEL: usize = 5;
-
 /// The walk's one-step lazy lookahead for every rung: a match shorter than this
 /// makes the walk also price the match that starts one byte later, and take the
 /// literal if that one is longer.
@@ -1211,7 +1285,6 @@ const WALK_MAX_LEVEL: usize = 5;
 /// overrides it.
 #[cfg(feature = "parallel")]
 const WALK_LAZY_MAX: u32 = 64;
-
 #[cfg(feature = "parallel")]
 fn walk_lazy() -> u32 {
     static OVERRIDE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
@@ -1223,7 +1296,6 @@ fn walk_lazy() -> u32 {
         })
         .unwrap_or(WALK_LAZY_MAX)
 }
-
 /// `RAR_RS_MT_DP=1` puts the priced DP back under `-m4`/`-m5`: our best ratio
 /// (41.29% at `-m5` against the walk's 43.62%) for 1.7-2.1x the wall time.
 ///
@@ -1236,25 +1308,23 @@ fn priced_dp_requested() -> bool {
         return true;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::tuning::var("RAR_RS_MT_DP").is_ok_and(|value| value != "0"))
+    crate::tuning::switch(&ON, "RAR_RS_MT_DP", false)
 }
 
-#[cfg(all(test, feature = "parallel"))]
-pub(crate) static DP_TIER_FORCED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(all(test, feature = "parallel"))]
-pub(crate) fn set_dp_tier(enabled: bool) {
-    DP_TIER_FORCED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+/// `RAR_RS_MT_WALK=1` runs the walk arm even where `-m4`/`-m5` would take the
+/// priced DP. Read through [`crate::tuning::switch`] like every other knob, so
+/// an empty value means "unset" here too.
+#[cfg(feature = "parallel")]
+fn force_walk_requested() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::tuning::switch(&ON, "RAR_RS_MT_WALK", false)
 }
-
 /// How far one DP block spans in the MT row-index parse. The driver in
 /// `parse.rs` owns the number; this is the value it uses.
 ///
 /// MT-only, like the parse it feeds.
 #[cfg(feature = "parallel")]
-pub(super) const MT_ROW_INDEX_DP_BLOCK: usize = super::parse::MT_DP_BLOCK_SIZE;
-
+pub(crate) const MT_ROW_INDEX_DP_BLOCK: usize = super::parse::MT_DP_BLOCK_SIZE;
 /// MT-only row-index parse (issue 15 / step ③): the sequential path's optimal
 /// parse over candidates from a **shared, read-only** row index built once per
 /// member, instead of the greedy tier's per-frame hash chain.
@@ -1282,14 +1352,13 @@ enum SliceOut {
     Bytes(Vec<u8>),
     Tokens(Vec<(u32, u32)>),
 }
-
 /// Two-phase MT (ADR 0012): parse slices in parallel, adjudicate distances
 /// and emit serially. Off unless `RAR_RS_MT_TWO_PHASE` is set.
 #[cfg(feature = "parallel")]
 fn slice_two_phase() -> bool {
-    crate::tuning::var("RAR_RS_MT_TWO_PHASE").is_ok_and(|value| value != "0")
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::tuning::switch(&ON, "RAR_RS_MT_TWO_PHASE", false)
 }
-
 /// Drop the member-wide row index and use the per-slice chain tier instead
 /// (`RAR_RS_NOINDEX`, off by default). The prelude's build is ~100 ms of a
 /// fast member's wall time, but it is also what makes every worker's query
@@ -1297,9 +1366,8 @@ fn slice_two_phase() -> bool {
 #[cfg(feature = "parallel")]
 fn no_index_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::tuning::var("RAR_RS_NOINDEX").is_ok_and(|value| value != "0"))
+    crate::tuning::switch(&ON, "RAR_RS_NOINDEX", false)
 }
-
 #[cfg(feature = "parallel")]
 #[allow(clippy::too_many_arguments)] // the slice, its search dials and the defer slot
 fn mt_slice_symbols_row_index(
@@ -1360,20 +1428,7 @@ fn mt_slice_symbols_row_index(
                 // bytes are not in `data`: the sampled table is the only source
                 // that can see them (the same probe `windowed_priced_parse`
                 // makes). Standalone members pass `lr_q = None`.
-                if let Some((long_range, near_reach, anchor)) = lr_q
-                    && pos + 4 <= e0
-                {
-                    let chunk_off = pos - s0;
-                    if let Some((long_distance, long_length)) = long_range.find_from(
-                        &data[s0..e0],
-                        chunk_off,
-                        anchor,
-                        near_reach + chunk_off + 1,
-                        max_match,
-                    ) {
-                        runs.push((long_length as u32, long_distance));
-                    }
-                }
+                push_long_range_hit(lr_q, data, s0, e0, pos, max_match, runs);
             },
         )
     } else {
@@ -1398,7 +1453,6 @@ fn mt_slice_symbols_row_index(
     state.last_length = last_length;
     symbols
 }
-
 /// The walk over the position-indexed four-byte chain (`RAR_RS_PREV4`).
 ///
 /// Same parser and same candidate contract as
@@ -1448,51 +1502,13 @@ fn mt_slice_symbols_prev4(
         lazy,
         |pos, _cache, runs| {
             super::parse::prev4_collect(chain, data, pos, reach.min(pos), max_match, depth, runs);
-            if let Some((long_range, near_reach, anchor)) = lr_q
-                && pos + 4 <= e0
-            {
-                let chunk_off = pos - s0;
-                if let Some((long_distance, long_length)) = long_range.find_from(
-                    &data[s0..e0],
-                    chunk_off,
-                    anchor,
-                    near_reach + chunk_off + 1,
-                    max_match,
-                ) {
-                    runs.push((long_length as u32, long_distance));
-                }
-            }
+            push_long_range_hit(lr_q, data, s0, e0, pos, max_match, runs);
         },
     );
     state.dist_cache = dist_cache;
     state.last_length = last_length;
     symbols
 }
-
-/// Filter records owned by one slice `[from, to)`, as deltas from the slice
-/// start — the position the reader has produced when it decodes the slice's
-/// first symbol.
-///
-/// Splitting this way keeps every record within one slice of the bytes it
-/// transforms, which the reader requires: it resolves `BlockStart` modulo the
-/// window from the current produced position, so front-loading the member's
-/// records at offset zero only works while the dictionary covers the member.
-fn slice_records(records: &[FilterSpec], from: usize, to: usize) -> Vec<Symbol> {
-    records
-        .iter()
-        .filter(|f| {
-            let start = f.block_start as usize;
-            start >= from && start < to
-        })
-        .map(|f| Symbol::Filter {
-            block_start: (f.block_start as usize).saturating_sub(from) as u32,
-            block_length: f.block_length,
-            filter_type: f.filter_type,
-            channels: f.channels,
-        })
-        .collect()
-}
-
 /// Encode one worker slice `[s0, e0)` of [`encode_chunked_mt`].
 ///
 /// Each worker runs the MT low-step parse (hash-chain greedy+lazy over the
@@ -1555,7 +1571,6 @@ fn encode_mt_slice(
         v.extend_from_slice(&data[..s0]);
         v
     };
-
     // The worker state is reused across waves; each slice is a fresh
     // frame (tail context as lookbehind, empty repeat-distance cache — a
     // documented divergence from the sequential path — plus the `chain_parts`
@@ -1635,7 +1650,6 @@ fn encode_mt_slice(
         lead.append(&mut symbols);
         symbols = lead;
     }
-
     let mut out = Vec::new();
     let mut bs = 0usize;
     while bs < symbols.len() {
@@ -1646,7 +1660,6 @@ fn encode_mt_slice(
     }
     SliceOut::Bytes(out)
 }
-
 /// MT-only low-step parse for one worker slice (see [`encode_chunked_mt`]):
 /// the hash-chain greedy+lazy search over the slice frame instead of the
 /// optimal BT4 parse. The near matches come from a fresh chain finder over
@@ -1659,8 +1672,8 @@ fn encode_mt_slice(
 /// multi-pass pricing. MT output diverges from the sequential bytes
 /// (already an accepted, documented divergence); the sequential path never
 /// reaches here.
-#[cfg(feature = "parallel")]
 #[allow(clippy::too_many_arguments)] // the slice plus the chain tier's four dials
+#[cfg(feature = "parallel")]
 fn mt_slice_symbols_low_step(
     state: &mut EncoderState,
     slice: MtSlice<'_>,
@@ -1687,7 +1700,6 @@ fn mt_slice_symbols_low_step(
     let mut combined = Vec::with_capacity(tl + (e0 - s0));
     combined.extend_from_slice(tail_ctx);
     combined.extend_from_slice(&data[s0..e0]);
-
     // WinRAR-m3 style: the low-step tier runs a hard-capped chain walk, not
     // the tree's ~log descent. A budget near the level's chain_len inherits
     // the exact failure the tree replaced (96-step chains on dense x86 are
@@ -1711,7 +1723,6 @@ fn mt_slice_symbols_low_step(
             finder.insert(pos);
         }
     }
-
     if walk {
         let mut dist_cache = [0u32; DIST_CACHE_SIZE];
         let mut last_length = 0u32;
@@ -1747,7 +1758,6 @@ fn mt_slice_symbols_low_step(
     } else {
         None
     };
-
     let mut dist_cache = [0u32; DIST_CACHE_SIZE];
     let mut last_length = 0u32;
     let symbols = find_matches_in_range(
@@ -1763,4 +1773,26 @@ fn mt_slice_symbols_low_step(
     );
     state.chain_parts = Some(finder.into_parts());
     symbols
+}
+/// Fold the buffered cross-chunk match material into the long-range table.
+///
+/// The streaming writer keeps matches that span a window boundary in
+/// `EncoderState`; when they were not consumed by the previous call their
+/// offsets are relative to the old window. Folding replays them as skipped
+/// bytes plus a push so the next window's positions stay aligned.
+#[cfg_attr(not(feature = "parallel"), allow(unused_variables))]
+pub(super) fn fold_pending(state: &mut EncoderState, long_range: bool) {
+    // Without long-range history there is nothing to fold: the serial path
+    // never builds one, and pending matches are already absolute.
+    #[cfg(feature = "parallel")]
+    {
+        let skipped = std::mem::take(&mut state.pending_skipped);
+        let pending = std::mem::take(&mut state.pending);
+        if long_range && let Some(lr) = state.long_range.as_mut() {
+            if skipped > 0 {
+                lr.skip(skipped);
+            }
+            lr.push(&pending);
+        }
+    }
 }
