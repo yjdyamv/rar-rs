@@ -137,7 +137,7 @@ fn write_streamed_payload(
 ) -> RarResult<()> {
     let file_crc = plan.file_crc;
     let has_time_record = super::emit::file_time_record(&plan.extra_data).is_some();
-    let (mtime, file_flags) = super::add::rar5_time_fields(
+    let (mtime, file_flags) = super::add::meta::rar5_time_fields(
         cx,
         plan.mtime,
         FILE_FLAG_TIME_UNIX | FILE_FLAG_CRC32,

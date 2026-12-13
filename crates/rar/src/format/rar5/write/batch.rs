@@ -13,7 +13,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "parallel")]
-use super::add::{mtime_record, owner_extra_cfg, time_extra_cfg, unix_time_secs_u32};
+use super::add::meta::{mtime_record, owner_extra_cfg, time_extra_cfg, unix_time_secs_u32};
 #[cfg(feature = "parallel")]
 use super::layout::{DICT_BASE_FLOOR, dict_params_for, sample_is_incompressible};
 #[cfg(feature = "parallel")]

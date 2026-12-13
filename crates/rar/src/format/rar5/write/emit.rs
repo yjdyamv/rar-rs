@@ -118,7 +118,7 @@ pub(crate) fn write_file_entry(
 ) -> RarResult<()> {
     let file_crc = plan.file_crc;
     let has_time_record = file_time_record(&plan.extra_data).is_some();
-    let (mtime, file_flags) = super::add::rar5_time_fields(
+    let (mtime, file_flags) = super::add::meta::rar5_time_fields(
         cx,
         plan.mtime,
         FILE_FLAG_TIME_UNIX | FILE_FLAG_CRC32,
@@ -365,7 +365,7 @@ pub(super) fn write_split_member(
         // full encryption record), so a chunk sized by the mid estimate
         // alone can turn out to be the last one and overflow the volume
         // by the extra-record delta. Budget against both.
-        let (chunk_mtime, chunk_flags) = super::add::rar5_time_fields(
+        let (chunk_mtime, chunk_flags) = super::add::meta::rar5_time_fields(
             cx,
             plan.mtime,
             FILE_FLAG_TIME_UNIX | FILE_FLAG_CRC32,
@@ -453,7 +453,7 @@ pub(super) fn write_split_member(
 
         let chunk_crc = phase(cx, SplitPhase::Crc, offset, chunk_size, is_last)? as u32;
 
-        let (final_mtime, final_flags) = super::add::rar5_time_fields(
+        let (final_mtime, final_flags) = super::add::meta::rar5_time_fields(
             cx,
             plan.mtime,
             FILE_FLAG_TIME_UNIX | FILE_FLAG_CRC32,
