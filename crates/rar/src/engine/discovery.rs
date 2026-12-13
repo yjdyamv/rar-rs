@@ -301,43 +301,35 @@ pub fn discover_volumes(path: &Path) -> Vec<PathBuf> {
         }
     }
 
-    // Check if path itself names a single-volume file that has a .part1.rar
-    // sibling
+    // Check if path itself names a single-volume file that has a
+    // `{base}.part1.rar` (or SFX) first volume beside it. A caller naming the
+    // base (`set.rar`) must still find the set, and so must one naming a
+    // middle part.
     if let Some(stem) = path.file_stem() {
-        let part1 = parent.join(with_name_suffix(stem, ".part1.rar"));
-        if let Some(part1) = index.resolve(&part1)
-            && part1 != path
-        {
-            return discover_volumes(&part1);
+        let first_volume = |suffix: &str| -> Option<std::path::PathBuf> {
+            let probe = index.resolve(&parent.join(with_name_suffix(stem, suffix)))?;
+            (probe != path).then_some(probe)
+        };
+        if let Some(first) = first_volume(".part1.rar") {
+            return discover_volumes(&first);
         }
         // An SFX set's first volume is `{base}.part1.exe` (Windows) or
-        // `{base}.part1.sfx` (elsewhere); a caller naming the base
-        // (`set.rar`) must still find it.
+        // `{base}.part1.sfx` (elsewhere).
         for extension in ["exe", "sfx"] {
-            let part1_sfx = parent.join(with_name_suffix(stem, &format!(".part1.{extension}")));
-            if let Some(part1) = index.resolve(&part1_sfx)
-                && part1 != path
-            {
-                return discover_volumes(&part1);
+            if let Some(first) = first_volume(&format!(".part1.{extension}")) {
+                return discover_volumes(&first);
             }
         }
-        // Also probe zero-padded first volumes ({stem}.part01.rar ..
-        // part0001.rar): sets written with 10+ volumes now carry the
-        // padding themselves, and a caller may pass the base name.
+        // Padded first volumes ({stem}.part01.rar … part0001.rar) exist too:
+        // sets written with 10+ volumes carry the padding themselves.
         for width in 2..=4 {
-            let suffix = format!(".part{:0width$}.rar", 1, width = width);
-            let probe = parent.join(with_name_suffix(stem, &suffix));
-            if let Some(probe) = index.resolve(&probe)
-                && probe != path
-            {
-                return discover_volumes(&probe);
+            let rar = format!(".part{:0width$}.rar", 1, width = width);
+            if let Some(first) = first_volume(&rar) {
+                return discover_volumes(&first);
             }
-            let exe_suffix = format!(".part{:0width$}.exe", 1, width = width);
-            let probe = parent.join(with_name_suffix(stem, &exe_suffix));
-            if let Some(probe) = index.resolve(&probe)
-                && probe != path
-            {
-                return discover_volumes(&probe);
+            let exe = format!(".part{:0width$}.exe", 1, width = width);
+            if let Some(first) = first_volume(&exe) {
+                return discover_volumes(&first);
             }
         }
     }
