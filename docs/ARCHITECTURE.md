@@ -137,7 +137,8 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 - `format/rar5/` — 内部（`wire` 导出受支持子集）：常量与词汇（`mod.rs`）、
   `create.rs`（字典字段策略）、
   `headers/{parse,serialize,locator,quick_open,encrypt}`、
-  `payload.rs`（MemberDecoder）、`blake2sp.rs`、`extract/` （读路径
+  `payload.rs`（MemberDecoder）、`blake2sp.rs`（标量 + AVX2／SSE2／NEON
+  内核）、`extract/` （读路径
   `open`/`solid`/`decode`/`verify`；`members`/`dest`/`read` 在
   `format/shared/extract/`）、`write/{mod,add,emit,stream,batch,engine, filter_policy,layout}`。
 - `format/rar4/` — 内部：老容器族。`envelope.rs` 是块信封与 `-hp`

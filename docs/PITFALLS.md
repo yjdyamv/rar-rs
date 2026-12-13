@@ -187,6 +187,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   成员发（`build_member_ext_time`），四条发射路径都走它。
 - **`-htb` 下 BLAKE2sp 记录取代 CRC32 字段**（不是并存）：序列化器顺带清
   `FILE_FLAG_CRC32`，否则每成员比官方多 4 字节。
+- **BLAKE2sp 的叶节点是懒压缩**：满 64 字节的 `update` 只填 `buf`，要等下一块
+  或 `finalize` 才 `compress`。向量内核必须复刻这个时序（先压上一组、再缓存本
+  组），否则 `t`/`buf`/`buflen` 与标量路径分叉，512 字节起归档哈希就错。
 - **`-rr` 三种形式**：裸 `-rr<N>` 是 legacy RAR4 的 parity **扇区数**，`-rr<N>%`
   是受保护前缀的百分比，裸 `-rr` 是官方默认 3%。RAR5
   记录只按百分比定尺，故裸数字在 RAR5 上按百分比解释。
@@ -1037,9 +1040,10 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `cfg(target_arch)`（决定这段代码编不编进来）和
   `is_*_feature_detected!`（决定运行时走不走它），回落路径必须存在且逐字节相同。0.17
   里那个 `simd` 特性门控的其实只是 `filters.rs` 里一个 16 字节数组窗口，`wide`
-  删掉后它成了空开关，于是整个特性退役；真正的 `pshufb`
-  校验行、`mod neon`、`prefetcht0`／`prfm` 从来只按 `target_arch` 编译。同理，32
-  位 x86 的 addon 与 CLI 也是发布产物，`ssse3` 的门控必须写成
+  删掉后它成了空开关，于是整个特性退役；真正的 `pshufb` 校验行、BLAKE2sp 的
+  `avx2`／`sse2`／`neon` 内核、`prefetcht0`／`prfm` 从来
+  只按 `target_arch` 编译（x86 上 `avx2`／`sse2` 再叠运行时检测）。同理，32 位
+  x86 的 addon 与 CLI 也是发布产物，`ssse3` 的门控必须写成
   `any(target_arch = "x86", target_arch = "x86_64")`，否则 win32-ia32
   静默拿标量核。NEON 只在 AArch64 是基线，ARMv7 上可选，不能照抄。
 - **别在签名里写 `libc::time_t`**：musl 1.2 把它从 32 位移到 64 位，libc crate
