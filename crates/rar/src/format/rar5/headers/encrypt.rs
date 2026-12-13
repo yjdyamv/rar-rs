@@ -6,10 +6,7 @@
 //! encryption parameters.
 
 use crate::crypto::EncryptionParams;
-use crate::crypto::rar50::{
-    ENCR_FLAG_CHECKSUM, ENCR_IV_SIZE, ENCR_KEY_SIZE, ENCR_SALT_SIZE, ENCR_VERSION_AES256,
-    MAX_KDF_COUNT_LOG, check_encr_flags,
-};
+use crate::crypto::rar50::{ENCR_KEY_SIZE, ENCR_VERSION_AES256};
 use crate::error::{RarError, RarResult};
 use crate::vint;
 
@@ -23,74 +20,14 @@ use super::RawBlock;
 pub(crate) fn parse_archive_encrypt_header(raw: &RawBlock) -> RarResult<EncryptionParams> {
     let data = &raw.header_data;
     let mut offset = 0;
-
-    // Skip block_type and block_flags (already parsed, but stored in header_data)
-    let (_, n) = vint::decode_from_slice(data, offset)
-        .map_err(|e| RarError::format(format!("block type: {e}")))?;
-    offset += n;
-    let (_, n) = vint::decode_from_slice(data, offset)
-        .map_err(|e| RarError::format(format!("block flags: {e}")))?;
-    offset += n;
-
-    // Encryption-specific fields
-    let (version, n) = vint::decode_from_slice(data, offset)
-        .map_err(|e| RarError::format(format!("encr version: {e}")))?;
-    offset += n;
-    if version > u64::from(ENCR_VERSION_AES256) {
-        return Err(RarError::format(format!(
-            "unsupported encryption version {version}"
-        )));
+    // block_type and block_flags are already parsed, but still sit at the
+    // front of `header_data`.
+    for field in ["block type", "block flags"] {
+        let (_, n) = vint::decode_from_slice(data, offset)
+            .map_err(|e| RarError::format(format!("{field}: {e}")))?;
+        offset += n;
     }
-    let (flags, n) = vint::decode_from_slice(data, offset)
-        .map_err(|e| RarError::format(format!("encr flags: {e}")))?;
-    offset += n;
-    check_encr_flags(flags)?;
-
-    if offset >= data.len() {
-        return Err(RarError::format("truncated encryption header"));
-    }
-    let strength = data[offset];
-    offset += 1;
-    if strength > MAX_KDF_COUNT_LOG {
-        return Err(RarError::format(format!(
-            "encryption strength {strength} exceeds maximum {MAX_KDF_COUNT_LOG}"
-        )));
-    }
-
-    if offset + ENCR_SALT_SIZE > data.len() {
-        return Err(RarError::format("truncated encryption header salt"));
-    }
-    let mut salt = [0u8; ENCR_SALT_SIZE];
-    salt.copy_from_slice(&data[offset..offset + ENCR_SALT_SIZE]);
-    offset += ENCR_SALT_SIZE;
-
-    let checksum = if flags & u64::from(ENCR_FLAG_CHECKSUM) != 0 {
-        if data.len().saturating_sub(offset) < 12 {
-            return Err(RarError::format(
-                "truncated encryption header password check value",
-            ));
-        }
-        let mut ck = [0u8; 12];
-        ck.copy_from_slice(&data[offset..offset + 12]);
-        Some(ck)
-    } else {
-        None
-    };
-
-    // Archive-level encryption header doesn't have its own IV —
-    // each subsequent block carries its own IV.
-    let iv = [0u8; ENCR_IV_SIZE];
-    let iterations = 1u32 << strength;
-
-    Ok(EncryptionParams {
-        version: u8::try_from(version).map_err(|_| RarError::format("encr version"))?,
-        flags: u8::try_from(flags).map_err(|_| RarError::format("encr flags"))?,
-        strength,
-        salt,
-        iv,
-        checksum,
-        iterations,
-    })
+    EncryptionParams::parse_at(data, offset, false, "header")
 }
 
 /// Parse an archive encryption header block (type 0x04) that has already been
@@ -149,7 +86,7 @@ pub(crate) fn build_archive_encrypt_header_block(params: &EncryptionParams) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::rar50::ENCR_FLAG_HASH_MAC;
+    use crate::crypto::rar50::{ENCR_FLAG_CHECKSUM, ENCR_FLAG_HASH_MAC, ENCR_SALT_SIZE};
 
     /// The archive-level encryption header as a raw block:
     /// `[type][flags][version][encr flags][strength][salt][checksum?]`.

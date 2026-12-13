@@ -378,10 +378,23 @@ pub struct EncryptionParams {
 }
 
 impl EncryptionParams {
-    /// Parse encryption parameters from the extra area encryption record bytes.
-    pub fn from_extra_bytes(data: &[u8]) -> RarResult<Self> {
-        let mut offset = 0;
-
+    /// Parse one encryption record: `[vint version] [vint flags] [u8 strength]
+    /// [salt]`, then the IV when `has_iv`, then the password check value when
+    /// the flags announce one.
+    ///
+    /// The archive-level header block has no IV of its own — every block after
+    /// it carries one — so `has_iv` is false there and `iv` comes back zeroed.
+    /// `what` names the record in the error text: "record" for a file header's
+    /// extra area, "header" for the archive-level block.
+    ///
+    /// A check value the flags announce must be complete: reading a truncated
+    /// one as "no check" would let any password through.
+    pub(crate) fn parse_at(
+        data: &[u8],
+        mut offset: usize,
+        has_iv: bool,
+        what: &str,
+    ) -> RarResult<Self> {
         let (version, n) = vint::decode_from_slice(data, offset)
             .map_err(|e| RarError::format(format!("encr version: {e}")))?;
         offset += n;
@@ -396,7 +409,7 @@ impl EncryptionParams {
         check_encr_flags(flags)?;
 
         if offset >= data.len() {
-            return Err(RarError::format("truncated encryption record"));
+            return Err(RarError::format(format!("truncated encryption {what}")));
         }
         let strength = data[offset];
         offset += 1;
@@ -406,37 +419,30 @@ impl EncryptionParams {
             )));
         }
 
-        if offset + ENCR_SALT_SIZE > data.len() {
-            return Err(RarError::format("truncated salt"));
-        }
+        let take = |offset: usize, out: &mut [u8], field: &str| -> RarResult<usize> {
+            let end = offset + out.len();
+            let Some(slice) = data.get(offset..end) else {
+                return Err(RarError::format(format!(
+                    "truncated encryption {what} {field}"
+                )));
+            };
+            out.copy_from_slice(slice);
+            Ok(end)
+        };
+
         let mut salt = [0u8; ENCR_SALT_SIZE];
-        salt.copy_from_slice(&data[offset..offset + ENCR_SALT_SIZE]);
-        offset += ENCR_SALT_SIZE;
-
-        if offset + ENCR_IV_SIZE > data.len() {
-            return Err(RarError::format("truncated IV"));
-        }
+        offset = take(offset, &mut salt, "salt")?;
         let mut iv = [0u8; ENCR_IV_SIZE];
-        iv.copy_from_slice(&data[offset..offset + ENCR_IV_SIZE]);
-        offset += ENCR_IV_SIZE;
-
+        if has_iv {
+            offset = take(offset, &mut iv, "IV")?;
+        }
         let checksum = if flags & u64::from(ENCR_FLAG_CHECKSUM) != 0 {
-            // A flagged check value must be complete: treating a truncated
-            // one as "no check" would make `verify_password` accept any
-            // password for the member.
-            if data.len().saturating_sub(offset) < 12 {
-                return Err(RarError::format(
-                    "truncated encryption password check value",
-                ));
-            }
-            let mut ck = [0u8; 12];
-            ck.copy_from_slice(&data[offset..offset + 12]);
-            Some(ck)
+            let mut check = [0u8; 12];
+            take(offset, &mut check, "password check value")?;
+            Some(check)
         } else {
             None
         };
-
-        let iterations = 1u32 << strength;
 
         Ok(EncryptionParams {
             version: version as u8,
@@ -445,8 +451,13 @@ impl EncryptionParams {
             salt,
             iv,
             checksum,
-            iterations,
+            iterations: 1u32 << strength,
         })
+    }
+
+    /// Parse encryption parameters from the extra area encryption record bytes.
+    pub fn from_extra_bytes(data: &[u8]) -> RarResult<Self> {
+        Self::parse_at(data, 0, true, "record")
     }
 
     /// True when checksums in this archive are MAC'd with the hash key
