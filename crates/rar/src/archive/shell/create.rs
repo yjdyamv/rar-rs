@@ -1,0 +1,205 @@
+use super::*;
+
+impl RarArchive {
+    /// Create a new RAR archive with explicit options (overwrites an
+    /// existing file).
+    ///
+    /// This is the full-featured constructor: `solid`, `quick_open` and
+    /// `blake2` options can be combined with passwords, header encryption,
+    /// recovery records and volume sizes.
+    ///
+    /// The archive data is staged in a temporary sibling file and moved to
+    /// `path` only when [`Self::close`] succeeds, so an aborted or failed
+    /// write never leaves a partial archive at `path`.
+    pub(crate) fn create_with_options(
+        path: impl AsRef<Path>,
+        opts: crate::options::CreateOptions,
+    ) -> RarResult<Self> {
+        let path = path.as_ref().to_path_buf();
+        let mut archive = Self::new_with_options(path.clone(), opts)?;
+        if let Err(error) = archive.open_write() {
+            archive.abort();
+            return Err(with_io_path("create", &path, error));
+        }
+        Ok(archive)
+    }
+
+    /// Create an archive writing into a caller-provided seekable sink
+    /// (test seam; `Cursor<Vec<u8>>` gives an in-memory archive). The sink
+    /// can be recovered with [`Self::finish_into_sink`] after closing.
+    #[cfg(test)]
+    pub(crate) fn create_with_sink(
+        path: PathBuf,
+        opts: crate::options::CreateOptions,
+        sink: Box<dyn ArchiveStream>,
+    ) -> RarResult<Self> {
+        if opts.volume_size.is_some() {
+            return Err(RarError::unsupported(
+                "in-memory sinks are single-volume only",
+            ));
+        }
+        if opts.compression.is_rar13() {
+            return Err(RarError::unsupported(
+                "in-memory sinks are not supported for RAR 1.3/1.4 archives",
+            ));
+        }
+        if opts.recovery_volumes_percent.is_some() || opts.recovery_volume_count.is_some() {
+            return Err(RarError::unsupported(
+                "recovery volumes require files on disk",
+            ));
+        }
+        let mut archive = Self::new_with_options(path, opts)?;
+        archive.stream = Some(sink);
+        archive.write_signature()?;
+        archive.write_archive_encryption_header_if_needed()?;
+        archive.write_archive_header()?;
+        Ok(archive)
+    }
+
+    /// Validate options and build the archive state (without opening the
+    /// stream).
+    pub(crate) fn new_with_options(
+        path: PathBuf,
+        mut opts: crate::options::CreateOptions,
+    ) -> RarResult<Self> {
+        // Zero asks for no record at all: WinRAR prints "Adjusting rr0% value
+        // to 0" and stores nothing, while both records have a floor (one RAR5
+        // shard, two RAR4 sectors), so a stored 0 would otherwise write a
+        // record nobody asked for — or fail the RAR5 close on a zero shard
+        // count. Normalized once here so every read of these fields below
+        // (option validation, the record itself, the volume budget) agrees.
+        opts.recovery_percent = opts.recovery_percent.filter(|percent| *percent > 0);
+        opts.recovery_sectors = opts.recovery_sectors.filter(|sectors| *sectors > 0);
+        opts.validate()?;
+        let is_rar4 = opts.compression.is_legacy();
+        let is_rar13 = opts.compression.is_rar13();
+        // Family-specific policy (options a container cannot express) is
+        // validated through the one seam both write surfaces share, so this
+        // layer carries no duplicated rule set and reports the same
+        // `InvalidOption` the typed `WriterOptions` surface does.
+        crate::archive::create::validate_write_options(
+            opts.compression,
+            &crate::archive::create::WriteOptionFlags::from_create(&opts),
+        )?;
+        // Header encryption is supported for multi-volume archives: every
+        // volume starts with the plaintext encryption header and all
+        // subsequent blocks are `[IV][AES-256-CBC header]` (WinRAR -hp
+        // convention). `validate` still rejects header encryption without a
+        // password, a zero volume size, and recovery volumes without a volume
+        // size. Quick-open combines with both volumes and header encryption:
+        // each volume's QO record is sealed under the archive key.
+        // Automatic mode still reserves the locator, so it turns the "quick
+        // open is on" switch on too and only gates the record itself.
+        let quick_open = opts.quick_open || opts.quick_open_auto;
+        let quick_open_auto = opts.quick_open_auto;
+        // WinRAR sizes the locator's offset fields from an estimate of the
+        // archive's input size — the sum of the member sizes, measured against
+        // 6.23: a 600-byte input still gets 4-byte fields when it compresses to
+        // 103 bytes, a 100 000-byte input gets 5 when it compresses to 161, and
+        // a 200 000-byte input split into 20 KiB volumes still gets 5 (the
+        // volume size, which would say 4, plays no part). Callers hand the
+        // total over as [`CreateOptions::estimated_size`].
+        let offset_width = opts
+            .estimated_size
+            .map(crate::format::rar5::headers::locator::locator_offset_width);
+
+        let archive = RarArchive {
+            path,
+            mode: Mode::Write,
+            finalize_started: false,
+            entries: Vec::new(),
+            sfx_offset: 0,
+            family: if is_rar13 {
+                crate::detect::ArchiveFamily::Rar13
+            } else if is_rar4 {
+                crate::detect::ArchiveFamily::Rar15To40
+            } else {
+                crate::detect::ArchiveFamily::Rar50Plus
+            },
+            archive_solid: false,
+            stream: None,
+            password: opts.password,
+            header_encryption: opts.encrypt_headers,
+            kdf_strength: opts.kdf_strength,
+            archive_encr: None,
+            archive_keys: None,
+            recovery_percent: opts.recovery_percent,
+            recovery_sectors: opts.recovery_sectors,
+            recovery_volumes_percent: opts.recovery_volumes_percent,
+            recovery_volumes_count: opts.recovery_volume_count,
+            cancel: None,
+            volume_paths: Vec::new(),
+            progress: None,
+            progress_member: 0,
+            volume_start: None,
+            read: None,
+            write: Some(WriteState {
+                solid: SolidChain {
+                    mode: opts.solid,
+                    reset: opts.solid_reset,
+                    last_ext: None,
+                    encoder_state: None,
+                    chain_dict: None,
+                    rar4_encoder: None,
+                    legacy_encoder: None,
+                    rar4_unp_ver: if is_rar4 {
+                        opts.compression.to_unp_ver().unwrap_or(29)
+                    } else {
+                        0
+                    },
+                    rar4_run_has_member: false,
+                    rar4_dict_bits: None,
+                    rar4_dict_bits_cap: opts.rar4_dict_bits,
+                },
+                rar4: Rar4Append::default(),
+                compression: CompressionSettings {
+                    threads: opts.threads,
+                    dict_size_log: opts.dict_size_log,
+                    dict_size_bytes: opts.dict_size_bytes,
+                    force_v70: opts.force_v70,
+                    dict_basis: None,
+                    filters: opts.filters,
+                },
+                meta: MetadataSettings {
+                    ctime: opts.save_ctime,
+                    atime: opts.save_atime,
+                    mtime: opts.save_mtime,
+                    owner: opts.save_owner,
+                    streams: opts.save_streams,
+                    ignore_attributes: opts.ignore_attributes,
+                    save_archive_metadata: opts.save_archive_metadata,
+                    archive_metadata_time: opts.archive_metadata_time,
+                    archive_metadata_base: opts.archive_metadata_base,
+                    time_precision_seconds: opts.time_precision_seconds,
+                    blake2: opts.blake2,
+                },
+                locator: LocatorState {
+                    quick_open,
+                    quick_open_auto,
+                    quick_open_hit: false,
+                    volume_data_run: 0,
+                    offset_width,
+                    quick_open_entries: Vec::new(),
+                    qo_offset_field_pos: None,
+                    main_header_start: None,
+                    rr_offset_field_pos: None,
+                },
+                output: OutputState {
+                    pending: None,
+                    volume_size: opts.volume_sizes.first().copied().or(opts.volume_size),
+                    volume_sizes: opts.volume_sizes.clone(),
+                    recovery_ratio: None,
+                    old_numbering: opts.old_numbering,
+                    demote_single_volume: opts.demote_single_volume,
+                    current_volume: 0,
+                    bytes_written: 0,
+                    rar13_header_pending: false,
+                },
+                append_volume_size: None,
+            }),
+        };
+        Ok(archive)
+    }
+
+    // ── Progress ──────────────────────────────────────────────────────────
+}

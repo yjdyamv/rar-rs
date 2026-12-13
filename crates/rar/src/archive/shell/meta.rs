@@ -1,0 +1,102 @@
+use super::*;
+
+impl RarArchive {
+    /// The writer version that reproduces this archive's container when its
+    /// members are re-emitted ("plain `a` never changes the format").
+    ///
+    /// The member `unp_ver` alone is not enough: RAR 3.0+ containers store
+    /// STORE members as `unp_ver 20`, while a genuine RAR 2.0 archive has no
+    /// `ENDARC_HEAD` block. The end block (or a member already at 29+) marks
+    /// the modern container; anything else is the oldest member's era.
+    pub(crate) fn container_version(&self) -> crate::version::ArchiveVersion {
+        use crate::version::ArchiveVersion;
+        if !self.is_rar4() {
+            return if self
+                .entries
+                .iter()
+                .any(|entry| entry.header.comp_version == 1)
+            {
+                ArchiveVersion::V70
+            } else {
+                ArchiveVersion::V50
+            };
+        }
+        let endarc = self
+            .read
+            .as_ref()
+            .is_some_and(|read| read.legacy.saw_endarc);
+        let newest = self
+            .entries
+            .iter()
+            .map(|entry| entry.header.unp_ver)
+            .max()
+            .unwrap_or(0);
+        if endarc || newest >= 29 {
+            return if newest >= 36 {
+                ArchiveVersion::V36
+            } else {
+                ArchiveVersion::V29
+            };
+        }
+        ArchiveVersion::from_unp_ver(newest).unwrap_or(ArchiveVersion::V20)
+    }
+
+    /// Original archive name and creation time saved by `-ams`, if the
+    /// archive carries the main-header metadata record.
+    ///
+    /// Header-encrypted archives are read with the password already set on
+    /// this handle (the main header sits behind the encryption block). RAR
+    /// 1.3–4 archives have no such record and return `Ok(None)`.
+    pub fn archive_metadata(&mut self) -> RarResult<Option<(String, std::time::SystemTime)>> {
+        if self.is_rar13() || self.is_legacy() {
+            return Ok(None);
+        }
+        let mut reader = File::open(&self.path).map_err(RarError::Io)?;
+        let main = crate::format::rar5::extract::open::read_main_header(self, &mut reader)?;
+        let Some((secs, ns)) = main.parsed.original_time else {
+            return Ok(None);
+        };
+        let name = main.parsed.original_name.unwrap_or_default();
+        let time = std::time::UNIX_EPOCH + std::time::Duration::new(secs, ns);
+        Ok((!name.is_empty()).then_some((name, time)))
+    }
+
+    /// Inline recovery-record strength of the opened archive, for the
+    /// recreate paths that rebuild an archive from scratch (`rar a` replacing
+    /// its last member). The scan reads block headers only.
+    pub(crate) fn inline_recovery_record(&mut self) -> RarResult<Option<RecoveryRecord>> {
+        if self.is_rar13() {
+            return Ok(None);
+        }
+        if self.is_legacy() {
+            let password = self.password.as_deref().filter(|pw| !pw.is_empty());
+            let scan = crate::recovery::legacy_rr::scan_protect_file(
+                &self.path,
+                password.map(str::as_bytes),
+            )?;
+            return Ok(scan
+                .protect
+                .map(|protect| RecoveryRecord::Sectors(protect.rec_sectors)));
+        }
+        let mut reader = File::open(&self.path).map_err(RarError::Io)?;
+        let file_len = reader.metadata().map_err(RarError::Io)?.len();
+        crate::format::rar5::extract::open::read_main_header(self, &mut reader)?;
+        let mut blocks = BlockCursor::new(
+            file_len,
+            crate::format::rar5::extract::verify::archive_block_key(self)?,
+        );
+        while let Some(meta) = blocks.next(&mut reader)? {
+            if meta.block_type == BLOCK_TYPE_SERVICE_HEADER {
+                let name = parse_service_block_name(&meta.raw.header_data)?;
+                if name.as_deref() == Some("RR") {
+                    return Ok(parse_service_recovery_percent(&meta.raw.header_data)
+                        .map(RecoveryRecord::Percent));
+                }
+            }
+            if meta.block_type == BLOCK_TYPE_END_ARCHIVE {
+                break;
+            }
+        }
+        Ok(None)
+    }
+}
