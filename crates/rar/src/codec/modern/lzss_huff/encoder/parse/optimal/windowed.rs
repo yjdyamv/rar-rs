@@ -148,6 +148,12 @@ pub(crate) fn windowed_priced_parse<F>(
     last_length: &mut u32,
     limits: super::super::MatchLimits,
     lr: Option<(&match_finder::LongRange, usize, usize)>,
+    // Price each block with the previous block's code-length table. `false`
+    // prices every block from the flat first-pass estimate, which is what the
+    // test measuring the hand-off compares against. It is a parameter rather
+    // than a process switch: an encode running on one test's thread must not
+    // change the bytes another test is producing at the same time.
+    price_carry: bool,
     // Two-phase mode: collect the parsed `(length, distance)` runs here and
     // return no symbols, so the caller can re-adjudicate distances against a
     // continuous repeat cache after every slice has been parsed (ADR 0012).
@@ -184,7 +190,6 @@ where
     // costs no second DP. The first block of a slice has no predecessor and
     // keeps the estimate; that keeps slices independent, which is what makes
     // them parallel at all.
-    let carry = !PRICE_CARRY_DISABLED.load(Ordering::Relaxed);
     let mut carried: Option<TokenPrices> = None;
     // Re-used across the slice's blocks: a `BlockMatches` costs a `starts`
     // entry per position and the DP tables 32 bytes per position.
@@ -251,7 +256,7 @@ where
             &mut state,
             variant,
         );
-        if carry {
+        if price_carry {
             let (nc_l, dc_l, ldc_l, rc_l) = prices_from_frequencies(&nc, &dc, &ldc, &rc);
             carried = Some(TokenPrices::new(&nc_l, &dc_l, &ldc_l, &rc_l));
         }
@@ -265,11 +270,3 @@ where
     symbols
 }
 
-/// Test seam: stop a DP block from handing its price table to the next one,
-/// so a test can measure what the hand-off buys.
-pub(crate) static PRICE_CARRY_DISABLED: AtomicBool = AtomicBool::new(false);
-
-#[cfg(test)]
-pub(crate) fn set_price_carry_enabled(enabled: bool) {
-    PRICE_CARRY_DISABLED.store(!enabled, Ordering::Relaxed);
-}

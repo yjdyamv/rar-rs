@@ -402,6 +402,7 @@ mod long_range_anchor_tests {
                 variant: ArchiveVersion::V50,
             },
             Some((&lr, 0, entry)),
+            true,
             Some(&mut runs),
             |_pos, _cache, _runs| {},
         );

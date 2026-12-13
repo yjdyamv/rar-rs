@@ -91,8 +91,6 @@ pub(crate) use collect::fast_path_seam_used;
 #[cfg(test)]
 pub(crate) use collect::set_fast_path_enabled;
 pub(crate) use collect::{SearchState, ShortFinder};
-#[cfg(all(test, feature = "parallel"))]
-pub(crate) use optimal::set_price_carry_enabled;
 #[cfg(feature = "parallel")]
 pub(crate) use optimal::{EncoderMatchState, convert_tokens};
 #[cfg(feature = "parallel")]

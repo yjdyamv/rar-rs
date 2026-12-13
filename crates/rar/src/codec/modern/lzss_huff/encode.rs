@@ -11,8 +11,6 @@ pub(crate) use super::encoder::encode_chunked_mt_with_progress;
 pub(crate) use super::encoder::encode_chunked_raw_with_lead;
 #[cfg(test)]
 pub(crate) use super::encoder::set_fast_path_enabled;
-#[cfg(all(test, feature = "parallel"))]
-pub(crate) use super::encoder::set_price_carry_enabled;
 pub(crate) use super::encoder::solid_filter_specs;
 pub use super::encoder::{
     DEFAULT_CHUNK_SIZE, EncoderState, FILTER_PROBE_LEN, FilterProbe, FilterSpec,

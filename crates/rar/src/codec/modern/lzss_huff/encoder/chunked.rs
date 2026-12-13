@@ -496,13 +496,67 @@ pub fn encode_chunked_mt(
     out
 }
 
-#[cfg(all(test, feature = "parallel"))]
-pub(crate) static DP_TIER_FORCED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+/// The parse choices a slice is allowed to make that production fixes, as one
+/// value instead of process globals.
+///
+/// Production always passes [`SliceToggles::PRODUCTION`]. The two tests that
+/// measure the priced DP's hand-off pass their own value through
+/// [`encode_chunked_mt_toggled`], because a global set by one test changes the
+/// bytes of every other encode running in the same process — that is how
+/// `writer_filter_policy_controls_member_filters` started failing intermittently
+/// once a second test encoded `-m4` data at the same time.
+#[cfg(feature = "parallel")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct SliceToggles {
+    /// Take the priced DP under `-m4`/`-m5` even with `RAR_RS_MT_DP` unset.
+    pub force_priced_dp: bool,
+    /// Price each DP block with the previous block's code-length table. Off
+    /// makes the blocks independent again, which is what a test comparing the
+    /// hand-off against the flat estimate needs.
+    pub price_carry: bool,
+}
 
+#[cfg(feature = "parallel")]
+impl SliceToggles {
+    /// The shipped configuration: no forcing, hand-off on.
+    pub(crate) const PRODUCTION: Self = Self {
+        force_priced_dp: false,
+        price_carry: true,
+    };
+}
+
+/// Multi-threaded encoding with the parse toggles chosen by the caller: the
+/// test seam for the two arms the priced-DP tests compare. Production goes
+/// through [`encode_chunked_mt`], which passes [`SliceToggles::PRODUCTION`].
 #[cfg(all(test, feature = "parallel"))]
-pub(crate) fn set_dp_tier(enabled: bool) {
-    DP_TIER_FORCED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+pub(crate) fn encode_chunked_mt_toggled(
+    data: &[u8],
+    method: u8,
+    dict_size_log: u8,
+    chunk_size: usize,
+    seed: &mut EncoderState,
+    threads: usize,
+    is_final: bool,
+    variant: ArchiveVersion,
+    toggles: SliceToggles,
+) -> Vec<u8> {
+    encode_chunked_mt_inner(
+        data,
+        EncodeSpec {
+            method,
+            dict_size_log,
+            chunk_size,
+            is_final,
+            variant,
+            filter_records: &[],
+        },
+        seed,
+        threads,
+        None,
+        None,
+        toggles,
+    )
+    .expect("MT encode cannot fail without a cancel flag")
 }
 
 /// Probe the solid chain's sampled long-range table at `pos`, keeping a hit.
@@ -633,6 +687,9 @@ struct MtJob<'a> {
     reach: usize,
     /// Lazy lookahead for the walk (see [`WALK_LAZY_MAX`]).
     walk_lazy: u32,
+    /// Carry each DP block's code-length table into the next block (see
+    /// [`SliceToggles::price_carry`]).
+    price_carry: bool,
     /// Shared read-only row index over the whole member (issue 15 step ③):
     /// every MT slice parses against it, which is what makes a slice
     /// self-sufficient. `None` selects the low-step chain tier (the fallback
@@ -729,8 +786,36 @@ pub(crate) fn encode_chunked_mt_with_progress(
     spec: EncodeSpec<'_>,
     seed: &mut EncoderState,
     threads: usize,
+    progress: Option<&mut dyn FnMut(u64, u64)>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> RarResult<Vec<u8>> {
+    encode_chunked_mt_inner(
+        data,
+        spec,
+        seed,
+        threads,
+        progress,
+        cancel,
+        SliceToggles::PRODUCTION,
+    )
+}
+
+/// The slice encoder with its parse toggles passed in. Everything in the crate
+/// goes through [`encode_chunked_mt_with_progress`]; [the two priced-DP tests]
+/// are the only other callers and pass their own [`SliceToggles`], so they never
+/// change another encode's bytes.
+///
+/// [`encode_chunked_mt_toggled`]: encode_chunked_mt_toggled
+#[allow(clippy::too_many_arguments)] // data, spec, seed, threads, progress, cancel, toggles
+#[cfg(feature = "parallel")]
+fn encode_chunked_mt_inner(
+    data: &[u8],
+    spec: EncodeSpec<'_>,
+    seed: &mut EncoderState,
+    threads: usize,
     mut progress: Option<&mut dyn FnMut(u64, u64)>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
+    toggles: SliceToggles,
 ) -> RarResult<Vec<u8>> {
     let EncodeSpec {
         method,
@@ -751,7 +836,7 @@ pub(crate) fn encode_chunked_mt_with_progress(
     // reach while 512 KB costs 1.27 pp — so the rungs widen with the level.
     // `RAR_RS_MT_WALK` forces the walk even over the DP.
     let force_walk = force_walk_requested();
-    let dp_rung = priced_dp_requested() && level >= 4;
+    let dp_rung = (toggles.force_priced_dp || priced_dp_requested()) && level >= 4;
     let walk_tier = force_walk || (level <= WALK_MAX_LEVEL && !dp_rung);
     // How far back the walk's candidates may reach. **Full window by default**:
     // capping it below `-md` silently drops matches the dictionary promises, and
@@ -1091,6 +1176,7 @@ pub(crate) fn encode_chunked_mt_with_progress(
                                 depth: row_depth,
                                 reach: walk_reach,
                                 walk_lazy: walk_lazy(),
+                                price_carry: toggles.price_carry,
                                 index: row_index_ref,
                                 prev4: chain_ref,
                                 is_last_block_of_member: is_final && k + 1 == n,
@@ -1299,14 +1385,10 @@ fn walk_lazy() -> u32 {
 /// `RAR_RS_MT_DP=1` puts the priced DP back under `-m4`/`-m5`: our best ratio
 /// (41.29% at `-m5` against the walk's 43.62%) for 1.7-2.1x the wall time.
 ///
-/// The environment is read once per process, which a test cannot vary; the
-/// seam below forces it instead (same shape as the other test switches).
+/// The environment is read once per process, which a test cannot vary; a test
+/// that needs the DP passes [`SliceToggles::force_priced_dp`] instead.
 #[cfg(feature = "parallel")]
 fn priced_dp_requested() -> bool {
-    #[cfg(test)]
-    if DP_TIER_FORCED.load(std::sync::atomic::Ordering::Relaxed) {
-        return true;
-    }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     crate::tuning::switch(&ON, "RAR_RS_MT_DP", false)
 }
@@ -1380,6 +1462,8 @@ fn mt_slice_symbols_row_index(
     reach: usize,
     // Lazy lookahead for the walk (see `WALK_LAZY_MAX`).
     lazy: u32,
+    // Carry each DP block's code-length table into the next block.
+    price_carry: bool,
     // Take the `-m1` walk instead of the priced DP.
     walk: bool,
     defer: Option<&mut Vec<(u32, u32)>>,
@@ -1443,6 +1527,7 @@ fn mt_slice_symbols_row_index(
                 variant,
             },
             lr_q,
+            price_carry,
             defer,
             |pos, _cache, runs| {
                 index.collect(data, pos, dict_size.min(pos), max_match, depth, runs)
@@ -1537,6 +1622,7 @@ fn encode_mt_slice(
         depth,
         reach,
         walk_lazy,
+        price_carry,
         index,
         prev4,
         is_last_block_of_member,
@@ -1619,12 +1705,21 @@ fn encode_mt_slice(
             depth,
             reach,
             walk_lazy,
+            price_carry,
             walk,
             Some(&mut tokens),
         ),
-        (Some(index), _, false) => {
-            mt_slice_symbols_row_index(state, slice, index, depth, reach, walk_lazy, walk, None)
-        }
+        (Some(index), _, false) => mt_slice_symbols_row_index(
+            state,
+            slice,
+            index,
+            depth,
+            reach,
+            walk_lazy,
+            price_carry,
+            walk,
+            None,
+        ),
         (None, Some(prev4), false) => {
             mt_slice_symbols_prev4(state, slice, prev4, depth, reach, walk_lazy)
         }

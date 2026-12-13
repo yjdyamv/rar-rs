@@ -28,7 +28,7 @@ pub(crate) use chunked::EncodeSpec;
 pub(crate) use chunked::encode_chunked_mt_with_progress;
 pub(crate) use chunked::encode_chunked_raw_with_lead;
 #[cfg(all(test, feature = "parallel"))]
-pub(crate) use chunked::set_dp_tier;
+pub(crate) use chunked::{SliceToggles, encode_chunked_mt_toggled};
 pub use chunked::{
     DEFAULT_CHUNK_SIZE, MT_MIN_MEMBER_SIZE, encode_chunked_mt, encode_chunked_raw, encode_raw,
     encode_with_progress_raw, mt_min_len,
@@ -45,8 +45,6 @@ pub(crate) use filter::{
 };
 #[cfg(test)]
 pub(crate) use parse::set_fast_path_enabled;
-#[cfg(all(test, feature = "parallel"))]
-pub(crate) use parse::set_price_carry_enabled;
 
 /// How many times the matchless fast path returned literals without running
 /// the pricing passes. Test seam: a byte-identity check whose corpus never
@@ -103,11 +101,8 @@ fn max_block_size() -> usize {
 /// using it to measure the collector floor and the `-m` ladder.
 fn price_tier_cut() -> Option<usize> {
     #[cfg(test)]
-    {
-        let forced = PRICE_TIER_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
-        if forced != PRICE_TIER_OFF {
-            return Some(forced);
-        }
+    if let Some(forced) = PRICE_TIER_OVERRIDE.with(std::cell::Cell::get) {
+        return Some(forced);
     }
     static CUT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     *CUT.get_or_init(|| {
@@ -118,22 +113,24 @@ fn price_tier_cut() -> Option<usize> {
     })
 }
 
-/// [`price_tier_cut`] reads the environment once per process, which a test
-/// cannot vary; this seam forces the value instead (the fast-path switch uses
-/// the same shape). `PRICE_TIER_OFF` means "no override".
+// Test seam for [`price_tier_cut`], which reads the environment once per
+// process and so cannot be varied by a test.
+//
+// Thread-local on purpose: a process-wide override is read by every encode
+// running at that moment, including another test's, and a different tier packs
+// different bytes. Both `parse_tier` call sites — the chunked path and the
+// filtered one — run on the encoding thread, never in a pool worker, so the
+// test's own thread is the whole scope that needs to see it.
 #[cfg(test)]
-pub(crate) static PRICE_TIER_OVERRIDE: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(PRICE_TIER_OFF);
+thread_local! {
+    static PRICE_TIER_OVERRIDE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
 
-#[cfg(test)]
-const PRICE_TIER_OFF: usize = usize::MAX;
-
+/// Force the priced parse's candidate budget on this thread; `None` restores
+/// the level's own tier.
 #[cfg(test)]
 pub(crate) fn set_price_tier_cut(cut: Option<usize>) {
-    PRICE_TIER_OVERRIDE.store(
-        cut.unwrap_or(PRICE_TIER_OFF),
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    PRICE_TIER_OVERRIDE.with(|slot| slot.set(cut));
 }
 
 /// Dictionary size in bytes; saturates where `usize` is too narrow (32-bit).

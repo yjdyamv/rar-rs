@@ -8,8 +8,6 @@
 pub(super) use super::super::max_block_size;
 pub(crate) use super::super::*;
 
-#[cfg(feature = "parallel")]
-pub(super) use std::sync::atomic::AtomicBool;
 pub(super) use std::sync::atomic::Ordering;
 
 #[cfg(any(feature = "parallel", test))]

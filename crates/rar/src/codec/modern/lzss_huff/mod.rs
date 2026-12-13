@@ -23,8 +23,6 @@ pub(crate) use encode::encode_chunked_mt_with_progress;
 pub(crate) use encode::encode_chunked_raw_with_lead;
 #[cfg(test)]
 pub(crate) use encode::set_fast_path_enabled;
-#[cfg(all(test, feature = "parallel"))]
-pub(crate) use encode::set_price_carry_enabled;
 pub(crate) use encode::solid_filter_specs;
 pub use encode::{
     DEFAULT_CHUNK_SIZE, EncodeOptions, EncoderState, FilterSpec, MAX_FILTER_BLOCK_LENGTH,
@@ -37,7 +35,7 @@ pub(crate) use encode::{
     FILTER_PROBE_LEN, FilterProbe, filter_transform_wins, member_filter_probes,
 };
 #[cfg(all(test, feature = "parallel"))]
-pub(crate) use encoder::set_dp_tier;
+pub(crate) use encoder::{SliceToggles, encode_chunked_mt_toggled};
 pub(crate) use encoder::{
     best_combined_specs, delta_stream_window, forced_combined_specs, forced_combined_stream_window,
     merge_ranges, x86_stream_window,
@@ -839,28 +837,18 @@ mod mt_tests {
     /// would have to swallow.
     #[test]
     fn carried_prices_beat_starting_from_the_flat_estimate() {
-        let _serial = super::codec_toggle_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        struct Guard;
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                set_price_carry_enabled(true);
-                set_dp_tier(false);
-            }
-        }
-        let _g = Guard;
-        // The walk parses every level by default; this test measures the priced
-        // DP's block-to-block price carry, so put the DP back on `-m4`.
-        set_dp_tier(true);
-
         // Big enough that a slice spans several DP blocks: the carry only
         // crosses blocks, and the slice scheduler cuts a 1.5 MB member into
         // 187 KiB slices at 4 threads, i.e. one block each, where the two arms
         // are identical by construction.
         let data = text_data(4_000_000);
-        let encode = || {
-            encode_chunked_mt(
+        // The walk parses every level by default, and this test measures the
+        // priced DP's block-to-block price carry: both arms force the DP and
+        // differ only in the carry. The toggles travel as arguments, not as
+        // process globals, so this test cannot change what another test encodes
+        // at the same time.
+        let encode = |toggles| {
+            encode_chunked_mt_toggled(
                 &data,
                 // Level 4 is a priced-DP rung: the fast rungs (`-m1`..`-m3`)
                 // parse with the walk and carry no price table at all.
@@ -871,12 +859,17 @@ mod mt_tests {
                 4,
                 true,
                 ArchiveVersion::V50,
+                toggles,
             )
         };
-        set_price_carry_enabled(true);
-        let carried = encode();
-        set_price_carry_enabled(false);
-        let flat = encode();
+        let carried = encode(SliceToggles {
+            force_priced_dp: true,
+            price_carry: true,
+        });
+        let flat = encode(SliceToggles {
+            force_priced_dp: true,
+            price_carry: false,
+        });
 
         for (name, packed) in [("carried", &carried), ("flat", &flat)] {
             let out = decode_standalone(packed, data.len() as u64, 6, None, ArchiveVersion::V50)
