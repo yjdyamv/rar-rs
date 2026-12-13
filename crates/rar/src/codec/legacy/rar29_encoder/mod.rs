@@ -432,8 +432,18 @@ struct MatchCandidate {
 // ═══════════════════════════════════════════════════════════════════════════
 
 impl EncoderMatchState {
+    /// True when this match is exactly the one just coded. The symbol form
+    /// (`EncodedMatch::LastLengthRepeat`) and the state update (`remember`)
+    /// both hinge on this, and they must agree: a `remember` that treated a
+    /// repeat as new would rotate the offset history the reader keeps in
+    /// step, and an `encode_match` that missed one would spend a longer symbol
+    /// on the same bytes.
+    fn repeats_last(&self, length: usize, offset: usize) -> bool {
+        offset == self.last_offset && length == self.last_length && self.last_length != 0
+    }
+
     fn encode_match(&self, length: usize, offset: usize) -> RarResult<EncodedMatch> {
-        if offset == self.last_offset && length == self.last_length && self.last_length != 0 {
+        if self.repeats_last(length, offset) {
             return Ok(EncodedMatch::LastLengthRepeat);
         }
         // A repeat-offset match carries its length through the same slot table
@@ -485,7 +495,7 @@ impl EncoderMatchState {
     }
 
     fn remember(&mut self, length: usize, offset: usize) {
-        if offset == self.last_offset && length == self.last_length && self.last_length != 0 {
+        if self.repeats_last(length, offset) {
             return;
         }
         if let Some(index) = self
