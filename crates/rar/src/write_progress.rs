@@ -179,7 +179,11 @@ impl ProgressTracker {
         // pass). Only the former is a progress display signal; the latter
         // would show 100% before anything was written. Completion goes through
         // [`Self::complete`] instead.
-        if done < member_total {
+        // A zero-byte event says nothing: the display would paint the member
+        // at 0% as it starts, and for a small member that is the only thing it
+        // ever shows before completion. Completion goes through
+        // [`Self::complete`] instead.
+        if done != 0 && done < member_total {
             self.invoke_member(member, done, member_total);
         }
         if self.total == 0 {
