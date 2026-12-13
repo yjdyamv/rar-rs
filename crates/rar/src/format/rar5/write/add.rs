@@ -698,14 +698,10 @@ pub(crate) fn add_bytes_rar5(
         let (dsl, dict_bytes) = solid_dict_params(cx, dsl, dict_bytes);
         let chain_solid = cx.write_ctx().solid.mode && cx.write_ctx().solid.encoder_state.is_some();
         if cx.write_ctx().solid.mode {
-            let state = cx
-                .write_ctx_mut()
-                .solid
-                .encoder_state
-                .get_or_insert_with(Default::default);
-            // Each member starts its own frame; see
-            // `EncoderState::begin_member`.
-            state.begin_member();
+            // Seeds the encoder state and starts this member's frame; the
+            // returned "is the chain solid" flag is the one computed above, so
+            // the value used for the header comes from the same rule.
+            cx.begin_solid_member();
         }
         let (member, shared) = match cx.progress_slot() {
             Some((tracker, member)) => (member, Some(tracker)),
