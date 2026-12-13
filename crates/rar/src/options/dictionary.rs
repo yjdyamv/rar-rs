@@ -88,6 +88,18 @@ impl TryFrom<u64> for DictionarySize {
     }
 }
 
+/// Split a WinRAR size option into its number and unit multiplier: `64k` and
+/// `64K` are KiB, `m`/`M` MiB, `g`/`G` GiB, and no unit at all is MiB — the
+/// unit WinRAR's bare `-md<n>` means.
+fn split_size_unit(s: &str) -> (&str, u64) {
+    match s.chars().last() {
+        Some('k') | Some('K') => (&s[..s.len() - 1], 1024),
+        Some('m') | Some('M') => (&s[..s.len() - 1], 1024 * 1024),
+        Some('g') | Some('G') => (&s[..s.len() - 1], 1024 * 1024 * 1024),
+        _ => (s, 1024 * 1024),
+    }
+}
+
 /// Parse a WinRAR `-md<size>[k|m|g]` dictionary size into the
 /// `(dict_size_log, dict_size_bytes)` pair used by the internal
 /// `CreateOptions`. No unit means MiB.
@@ -111,12 +123,7 @@ pub fn parse_dict_size(s: &str) -> Option<(Option<u8>, Option<u64>)> {
     if s.is_empty() {
         return None;
     }
-    let (num, mult) = match s.chars().last() {
-        Some('k') | Some('K') => (&s[..s.len() - 1], 1024u64),
-        Some('m') | Some('M') => (&s[..s.len() - 1], 1024 * 1024),
-        Some('g') | Some('G') => (&s[..s.len() - 1], 1024 * 1024 * 1024),
-        _ => (s, 1024 * 1024),
-    };
+    let (num, mult) = split_size_unit(s);
     let bytes = num
         .parse::<u64>()
         .ok()
@@ -149,12 +156,7 @@ pub fn parse_dict_bytes(s: &str) -> Option<u64> {
     if s.is_empty() {
         return None;
     }
-    let (num, mult) = match s.chars().last() {
-        Some('k') | Some('K') => (&s[..s.len() - 1], 1024u64),
-        Some('m') | Some('M') => (&s[..s.len() - 1], 1024 * 1024),
-        Some('g') | Some('G') => (&s[..s.len() - 1], 1024 * 1024 * 1024),
-        _ => (s, 1024 * 1024),
-    };
+    let (num, mult) = split_size_unit(s);
     parse_dict_bytes_with_floor(num, mult, MIN_DICTIONARY_BYTES)
 }
 
@@ -167,12 +169,7 @@ pub fn parse_dict_size_rar4(s: &str) -> Option<u64> {
     if s.is_empty() {
         return None;
     }
-    let (num, mult) = match s.chars().last() {
-        Some('k') | Some('K') => (&s[..s.len() - 1], 1024u64),
-        Some('m') | Some('M') => (&s[..s.len() - 1], 1024 * 1024),
-        Some('g') | Some('G') => (&s[..s.len() - 1], 1024 * 1024 * 1024),
-        _ => (s, 1024 * 1024),
-    };
+    let (num, mult) = split_size_unit(s);
     parse_dict_bytes_with_floor(num, mult, 64 * 1024)
 }
 
