@@ -35,13 +35,13 @@ pub enum ScanStrategy {
     /// zero-byte and small members are missing from it. Use this only when
     /// the catalog is a stepping stone to reading named members (whose
     /// headers are cached by construction); a lister must use
-    /// [`ScanStrategy::QuickOpenComplete`](crate::ScanStrategy::QuickOpenComplete) instead.
+    /// [`ScanStrategy::QuickOpenComplete`] instead.
     PreferQuickOpen,
     /// Prefer the quick-open record, then complete it with a header-only scan
     /// when the record may be partial.
     ///
     /// Cost is still O(record + headers) with no payload reads, and the
-    /// catalog is guaranteed to match [`ScanStrategy::Full`](crate::ScanStrategy::Full) whenever the
+    /// catalog is guaranteed to match [`ScanStrategy::Full`] whenever the
     /// archive is intact (a scan that never reaches the end-of-archive block,
     /// e.g. a truncated archive, is not retried).
     QuickOpenComplete,
@@ -108,7 +108,7 @@ impl OpenOptions {
 /// Options used by [`ArchiveReader::open_salvage_with`](crate::ArchiveReader::open_salvage_with).
 ///
 /// A salvage scan always reads the full block stream, so there is no
-/// [`ScanStrategy`](crate::ScanStrategy) here: the only knobs are the password and the ceiling on
+/// [`ScanStrategy`] here: the only knobs are the password and the ceiling on
 /// the archive's header key-derivation strength.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SalvageOptions {
