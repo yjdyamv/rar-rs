@@ -21,8 +21,6 @@ use crate::engine::Engine;
 use crate::engine::MemberPlan;
 use crate::engine::{ArchiveEntry, Mode, STREAM_COMPRESS_THRESHOLD};
 use crate::error::{RarError, RarResult};
-#[cfg(unix)]
-use crate::format::rar5::headers::build_owner_extra_record;
 use crate::format::rar5::headers::{
     file_time_extra_record, file_time_extra_record_windows, redirect_extra_bytes,
 };
