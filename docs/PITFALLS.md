@@ -1202,8 +1202,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   44.61→45.29%）。DP 那边同样没有余量：13.9 M 位置 917 ms = 66 ns/位置， 字面量
   7.5 + rep 探针 20 + 多步定价 12 + reaches/plan/写回 25；探针全关省 284 ms 却要
   +0.71pp， `RAR_RS_COMMIT=32` 省 218 ms 要 +0.09pp，`NICE_MATCH_LENGTH` 64→32
-  则三项全无影响。 剩下的路只有换候选生成形态（ADR 0009
-  的多槽链，体积换速度）。见 [ADR 0011](adr/0011-official-shaped-matcher.md)。
+  则三项全无影响。 剩下的路只有换候选生成形态（体积换速度）。见
+  [ADR 0011](adr/0011-official-shaped-matcher.md)；ADR 0009
+  的内核替换已实测否决。
 - **官方形态本身不是速度来源**：把 `Rar723.exe` 的链式候选生成整个照搬（每位置
   `u32` 链、 首字节+哈希双发散即返回、`len-5` look-ahead、`best_dist*0x4000`
   剪枝、预算 100/25）后， 仍然 collect 2739.7 ms / 45.45%（BT4 2423.0 ms /
