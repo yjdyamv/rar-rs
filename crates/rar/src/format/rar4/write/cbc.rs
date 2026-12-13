@@ -52,10 +52,9 @@ pub(crate) trait Rar4RangeEmitter {
 /// convention, unlike RAR5's PKCS#7-style padding).
 pub(crate) struct Rar4BlockRangeEmitter<C: Rar4BlockCipher> {
     cipher: C,
-    /// Plaintext position consumed by the encryptor (block-aligned).
-    consumed: u64,
-    /// Ciphertext bytes already produced but belonging to a later range.
-    carry: Vec<u8>,
+    /// How much of the plaintext the cipher has consumed, and the boundary
+    /// bytes waiting for the next range.
+    state: crypto::range::RangeState,
 }
 
 /// RAR 3.x (AES-128-CBC) member emitter.
@@ -67,8 +66,7 @@ impl<C: Rar4BlockCipher> Rar4BlockRangeEmitter<C> {
     pub(crate) fn new(cipher: C) -> Self {
         Self {
             cipher,
-            consumed: 0,
-            carry: Vec::new(),
+            state: crypto::range::RangeState::default(),
         }
     }
 }
@@ -82,43 +80,18 @@ impl<C: Rar4BlockCipher> Rar4RangeEmitter for Rar4BlockRangeEmitter<C> {
         end: u64,
         out: &mut Vec<u8>,
     ) -> RarResult<()> {
-        const SUB: u64 = 1 << 20;
-        let mut pos = start;
-        while pos < end {
-            let sub_end = (pos + SUB).min(end);
-            let read_end = sub_end.div_ceil(16) * 16;
-            let mut buf = std::mem::take(&mut self.carry);
-            if self.consumed < read_end {
-                let total = (read_end - self.consumed) as usize;
-                let mut block = vec![0u8; total];
-                let want = plain_len.saturating_sub(self.consumed).min(total as u64) as usize;
-                if want > 0 {
-                    reader.seek(SeekFrom::Start(self.consumed))?;
-                    let mut filled = 0usize;
-                    while filled < want {
-                        let n = reader.read(&mut block[filled..want])?;
-                        if n == 0 {
-                            return Err(RarError::Io(io::Error::new(
-                                io::ErrorKind::UnexpectedEof,
-                                format!(
-                                    "file changed size while being archived: expected {plain_len} plaintext bytes"
-                                ),
-                            )));
-                        }
-                        filled += n;
-                    }
-                }
-                self.cipher.encrypt_blocks(&mut block)?;
-                buf.extend_from_slice(&block);
-                self.consumed = read_end;
-            }
-            let keep = (read_end - sub_end) as usize;
-            let split = buf.len() - keep;
-            self.carry = buf.split_off(split);
-            out.extend_from_slice(&buf);
-            pos = sub_end;
-        }
-        Ok(())
+        let Self { cipher, state } = self;
+        state.emit_to(
+            reader,
+            plain_len,
+            start,
+            end,
+            &mut |block| cipher.encrypt_blocks(block),
+            &mut |bytes| {
+                out.extend_from_slice(bytes);
+                Ok(())
+            },
+        )
     }
 }
 

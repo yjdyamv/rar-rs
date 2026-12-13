@@ -7,6 +7,7 @@
 // The wire-level primitives (`EncryptionParams`, `decrypt_data`,
 // `derive_keys`, `encrypt_data`) are re-exported through `crate::wire`.
 
+pub(crate) mod range;
 pub mod rar13;
 pub mod rar15;
 pub mod rar20;

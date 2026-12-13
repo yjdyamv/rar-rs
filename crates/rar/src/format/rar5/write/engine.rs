@@ -78,18 +78,16 @@ impl PayloadStream {
 /// bytes (≤ 15) over to the following range.
 pub(crate) struct CbcRangeEmitter {
     enc: crypto::Aes256CbcStream,
-    /// Ciphertext bytes already produced but belonging to a later range.
-    carry: Vec<u8>,
-    /// Plaintext position consumed by the encryptor (block-aligned).
-    consumed: u64,
+    /// How much of the plaintext the cipher has consumed, and the boundary
+    /// bytes waiting for the next range.
+    state: crypto::range::RangeState,
 }
 
 impl CbcRangeEmitter {
     fn new(key: &[u8; 32], iv: &[u8; 16]) -> Self {
         Self {
             enc: crypto::Aes256CbcStream::new(key, iv),
-            carry: Vec::new(),
-            consumed: 0,
+            state: crypto::range::RangeState::default(),
         }
     }
 
@@ -104,44 +102,14 @@ impl CbcRangeEmitter {
         end: u64,
         sink: &mut dyn Write,
     ) -> RarResult<()> {
-        // Bounded sub-ranges keep the read-ahead buffer at ~1 MiB even for
-        // multi-GiB volume chunks; the carry keeps the stream continuous.
-        const SUB: u64 = 1 << 20;
-        let mut pos = start;
-        while pos < end {
-            let sub_end = (pos + SUB).min(end);
-            let read_end = sub_end.div_ceil(16) * 16;
-            let mut out = std::mem::take(&mut self.carry);
-            if self.consumed < read_end {
-                let total = (read_end - self.consumed) as usize;
-                let mut buf = vec![0u8; total];
-                let want = plain_len.saturating_sub(self.consumed).min(total as u64) as usize;
-                if want > 0 {
-                    reader.seek(SeekFrom::Start(self.consumed))?;
-                    let mut filled = 0usize;
-                    while filled < want {
-                        let n = reader.read(&mut buf[filled..want])?;
-                        if n == 0 {
-                            return Err(RarError::Io(io::Error::new(
-                                io::ErrorKind::UnexpectedEof,
-                                format!(
-                                    "file changed size while being archived: expected {plain_len} plaintext bytes"
-                                ),
-                            )));
-                        }
-                        filled += n;
-                    }
-                }
-                self.enc.encrypt_in_place(&mut buf)?;
-                out.extend_from_slice(&buf);
-                self.consumed = read_end;
-            }
-            let keep = (read_end - sub_end) as usize;
-            let split = out.len() - keep;
-            self.carry = out.split_off(split);
-            sink.write_all(&out).map_err(RarError::Io)?;
-            pos = sub_end;
-        }
-        Ok(())
+        let Self { enc, state } = self;
+        state.emit_to(
+            reader,
+            plain_len,
+            start,
+            end,
+            &mut |block| enc.encrypt_in_place(block),
+            &mut |bytes| sink.write_all(bytes).map_err(RarError::Io),
+        )
     }
 }
