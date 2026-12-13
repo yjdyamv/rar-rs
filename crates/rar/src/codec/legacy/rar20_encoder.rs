@@ -16,6 +16,7 @@ use crate::codec::legacy::encode_core::{
     self, LENGTH_BASES, LENGTH_BITS, LENGTH_COUNT, LevelAlphabet, LevelToken, SHORT_BITS,
     match_length_adjustment, push_old_offset,
 };
+use crate::codec::legacy::rar20::MAX_HISTORY;
 use crate::error::{RarError, RarResult};
 
 /// Least member size encoded as independent LZ blocks so the block analyses can
@@ -139,7 +140,6 @@ const LEVEL_COUNT: usize = 19;
 const TABLE_COUNT: usize = MAIN_COUNT + OFFSET_COUNT + LENGTH_COUNT;
 const AUDIO_COUNT: usize = 257;
 const MAX_CHANNELS: usize = 4;
-const MAX_HISTORY: usize = 1024 * 1024;
 
 const OFFSET_BASES: [usize; OFFSET_COUNT] = [
     0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536,

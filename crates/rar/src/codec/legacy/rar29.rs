@@ -38,8 +38,12 @@ const LOW_OFFSET_COUNT: usize = 17;
 const LEVEL_COUNT: usize = 20;
 const TABLE_COUNT: usize = MAIN_COUNT + OFFSET_COUNT + LOW_OFFSET_COUNT + LENGTH_COUNT;
 
-/// Retained look-behind history for solid chains (4 MiB, the RAR3/4 window).
-const MAX_HISTORY: usize = 4 * 1024 * 1024;
+/// The RAR3/4 sliding window, 4 MiB.
+///
+/// Both sides read this one constant: the decoder keeps it as look-behind
+/// history and the encoder trims its own history to the same length, so the
+/// value is the format's, not either side's.
+pub(crate) const MAX_HISTORY: usize = 4 * 1024 * 1024;
 
 // RAR3 VM filter record limits (mirror rars).
 const MAX_VM_GLOBAL_DATA: usize = 0x2000;

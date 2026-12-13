@@ -26,8 +26,12 @@ const AUDIO_COUNT: usize = 257;
 const MAX_CHANNELS: usize = 4;
 const OLD_LEVEL_COUNT: usize = AUDIO_COUNT * MAX_CHANNELS;
 
-/// Retained look-behind history for solid chains.
-const MAX_HISTORY: usize = 1024 * 1024;
+/// The RAR2.0 sliding window, 1 MiB.
+///
+/// Both sides read this one constant: the decoder keeps it as look-behind
+/// history and the encoder caps its match offsets and trims its own history to
+/// the same length, so the value is the format's, not either side's.
+pub(crate) const MAX_HISTORY: usize = 1024 * 1024;
 
 const OFFSET_BASES: [usize; OFFSET_COUNT] = [
     0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536,

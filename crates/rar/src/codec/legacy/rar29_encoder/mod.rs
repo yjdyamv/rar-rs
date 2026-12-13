@@ -29,6 +29,7 @@ use crate::codec::legacy::encode_core::{
     SHORT_BITS, match_length_adjustment, push_old_offset,
 };
 use crate::codec::legacy::ppmd::PpmdEncoder;
+use crate::codec::legacy::rar29::MAX_HISTORY;
 use crate::codec::lzss_huff::DIST_CACHE_SIZE;
 use crate::error::{RarError, RarResult};
 
@@ -214,9 +215,6 @@ const OFFSET_COUNT: usize = 60;
 const LOW_OFFSET_COUNT: usize = 17;
 const LEVEL_COUNT: usize = 20;
 const TABLE_COUNT: usize = MAIN_COUNT + OFFSET_COUNT + LOW_OFFSET_COUNT + LENGTH_COUNT;
-
-/// Sliding-window cap (4 MiB, the RAR3/4 dictionary ceiling).
-const MAX_HISTORY: usize = 4 * 1024 * 1024;
 
 // ── Encoder tuning constants ──────────────────────────────────────────────
 
