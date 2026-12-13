@@ -9,19 +9,41 @@ use crate::engine::Engine;
 use crate::engine::discover_volumes;
 use crate::error::{RarError, RarResult};
 
+/// How much of the catalog to read on open.
+///
+/// Only RAR5 has a cheaper catalog to skip to: the quick-open record lists the
+/// members WinRAR cached. RAR 1.3/1.4 and RAR4 have no such record, so both
+/// depths run the same full scan for them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CatalogDepth {
+    /// Scan every header.
+    Full,
+    /// Prefer the RAR5 quick-open record when the archive has one.
+    Quick,
+}
+
 /// Open the archive and scan its catalog (every volume).
 pub(crate) fn open_read(cx: &mut dyn Engine) -> RarResult<()> {
+    open_catalog(cx, CatalogDepth::Full)
+}
+
+fn open_catalog(cx: &mut dyn Engine, depth: CatalogDepth) -> RarResult<()> {
     open_common(cx)?;
-    match cx.family() {
-        ArchiveFamily::Rar13 => {
+    match (cx.family(), depth) {
+        (ArchiveFamily::Rar13, _) => {
             crate::format::rar13::extract::open_read_rar13(cx)?;
             cx.read_ctx_mut().catalog_complete = true;
         }
-        ArchiveFamily::Rar15To40 => {
+        (ArchiveFamily::Rar15To40, _) => {
             crate::format::rar4::extract::open_read_rar4(cx)?;
             cx.read_ctx_mut().catalog_complete = true;
         }
-        ArchiveFamily::Rar50Plus => crate::format::rar5::extract::open::open_read_rar5(cx)?,
+        (ArchiveFamily::Rar50Plus, CatalogDepth::Full) => {
+            crate::format::rar5::extract::open::open_read_rar5(cx)?;
+        }
+        (ArchiveFamily::Rar50Plus, CatalogDepth::Quick) => {
+            crate::format::rar5::extract::open::open_read_quick_rar5(cx)?;
+        }
     }
     cx.reset_catalog_token()?;
     Ok(())
@@ -53,20 +75,7 @@ pub(crate) fn open_read_salvage(cx: &mut dyn Engine) -> RarResult<()> {
 /// Open without a full block scan where the family supports a quick
 /// catalog; families without one fall back to their full scan.
 pub(crate) fn open_read_quick(cx: &mut dyn Engine) -> RarResult<()> {
-    open_common(cx)?;
-    match cx.family() {
-        ArchiveFamily::Rar13 => {
-            crate::format::rar13::extract::open_read_rar13(cx)?;
-            cx.read_ctx_mut().catalog_complete = true;
-        }
-        ArchiveFamily::Rar15To40 => {
-            crate::format::rar4::extract::open_read_rar4(cx)?;
-            cx.read_ctx_mut().catalog_complete = true;
-        }
-        ArchiveFamily::Rar50Plus => crate::format::rar5::extract::open::open_read_quick_rar5(cx)?,
-    }
-    cx.reset_catalog_token()?;
-    Ok(())
+    open_catalog(cx, CatalogDepth::Quick)
 }
 
 /// Complete a quick-open catalog before it is used as the whole member list.
