@@ -86,7 +86,7 @@ impl CatalogOps for RarArchive {
     }
 
     fn reset_catalog_token(&mut self) -> RarResult<()> {
-        self.read_ctx_mut().catalog_token = super::reader::allocate_catalog_token()?;
+        self.read_ctx_mut().catalog_token = super::entries::allocate_catalog_token()?;
         Ok(())
     }
 

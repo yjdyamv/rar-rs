@@ -359,7 +359,7 @@ impl RarArchive {
     pub(crate) fn open_capped(
         path: impl AsRef<Path>,
         password: Option<&str>,
-        strategy: crate::archive::reader::ScanStrategy,
+        strategy: crate::archive::open_options::ScanStrategy,
         max_kdf_strength: u8,
     ) -> RarResult<Self> {
         let path = path.as_ref();
@@ -367,13 +367,13 @@ impl RarArchive {
             Self::new_for_mode(path.to_path_buf(), Mode::Read, password.map(Password::from));
         archive.read_ctx_mut().extract_options.max_kdf_strength = max_kdf_strength;
         let opened = match strategy {
-            crate::archive::reader::ScanStrategy::Full => {
+            crate::archive::open_options::ScanStrategy::Full => {
                 crate::format::shared::extract::open::open_read(&mut archive)
             }
-            crate::archive::reader::ScanStrategy::PreferQuickOpen => {
+            crate::archive::open_options::ScanStrategy::PreferQuickOpen => {
                 crate::format::shared::extract::open::open_read_quick(&mut archive)
             }
-            crate::archive::reader::ScanStrategy::QuickOpenComplete => {
+            crate::archive::open_options::ScanStrategy::QuickOpenComplete => {
                 crate::format::shared::extract::open::open_read_complete(&mut archive)
             }
         };

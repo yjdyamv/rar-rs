@@ -235,7 +235,7 @@ impl RarArchive {
     /// Mint a fresh catalog identity. Called after every catalog rebuild so
     /// IDs minted from the previous catalog are rejected as stale.
     pub(crate) fn reset_catalog_token(&mut self) -> RarResult<()> {
-        self.read_ctx_mut().catalog_token = super::reader::allocate_catalog_token()?;
+        self.read_ctx_mut().catalog_token = super::entries::allocate_catalog_token()?;
         Ok(())
     }
 

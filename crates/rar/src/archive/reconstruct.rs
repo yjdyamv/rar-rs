@@ -20,9 +20,8 @@
 
 use std::path::Path;
 
-use super::{
-    ArchiveReader, ArchiveWriter, CompressionLevel, EntryWriteOptions, OpenOptions, WriterOptions,
-};
+use super::open_options::OpenOptions;
+use super::{ArchiveReader, ArchiveWriter, CompressionLevel, EntryWriteOptions, WriterOptions};
 use crate::detect::RAR5_SIGNATURE;
 use crate::error::RarResult;
 use crate::options::ExtractOptions;

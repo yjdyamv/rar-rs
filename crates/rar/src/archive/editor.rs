@@ -21,7 +21,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use super::RarArchive;
-use super::reader::{Entries, EntryId, EntryMatches, EntryRef, OpenOptions, ScanStrategy};
+use super::entries::{Entries, EntryId, EntryMatches, EntryRef};
+use super::open_options::{OpenOptions, ScanStrategy};
 use crate::error::{RarError, RarResult};
 
 /// Mutable archive role with duplicate-safe entry identities.

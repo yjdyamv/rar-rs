@@ -17,6 +17,8 @@ mod create;
 mod ctx;
 mod editor;
 mod engine;
+mod entries;
+mod open_options;
 mod ops;
 pub(crate) mod rar4_edit;
 mod reader;
@@ -44,10 +46,9 @@ pub(crate) use crate::fs::volume::{
     volume_base_of, volume_path, volume_path_padded, volume_path_rar4,
 };
 pub use editor::{ArchiveEditor, EditOp, EditPlan, EditReport};
-pub use reader::{
-    ArchiveReader, Entries, EntryId, EntryMatches, EntryRef, OpenOptions, RecoveryRecord,
-    SalvageOptions, ScanStrategy, VerificationFailure, VerificationReport,
-};
+pub use entries::{Entries, EntryId, EntryMatches, EntryRef};
+pub use open_options::{OpenOptions, RecoveryRecord, SalvageOptions, ScanStrategy};
+pub use reader::{ArchiveReader, VerificationFailure, VerificationReport};
 pub use reconstruct::{ReconstructReport, reconstruct_archive_path};
 pub use volume_comment::set_volume_comment;
 pub use writer::{
