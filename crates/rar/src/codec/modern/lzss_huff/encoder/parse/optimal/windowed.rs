@@ -269,4 +269,3 @@ where
     *last_length = state.last_length;
     symbols
 }
-

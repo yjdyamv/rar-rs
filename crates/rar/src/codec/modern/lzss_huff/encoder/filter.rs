@@ -688,7 +688,6 @@ fn forward_transform(data: &[u8], specs: &[FilterSpec], threads: usize) -> Vec<u
     transformed
 }
 
-
 // ═══════════════════════════════════════════════════════════════════════════
 //  Window helpers shared with the decoder
 // ═══════════════════════════════════════════════════════════════════════════

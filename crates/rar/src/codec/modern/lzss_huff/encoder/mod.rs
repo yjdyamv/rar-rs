@@ -27,12 +27,12 @@ pub(crate) use chunked::EncodeSpec;
 #[cfg(feature = "parallel")]
 pub(crate) use chunked::encode_chunked_mt_with_progress;
 pub(crate) use chunked::encode_chunked_raw_with_lead;
-#[cfg(all(test, feature = "parallel"))]
-pub(crate) use chunked::{SliceToggles, encode_chunked_mt_toggled};
 pub use chunked::{
     DEFAULT_CHUNK_SIZE, MT_MIN_MEMBER_SIZE, encode_chunked_mt, encode_chunked_raw, encode_raw,
     encode_with_progress_raw, mt_min_len,
 };
+#[cfg(all(test, feature = "parallel"))]
+pub(crate) use chunked::{SliceToggles, encode_chunked_mt_toggled};
 pub use filter::{
     FILTER_PROBE_LEN, FilterProbe, MAX_FILTER_BLOCK_LENGTH, best_combined_specs,
     encode_with_auto_delta_filter, encode_with_auto_x86_filter, encode_with_filters,

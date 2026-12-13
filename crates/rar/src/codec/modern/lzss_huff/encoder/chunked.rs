@@ -500,11 +500,11 @@ pub fn encode_chunked_mt(
 /// value instead of process globals.
 ///
 /// Production always passes [`SliceToggles::PRODUCTION`]. The two tests that
-/// measure the priced DP's hand-off pass their own value through
-/// [`encode_chunked_mt_toggled`], because a global set by one test changes the
-/// bytes of every other encode running in the same process — that is how
-/// `writer_filter_policy_controls_member_filters` started failing intermittently
-/// once a second test encoded `-m4` data at the same time.
+/// measure the priced DP's hand-off pass their own value through the test-only
+/// `encode_chunked_mt_toggled` entry point, because a global set by one test
+/// changes the bytes of every other encode running in the same process — that
+/// is how `writer_filter_policy_controls_member_filters` started failing
+/// intermittently once a second test encoded `-m4` data at the same time.
 #[cfg(feature = "parallel")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct SliceToggles {
@@ -529,6 +529,7 @@ impl SliceToggles {
 /// test seam for the two arms the priced-DP tests compare. Production goes
 /// through [`encode_chunked_mt`], which passes [`SliceToggles::PRODUCTION`].
 #[cfg(all(test, feature = "parallel"))]
+#[allow(clippy::too_many_arguments)] // mirrors `encode_chunked_mt` plus the toggles
 pub(crate) fn encode_chunked_mt_toggled(
     data: &[u8],
     method: u8,
@@ -801,11 +802,9 @@ pub(crate) fn encode_chunked_mt_with_progress(
 }
 
 /// The slice encoder with its parse toggles passed in. Everything in the crate
-/// goes through [`encode_chunked_mt_with_progress`]; [the two priced-DP tests]
+/// goes through [`encode_chunked_mt_with_progress`]; the two priced-DP tests
 /// are the only other callers and pass their own [`SliceToggles`], so they never
 /// change another encode's bytes.
-///
-/// [`encode_chunked_mt_toggled`]: encode_chunked_mt_toggled
 #[allow(clippy::too_many_arguments)] // data, spec, seed, threads, progress, cancel, toggles
 #[cfg(feature = "parallel")]
 fn encode_chunked_mt_inner(
