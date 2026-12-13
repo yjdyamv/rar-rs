@@ -57,6 +57,98 @@ fn use_mt(threads: usize, len: usize) -> bool {
     threads > 1 && len >= crate::codec::mt_min_len()
 }
 
+/// The per-member values every write branch ends up needing, gathered in one
+/// place.
+///
+/// Both entry points below build a [`MemberPlan`] from the same eight fields in
+/// four branches each (STORE, filtered, unfiltered, and the net-loss fallback),
+/// and those copies had already drifted. Building the plan from one value means
+/// a new header field is added once and every branch gets it.
+struct MemberFields<'a> {
+    name: &'a str,
+    unpacked_size: u64,
+    plain_crc: u32,
+    plain_blake: Option<[u8; 32]>,
+    attrs: u64,
+    mtime: u32,
+    time_extra: Option<&'a [u8]>,
+    owner_extra: Option<&'a [u8]>,
+}
+
+impl MemberFields<'_> {
+    /// The plan, plus the session that encrypts the payload it describes.
+    ///
+    /// `dict_bytes` is passed straight through. The STORE branches inherited
+    /// different values from their callers — the file path hands over what
+    /// `dict_params_for` computed, the bytes path passes `None` — and unifying
+    /// them would change the headers written, which is not what this refactor
+    /// is for.
+    fn plan(
+        &self,
+        cx: &dyn Engine,
+        method: u8,
+        dsl: u8,
+        dict_bytes: Option<u64>,
+        solid: bool,
+    ) -> (MemberPlan, Option<crate::crypto::MemberEncryption>) {
+        let (file_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
+            cx.password(),
+            cx.kdf_strength(),
+            self.plain_crc,
+            self.plain_blake,
+        );
+        let mut plan = MemberPlan {
+            name: self.name.to_string(),
+            unpacked_size: self.unpacked_size,
+            file_crc,
+            method,
+            dict_size_log: dsl,
+            dict_size_bytes: dict_bytes,
+            extra_data,
+            attrs: self.attrs,
+            mtime: self.mtime,
+            solid,
+            stored_hash,
+        };
+        plan.push_extra(self.time_extra, self.owner_extra);
+        (plan, encr)
+    }
+
+    /// The plan for a STORE member: no dictionary log, never solid.
+    fn stored_plan(
+        &self,
+        cx: &dyn Engine,
+        dict_bytes: Option<u64>,
+    ) -> (MemberPlan, Option<crate::crypto::MemberEncryption>) {
+        self.plan(cx, COMP_METHOD_STORE, 0, dict_bytes, false)
+    }
+
+    /// Write an in-memory payload with `method`, encrypting it for the header.
+    fn write_bytes(
+        &self,
+        cx: &mut dyn Engine,
+        payload: &[u8],
+        method: u8,
+        dsl: u8,
+        dict_bytes: Option<u64>,
+        solid: bool,
+    ) -> RarResult<()> {
+        let (plan, encr) = self.plan(&*cx, method, dsl, dict_bytes, solid);
+        let packed = super::emit::encrypt_payload_with(encr.as_ref(), payload);
+        super::emit::write_file_entry(cx, &plan, &packed)
+    }
+
+    /// Write an in-memory payload STORE (compression lost, or was never tried).
+    fn write_bytes_stored(
+        &self,
+        cx: &mut dyn Engine,
+        payload: &[u8],
+        dict_bytes: Option<u64>,
+    ) -> RarResult<()> {
+        self.write_bytes(cx, payload, COMP_METHOD_STORE, 0, dict_bytes, false)
+    }
+}
+
 pub(crate) fn add_file_rar5(
     cx: &mut dyn Engine,
     path: &Path,
@@ -123,26 +215,17 @@ pub(crate) fn add_file_rar5(
             cx.write_ctx().meta.blake2,
             cx.cancel_flag(),
         )?;
-        let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
-            cx.password(),
-            cx.kdf_strength(),
+        let fields = MemberFields {
+            name: &name,
+            unpacked_size: file_size,
             plain_crc,
             plain_blake,
-        );
-        let mut plan = MemberPlan {
-            name: name.clone(),
-            unpacked_size: file_size,
-            file_crc: header_crc,
-            method: COMP_METHOD_STORE,
-            dict_size_log: 0,
-            dict_size_bytes: dict_bytes,
-            extra_data,
             attrs,
             mtime,
-            solid: false,
-            stored_hash,
+            time_extra: time_extra.as_deref(),
+            owner_extra: owner_extra.as_deref(),
         };
-        plan.push_extra(time_extra.as_deref(), owner_extra.as_deref());
+        let (plan, encr) = fields.stored_plan(&*cx, dict_bytes);
         super::stream::write_store_member(cx, path, plan, encr.as_ref())?;
         super::stream::write_member_streams(cx, path)?;
         cx.report_progress(file_size, file_size);
@@ -207,6 +290,16 @@ pub(crate) fn add_file_rar5(
     }
     let plain_crc = crc_hasher.finalize();
     let plain_blake = blake_hasher.map(|h| h.finalize());
+    let fields = MemberFields {
+        name: &name,
+        unpacked_size: file_size,
+        plain_crc,
+        plain_blake,
+        attrs,
+        mtime,
+        time_extra: time_extra.as_deref(),
+        owner_extra: owner_extra.as_deref(),
+    };
 
     // WinRAR `-se`: reset the solid statistics when the extension changes.
     crate::format::shared::write_ops::maybe_reset_solid_for_extension(cx, &name);
@@ -249,28 +342,7 @@ pub(crate) fn add_file_rar5(
         if !solid_mode {
             crate::format::shared::write_ops::reset_solid_chain(cx);
         }
-        let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
-            cx.password(),
-            cx.kdf_strength(),
-            plain_crc,
-            plain_blake,
-        );
-        let mut plan = MemberPlan {
-            name: name.clone(),
-            unpacked_size: file_size,
-            file_crc: header_crc,
-            method,
-            dict_size_log: dsl,
-            dict_size_bytes: dict_bytes,
-            extra_data,
-            attrs,
-            mtime,
-            solid: chain_solid,
-            stored_hash,
-        };
-        plan.push_extra(time_extra.as_deref(), owner_extra.as_deref());
-        let packed_data = super::emit::encrypt_payload_with(encr.as_ref(), &filtered);
-        super::emit::write_file_entry(cx, &plan, &packed_data)?;
+        fields.write_bytes(cx, &filtered, method, dsl, dict_bytes, chain_solid)?;
         super::stream::write_member_streams(cx, path)?;
         cx.report_progress(file_size, file_size);
         return Ok(());
@@ -351,54 +423,14 @@ pub(crate) fn add_file_rar5(
     if packed.len() as u64 >= file_size && !chain_compresses {
         // Compression is a net loss: fall back to streaming STORE.
         crate::format::shared::write_ops::reset_solid_chain(cx);
-        let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
-            cx.password(),
-            cx.kdf_strength(),
-            plain_crc,
-            plain_blake,
-        );
-        let mut plan = MemberPlan {
-            name: name.clone(),
-            unpacked_size: file_size,
-            file_crc: header_crc,
-            method: COMP_METHOD_STORE,
-            dict_size_log: 0,
-            dict_size_bytes: dict_bytes,
-            extra_data,
-            attrs,
-            mtime,
-            solid: false,
-            stored_hash,
-        };
-        plan.push_extra(time_extra.as_deref(), owner_extra.as_deref());
+        let (plan, encr) = fields.stored_plan(&*cx, dict_bytes);
         super::stream::write_store_member(cx, path, plan, encr.as_ref())?;
         super::stream::write_member_streams(cx, path)?;
         cx.report_progress(file_size, file_size);
         return Ok(());
     }
 
-    let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
-        cx.password(),
-        cx.kdf_strength(),
-        plain_crc,
-        plain_blake,
-    );
-    let mut plan = MemberPlan {
-        name: name.clone(),
-        unpacked_size: file_size,
-        file_crc: header_crc,
-        method,
-        dict_size_log: dsl,
-        dict_size_bytes: dict_bytes,
-        extra_data,
-        attrs,
-        mtime,
-        solid: chain_solid,
-        stored_hash,
-    };
-    plan.push_extra(time_extra.as_deref(), owner_extra.as_deref());
-    let packed_data = super::emit::encrypt_payload_with(encr.as_ref(), &packed);
-    super::emit::write_file_entry(cx, &plan, &packed_data)?;
+    fields.write_bytes(cx, &packed, method, dsl, dict_bytes, chain_solid)?;
     super::stream::write_member_streams(cx, path)?;
     // Non-solid members use an independent LZ window: drop the
     // encoder state so the next member starts fresh.
@@ -636,33 +668,22 @@ pub(crate) fn add_bytes_rar5(
     };
     let mtime = unix_time_secs_u32(SystemTime::now());
     let time_extra = mtime_record(cx, mtime);
+    let fields = MemberFields {
+        name: &name,
+        unpacked_size: data.len() as u64,
+        plain_crc,
+        plain_blake,
+        attrs: crate::platform::memory_attributes(),
+        mtime,
+        time_extra: time_extra.as_deref(),
+        owner_extra: None,
+    };
 
     let method = level_to_method(compression_level);
     cx.report_progress(0, data.len() as u64);
     if method == COMP_METHOD_STORE || sample_is_incompressible(data, method) {
         crate::format::shared::write_ops::reset_solid_chain(cx);
-        let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
-            cx.password(),
-            cx.kdf_strength(),
-            plain_crc,
-            plain_blake,
-        );
-        let packed_data = super::emit::encrypt_payload_with(encr.as_ref(), data);
-        let mut plan = MemberPlan {
-            name: name.clone(),
-            unpacked_size: data.len() as u64,
-            file_crc: header_crc,
-            method: COMP_METHOD_STORE,
-            dict_size_log: 0,
-            dict_size_bytes: None,
-            extra_data,
-            attrs: crate::platform::memory_attributes(),
-            mtime,
-            solid: false,
-            stored_hash,
-        };
-        plan.push_extra(time_extra.as_deref(), None);
-        super::emit::write_file_entry(cx, &plan, &packed_data)?;
+        fields.write_bytes_stored(cx, data, None)?;
     } else {
         let (dsl, dict_bytes) = dict_params_for(
             data.len(),
@@ -714,51 +735,9 @@ pub(crate) fn add_bytes_rar5(
         )?;
         if packed.len() >= data.len() {
             crate::format::shared::write_ops::reset_solid_chain(cx);
-            let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
-                cx.password(),
-                cx.kdf_strength(),
-                plain_crc,
-                plain_blake,
-            );
-            let packed_data = super::emit::encrypt_payload_with(encr.as_ref(), data);
-            let mut plan = MemberPlan {
-                name: name.clone(),
-                unpacked_size: data.len() as u64,
-                file_crc: header_crc,
-                method: COMP_METHOD_STORE,
-                dict_size_log: 0,
-                dict_size_bytes: None,
-                extra_data,
-                attrs: crate::platform::memory_attributes(),
-                mtime,
-                solid: false,
-                stored_hash,
-            };
-            plan.push_extra(time_extra.as_deref(), None);
-            super::emit::write_file_entry(cx, &plan, &packed_data)?;
+            fields.write_bytes_stored(cx, data, None)?;
         } else {
-            let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
-                cx.password(),
-                cx.kdf_strength(),
-                plain_crc,
-                plain_blake,
-            );
-            let packed_data = super::emit::encrypt_payload_with(encr.as_ref(), &packed);
-            let mut plan = MemberPlan {
-                name: name.clone(),
-                unpacked_size: data.len() as u64,
-                file_crc: header_crc,
-                method,
-                dict_size_log: dsl,
-                dict_size_bytes: dict_bytes,
-                extra_data,
-                attrs: crate::platform::memory_attributes(),
-                mtime,
-                solid: chain_solid,
-                stored_hash,
-            };
-            plan.push_extra(time_extra.as_deref(), None);
-            super::emit::write_file_entry(cx, &plan, &packed_data)?;
+            fields.write_bytes(cx, &packed, method, dsl, dict_bytes, chain_solid)?;
         }
     }
 
