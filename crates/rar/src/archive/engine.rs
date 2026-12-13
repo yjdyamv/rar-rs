@@ -132,20 +132,7 @@ impl RarArchive {
         self.advance_volume_size();
         let number = self.write_ctx().output.current_volume as u64;
         self.notify_volume_start(number)?;
-        let (parent, tmp_base, final_base) = match &self.write_ctx().output.pending {
-            Some(PendingCommit::Volumes {
-                parent,
-                tmp_base,
-                final_base,
-            }) => (parent.clone(), tmp_base.clone(), final_base.clone()),
-            // Volume creation only happens in multivolume mode, where
-            // `open_write` (or `rewrite_multivolume`) has staged the set.
-            _ => {
-                return Err(RarError::format(
-                    "internal error: volume created without a staged volume set",
-                ));
-            }
-        };
+        let (parent, tmp_base, final_base) = self.staged_volume_set()?;
         // The volume is staged under the temporary base and moved over its
         // final name on close.
         let tmp_vol = volume_path(&parent, &tmp_base, self.write_ctx().output.current_volume);
@@ -181,18 +168,7 @@ impl RarArchive {
         self.advance_volume_size();
         let number = self.write_ctx().output.current_volume as u64;
         self.notify_volume_start(number)?;
-        let (parent, tmp_base, final_base) = match &self.write_ctx().output.pending {
-            Some(PendingCommit::Volumes {
-                parent,
-                tmp_base,
-                final_base,
-            }) => (parent.clone(), tmp_base.clone(), final_base.clone()),
-            _ => {
-                return Err(RarError::format(
-                    "internal error: volume created without a staged volume set",
-                ));
-            }
-        };
+        let (parent, tmp_base, final_base) = self.staged_volume_set()?;
         let tmp_vol = volume_path(&parent, &tmp_base, self.write_ctx().output.current_volume);
         let final_vol =
             volume_path_rar4(&parent, &final_base, self.write_ctx().output.current_volume);
@@ -208,6 +184,26 @@ impl RarArchive {
         stream.write_all(&header)?;
         self.write_ctx_mut().output.bytes_written = header.len() as u64;
         Ok(())
+    }
+
+    /// The staged volume set this archive is being written into, as
+    /// `(parent, tmp_base, final_base)`: each volume lands under the temporary
+    /// base and is moved onto its final name at close.
+    ///
+    /// Only a multivolume write stages one — `open_write` or
+    /// `rewrite_multivolume` does it before the first volume is opened — so a
+    /// missing set means the caller rolled a volume in single-volume mode.
+    pub(crate) fn staged_volume_set(&self) -> RarResult<(std::path::PathBuf, String, String)> {
+        match &self.write_ctx().output.pending {
+            Some(PendingCommit::Volumes {
+                parent,
+                tmp_base,
+                final_base,
+            }) => Ok((parent.clone(), tmp_base.clone(), final_base.clone())),
+            _ => Err(RarError::format(
+                "internal error: volume created without a staged volume set",
+            )),
+        }
     }
 
     /// Effective compression worker count for this archive: the per-archive

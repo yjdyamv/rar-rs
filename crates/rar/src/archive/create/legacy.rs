@@ -533,18 +533,7 @@ impl RarArchive {
         self.advance_volume_size();
         let number = self.write_ctx().output.current_volume as u64;
         self.notify_volume_start(number)?;
-        let (parent, tmp_base, final_base) = match &self.write_ctx().output.pending {
-            Some(PendingCommit::Volumes {
-                parent,
-                tmp_base,
-                final_base,
-            }) => (parent.clone(), tmp_base.clone(), final_base.clone()),
-            _ => {
-                return Err(RarError::format(
-                    "internal error: volume created without a staged volume set",
-                ));
-            }
-        };
+        let (parent, tmp_base, final_base) = self.staged_volume_set()?;
         let index = self.write_ctx().output.current_volume;
         let tmp_vol = self.rar4_staged_volume_path(&parent, &tmp_base, index);
         let final_vol = self.rar4_final_volume_path(&parent, &final_base, index, 1);
