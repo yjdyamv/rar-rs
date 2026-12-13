@@ -64,33 +64,27 @@ pub(crate) const fn predefined_directory_attributes() -> u64 {
     if cfg!(windows) { 0x10 } else { 0o040_755 }
 }
 
-/// Stored attributes for a regular file. With `ignore`, the predefined
-/// `-ai` value is stored instead of the filesystem's own attributes.
+/// Stored attributes for a regular file. With `ignore`, the predefined `-ai`
+/// value is stored instead of the filesystem's own attributes.
 pub(crate) fn file_attributes(meta: &std::fs::Metadata, ignore: bool) -> u64 {
-    if ignore {
-        return predefined_file_attributes();
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        meta.mode() as u64
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        u64::from(meta.file_attributes() & STORED_DOS_ATTRIBUTES)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = meta;
-        0o100644
-    }
+    attributes(meta, false, ignore)
 }
 
 /// Stored attributes for a directory.
 pub(crate) fn directory_attributes(meta: &std::fs::Metadata, ignore: bool) -> u64 {
+    attributes(meta, true, ignore)
+}
+
+/// The filesystem's own attributes, shared by [`file_attributes`] and
+/// [`directory_attributes`]: `meta` describes the file or the directory, and
+/// `directory` only picks the predefined value the platform cannot supply.
+fn attributes(meta: &std::fs::Metadata, directory: bool, ignore: bool) -> u64 {
     if ignore {
-        return predefined_directory_attributes();
+        return if directory {
+            predefined_directory_attributes()
+        } else {
+            predefined_file_attributes()
+        };
     }
     #[cfg(unix)]
     {
@@ -105,7 +99,7 @@ pub(crate) fn directory_attributes(meta: &std::fs::Metadata, ignore: bool) -> u6
     #[cfg(not(any(unix, windows)))]
     {
         let _ = meta;
-        0o040755
+        if directory { 0o040755 } else { 0o100644 }
     }
 }
 
@@ -166,39 +160,23 @@ pub(crate) const fn rar4_default_attributes(directory: bool) -> Rar4Attributes {
     }
 }
 
-/// Filesystem metadata for a legacy regular member. On Unix the full mode
-/// is stored in the low bits of the 32-bit attribute word, not shifted.
+/// Filesystem metadata for a legacy regular member. On Unix the full mode is
+/// stored in the low bits of the 32-bit attribute word, not shifted.
 pub(crate) fn rar4_file_attributes(meta: &std::fs::Metadata, ignore: bool) -> Rar4Attributes {
-    if ignore {
-        return rar4_default_attributes(false);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Rar4Attributes {
-            host_os: 3,
-            value: meta.mode(),
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        Rar4Attributes {
-            host_os: 2,
-            value: meta.file_attributes() & STORED_DOS_ATTRIBUTES,
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = meta;
-        rar4_default_attributes(false)
-    }
+    rar4_attributes(meta, false, ignore)
 }
 
 /// Filesystem metadata for a legacy directory member.
 pub(crate) fn rar4_dir_attributes(meta: &std::fs::Metadata, ignore: bool) -> Rar4Attributes {
+    rar4_attributes(meta, true, ignore)
+}
+
+/// The legacy attribute word and host OS, shared by
+/// [`rar4_file_attributes`] and [`rar4_dir_attributes`]; `directory` only
+/// picks the predefined value a platform without modes falls back to.
+fn rar4_attributes(meta: &std::fs::Metadata, directory: bool, ignore: bool) -> Rar4Attributes {
     if ignore {
-        return rar4_default_attributes(true);
+        return rar4_default_attributes(directory);
     }
     #[cfg(unix)]
     {
@@ -219,6 +197,6 @@ pub(crate) fn rar4_dir_attributes(meta: &std::fs::Metadata, ignore: bool) -> Rar
     #[cfg(not(any(unix, windows)))]
     {
         let _ = meta;
-        rar4_default_attributes(true)
+        rar4_default_attributes(directory)
     }
 }
