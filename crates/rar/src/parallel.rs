@@ -377,11 +377,26 @@ mod tests {
 /// in Rayon waves; larger non-solid files use parallel chunks instead.
 ///
 /// This is the same size `add_file_rar5` starts streaming at
-/// ([`crate::engine::STREAM_COMPRESS_THRESHOLD`]): one member either fits in
+/// (`crate::engine::STREAM_COMPRESS_THRESHOLD`): one member either fits in
 /// memory whole or is worked on in pieces, and both decisions must turn over
-/// together, so the number is derived rather than repeated.
+/// together. That constant owns the number — this file is a root vocabulary
+/// module and may not name `engine` — so the value is repeated here and a test
+/// below holds the two equal.
 #[cfg(feature = "parallel")]
-pub(crate) const PARALLEL_COMPRESS_MAX_MEMBER: u64 = crate::engine::STREAM_COMPRESS_THRESHOLD;
+pub(crate) const PARALLEL_COMPRESS_MAX_MEMBER: u64 = 64 * 1024 * 1024;
+
+#[cfg(all(test, feature = "parallel"))]
+mod compress_threshold {
+    #[test]
+    fn parallel_batch_limit_is_the_streaming_threshold() {
+        assert_eq!(
+            super::PARALLEL_COMPRESS_MAX_MEMBER,
+            crate::engine::STREAM_COMPRESS_THRESHOLD,
+            "a member must switch from a whole-member wave to parallel chunks \
+             at the same size the writer starts streaming at"
+        );
+    }
+}
 
 /// Total input bytes buffered per parallel compression wave.
 #[cfg(feature = "parallel")]
