@@ -313,6 +313,56 @@ fn verify_empty_member(cx: &mut dyn Engine, idx: usize) -> RarResult<()> {
     )
 }
 
+/// Before a decode path touches payload bytes: the per-entry limits, the
+/// extraction dictionary cap (`-mdx`), and the empty case. Returns whether
+/// there is nothing to decode — a directory, or an empty member whose hash was
+/// just checked over zero bytes.
+fn prepare_member(cx: &mut dyn Engine, idx: usize) -> RarResult<bool> {
+    crate::format::shared::extract::members::validate_entry_limits(cx, idx)?;
+    let _ = member_dict_window(cx, idx)?; // enforces the -mdx cap
+    let header = &cx.entries()[idx].header;
+    if header.packed_size != 0 || header.unpacked_size != 0 {
+        return Ok(false);
+    }
+    if !cx.entries()[idx].is_dir() {
+        verify_empty_member(cx, idx)?;
+    }
+    Ok(true)
+}
+
+/// Reject a payload cut short by a truncated volume. With `-kb` the readable
+/// prefix has already reached the caller's sink, so this reports the cut
+/// volume instead of the generic length mismatch — the caller then prints
+/// WinRAR's `Unexpected end` diagnostics.
+fn reject_truncated(payload: &DecryptedPayload, name: &str) -> RarResult<()> {
+    let Some((got, declared)) = payload.truncated else {
+        return Ok(());
+    };
+    Err(RarError::format(format!(
+        "{name}: packed payload is truncated (read {got} of {declared} bytes)"
+    )))
+}
+
+/// Verify a decoded member against its header hash — CRC32 and, when the
+/// header carries one, BLAKE2sp — under the parameters the payload was
+/// decrypted with.
+fn verify_decoded(
+    cx: &dyn Engine,
+    idx: usize,
+    crc: u32,
+    blake: Option<[u8; 32]>,
+    payload: &DecryptedPayload,
+) -> RarResult<()> {
+    crate::format::rar5::extract::verify::verify_integrity(
+        cx,
+        idx,
+        crc,
+        blake,
+        payload.params.as_ref(),
+        payload.keys.as_ref(),
+    )
+}
+
 /// Decode a single file into memory, optionally with a shared
 /// DecoderState (solid archives), verifying CRC32/BLAKE2sp.
 pub(crate) fn decode_file_at(
@@ -320,15 +370,8 @@ pub(crate) fn decode_file_at(
     idx: usize,
     state: Option<&mut DecoderState>,
 ) -> RarResult<Vec<u8>> {
-    crate::format::shared::extract::members::validate_entry_limits(cx, idx)?;
-    let _ = member_dict_window(cx, idx)?; // enforces the -mdx cap
-
-    // Empty files / directories
-    if cx.entries()[idx].header.packed_size == 0 && cx.entries()[idx].header.unpacked_size == 0 {
-        if cx.entries()[idx].is_dir() {
-            return Ok(Vec::new());
-        }
-        verify_empty_member(cx, idx)?;
+    // Empty files and directories are verified here and never reach the codec.
+    if prepare_member(cx, idx)? {
         return Ok(Vec::new());
     }
 
@@ -340,12 +383,7 @@ pub(crate) fn decode_file_at(
         state,
         &mut raw_data,
     );
-    if let Some((got, declared)) = payload.truncated {
-        let name = &cx.entries()[idx].header.name;
-        return Err(RarError::format(format!(
-            "{name}: packed payload is truncated (read {got} of {declared} bytes)"
-        )));
-    }
+    reject_truncated(&payload, &cx.entries()[idx].header.name)?;
     decoded?;
 
     let crc = crc32fast::hash(&raw_data);
@@ -353,14 +391,7 @@ pub(crate) fn decode_file_at(
         .header
         .hash_value
         .map(|_| crate::format::rar5::blake2sp::hash(&raw_data));
-    crate::format::rar5::extract::verify::verify_integrity(
-        cx,
-        idx,
-        crc,
-        blake,
-        payload.params.as_ref(),
-        payload.keys.as_ref(),
-    )?;
+    verify_decoded(cx, idx, crc, blake, &payload)?;
     Ok(raw_data)
 }
 
@@ -387,13 +418,7 @@ pub(crate) fn decode_file_to(
     writer: &mut dyn Write,
     state: Option<&mut DecoderState>,
 ) -> RarResult<u64> {
-    crate::format::shared::extract::members::validate_entry_limits(cx, idx)?;
-    let _ = member_dict_window(cx, idx)?; // enforces the -mdx cap
-    if cx.entries()[idx].header.packed_size == 0 && cx.entries()[idx].header.unpacked_size == 0 {
-        if cx.entries()[idx].is_dir() {
-            return Ok(0);
-        }
-        verify_empty_member(cx, idx)?;
+    if prepare_member(cx, idx)? {
         return Ok(0);
     }
 
@@ -407,26 +432,11 @@ pub(crate) fn decode_file_to(
         state,
         &mut sink,
     );
-    if let Some((got, declared)) = payload.truncated {
-        // The readable prefix has already reached `sink` (that is what `-kb`
-        // installs); report the cut volume rather than the generic length
-        // mismatch so the caller prints WinRAR's `Unexpected end` diagnostics.
-        let name = &cx.entries()[idx].header.name;
-        return Err(RarError::format(format!(
-            "{name}: packed payload is truncated (read {got} of {declared} bytes)"
-        )));
-    }
+    reject_truncated(&payload, &cx.entries()[idx].header.name)?;
     let written = decoded?;
 
     let (crc, blake) = sink.finish();
-    crate::format::rar5::extract::verify::verify_integrity(
-        cx,
-        idx,
-        crc,
-        blake,
-        payload.params.as_ref(),
-        payload.keys.as_ref(),
-    )?;
+    verify_decoded(cx, idx, crc, blake, &payload)?;
     Ok(written)
 }
 
