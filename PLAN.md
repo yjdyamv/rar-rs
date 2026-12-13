@@ -1,6 +1,6 @@
 # rar-rs 计划
 
-> 最后核对：2026-12-12 @ `a9fddbfd`；实现细节以源码为准。
+> 最后核对：2026-12-13 @ `5225862e`；实现细节以源码为准。
 
 本文件只留**下一步**与**当前判断**。规则、契约与「别改回去」的地雷在
 [`docs/PITFALLS.md`](docs/PITFALLS.md)；模块地图与设计不变量在
@@ -182,8 +182,7 @@
       `rar5_edge_cases::rar5_solid_filters::solid_archive_filters_are_applied_and_roundtrip`。
 
 - [x] **`-mt` 的 solid 体积差主要是 walk 解析档**（非 solid
-      同样存在）：`-m3
-      -s -mt24` 41.4 MB vs `-mt1` 37.8 MB（官方 mt24 37.2
+      同样存在）：`-m3 -s -mt24` 41.4 MB vs `-mt1` 37.8 MB（官方 mt24 37.2
       MB）。MT 各档走 walk（`-m3` 位置链深度 8），顺序档走定价 DP，二者在 DLL
       语料上差约 9%； `RAR_RS_MT_DP=1` 可把 MT 拉回 DP：`-m5 -s -mt24` 36.75
       MB（官方 36.86 MB， 代价 1.6–2.1x 时间）。这是 issue 09/15
@@ -428,8 +427,7 @@ MB/s。
 7. 发布后复核：`cargo install rar-cli --locked` 能装能跑、
    `https://docs.rs/{rar-rs,rar-cli,rar-rs-napi}/X.Y.Z/<crate_with_underscores>/`
    三条 200（`/status.json` 一律
-   404，别拿它当判据）；`npm view
-   @yjdyamv/rar-rs version` 与
+   404，别拿它当判据）；`npm view @yjdyamv/rar-rs version` 与
    `npm i @yjdyamv/rar-rs` 后 `require('@yjdyamv/rar-rs')` 能加载。
 8. 刷新本文件与各实现性文档的 `最后核对` 锚点（清单见
    [`docs/README.md`](docs/README.md)）。

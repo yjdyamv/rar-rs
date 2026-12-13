@@ -16,14 +16,13 @@ RAR/UNRAR binary is required at runtime.
 - **Compression** — native LZSS+Huffman and PPMd, levels 0–5, dictionary
   controls, delta/x86 filters, solid archives, parallel compression,
   verification and extraction. The multi-threaded ladder runs the same walk
-  parser at every level. The fast rungs use the candidate structure the official
-  does — a position-indexed table filled in one sequential pass, with no
-  counting sort — while the ratio rungs use a sorted index whose buckets read
-  contiguously, which is what a deep candidate walk needs. Every level runs
-  within 1.1x of WinRAR 7.23's time for the same level on a 13.9 MB binary, 9.2
-  MB of markdown and 5.5 MB of Rust source, except `-m1` on the large binary
-  (1.5x); `-m1`/`-m2` pack smaller than its same level and `-m3`..`-m5` come
-  within 3.2 pp (see `PLAN.md`).
+  parser at every level: the fast rungs use a position-indexed table filled in
+  one sequential pass, the ratio rungs a sorted index whose buckets read
+  contiguously.
+- **Performance** — every level stays within 1.1x of WinRAR 7.23 on a 13.9 MB
+  binary, 9.2 MB of markdown and 5.5 MB of Rust source, except `-m1` on the
+  large binary (1.5x). `-m1`/`-m2` pack smaller than the same official level,
+  and `-m3`..`-m5` come within 3.2 pp (details in [`PLAN.md`](PLAN.md)).
 - **Archive operations** — append, update, delete, rename, freshen, move, lock,
   comments, SFX handling, string search, symlinks and hardlinks.
 - **Encryption** — file-level AES-256 with a chained HMAC-SHA256 KDF, plus
@@ -49,23 +48,29 @@ Behavior is validated against WinRAR/UnRAR; current status and next steps live
 in [PLAN.md](PLAN.md), and the rules that must not be re-litigated in
 [docs/PITFALLS.md](docs/PITFALLS.md).
 
+## Install
+
+```bash
+cargo install rar-cli --locked   # rar, unrar, rar-sfx
+npm install @yjdyamv/rar-rs     # Node.js native and WASI bindings
+```
+
+Prebuilt `rar`, `unrar` and `rar-sfx` for each released platform are attached to
+its GitHub Release as `rar-rs-cli.<platform>.tar.gz`, beside the Node/WASI
+artifacts.
+
 ## Build
 
-Rust 1.95 or newer (`rust-version` in `Cargo.toml`, quoted from what the tree
-actually compiles with; the release build and the cross targets use current
-stable). The floor is not cosmetic — `AtomicU32::try_update` in the archive
-reader stabilized in 1.95 — and CI compiles it with exactly that toolchain, so
-the number cannot rot.
+To build from source, Rust 1.95 or newer (`rust-version` in `Cargo.toml`, quoted
+from what the tree actually compiles with; the release build and the cross
+targets use current stable). The floor is not cosmetic — `AtomicU32::try_update`
+in the archive reader stabilized in 1.95 — and CI compiles it with exactly that
+toolchain, so the number cannot rot.
 
 ```bash
 cargo build --release --locked
 # Binaries: target/release/rar, target/release/unrar, target/release/rar-sfx
 ```
-
-Prebuilt `rar`, `unrar` and `rar-sfx` executables for the platforms the release
-builds are attached to each GitHub Release as `rar-rs-cli.<platform>.tar.gz`
-(the same three binaries `cargo install rar-cli` produces), beside the Node/WASI
-artifacts.
 
 On Windows the binding crate (`crates/rar-napi`) needs an **MSVC** target — Node
 is MSVC-built, and `napi-build`'s `windows-gnu` path wants a `libnode.dll` that
@@ -100,27 +105,33 @@ Full command and switch reference: [docs/CLI.md](docs/CLI.md).
 ```rust
 use rar_rs::{ArchiveReader, ArchiveWriter, CompressionLevel, EntryWriteOptions};
 
-// Create — `finish()` consumes the writer and commits the archive
-let mut writer = ArchiveWriter::create("backup.rar")?;
-let opts = EntryWriteOptions::new().compression_level(CompressionLevel::NORMAL);
-writer.add_path("src/", opts)?;
-writer.add_bytes("notes.txt", b"Some notes", opts)?;
-writer.finish()?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Create — `finish()` consumes the writer and commits the archive
+    let mut writer = ArchiveWriter::create("backup.rar")?;
+    let opts = EntryWriteOptions::new()
+        .compression_level(CompressionLevel::NORMAL);
+    writer.add_path("src/", opts)?;
+    writer.add_bytes("notes.txt", b"Some notes", opts)?;
+    writer.finish()?;
 
-// Extract
-let mut reader = ArchiveReader::open("backup.rar")?;
-reader.extract_all("/tmp/output/")?;
+    // Extract
+    let mut reader = ArchiveReader::open("backup.rar")?;
+    reader.extract_all("/tmp/output/")?;
 
-// Read a single member
-let mut reader = ArchiveReader::open("backup.rar")?;
-let id = reader.unique_entry("notes.txt")?;
-let data = reader.read_entry(id)?;
+    // Read a single member
+    let mut reader = ArchiveReader::open("backup.rar")?;
+    let id = reader.unique_entry("notes.txt")?;
+    let data = reader.read_entry(id)?;
+    println!("{} bytes", data.len());
+    Ok(())
+}
 ```
 
 Per-archive and per-run tuning follows the same shape: `WriterOptions::threads`
 for the writer, `ExtractOptions::threads` for one extraction (both fall back to
-`set_compression_threads` / `set_extraction_threads`), `set_cancel_flag` for
-cancellation and `set_progress_callback` for progress.
+`set_compression_threads` / `set_extraction_threads`), and
+`ExtractOptions::with_cancel` / `with_progress` for one run. The process-wide
+`set_cancel_flag` / `set_progress_callback` remain for command-level defaults.
 
 Runnable examples: `cargo run --example create_and_extract` (the ordinary create
 / list / read / extract / verify flow) and `cargo run --example edit_and_repair`
@@ -159,4 +170,4 @@ texts. Full text: [LICENSE](LICENSE).
 
 Markdown keeps to 80 columns where it can; conventions in
 [docs/README.md](docs/README.md). `dprint` is a local convenience
-(`npx dprint@0.50.2 fmt`), not a CI gate.
+(`npx dprint fmt`), not a CI gate.

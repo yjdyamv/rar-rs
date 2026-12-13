@@ -109,7 +109,7 @@ if command -v dprint >/dev/null 2>&1; then
     echo "WARN: dprint check found unformatted markdown (not a gate; 'dprint fmt' to fix)" >&2
   fi
 else
-  echo "SKIP: dprint not on PATH (npx dprint@0.50.2 check)"
+  echo "SKIP: dprint not on PATH (npx dprint check)"
 fi
 
 step "cargo fmt (workspace)"

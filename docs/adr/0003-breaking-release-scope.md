@@ -8,8 +8,7 @@ superseded by [ADR 0004](0004-single-archive-version-table.md).
 Phases 2-5 delivered role APIs (`ArchiveReader` / `ArchiveWriter` /
 `ArchiveEditor` + `EditPlan`), validated option types, and a converged internal
 layout (`archive/{reader,writer,editor,transaction}.rs`, `fs/`, `model/`,
-`format/rar4`, `format/rar5`, `codec/{common,legacy,
-modern}`). The remaining
+`format/rar4`, `format/rar5`, `codec/{common,legacy, modern}`). The remaining
 API v2 work is a breaking release: legacy surface removal, public-path
 convergence and (possibly) a crate rename. This ADR records what is actually
 used in-tree, so those decisions are data-driven.
@@ -120,9 +119,8 @@ tests/examples/fuzz. The npm package is already `rar-rs-napi`.
    feature and the `rar40`/`rar50` aliases were deleted. The three trees are
    permanently `pub(crate)`; the small subset the in-tree tests and fuzz
    actually use is re-exported from the always-public `wire` module, and the
-   self dev-dependency plus the module-level
-   `allow(dead_code,
-   unused_imports)` sites are gone.
+   self dev-dependency plus the module-level `allow(dead_code, unused_imports)`
+   sites are gone.
 4. Legacy facade removal. The typed roles now cover the full surface including
    the previously blocking seams: `archive u/f` version control runs on
    `ArchiveEditor` (chained rename + delete, two applies) and `rar k` uses

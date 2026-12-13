@@ -7,8 +7,7 @@
 
 > **回退说明（实测结论保留）。** 本 ADR 记录的结构已实现、测试、基准，然后
 > **整体回退**到 ADR 0009 的 BT4
-> 内核；`crates/rar/src/codec/modern/lzss_huff/
-> encoder/parse/` 回到
+> 内核；`crates/rar/src/codec/modern/lzss_huff/ encoder/parse/` 回到
 > `optimal.rs` + `collect.rs` 形态。保留下文是因为它量化
 > 了一个仍然有效的事实：**同样的候选集合，树和哈希表的单价差一个数量级**。
 >

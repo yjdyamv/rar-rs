@@ -83,8 +83,7 @@ could not see one of them:
 Positive:
 
 - The dependency graph is acyclic and one-way:
-  `archive -> format ->
-  engine -> {codec, crypto, fs, model, options}` with
+  `archive -> format -> engine -> {codec, crypto, fs, model, options}` with
   `detect`/`version`/ `vint`/`time`/`error` as leaves. `format` compiles without
   naming `archive`, so a family pipeline can be read (and reviewed) on its own.
 - Each piece of vocabulary has exactly one owner, so the same constant or helper

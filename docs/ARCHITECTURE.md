@@ -27,8 +27,7 @@
 AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 
 **版本号一致（发布不变式）。** 必须相等的五处：三个 crate 的
-`[package]
-version`，`crates/rar-napi/package.json` 的 `version`，以及根
+`[package] version`，`crates/rar-napi/package.json` 的 `version`，以及根
 `Cargo.toml` 的 `[workspace.dependencies] rar-rs` 的 `version`（不等时
 `cargo package` 直接拒绝）。 绑定产物（原生 `.node` 与 wasm）都出自
 `rar-rs-napi`，**没有独立版本号**——「napi 版本」就是「wasm 版本」。此外发布 tag
@@ -137,12 +136,10 @@ version`，`crates/rar-napi/package.json` 的 `version`，以及根
   `headers/{parse,serialize,locator,quick_open,encrypt}`、
   `payload.rs`（MemberDecoder）、`blake2sp.rs`、`extract/` （读路径
   `open`/`solid`/`decode`/`verify`；`members`/`dest`/`read` 在
-  `format/shared/extract/`）、`write/{mod,add,emit,stream,batch,engine,
-  filter_policy,layout}`。
+  `format/shared/extract/`）、`write/{mod,add,emit,stream,batch,engine, filter_policy,layout}`。
 - `format/rar4/` — 内部：老容器族。`envelope.rs` 是块信封与 `-hp`
   头解密的**唯一读取器**；另有扫描 /
-  头解析、解码门面。写侧按角色分文件：`write/{mod,member,
-  emit,encode,stream,batch,cbc}`（与
+  头解析、解码门面。写侧按角色分文件：`write/{mod,member, emit,encode,stream,batch,cbc}`（与
   `format/rar5/write/` 同形）。
 - `format/rar13/` — 内部：DOS 时代 `RE~^` 容器。读取（旧命名分卷拼装）与创建
   （单卷 + `.rar/.rNN` 分卷、solid / 注释 / `-p`）。
@@ -293,8 +290,7 @@ solid 链保持串行。压缩性能的契约与已否决方向见 [`../PLAN.md`
 
 **Quick-open 与取消。** `open_quick` 只读主头 + QO 记录；没有 QO 时回退全扫。
 **QO 记录不是完整目录**：官方自动模式只缓存数据块 > 4096
-字节的成员头（`-qo+
---quick-open`
+字节的成员头（`-qo+ --quick-open`
 才全缓存），所以目录、空文件、小文件都不在记录里，全小成员的归档
 干脆没有记录。因此（a）读指定成员可用 `open_quick`（要的头按构造一定在记录里）；
 （b）列目录必须用 `ScanStrategy::QuickOpenComplete`（CLI 的 `l`/`lb`/`lt`/`i`

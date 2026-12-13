@@ -83,8 +83,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **QO 记录在编辑/追加时整体重建，不是原样拷贝**：记录里存的是每个成员头
   的副本与「回退到该头的相对偏移」，所以删除/改名/注释/`rr` 之后偏移必须重算。
   编辑走 `transaction`（保留原有「有无
-  QO」的判定：`had_qo &&
-  !header_encryption`，`-hp`
+  QO」的判定：`had_qo && !header_encryption`，`-hp`
   归档因此不带记录），追加先截断尾部的 QO/RR 再按 现有+新增成员重写，关闭时回填
   locator。契约 `edits_rebuild_the_quick_open_record` /
   `edits_do_not_invent_a_quick_open_record`。注意我们总是缓存**全部**成员头，
@@ -213,8 +212,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   预算里还得算上成员头**按大小分档预留的尺寸字段**：跨 1 MiB 档的成员每卷多 3
   字节头，漏算就溢出一卷（`recovery_volume_budgets_count_the_reserved_size_fields`
   用 1.5 MB 成员 + 256 KiB 卷钉住「非末卷恰好填满请求的尺寸」与
-  `data_width =
-  5`）。
+  `data_width = 5`）。
 - **`rc` 重建卷沿用数据卷自己的零填充宽度**（`.rev`
   的宽度是恢复卷号，两者位数可不同），没有现存数据卷时才用 `layout.width` 兜底。
 - **加密块 padding 是 zero-fill，不是 PKCS7**（7-Zip 会校验 padding 区全零）。
@@ -443,6 +441,12 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   池按宿主 `available_parallelism` clamp、OS
   拒绝时退回单线程（`parallel::build_pool`），所以 `-mt100` 在 128
   核机器上正常、也不会 panic。这是**有意不追平官方**，别按官方把它修回 64。
+- **`rar info` 的 `Quick open:` 行是扩展，官方没有可对拍的对象**：官方 CLI
+  完全不报告 QO——6.23 与 7.23 Linux 实测 `lt`、`lt -v`、`vt`、`l` 均无此信息，
+  `Rar.txt` 只有 `-qo` 写开关，二进制里也搜不到 “quick open”。该行取自主头
+  LOCATOR 的 QO 偏移：`-qo+` 为 `yes`，RAR4、`-hp`、`-qo-` 为 `no`。别因为
+  “官方没这行”删掉它，也别把它加进 `lt`——`lt` 的字节输出要跟 7.23 对拍； `info`
+  本来就是 WinRAR 没有的命令，扩展行放这里不破坏任何对照。
 
 ## RAR4 读取
 
@@ -579,9 +583,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   Windows 做，Unix 上 `rename` 本来就能盖，而写只读**归档**必须仍然报错（官方
   `rar a` 就是 9）；成员父路径被只读文件占住时 `create_dir_all` 报 183，要按
   `RarError::create` 报 exit 9，落成 `I/O error` + 2 就和官方不一致。契约
-  `extract_type_mismatch::{an_empty_directory_is_replaced_by_the_file,
-  a_read_only_destination_is_overwritten,
-  a_read_only_file_blocking_a_parent_directory_is_a_create_error}`。
+  `extract_type_mismatch::{an_empty_directory_is_replaced_by_the_file, a_read_only_destination_is_overwritten, a_read_only_file_blocking_a_parent_directory_is_a_create_error}`。
 - **先校验后建目录**：路径包含性校验必须在 `create_dir_all` 之前。
 - **重定向成员重复抽取要先删既有非目录目标**（普通成员走原子替换，两者行为要一致），
   目录挡路则明确拒绝。
@@ -662,8 +664,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   被给到的那一卷的**文件名号**（`ops::volume_number_from_name`，`part4` → 4、
   旧编号 `set.r00` → 2）——位置法在缺洞后就不准了。 分卷扫描的 `finish`
   也要分严格/容错：严格扫描把仍挂起的成员报成
-  `split member …
-  is missing its final volume`，容错扫描则把这个截断成员**发布**进目录——官方
+  `split member … is missing its final volume`，容错扫描则把这个截断成员**发布**进目录——官方
   `l` 正是 照成员头里的名字与大小列出一行、退 0，而 `t`/`x` 在 CLI
   层因缺卷拒绝（RAR4 与 RAR5 一致，7.23 实测）。 `ch`/`rr`/`cw`
   在缺卷集上是**单卷**操作，不是集级重打包：官方 6.23/7.23 实测
@@ -746,8 +747,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `ops`，但列表/解压 各自的入口函数是分开写的。`rar`
   侧补了"截断/损坏/校验失败"的报告后，`unrar` 仍在 静默（`l` 退 0）、把 ENDARC
   损坏报成截断（1）、把被截断的载荷报成
-  `RAR format
-  error … packed payload is truncated`（2）。现在
+  `RAR format error … packed payload is truncated`（2）。现在
   `crates/rar-cli/src/bin/unrar.rs` 的
   `cmd_list`/`cmd_list_bare`/`cmd_list_technical` 都加
   `ops::report_truncated_catalog`，`extract_one` 复刻 `rar` 的错误映射（错密码
@@ -794,8 +794,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   打 `Cannot create <名字>` + 原因、退 9；`d` 打 `<名字> is read-only` 与
   `Cannot open <名字>`、退 6（归档原样保留）；`ch`/`c`/`rr` 打一行
   `<名字> is read-only` 后 **退出 0 且不改动**。因此写命令在暂存之前统一过
-  `ops::read_only_guard`（`ReadOnlyFamily::
-  Create`/`Open`/`Warn`），`lock`
+  `ops::read_only_guard`（`ReadOnlyFamily:: Create`/`Open`/`Warn`），`lock`
   本身要设只读所以不过闸。回归用例在
   `crates/rar-cli/tests/cli_behavior/parity2.rs`（`deleting_from_a_read_only_archive_leaves_it_untouched`
   等三个）。
@@ -1043,10 +1042,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   静默拿标量核。NEON 只在 AArch64 是基线，ARMv7 上可选，不能照抄。
 - **别在签名里写 `libc::time_t`**：musl 1.2 把它从 32 位移到 64 位，libc crate
   于是把**别名**标成
-  deprecated（`This type is changed to 64-bit in musl
-  1.2.0`，#1848），只有
-  musl 目标才会报警——glibc 的 `check
-  job` 看不到，日志里那行就是
+  deprecated（`This type is changed to 64-bit in musl 1.2.0`，#1848），只有 musl
+  目标才会报警——glibc 的 `check job` 看不到，日志里那行就是
   `crates/rar/src/time.rs` 的
   `d.as_secs() as libc::time_t`。要的是**参数类型**不是别名，写成
   `libc::localtime_r(&(secs as _), &mut tm)`：`as _` 从签名推出 `i64`（musl、 64
@@ -1054,10 +1051,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **CI 里装工具要按上游包名，别装 meta 包**：`ubuntu-latest` 已经是 26.04，
   `qemu-user-static` 在那儿变成**虚包**（只由 `qemu-user-binfmt`/`-hwe` 提供），
   原来由它装的 `qemu-*-static` 二进制一并消失，于是
-  `apt-get install -y
-qemu-user-static` 直接
-  `E: Package 'qemu-user-static' has no installation
-candidate`，job
+  `apt-get install -y qemu-user-static` 直接
+  `E: Package 'qemu-user-static' has no installation candidate`，job
   在第一秒就红。装 `qemu-user`、runner 写 `qemu-aarch64`（上游自己
   的名字，各发行版都这么叫），musl 目标本身是静态的，不需要 static 变体。
 - **Windows 上绑定 crate 必须用 MSVC 目标**：`napi-build` 在 windows+gnu
@@ -1160,8 +1155,8 @@ candidate`，job
   计数字段同样有用：93% 的位置都要下降一次树、每 2.9 个位置一次短匹配探测。
 - **近窗口的大小就是工作集**：`near_window_max()` 既限尾上下文，也决定树的
   `son`（每字节两个 `u32`）。`ntoskrnl` m3 实测（`RAR_RS_NEAR`，KiB）： 8192 =
-  4576 ms / 5,832,147 B；6144 = 4328 / 5,848,138；4096 = 4104 / 5,874,129；2048
-  = 3638 / 5,920,097；1024 = 3269 / 5,980,476。约 10% 时间 换
+  4576 ms / 5,832,147 B；6144 = 4328 / 5,848,138；4096 = 4104 /
+  5,874,129；2048 = 3638 / 5,920,097；1024 = 3269 / 5,980,476。约 10% 时间 换
   0.3pp，是“更小的树、少一趟 DRAM”的代价。m1 是个例外：4096 既快 16% 又小 9.7
   KB（贪婪路径的链环形表被稀释得更少）。
 - **树预算 ≥24 就不再是旋钮**：m3 上 cut 24/32/48/96 的字节数相差不到 40 B、
@@ -1657,8 +1652,7 @@ candidate`，job
   源，两者都不成立），要取出失败用 `into_failures()`；`ExtractOptions` 可
   `Clone`（内部的进度 sink 是 `Arc<Mutex<..>>`），但 `PartialEq`
   是手写的——**比较时忽略进度回调**，闭包不可比。
-- **生成物与手写物必须分名，别和生成器抢文件名**：`napi build --platform --js
-  binding.js --dts binding.d.ts`
+- **生成物与手写物必须分名，别和生成器抢文件名**：`napi build --platform --js binding.js --dts binding.d.ts`
   决定生成物叫 `binding.*`；**手写入口是 `rar-rs.js`（错误再水化）+
   `rar-rs.d.ts`（公开类型）+ `wasi-path-map.cjs`**，它们必须跟踪、不能出现在
   `crates/rar-napi/.gitignore` 里。历史教训：入口曾叫 `index.js`，于是
@@ -1781,9 +1775,8 @@ candidate`，job
   `-mt8`/`-mt16`/`-mt24` 同速（waves 600–620 ms）。降到 128 KiB 后 48 片， mt24
   1065 → 620 ms。**还要按整 wave 取整**：`div_ceil(waves * workers)`， 否则 48
   片后面挂一个 16 字节的尾片独占一整波。
-- **单成员 MT 不值得喂长表，solid
-  链必须喂**：`LONG_RANGE_INSIDE_MEMBER =
-  false` 让 `entry_len == 0`
+- **单成员 MT 不值得喂长表，solid 链必须喂**：`LONG_RANGE_INSIDE_MEMBER = false`
+  让 `entry_len == 0`
   的成员跳过采样长表——比例一个字节不变（行索引本身 就能覆盖整个窗口），wall 省
   10–12 %。但**上一个成员的字节不在 `data` 里**， 行索引看不到，solid
   链只能靠长表；早期"直接关掉"的写法会把
