@@ -376,30 +376,54 @@ fn read_encrypted_header<R: Read>(reader: &mut R, key: &[u8; 32]) -> RarResult<O
     }))
 }
 
-/// Parse block type, flags and data size out of a plaintext header body
-/// (the fields after the header size vint).
-fn parse_block_fields(body: &[u8]) -> RarResult<(u64, u64, u64)> {
+/// The fields every block header starts with, in order: type, flags, and the
+/// optional extra-area and data-area sizes.
+struct BlockFieldHeader {
+    block_type: u64,
+    flags: u64,
+    /// Size of the data area; zero when the block has none.
+    data_size: u64,
+    /// Where the per-type fields start.
+    body_offset: usize,
+}
+
+/// Read the header fields shared by every block type (the fields after the
+/// header size vint).
+///
+/// `label` only prefixes the error message ("block", "service block") — the
+/// layout is the same for all of them, which is the point of doing it once.
+fn read_block_field_header(body: &[u8], label: &str) -> RarResult<BlockFieldHeader> {
     let mut offset = 0usize;
     let (block_type, n) = vint::decode_from_slice(body, offset)
-        .map_err(|e| RarError::format(format!("block type: {e}")))?;
+        .map_err(|e| RarError::format(format!("{label} type: {e}")))?;
     offset += n;
     let (flags, n) = vint::decode_from_slice(body, offset)
-        .map_err(|e| RarError::format(format!("block flags: {e}")))?;
+        .map_err(|e| RarError::format(format!("{label} flags: {e}")))?;
     offset += n;
     if flags & BLOCK_FLAG_EXTRA_DATA != 0 {
         let (_, n) = vint::decode_from_slice(body, offset)
-            .map_err(|e| RarError::format(format!("extra size: {e}")))?;
+            .map_err(|e| RarError::format(format!("{label} extra size: {e}")))?;
         offset += n;
     }
     let mut data_size = 0u64;
     if flags & BLOCK_FLAG_DATA_AREA != 0 {
         let (v, n) = vint::decode_from_slice(body, offset)
-            .map_err(|e| RarError::format(format!("data size: {e}")))?;
+            .map_err(|e| RarError::format(format!("{label} data size: {e}")))?;
         data_size = v;
         offset += n;
     }
-    let _ = offset;
-    Ok((block_type, flags, data_size))
+    Ok(BlockFieldHeader {
+        block_type,
+        flags,
+        data_size,
+        body_offset: offset,
+    })
+}
+
+/// Parse block type, flags and data size out of a plaintext header body.
+fn parse_block_fields(body: &[u8]) -> RarResult<(u64, u64, u64)> {
+    let fields = read_block_field_header(body, "block")?;
+    Ok((fields.block_type, fields.flags, fields.data_size))
 }
 
 impl ArchiveHeader {
@@ -887,23 +911,8 @@ pub(crate) fn parse_service_recovery_percent(body: &[u8]) -> Option<u8> {
 /// service-block shape: file flags, unpacked size, attributes, the
 /// optional Unix-time and CRC32 payloads, compression info and host OS.
 pub(crate) fn parse_service_block_name(body: &[u8]) -> RarResult<Option<String>> {
-    let mut offset = 0usize;
-    let (_, n) = vint::decode_from_slice(body, offset)
-        .map_err(|e| RarError::format(format!("service block type: {e}")))?;
-    offset += n;
-    let (flags, n) = vint::decode_from_slice(body, offset)
-        .map_err(|e| RarError::format(format!("service block flags: {e}")))?;
-    offset += n;
-    if flags & BLOCK_FLAG_EXTRA_DATA != 0 {
-        let (_, n) = vint::decode_from_slice(body, offset)
-            .map_err(|e| RarError::format(format!("service block extra size: {e}")))?;
-        offset += n;
-    }
-    if flags & BLOCK_FLAG_DATA_AREA != 0 {
-        let (_, n) = vint::decode_from_slice(body, offset)
-            .map_err(|e| RarError::format(format!("service block data size: {e}")))?;
-        offset += n;
-    }
+    let fields = read_block_field_header(body, "service block")?;
+    let mut offset = fields.body_offset;
     let (file_flags, n) = vint::decode_from_slice(body, offset)
         .map_err(|e| RarError::format(format!("service block file flags: {e}")))?;
     offset += n;
