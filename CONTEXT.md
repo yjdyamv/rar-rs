@@ -280,9 +280,9 @@
 - **Streaming repair（流式修复）** — `repair_archive_path(src, dst)`：文件版
   `{RB}` 扫描 + shard
   级按需读取，只驻留恢复数据与损坏分片；完好不写输出、失败不残留。
-- **Cancel flag（取消钩子）** —
-  `set_cancel_flag(Arc<AtomicBool>)`：长操作在逐成员/逐块检查点返回
-  `RarError::Cancelled`；binding 映射 AbortSignal。
+- **Cancel flag（取消钩子）** — `ExtractOptions::with_cancel`（按次，首选）与
+  `set_cancel_flag(Option<Arc<AtomicBool>>)`（整条命令用，已弃用）：长操作在
+  逐成员/逐块检查点返回 `RarError::Cancelled`；binding 映射 AbortSignal。
 - **Zero-padded volumes（零填充卷）** — WinRAR
   把卷号填充到总卷数位数（`part01..part15`）；发现/重建/.rev 命名均识别。
 - **Rar13 family（RAR 1.3/1.4，`RE~^`）** — 4 字节签名的 DOS 时代容器

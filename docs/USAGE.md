@@ -85,7 +85,7 @@ match result {
 ```
 
 `with_member_progress` 额外给出成员序号。门面上的 `set_cancel_flag`
-仍可用于整条命令级别的取消，但按次调用请优先用 `with_cancel`。
+已弃用（仍保留给整条命令级别的取消），按次调用请优先用 `with_cancel`。
 
 ## 错误
 

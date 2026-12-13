@@ -130,8 +130,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 Per-archive and per-run tuning follows the same shape: `WriterOptions::threads`
 for the writer, `ExtractOptions::threads` for one extraction (both fall back to
 `set_compression_threads` / `set_extraction_threads`), and
-`ExtractOptions::with_cancel` / `with_progress` for one run. The process-wide
-`set_cancel_flag` / `set_progress_callback` remain for command-level defaults.
+`ExtractOptions::with_cancel` / `with_progress` for one run. The long-lived
+`set_cancel_flag` (deprecated) and `ArchiveWriter::set_progress_callback` remain
+for whole-command use.
 
 Runnable examples: `cargo run --example create_and_extract` (the ordinary create
 / list / read / extract / verify flow) and `cargo run --example edit_and_repair`
