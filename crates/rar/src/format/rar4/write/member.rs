@@ -358,86 +358,70 @@ pub(crate) fn set_rar4_writer_comment(cx: &mut dyn Engine, text: Option<Vec<u8>>
     cx.write_ctx_mut().rar4.writer_comment = text;
 }
 
-/// Encode one RAR4 member from in-memory bytes: CRC, then the smallest
-/// of LZ / PPMd (m4+) / auto-filter candidates / STORE, per-member
-/// encryption, and the FILE_HEAD + payload emission (single-volume or
-/// split across volumes). Shared by the file path (`add_file_rar4`,
-/// which reads the member first) and the bytes path (`add_bytes`).
-#[allow(clippy::too_many_arguments)] // one member's full descriptor
-pub(crate) fn add_rar4_data(
-    cx: &mut dyn Engine,
-    name: String,
-    data: Vec<u8>,
-    level: u8,
-    mtime: u32,
-    mtime_ns: u32,
-    comment: Option<Vec<u8>>,
-    attr: Option<crate::platform::Rar4Attributes>,
-    ctime: Option<(u32, u32)>,
-    atime: Option<(u32, u32)>,
-) -> RarResult<()> {
-    cx.check_cancel()?;
-    crate::format::rar4::create::ensure_member_size(data.len() as u64)?;
-    let is_dir = name.ends_with('/');
-    let attr = attr.unwrap_or_else(|| crate::platform::rar4_default_attributes(is_dir));
-    // Deferred solid-append: the member cannot be streamed after an
-    // existing solid chain; buffer it and let close() repack the whole
-    // archive (surviving members + these additions).
-    if cx.write_ctx().rar4.solid_append {
-        cx.write_ctx_mut()
-            .rar4
-            .solid_append_entries
-            .push(crate::engine::SolidAppendEntry {
-                name,
-                data,
-                level,
-                mtime,
-                mtime_ns,
-                attr,
-                ctime,
-                atime,
-            });
-        return Ok(());
-    }
-    // A queued archive comment is emitted right before the first member
-    // (it must precede every member; the queue is consumed once).
-    emit_pending_rar4_comment(cx)?;
-    let file_size = data.len() as u64;
-    let file_crc = crate::crc32::crc32(&data);
+/// A RAR4 member whose payload bytes are final: everything its header needs,
+/// plus the packed data, method and the bookkeeping the emission half adds.
+///
+/// The sequential path fills this after compressing in place; the parallel
+/// batch fills it on a worker thread and emits members later in archive order.
+/// Emission is [`emit_rar4_member`], shared by both, so the two paths cannot
+/// drift into writing different headers for the same member.
+pub(crate) struct Rar4PreparedMember {
+    pub name: String,
+    pub mtime: u32,
+    pub mtime_ns: u32,
+    pub ctime: Option<(u32, u32)>,
+    pub atime: Option<(u32, u32)>,
+    /// Original (unpacked) size; the header's low unpacked size.
+    pub file_size: u64,
+    pub file_crc: u32,
+    /// Packed payload, already encrypted when `password_encrypted` holds.
+    pub packed: Vec<u8>,
+    /// On-disk method byte: `RAR4_METHOD_STORE` or `0x31..=0x35` for m1–m5.
+    pub method: u8,
+    /// Host OS and matching raw attributes.
+    pub attr: crate::platform::Rar4Attributes,
+    /// The requested compression level, needed to pick the member's
+    /// `unp_ver` (0 writes a RAR 2.x member).
+    pub level: u8,
+    /// The member continues a solid run, so its header advertises `FHD_SOLID`.
+    pub solid_continuation: bool,
+    /// Archive comment queued with this member (emitted with the member that
+    /// carries it).
+    pub comment: Option<Vec<u8>>,
+    /// The member is a directory entry.
+    pub is_dir: bool,
+}
 
-    // Compress with the RAR29 LZSS encoder (m1–m5).  If compressing does
-    // not shrink the data, fall back to STORE.  On m4/m5 (non-solid,
-    // non-empty members) a PPMd pass is tried too and the smallest of
-    // LZ / PPMd / STORE wins; PPMd is where RAR4's text-level ratio
-    // advantage over LZ comes from, matching the pre-6.x WinRARs that
-    // could still produce PPMd blocks.  `method` is the on-disk byte
-    // (0x30 = store, 0x31–0x35 = m1–m5); `packed` is what the write
-    // pipeline emits; `unpacked_size` is always the original size.
-    if cx.write_ctx().solid.mode {
-        crate::format::shared::write_ops::maybe_reset_solid_for_extension(cx, &name);
-    }
-    let (mut packed, method) = if !rar4_solid_never_stores(cx, level)
-        && crate::format::shared::write_ops::whole_member_is_incompressible(&data, level)
-    {
-        // Random-data members would only build an O(input) token
-        // vector: store them (the RAR5 path stores them too). A RAR29
-        // solid chain is the exception — it must never store.
-        (data, crate::format::rar4::RAR4_METHOD_STORE)
-    } else {
-        encode_rar4_member(cx, &data, level)?
-    };
+/// Write one prepared RAR4 member: `unp_ver` (29 under `-p`, so a reader picks
+/// the cipher), extended time record, member-level encryption, then the
+/// FILE_HEAD + payload — one segment, or split across volumes — the catalog
+/// entry and the progress report.
+///
+/// Encryption happens here rather than in the preparation because the packed
+/// size the header declares covers the padded ciphertext.
+pub(crate) fn emit_rar4_member(cx: &mut dyn Engine, prepared: Rar4PreparedMember) -> RarResult<()> {
+    let Rar4PreparedMember {
+        name,
+        mtime,
+        mtime_ns,
+        ctime,
+        atime,
+        file_size,
+        file_crc,
+        mut packed,
+        method,
+        attr,
+        level,
+        solid_continuation,
+        comment,
+        is_dir,
+    } = prepared;
     let unpacked_size = file_size;
-
-    // Solid-chain bookkeeping: a member continues the run once the run has
-    // emitted one. A RAR29 chain never stores, so it never breaks
-    // mid-archive; the reader keeps its window/tables across members flagged
-    // `FHD_SOLID`, so the flags and the encoder must stay in lockstep.
-    let solid_continuation = track_rar4_solid_member(cx, method, unpacked_size);
-
+    let password_encrypted = cx.password().is_some_and(|pw| !pw.is_empty());
     let member_unp_ver = crate::format::rar4::write::member_unp_ver(
         cx.write_ctx().solid.rar4_unp_ver,
         level,
-        cx.password().is_some_and(|pw| !pw.is_empty()),
+        password_encrypted,
     );
     let ext_time = crate::format::rar4::write::build_member_ext_time(
         cx.write_ctx().solid.rar4_unp_ver,
@@ -453,7 +437,6 @@ pub(crate) fn add_rar4_data(
     // still flag `FHD_PASSWORD`. `packed_size` covers the padded
     // ciphertext; the header CRC stays the plaintext CRC and is checked
     // after decryption.
-    let password_encrypted = cx.password().is_some_and(|pw| !pw.is_empty());
     let mut salt = None;
     if password_encrypted {
         salt = rar4_member_encrypt(cx, &mut packed)?;
@@ -566,6 +549,101 @@ pub(crate) fn add_rar4_data(
             Ok(())
         }
     }
+}
+
+/// Encode one RAR4 member from in-memory bytes: CRC, then the smallest
+/// of LZ / PPMd (m4+) / auto-filter candidates / STORE, per-member
+/// encryption, and the FILE_HEAD + payload emission (single-volume or
+/// split across volumes). Shared by the file path (`add_file_rar4`,
+/// which reads the member first) and the bytes path (`add_bytes`).
+#[allow(clippy::too_many_arguments)] // one member's full descriptor
+pub(crate) fn add_rar4_data(
+    cx: &mut dyn Engine,
+    name: String,
+    data: Vec<u8>,
+    level: u8,
+    mtime: u32,
+    mtime_ns: u32,
+    comment: Option<Vec<u8>>,
+    attr: Option<crate::platform::Rar4Attributes>,
+    ctime: Option<(u32, u32)>,
+    atime: Option<(u32, u32)>,
+) -> RarResult<()> {
+    cx.check_cancel()?;
+    crate::format::rar4::create::ensure_member_size(data.len() as u64)?;
+    let is_dir = name.ends_with('/');
+    let attr = attr.unwrap_or_else(|| crate::platform::rar4_default_attributes(is_dir));
+    // Deferred solid-append: the member cannot be streamed after an
+    // existing solid chain; buffer it and let close() repack the whole
+    // archive (surviving members + these additions).
+    if cx.write_ctx().rar4.solid_append {
+        cx.write_ctx_mut()
+            .rar4
+            .solid_append_entries
+            .push(crate::engine::SolidAppendEntry {
+                name,
+                data,
+                level,
+                mtime,
+                mtime_ns,
+                attr,
+                ctime,
+                atime,
+            });
+        return Ok(());
+    }
+    // A queued archive comment is emitted right before the first member
+    // (it must precede every member; the queue is consumed once).
+    emit_pending_rar4_comment(cx)?;
+    let file_size = data.len() as u64;
+    let file_crc = crate::crc32::crc32(&data);
+
+    // Compress with the RAR29 LZSS encoder (m1–m5).  If compressing does
+    // not shrink the data, fall back to STORE.  On m4/m5 (non-solid,
+    // non-empty members) a PPMd pass is tried too and the smallest of
+    // LZ / PPMd / STORE wins; PPMd is where RAR4's text-level ratio
+    // advantage over LZ comes from, matching the pre-6.x WinRARs that
+    // could still produce PPMd blocks.  `method` is the on-disk byte
+    // (0x30 = store, 0x31–0x35 = m1–m5); `packed` is what the write
+    // pipeline emits; `file_size` is always the original size.
+    if cx.write_ctx().solid.mode {
+        crate::format::shared::write_ops::maybe_reset_solid_for_extension(cx, &name);
+    }
+    let (packed, method) = if !rar4_solid_never_stores(cx, level)
+        && crate::format::shared::write_ops::whole_member_is_incompressible(&data, level)
+    {
+        // Random-data members would only build an O(input) token
+        // vector: store them (the RAR5 path stores them too). A RAR29
+        // solid chain is the exception — it must never store.
+        (data, crate::format::rar4::RAR4_METHOD_STORE)
+    } else {
+        encode_rar4_member(cx, &data, level)?
+    };
+    // Solid-chain bookkeeping: a member continues the run once the run has
+    // emitted one. A RAR29 chain never stores, so it never breaks
+    // mid-archive; the reader keeps its window/tables across members flagged
+    // `FHD_SOLID`, so the flags and the encoder must stay in lockstep.
+    let solid_continuation = track_rar4_solid_member(cx, method, file_size);
+
+    emit_rar4_member(
+        cx,
+        Rar4PreparedMember {
+            name,
+            mtime,
+            mtime_ns,
+            ctime,
+            atime,
+            file_size,
+            file_crc,
+            packed,
+            method,
+            attr,
+            level,
+            solid_continuation,
+            comment,
+            is_dir,
+        },
+    )
 }
 
 /// Write one RAR4 directory FILE_HEAD member (WinRAR convention: zero

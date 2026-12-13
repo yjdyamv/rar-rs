@@ -375,8 +375,13 @@ mod tests {
 
 /// Parallel batch compression: members up to this size are compressed whole
 /// in Rayon waves; larger non-solid files use parallel chunks instead.
+///
+/// This is the same size `add_file_rar5` starts streaming at
+/// ([`crate::engine::STREAM_COMPRESS_THRESHOLD`]): one member either fits in
+/// memory whole or is worked on in pieces, and both decisions must turn over
+/// together, so the number is derived rather than repeated.
 #[cfg(feature = "parallel")]
-pub(crate) const PARALLEL_COMPRESS_MAX_MEMBER: u64 = 64 * 1024 * 1024;
+pub(crate) const PARALLEL_COMPRESS_MAX_MEMBER: u64 = crate::engine::STREAM_COMPRESS_THRESHOLD;
 
 /// Total input bytes buffered per parallel compression wave.
 #[cfg(feature = "parallel")]

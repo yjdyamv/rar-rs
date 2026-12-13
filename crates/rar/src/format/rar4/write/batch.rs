@@ -1,37 +1,22 @@
 //! RAR4 parallel batch compression (feature `parallel`): independent non-solid
 //! members are compressed on the pool, then emitted in archive order on the
-//! writing thread. Byte-identical to the sequential path (each member uses a
-//! fresh engine, exactly like `add_file_rar4` non-solid).
+//! writing thread.
+//!
+//! Byte-identical to the sequential path by construction: each member is
+//! compressed against a fresh engine, exactly like `add_file_rar4`'s non-solid
+//! members, and the header/entry/progress half is the same
+//! [`super::member::emit_rar4_member`] the sequential path calls.
 
-use std::borrow::Cow;
 use std::fs::{self, File};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::emit::{Rar4SplitParams, emit_rar4_segment, emit_rar4_split};
-use super::encode::{best_rar29_member, encode_legacy_codec_member, rar4_member_encrypt};
-use super::member::push_rar4_entry;
+use super::encode::{best_rar29_member, encode_legacy_codec_member};
+use super::member::Rar4PreparedMember;
 use crate::engine::{BatchEntry, Engine};
 use crate::error::{RarError, RarResult};
 use crate::parallel::{PARALLEL_COMPRESS_MAX_MEMBER, PARALLEL_COMPRESS_WAVE_BUDGET};
 use crate::version::LegacyCodec;
-pub(crate) struct Rar4PreparedMember {
-    pub name: String,
-    pub mtime: u32,
-    pub mtime_ns: u32,
-    pub ctime: Option<(u32, u32)>,
-    pub atime: Option<(u32, u32)>,
-    pub file_size: u64,
-    pub file_crc: u32,
-    pub packed: Vec<u8>,
-    pub method: u8,
-    /// Host OS and matching raw attributes.
-    pub attr: crate::platform::Rar4Attributes,
-    /// The requested compression level, needed to pick the member's
-    /// `unp_ver` (0 writes a RAR 2.x member).
-    pub level: u8,
-}
-
 /// Compress one RAR4 file member (non-solid, independent engine state)
 /// without touching the archive stream: read + CRC + the smallest of
 /// LZ / PPMd (m4+) / auto-filter candidates / STORE. Runs on the pool;
@@ -112,152 +97,13 @@ pub(crate) fn prepare_rar4_file_member(
         method,
         attr,
         level,
+        // A wave only ever holds independent non-solid file members, so
+        // there is no solid run to continue, no queued comment and no
+        // directory entry to describe.
+        solid_continuation: false,
+        comment: None,
+        is_dir: false,
     })
-}
-
-/// Emit a compressed RAR4 member prepared on a worker thread: member
-/// encryption, header + payload (single or multi-volume split), entry
-/// bookkeeping and progress. Mirrors `add_file_rar4`'s emission half
-/// for non-solid members (no FHD_SOLID continuation).
-fn emit_rar4_prepared(cx: &mut dyn Engine, prepared: Rar4PreparedMember) -> RarResult<()> {
-    let Rar4PreparedMember {
-        name,
-        mtime,
-        mtime_ns,
-        ctime,
-        atime,
-        file_size,
-        file_crc,
-        mut packed,
-        method,
-        attr,
-        level,
-    } = prepared;
-    let member_unp_ver = crate::format::rar4::write::member_unp_ver(
-        cx.write_ctx().solid.rar4_unp_ver,
-        level,
-        cx.password().is_some_and(|pw| !pw.is_empty()),
-    );
-    let ext_time = crate::format::rar4::write::build_member_ext_time(
-        cx.write_ctx().solid.rar4_unp_ver,
-        mtime,
-        Some(mtime_ns),
-        ctime,
-        atime,
-    );
-
-    let password_encrypted = cx.password().is_some_and(|pw| !pw.is_empty());
-    let mut salt = None;
-    if password_encrypted {
-        salt = rar4_member_encrypt(cx, &mut packed)?;
-    }
-    let packed_size = packed.len() as u64;
-    let unpacked_size = file_size;
-
-    let dos_time = crate::format::rar4::write::unix_to_dos_time(mtime);
-    let (encoded_name, name_flags) = crate::format::rar4::write::encode_file_name(&name);
-
-    match cx.write_ctx().output.volume_size {
-        None => {
-            let (data_offset, _) = emit_rar4_segment(
-                cx,
-                &encoded_name,
-                name_flags,
-                file_crc,
-                dos_time,
-                method,
-                packed_size as u32,
-                unpacked_size as u32,
-                &packed,
-                password_encrypted,
-                salt,
-                ext_time.as_deref(),
-                false,
-                attr,
-                None,
-                false,
-                false,
-                member_unp_ver,
-                level,
-                false,
-            )?;
-            push_rar4_entry(
-                cx,
-                name,
-                unpacked_size,
-                packed_size,
-                file_crc,
-                mtime,
-                mtime_ns,
-                method,
-                password_encrypted,
-                salt,
-                ext_time,
-                None,
-                false,
-                attr,
-                0,
-                vec![crate::model::DataChunk {
-                    volume_index: 0,
-                    data_offset,
-                    packed_size,
-                    crc32_val: Some(file_crc),
-                    is_final: true,
-                    extra_data: Vec::new(),
-                }],
-                member_unp_ver,
-            );
-            cx.report_progress(file_size, file_size);
-            Ok(())
-        }
-        Some(volume_size) => {
-            let chunks = {
-                let params = Rar4SplitParams {
-                    encoded_name: &encoded_name,
-                    name_flags,
-                    file_crc,
-                    dos_time,
-                    method,
-                    unpacked_size,
-                    password: password_encrypted,
-                    salt,
-                    ext_time: ext_time.as_deref(),
-                    solid_continuation: false,
-                    attr,
-                    comment: None,
-                    unp_ver: member_unp_ver,
-                    level,
-                    directory: false,
-                };
-                emit_rar4_split(cx, &params, volume_size, packed_size, |_, offset, len| {
-                    Ok(Cow::Borrowed(
-                        &packed[offset as usize..(offset + len) as usize],
-                    ))
-                })?
-            };
-            push_rar4_entry(
-                cx,
-                name,
-                unpacked_size,
-                packed_size,
-                file_crc,
-                mtime,
-                mtime_ns,
-                method,
-                password_encrypted,
-                salt,
-                ext_time,
-                None,
-                false,
-                attr,
-                0,
-                chunks,
-                member_unp_ver,
-            );
-            cx.report_progress(file_size, file_size);
-            Ok(())
-        }
-    }
 }
 
 /// Parallel RAR4 batch: waves of independent non-solid file members are
@@ -347,7 +193,7 @@ pub(crate) fn add_batch_parallel_rar4(
             ordered.sort_by_key(|(idx, _)| *idx);
             for (idx, member) in ordered {
                 cx.set_progress_member(idx);
-                emit_rar4_prepared(cx, member)?;
+                super::member::emit_rar4_member(cx, member)?;
             }
         }
         if i < entries.len() {
