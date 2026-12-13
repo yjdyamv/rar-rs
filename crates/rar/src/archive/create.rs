@@ -406,8 +406,22 @@ impl RarArchive {
             self.locator_offset_width(),
         );
 
+        self.write_locator_header(&hdr, qo_field, rr_field)
+    }
+
+    /// Write a built main header and remember where its locator fields sit, so
+    /// [`Self::finish_volume`] can patch the quick-open and recovery-record
+    /// offsets at close time. The fields are fixed-width vints, so the header
+    /// length does not move when they are filled in.
+    fn write_locator_header(
+        &mut self,
+        hdr: &[u8],
+        qo_field: Option<usize>,
+        rr_field: Option<usize>,
+    ) -> RarResult<()> {
+        // Read the position before writing: the patched offsets are absolute.
         let main_header_start = self.stream.as_mut().unwrap().stream_position()?;
-        self.write_block_header(&hdr)?;
+        self.write_block_header(hdr)?;
         let ctx = self.write_ctx_mut();
         ctx.locator.main_header_start = Some(main_header_start);
         ctx.locator.qo_offset_field_pos = qo_field.map(|p| p as u64);
@@ -439,13 +453,7 @@ impl RarArchive {
             volume_number,
             self.locator_offset_width(),
         );
-        let main_header_start = self.stream.as_mut().unwrap().stream_position()?;
-        self.write_block_header(&hdr)?;
-        let ctx = self.write_ctx_mut();
-        ctx.locator.main_header_start = Some(main_header_start);
-        ctx.locator.qo_offset_field_pos = qo_field.map(|p| p as u64);
-        ctx.locator.rr_offset_field_pos = rr_field.map(|p| p as u64);
-        Ok(())
+        self.write_locator_header(&hdr, qo_field, rr_field)
     }
 
     pub(super) fn write_end_block(&mut self) -> RarResult<()> {
