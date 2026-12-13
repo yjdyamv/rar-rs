@@ -294,9 +294,13 @@ pub fn encode_with_filters_into(
     Ok(output)
 }
 
-/// Multi-threaded `encode_with_filters_into`: the transform runs first,
-/// then the transformed member is encoded across the pool while `state`
-/// carries the solid chain.
+/// Multi-threaded `encode_with_filters_into` for a member that continues a
+/// solid chain: the transform runs first, then the transformed member is
+/// encoded across the pool with `state` carried in and out.
+///
+/// This is the counterpart of [`encode_with_filters_mt`]: that one encodes an
+/// independent member from a fresh state and applies the small-member
+/// crossover, this one must keep the chain's state, so it has no crossover.
 #[cfg_attr(not(feature = "parallel"), allow(unused_variables))]
 #[allow(clippy::too_many_arguments)]
 pub fn encode_with_filters_continue(
@@ -357,12 +361,17 @@ pub fn encode_with_filters_continue(
     out
 }
 
-/// Multi-threaded variant of [`encode_with_filters`]: the forward transform
-/// is identical, then the transformed member is encoded across the
-/// compression pool (the filter records lead the first slice's symbol
-/// stream), honouring `cancel` between chunks. `threads == 1` keeps the
-/// sequential path (byte-identical to [`encode_with_filters`]); the MT slices
-/// reset the repeat-distance cache per slice, the documented MT divergence.
+/// Multi-threaded variant of [`encode_with_filters`] for an independent
+/// member: the forward transform is identical, then the transformed member is
+/// encoded across the compression pool (the filter records lead the first
+/// slice's symbol stream), honouring `cancel` between chunks. `threads == 1`
+/// keeps the sequential path (byte-identical to [`encode_with_filters`]); the
+/// MT slices reset the repeat-distance cache per slice, the documented MT
+/// divergence.
+///
+/// A member that continues a solid chain goes through
+/// [`encode_with_filters_continue`] instead: it must carry `EncoderState`
+/// rather than start from a default one.
 #[cfg_attr(not(feature = "parallel"), allow(unused_variables))]
 pub fn encode_with_filters_mt(
     data: &[u8],
