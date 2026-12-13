@@ -163,7 +163,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   位（`0x1|0x2|0x4|0x20`，目录含 `0x10`；`FILE_ATTRIBUTE_NORMAL`
   不落）。`platform::rar4_host_os` 是唯一的判定点。服务块同形：归档注释的
   `NEWSUB CMT` 和恢复记录的 `NEWSUB RR` 也带 `host_os`，写死 `2` 会让一份 Unix
-  归档逐块自相矛盾。所以 Linux 上的 RAR4
+  归档逐块自相矛盾。macOS 与 FreeBSD 同属 Unix：`4` 只是 Mac OS 9 及更早（HFS 的
+  type/creator 时代）的值，官方 macOS/FreeBSD 版是与 Linux 同一套 POSIX
+  代码，不写 `4`。所以 Linux 上的 RAR4
   对拍现在整字节相同，`only_the_host_fields_may_follow_the_platform`
   只在参考工具**确实**换了宿主风格时才遮 `host_os`/`attr`/覆盖它们的头
   CRC——按两侧实际字节差触发，不按 `cfg!(windows)` 猜。契约

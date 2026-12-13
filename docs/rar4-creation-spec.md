@@ -124,6 +124,10 @@ ArchiveWriter::close()
 40+N  ?    exttime (if FHD_EXTTIME)
 ```
 
+`4` 只属于 Mac OS 9 及更早（HFS 的 type/creator 时代）。macOS X 起是 Unix，所以
+macOS 和 FreeBSD 都写 `3`；官方的 macOS/FreeBSD 版是与 Linux 同一套 POSIX 代码，
+不写 `4`，写侧只有 `Windows→2` 与 `其余→3` 两种。
+
 ### 编码器接口
 
 编码器是 `codec/legacy/rar{29,20,15}_encoder.rs` 上的 `Unpack29Encoder` /
