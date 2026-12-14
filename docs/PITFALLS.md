@@ -238,7 +238,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   的档供对拍。解码遇到 4–7 必须
   `Err`（`apply_filter_decode_in_place`）——当"无过滤"返回只会解出坏字节，以 CRC
   不匹配这种难查的方式炸。写入端同样拒写（`is_supported_filter_type`）。
-- **逐块滤镜选型的成本在表的分配上，不在扫描上**：`match_cover`（4
+- **逐块滤镜选型的成本在表的分配上，不在扫描上**：`CoverTable::cover`（4
   字节哈希的贪心覆盖量）原先每次调用都 `vec![u32::MAX; 1<<16]`——64 KiB
   的表、每块调用 3 次（原块、delta、x86），13.9 MB 的 `ntoskrnl` 就是 160 MB
   的表初始化，实测占 `-m3` 滤镜扫描 CPU 的 72%（943 ms 里的 680
@@ -853,8 +853,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `BLOCK_FLAG_EXTRA_DATA`，extra 区里有一条独立 ENCR
   记录（`[rec_size][rec_type=1][version][flags=1][strength][salt16][iv16][checksum12]`），data
   area 用该记录的 salt/IV 走 AES-256-CBC 加密，header 里的 CRC32
-  仍是**明文**校验值（所以只置 `ENCR_FLAG_CHECKSUM`，不置 `HASH_MAC`）——与 STM
-  流记录同一条规则。6.23 写出的 `-ma5 -hp`
+  仍是**明文**校验值（所以只置 `ENCR_FLAG_CHECKSUM`，不置
+  `ENCR_FLAG_HASH_MAC`）——与 STM 流记录同一条规则。6.23 写出的 `-ma5 -hp`
   档就是这么排的：注释在数据区不可见，`decrypt_data(&data, &keys.key, &params.iv)`
   才得到原文。`-p`（只加密成员、不加密头）时注释仍然是明文，别把那条路也「修」了。回归：`crates/rar/src/archive/tests.rs`
   的 `hp_archive_comment_is_encrypted_on_disk`。
@@ -1320,8 +1320,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   KiB，`RAR_RS_MT_DP_BLOCK` 可试。
 - **MT 只在成员能切出几片时才划算**：2 MiB 片地板下，845 KiB 的 kernel32 从
   40.23 % 掉到 41.03 % 且更慢，4.35 MiB 的 win32kfull 从 42.57 % 掉到 43.41
-  %。判据是 `data.len() >= RAR_RS_MT_MIN_LEN`（默认 8 MiB =
-  四个切片），不是线程数。
+  %。判据是 `data.len() >= mt_min_len()`（`RAR_RS_MT_MIN_LEN`；当时默认 8 MiB =
+  四个切片，现为 `MT_MIN_MEMBER_SIZE`，1 MiB），不是线程数。
 - **MT 的每字节地板是 DP 本身**：`RAR_RS_MT_DEPTH=1` 时 `waves` 559 ms / 13.9 MB
   ≈ 279 ms/MiB，与顺序路径的 288 ms/MiB 相当；候选每层再加约 20 ms（depth 64 ≈
   1.0 s）。 想接近官方的 305 ms 不是调 depth 能到的——那要放弃逐位置定价。
@@ -1343,7 +1343,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   PE 头块 上 delta 把 H1 从 2.214 降到 1.790 bit/B，实际却大 533 B；`argmin H1`
   判据损失 +22.3 KB，`argmax` 贪婪 4 字节哈希覆盖只损失 +7.4 KB（对照三路试验
   oracle）。
-- **滤镜的免试验判据已经落地**：`match_cover` 对原样/delta/x86
+- **滤镜的免试验判据已经落地**：`CoverTable::cover` 对原样/delta/x86
   各做一遍贪婪哈希扫描， `heuristic_spec` 按覆盖选，x86 类型在成员级定。ntoskrnl
   m3 上 5,780,209 B / 4.1 s （试验路径是 5,789,172 B / 6.1 s，旧默认 5,828,867 B
   / 3.9 s）——比试验**又小又 快**。`RAR_RS_FILTER_TRIAL=1` 可退回试验路径对照。
@@ -1614,7 +1614,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   前插入计数器。`temp_name(base, attempt, tail)` 把「调用方之后还要追加的尾
   巴」（最宽的是 `VOLUME_TAIL = ".part16384.rar"`）也计入 255 字节预算，只截断
   `base`，所以任何原本合法的名字都能派生出合法的临时名——0.17.0 之前
-  `VOLUME_TAIL_RESERVE` 只留 15 字节，base ≥ 233 的 `-v` 建卷直接报
+  `volume_tail_reserve` 只留 15 字节，base ≥ 233 的 `-v` 建卷直接报
   `os error 123`。截断按字符边界走（`shortened_to`），CJK 名不会产生半个字符。
   **被截断的只是暂存名**：`PendingCommit::Volumes { tmp_base, final_base }` 用
   `final_base`
@@ -1680,10 +1680,11 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `--no-js --dts rar-rs-napi.wasi.d.cts`，release 契约仍是 0.12.0 的
   `rar-rs-napi.wasi.cjs` / `.wasi.d.cts` / `.wasi-browser.js`。两个连带后果：
   **任何一次 `napi build` 都会把 wasi loader 重新生成为未打补丁版**，改完要
-  `node scripts/patch-wasi-loader.mjs` 再跑；native 构建写入的
-  `managedRootEntries` 会让随后的 `build:wasi` 删掉 `binding.js`，本地想同时
-  持有两者就先 native 后补丁，别反过来。0.13.0 的 tag 首跑就是被这个骗了：
-  补丁按旧名字找 `binding.wasi.cjs`，CI 的 build-wasm 在 patch 步骤硬失败。
+  `node scripts/patch-wasi-loader.mjs` 再跑；`build:wasi` 靠 `--no-js` 不碰
+  native 的 `binding.js`（`--js` 会把平台解析器改写成 wasi 版，native 就加载不到
+  自己），本地想同时持有两者就先 native 后 wasi + 补丁，别反过来。0.13.0 的
+  tag 首跑就是被这个骗了：补丁按旧名字找 `binding.wasi.cjs`，CI 的 build-wasm
+  在 patch 步骤硬失败。
 - **仓库 URL 以远端为准**：根 `Cargo.toml` 的 `repository` 与
   `crates/rar-napi/package.json` 的 `repository`/`homepage`/`bugs`
   必须同源。曾长期写着一个不存在的 codeberg 路径，而真实远端是 GitHub（三个
@@ -1793,20 +1794,22 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   是安全的（前缀不同 ⇒ 长度 ≤ 4 ⇒ 不可能超过 `best_length`），但在 ntoskrnl 上
   几乎从不命中，多一条 14 MB 流反而 1.56 s → 1.96 s。要省得让 hash 本身吃掉第 5
   字节。
-- **桶位数不是 MT 的速度杠杆**：`ROW_INDEX_HASH_BITS` 20 → 21 后 `waves` 仍是
-  300–305 ms（收集成本被内存流吃住，不是被候选数），`row_index` 反而 85 → 125 ms
+- **桶位数不是 MT 的速度杠杆**：`HASH_BITS`（`RowIndex` 的桶位数，
+  `codec/common/match_finder.rs`）20 → 21 后 `waves` 仍是 300–305 ms
+  （收集成本被内存流吃住，不是被候选数），`row_index` 反而 85 → 125 ms
   （计数表 8 块 × 8 MB），总体 wall 616–649 → 615–628 ms、体积 5,911,145 →
   5,910,583。21 位唯一的好处是 20 位的哈希碰撞会占掉 `depth` 预算（碰撞项在
   长度检查里被丢掉），所以更高 depth 下差距会放大；为这点收益付双倍的 build
   内存不划算，留在 20 位。
-- **小成员的 MT 不是「开了就赚」**：`encode_with_filters_mt` 的
-  `RAR_RS_MT_MIN_LEN` 默认 8 MiB，看着保守，但把 ntdll（2.5 MiB）放进来是 593 →
-  176 ms（3.4x）却 990,282 → 1,014,263（**+2.4%**）。拆两项：升 `MT_DEPTH` 64 →
-  128 → 256 是 1,014,263 → 1,009,464 → 1,005,938（187 / 238 ms），即**候选质量占
+- **小成员的 MT 不是「开了就赚」**：`encode_with_filters_mt` 的门槛是
+  `mt_min_len()`（`RAR_RS_MT_MIN_LEN`），当时默认 8 MiB、现为 `MT_MIN_MEMBER_SIZE`
+  （1 MiB）。8 MiB 看着保守，但把 ntdll（2.5 MiB）放进来是 593 →
+  176 ms（3.4x）却 990,282 → 1,014,263（**+2.4%**）。拆两项：升 `RAR_RS_MT_DEPTH`
+  64 → 128 → 256 是 1,014,263 → 1,009,464 → 1,005,938（187 / 238 ms），即**候选质量占
   0.8 pp** （行索引有界 depth vs 顺序路径的 BT4 树）；剩下的 1.6 pp 在切片本身——
   2.5 MiB 被切成 24 片 ×105 KiB，每片一个 DP 块、价格从头估，而顺序路径 4 MiB
   一个 chunk 只起一次价。想在 1–8 MiB 档拿到 MT 的速度，得先做**跨片价格携带**
-  或按整成员频次预算价，单纯降 `MT_MIN_LEN` 是拿比例换时间。
+  或按整成员频次预算价，单纯降 `RAR_RS_MT_MIN_LEN` 是拿比例换时间。
 - **滤镜通道扫描里别用 `i % channels`**：`block_stats` 选 delta
   通道时对每个字节取模 选 lane，11 个通道 × 全成员 = 1.5
   亿次整数除法，成了编码前最大的一块串行成本。 改成「按 lane 起头、步长 =
