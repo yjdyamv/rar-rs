@@ -105,8 +105,9 @@ pub use archive::{
 };
 // Root re-exports of the public codec surface; the full item set lives at
 // `codec::lzss_huff`. The `parallel`-gated MT internals (`EncoderState`,
-// `encode_chunked_mt`) are not part of the supported surface: they live in the
-// hidden `internal` module for the benchmark examples (`mtbench`, `mtwin`, …).
+// `encode_chunked_mt`) are still reachable by name at `codec::lzss_huff`, but
+// `#[doc(hidden)]`: they are handed to the benchmark examples (`mtbench`,
+// `mtwin`, …) through [`internal`], not offered as API.
 /// Highest RAR5 key-derivation strength the format allows (`2^24` chained
 /// HMAC-SHA256 iterations), and therefore the largest value
 /// `WriterOptions::kdf_strength` accepts; also the default of

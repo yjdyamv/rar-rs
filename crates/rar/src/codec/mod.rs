@@ -39,9 +39,12 @@ pub(crate) fn toggle_test_lock() -> &'static std::sync::Mutex<()> {
 pub use modern::lzss_huff;
 
 pub use lzss_huff::{
-    DEFAULT_CHUNK_SIZE, DecodeOptions, DecoderState, EncodeOptions, EncoderState, FilterSpec,
+    DEFAULT_CHUNK_SIZE, DecodeOptions, DecoderState, EncodeOptions, FilterSpec,
     MAX_FILTER_BLOCK_LENGTH, MAX_STREAMING_FILTER_BUFFER, MT_MIN_MEMBER_SIZE, decode, decode_raw,
     decode_standalone, decode_standalone_to_writer, decode_to_writer, encode, encode_chunked,
     encode_chunked_raw, encode_raw, encode_with_auto_x86_filter, encode_with_filters,
     encode_with_progress_raw, mt_min_len,
 };
+// Not supported API: see the note on `lzss_huff::encode`.
+#[doc(hidden)]
+pub use lzss_huff::{EncoderState, encode_chunked_mt};

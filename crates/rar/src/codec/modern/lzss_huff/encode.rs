@@ -13,12 +13,17 @@ pub(crate) use super::encoder::encode_chunked_raw_with_lead;
 pub(crate) use super::encoder::set_fast_path_enabled;
 pub(crate) use super::encoder::solid_filter_specs;
 pub use super::encoder::{
-    DEFAULT_CHUNK_SIZE, EncoderState, FILTER_PROBE_LEN, FilterProbe, FilterSpec,
-    MAX_FILTER_BLOCK_LENGTH, MT_MIN_MEMBER_SIZE, encode_chunked_mt, encode_chunked_raw, encode_raw,
-    encode_with_auto_delta_filter, encode_with_auto_x86_filter, encode_with_filters,
-    encode_with_filters_continue, encode_with_filters_mt, encode_with_progress_raw,
-    filter_transform_wins, member_filter_probes, mt_min_len, pick_delta_channel,
+    DEFAULT_CHUNK_SIZE, FILTER_PROBE_LEN, FilterProbe, FilterSpec, MAX_FILTER_BLOCK_LENGTH,
+    MT_MIN_MEMBER_SIZE, encode_chunked_raw, encode_raw, encode_with_auto_delta_filter,
+    encode_with_auto_x86_filter, encode_with_filters, encode_with_filters_continue,
+    encode_with_filters_mt, encode_with_progress_raw, filter_transform_wins,
+    member_filter_probes, mt_min_len, pick_delta_channel,
 };
+// Reachable by name because `crate::internal` hands them to the benchmark
+// examples, hidden because they are not supported API: the snapshot type and
+// the pooled entry point change whenever the parallel encoder does.
+#[doc(hidden)]
+pub use super::encoder::{EncoderState, encode_chunked_mt};
 
 use super::{COMP_METHOD_BEST, COMP_METHOD_FASTEST, COMP_METHOD_NORMAL, COMP_METHOD_STORE};
 use crate::error::{RarError, RarResult};
