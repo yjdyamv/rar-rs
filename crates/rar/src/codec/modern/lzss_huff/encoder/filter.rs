@@ -402,8 +402,9 @@ pub fn encode_with_filters_mt(
         // The MT tier pays for slices: below a few slices' worth it is both slower
         // per byte than the sequential parse and can be slightly worse (its
         // candidate depth is bounded, the sequential path descends the tree). The
-        // measured crossover is around a mebibyte; see `MT_MIN` in
-        // `format/rar5/write/add.rs` for the size curve behind the threshold.
+        // measured crossover is around a mebibyte — the size curve behind this
+        // threshold is recorded in `format/rar5/write/add.rs` next to `use_mt`,
+        // which applies the same cut to the unfiltered path.
         let mt_min_len = super::chunked::mt_min_len();
         if data.len() < mt_min_len {
             return encode_with_filters_into(

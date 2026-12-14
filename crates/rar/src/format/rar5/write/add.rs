@@ -355,7 +355,8 @@ pub(crate) fn add_file_rar5(
     // members). The persistent state also carries the long-range match
     // history across chunk boundaries (WinRAR's `-mcl` long range
     // search).
-    // Mid-size members (>= MT_MIN) get the same windowed MT encode as
+    // Mid-size members (>= `crate::codec::mt_min_len()`) get the same
+    // windowed MT encode as
     // the streaming path, matching WinRAR's per-file parallelization;
     // the measured ratio divergence from the sequential chunk loop on
     // the corpus is within ±0.3% (the repeat-distance cache resets per

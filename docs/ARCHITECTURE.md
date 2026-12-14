@@ -86,10 +86,17 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 - `parallel.rs` — `parallel` 特性的 Rayon 池（线程数等旋钮经 `tuning` 读取，
   不直接碰环境）。`compression_pool` 是进程全局默认池，`compression_pool_scoped(threads)`
   是某份归档自己的池（`0` = 无归档级覆盖，回落到全局），成员级 MT 一律走后者。
-  并行实现和它加速的串行实现**同处一个文件**：串行路径是产出的字节基准，
-  池路径只允许改变"谁来算"，不允许改变"算出来是什么"。门有两种写法，都在
-  调用点可见——`#[cfg(feature = "parallel")]` 标注整个函数/`impl`/`struct`
-  （池专属，非并行构建里不存在），或标注调用处的那一条语句；两种写法都不拆文件。
+  并行实现和它加速的串行实现**同处一个文件**。池路径有两种契约，别混：
+  **成员级**（批量写、提取、校验，`add_batch_parallel` / `extract_all_parallel` /
+  `verify_indices_parallel`）只改变"谁来算"，逐字节与串行路径相同，测试按字节比对；
+  **单个成员内部的切片 MT**（`encode_chunked_mt` / `encode_with_filters_mt`）不是——
+  切片各自有界地解析（串行路径会一路下探哈希树），所以产出的流仍解出同样的字节，
+  但通常略大，极端输入下可能明显更大——比值实测记在 `MT_MIN_MEMBER_SIZE`（
+  `encoder/chunked.rs`）与 `use_mt`（`format/rar5/write/add.rs`）旁；
+  解出的字节必须与串行一致，这才是被测试比对的部分。
+  门有两种写法，都在调用点可见——`#[cfg(feature = "parallel")]` 标注整个函数
+  /`impl`/`struct`（池专属，非并行构建里不存在），或标注调用处的那一条语句；
+  两种写法都不拆文件。
   `parallel.rs` 只含池与调度原语，不含算法。
 - `detect.rs` — **签名表的唯一归属** （RAR5/RAR4/RAR13 签名）与 SFX 扫描。
 - `tuning.rs` — `RAR_RS_*` 调优旋钮的进程内冻结快照（`OnceLock` 缓存）：
