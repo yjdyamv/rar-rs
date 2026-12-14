@@ -274,6 +274,27 @@ pub struct EncoderState {
     chain_parts: Option<(Vec<i32>, Vec<i32>, i32)>,
 }
 
+/// Coarse probe of a long-range history: whether any sampled 4-byte window of
+/// `chunk` already occurs there.
+///
+/// The screen judges a chunk by the distinctness of its own windows, which
+/// cannot tell a random chunk from a copy of an earlier random chunk; this
+/// probe is what keeps a repeated block compressible. The serial chunk loop and
+/// the pooled one (`encoder::chunked`) take the decision separately, so both
+/// have to sample the same way or they would screen different chunks.
+fn probe_repeats_history(lr: &match_finder::LongRange, chunk: &[u8]) -> bool {
+    const SAMPLES: usize = 32;
+    let stride = (chunk.len() / SAMPLES).max(1);
+    let mut pos = 0usize;
+    while pos + 4 <= chunk.len() {
+        if lr.find(chunk, pos, 0, 8).is_some() {
+            return true;
+        }
+        pos += stride;
+    }
+    false
+}
+
 impl EncoderState {
     /// Reset the solid chain. Call after any member that does not
     /// participate in the LZ window (directories, STORE files, empty
@@ -322,19 +343,9 @@ impl EncoderState {
     /// probe is what keeps a repeated block compressible: skipping it would
     /// drop the very matches the long-range table exists to find.
     pub(crate) fn chunk_repeats_history(&self, chunk: &[u8]) -> bool {
-        let Some(lr) = self.long_range.as_ref() else {
-            return false;
-        };
-        const SAMPLES: usize = 32;
-        let stride = (chunk.len() / SAMPLES).max(1);
-        let mut pos = 0usize;
-        while pos + 4 <= chunk.len() {
-            if lr.find(chunk, pos, 0, 8).is_some() {
-                return true;
-            }
-            pos += stride;
-        }
-        false
+        self.long_range
+            .as_ref()
+            .is_some_and(|lr| probe_repeats_history(lr, chunk))
     }
 
     /// Absorb a chunk that was emitted without a parse (the incompressible

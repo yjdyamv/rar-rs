@@ -747,21 +747,6 @@ struct MtSlice<'a> {
     /// RAR5 or RAR7 (v70) distance table.
     variant: ArchiveVersion,
 }
-/// Coarse probe of a long-range history: whether any sampled 4-byte window of
-/// `chunk` already occurs there (see `EncoderState::chunk_repeats_history`).
-#[cfg(feature = "parallel")]
-fn repeats_history(lr: &match_finder::LongRange, chunk: &[u8]) -> bool {
-    const SAMPLES: usize = 32;
-    let stride = (chunk.len() / SAMPLES).max(1);
-    let mut pos = 0usize;
-    while pos + 4 <= chunk.len() {
-        if lr.find(chunk, pos, 0, 8).is_some() {
-            return true;
-        }
-        pos += stride;
-    }
-    false
-}
 /// Splits `data` into per-worker slices (chunk-size aligned) and encodes
 /// them concurrently on the compression pool. Each worker matches against
 /// the preceding plaintext — up to `near_window_max()` bytes ending at its
@@ -1130,7 +1115,7 @@ fn encode_chunked_mt_inner(
                 !two_phase
                     && !member_repeats
                     && chunk_is_incompressible(&data[s0..e0])
-                    && !repeats_history(&lr_shared, &data[s0..e0])
+                    && !super::probe_repeats_history(&lr_shared, &data[s0..e0])
             })
             .collect();
         {
