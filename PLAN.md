@@ -1,6 +1,9 @@
 # rar-rs 计划
 
-> 最后核对：2026-12-13 @ `5225862e`；实现细节以源码为准。
+> 最后核对：2026-12-13 @ `5225862e`；2026-12-14 @ `105f640b` 重新核对了一遍文中
+> 被反引号点名的符号（`try_solid_filters`、`solid_dict_params`、`LazySources`、
+> `volume_term`、`pad_volume_tail`、`entry_len_upper` 等）仍存在——那轮只做并行
+> 路径与文档的重构，行为与数字未变；实现细节以源码为准。
 
 本文件只留**下一步**与**当前判断**。规则、契约与「别改回去」的地雷在
 [`docs/PITFALLS.md`](docs/PITFALLS.md)；模块地图与设计不变量在
