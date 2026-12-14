@@ -1216,7 +1216,12 @@ fn rgb_decode(data: &[u8], width: usize, pos_r: usize) -> Res<Vec<u8>> {
     Ok(out)
 }
 
-fn rgb_predict(prev: u8, upper: u8, upper_left: u8) -> u8 {
+/// The RGB filter's predictor: the neighbour closest to the linear estimate
+/// wins (JPEG-LS' rule), with ties going left → up → up-left.
+///
+/// The encoder calls this too — its forward transform predicts the same byte
+/// the inverse transform will — so the three tie-breaks are decided here once.
+pub(crate) fn rgb_predict(prev: u8, upper: u8, upper_left: u8) -> u8 {
     let predicted = i32::from(prev) + i32::from(upper) - i32::from(upper_left);
     let pa = (predicted - i32::from(prev)).abs();
     let pb = (predicted - i32::from(upper)).abs();

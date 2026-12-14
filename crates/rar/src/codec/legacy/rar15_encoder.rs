@@ -13,7 +13,7 @@ use crate::error::{RarError, RarResult};
 
 use super::rar15_tables::{
     DEC_HF0, DEC_HF1, DEC_HF2, DEC_HF3, DEC_HF4, DEC_L1, DEC_L2, POS_HF0, POS_HF1, POS_HF2,
-    POS_HF3, POS_HF4, POS_L1, POS_L2, SHORT_LEN1, SHORT_LEN2, SHORT_XOR1, SHORT_XOR2,
+    POS_HF3, POS_HF4, POS_L1, POS_L2, SHORT_LEN1, SHORT_LEN2, SHORT_XOR1, SHORT_XOR2, corr_huff,
 };
 
 /// Prebuilt long-LZ candidate index. Unlike the other encoders, rar13 builds
@@ -1526,20 +1526,6 @@ fn encode_decode_num_prefix(
         }
     }
     None
-}
-
-fn corr_huff(char_set: &mut [u16; 256], num_to_place: &mut [u8; 256]) {
-    let mut pos = 0usize;
-    for rank in (0..=7).rev() {
-        for _ in 0..32 {
-            char_set[pos] = (char_set[pos] & !0xff) | rank;
-            pos += 1;
-        }
-    }
-    *num_to_place = [0; 256];
-    for rank in (0..=6).rev() {
-        num_to_place[rank] = ((7 - rank) * 32) as u8;
-    }
 }
 
 fn match_length(input: &[u8], pos: usize, distance: usize, max_length: usize) -> usize {

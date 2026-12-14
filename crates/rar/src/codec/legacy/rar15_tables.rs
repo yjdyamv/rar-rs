@@ -8,6 +8,23 @@
 //! `DEC_*` are the decoder's code-space thresholds, `POS_*` the symbol offsets
 //! that pair with them, and `SHORT_*` describe the short-symbol packs.
 
+/// Rebias a rank table: the `char_set` entries carry their 8-bit code in the
+/// low half and a 3-bit rank in the high half, and both sides rebuild that
+/// rank field from scratch when the model restarts.
+pub(super) fn corr_huff(char_set: &mut [u16; 256], num_to_place: &mut [u8; 256]) {
+    let mut pos = 0usize;
+    for rank in (0..=7).rev() {
+        for _ in 0..32 {
+            char_set[pos] = (char_set[pos] & !0xff) | rank;
+            pos += 1;
+        }
+    }
+    *num_to_place = [0; 256];
+    for rank in (0..=6).rev() {
+        num_to_place[rank] = ((7 - rank) * 32) as u8;
+    }
+}
+
 pub(super) const DEC_L1: &[u16] = &[
     0x8000, 0xa000, 0xc000, 0xd000, 0xe000, 0xea00, 0xee00, 0xf000, 0xf200, 0xf200, 0xffff,
 ];

@@ -4,6 +4,9 @@
 //! RAR 2.9 VM filter records (E8 / E8E9 / Delta / Audio / RGB / Itanium).
 
 use super::*;
+// The predictor is shared with the read side: both transforms have to predict
+// the same byte, so the tie-breaks live in `rar29`.
+use super::super::rar29::rgb_predict;
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  RAR 2.9 VM filter records (E8 / E8E9 / Delta) — Phase 3
@@ -222,20 +225,6 @@ pub(crate) fn split_rar29_filter_range(
 // ── RAR3 standard-filter transforms (encode side) ──────────────────────────
 // Mirrors of rars' rar29.rs rgb_encode/audio_encode/itanium_encode; the read
 // side (rar29.rs) carries the inverse transforms.
-
-fn rgb_predict(prev: u8, upper: u8, upper_left: u8) -> u8 {
-    let predicted = i32::from(prev) + i32::from(upper) - i32::from(upper_left);
-    let pa = (predicted - i32::from(prev)).abs();
-    let pb = (predicted - i32::from(upper)).abs();
-    let pc = (predicted - i32::from(upper_left)).abs();
-    if pa <= pb && pa <= pc {
-        prev
-    } else if pb <= pc {
-        upper
-    } else {
-        upper_left
-    }
-}
 
 fn rgb_encode(data: &[u8], width: usize, pos_r: usize) -> Result<Vec<u8>, RarError> {
     if data.len() < 3 || width == 0 || !width.is_multiple_of(3) || width > data.len() || pos_r > 2 {
