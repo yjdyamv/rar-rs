@@ -1,8 +1,9 @@
 use super::*;
 
+use super::super::decode::analyze_stream;
 use super::super::{
     FILTER_DELTA, FILTER_E8, FILTER_E8E9, HUFF_DC, HUFF_LDC, HUFF_NC, HUFF_RC, MAX_CODE_LENGTH,
-    MAX_FILTER_BLOCK_LENGTH, SYM_FILTER, analyze_stream,
+    MAX_FILTER_BLOCK_LENGTH, SYM_FILTER,
 };
 use super::emit::{build_block_header, ensure_nonzero, write_filter_data, write_tables};
 use crate::codec::common::bitstream::BitWriter;
@@ -267,7 +268,8 @@ fn filtered_and_plain_pipelines_share_the_emitted_block_policy() {
         })
         .collect();
 
-    let plain = crate::codec::encode_raw(&data, 3, 7, ArchiveVersion::V50);
+    let plain =
+        crate::codec::modern::lzss_huff::encode::encode_raw(&data, 3, 7, ArchiveVersion::V50);
     let filtered = encode_with_filters(&data, 3, 7, &specs, ArchiveVersion::V50).unwrap();
     let blocks = |packed: &[u8]| {
         analyze_stream(packed, data.len() as u64, 7, ArchiveVersion::V50)
@@ -616,7 +618,12 @@ fn filtered_chunks_fit_inside_a_small_dictionary() {
     let window = (128 * 1024usize) << dict_log;
 
     let filtered = encode_with_filters(&data, 3, dict_log, &specs, ArchiveVersion::V50).unwrap();
-    let plain = crate::codec::encode_raw(&data, 3, dict_log, ArchiveVersion::V50);
+    let plain = crate::codec::modern::lzss_huff::encode::encode_raw(
+        &data,
+        3,
+        dict_log,
+        ArchiveVersion::V50,
+    );
     let blocks = |packed: &[u8]| {
         analyze_stream(packed, data.len() as u64, dict_log, ArchiveVersion::V50)
             .unwrap()

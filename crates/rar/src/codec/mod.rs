@@ -38,13 +38,12 @@ pub(crate) fn toggle_test_lock() -> &'static std::sync::Mutex<()> {
 // examples) is kept as a re-export alias.
 pub use modern::lzss_huff;
 
+// The supported codec API, also reachable one level down at `codec::lzss_huff`.
+// Everything else in that module is `pub(crate)` plumbing; the parallel entry
+// points are handed out through [`crate::internal`] only.
 pub use lzss_huff::{
-    DEFAULT_CHUNK_SIZE, DecodeOptions, DecoderState, EncodeOptions, FilterSpec,
-    MAX_FILTER_BLOCK_LENGTH, MAX_STREAMING_FILTER_BUFFER, MT_MIN_MEMBER_SIZE, decode, decode_raw,
-    decode_standalone, decode_standalone_to_writer, decode_to_writer, encode, encode_chunked,
-    encode_chunked_raw, encode_raw, encode_with_auto_x86_filter, encode_with_filters,
-    encode_with_progress_raw, mt_min_len,
+    DEFAULT_CHUNK_SIZE, EncodeOptions, MAX_FILTER_BLOCK_LENGTH, decode, decode_standalone, encode,
+    encode_chunked, method_name,
 };
-// Not supported API: see the note on `lzss_huff::encode`.
-#[doc(hidden)]
-pub use lzss_huff::{EncoderState, encode_chunked_mt};
+// Short paths this crate's own code and tests use; not part of the surface.
+pub(crate) use lzss_huff::{DecodeOptions, decode_to_writer, mt_min_len};

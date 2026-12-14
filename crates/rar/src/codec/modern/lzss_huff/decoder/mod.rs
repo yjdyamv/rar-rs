@@ -24,11 +24,8 @@ mod tables;
 #[cfg(test)]
 mod tests;
 
-pub use analysis::{BlockStat, StreamAnalysis, TraceSymbol, analyze_stream, trace_stream};
-pub use engine::{
-    MAX_STREAMING_FILTER_BUFFER, decode_raw, decode_standalone, decode_standalone_to_writer,
-    decode_to_writer,
-};
+pub use analysis::{BlockStat, StreamAnalysis, TraceSymbol, analyze_stream};
+pub use engine::{decode_raw, decode_standalone, decode_to_writer};
 
 use symbols::SymbolState;
 

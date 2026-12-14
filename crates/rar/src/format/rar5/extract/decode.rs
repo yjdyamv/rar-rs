@@ -9,7 +9,7 @@ use super::*;
 
 use std::io::{self, Write};
 
-use crate::codec::DecoderState;
+use crate::codec::lzss_huff::DecoderState;
 use crate::engine::DecryptedPayload;
 use crate::engine::Engine;
 use crate::error::{RarError, RarResult};

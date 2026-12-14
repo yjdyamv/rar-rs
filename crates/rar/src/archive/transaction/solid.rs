@@ -8,7 +8,7 @@
 //! volume files).
 
 use super::super::{DecryptedPayload, RarArchive};
-use crate::codec::{DecoderState, EncoderState, lzss_huff as compression};
+use crate::codec::lzss_huff::{self as compression, DecoderState, EncoderState};
 use crate::engine::MemberPlan;
 use crate::error::RarResult;
 use crate::format::rar5::COMP_METHOD_STORE;

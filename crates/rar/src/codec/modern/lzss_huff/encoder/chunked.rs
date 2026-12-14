@@ -111,28 +111,6 @@ pub fn encode_raw(data: &[u8], method: u8, dict_size_log: u8, variant: ArchiveVe
     .unwrap_or_default()
 }
 
-/// Encode raw data into RAR5/RAR7 compressed format, reporting match-finder
-/// progress as `(bytes_processed, total_bytes)`.
-pub fn encode_with_progress_raw(
-    data: &[u8],
-    method: u8,
-    dict_size_log: u8,
-    progress: Option<&mut dyn FnMut(u64, u64)>,
-    variant: ArchiveVersion,
-) -> Vec<u8> {
-    encode_chunked_raw(
-        data,
-        method,
-        dict_size_log,
-        DEFAULT_CHUNK_SIZE,
-        None,
-        true,
-        progress,
-        variant,
-    )
-    .unwrap_or_default()
-}
-
 /// Encode `data` in bounded chunks, optionally carrying encoder state
 /// across calls (solid archives and multi-chunk files). `is_final` marks
 /// the last call of one member so only its final block carries the

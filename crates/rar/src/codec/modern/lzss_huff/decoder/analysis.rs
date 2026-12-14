@@ -203,6 +203,7 @@ pub struct TraceSymbol {
 /// output span intersects `[want_start, want_end)`, in stream order. Used
 /// to find which symbol corrupted a member's output.
 #[doc(hidden)]
+#[cfg(test)]
 pub fn trace_stream(
     data: &[u8],
     unpacked_size: u64,

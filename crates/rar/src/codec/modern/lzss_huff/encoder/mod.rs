@@ -28,8 +28,7 @@ pub(crate) use chunked::EncodeSpec;
 pub(crate) use chunked::encode_chunked_mt_with_progress;
 pub(crate) use chunked::encode_chunked_raw_with_lead;
 pub use chunked::{
-    DEFAULT_CHUNK_SIZE, MT_MIN_MEMBER_SIZE, encode_chunked_mt, encode_chunked_raw, encode_raw,
-    encode_with_progress_raw, mt_min_len,
+    DEFAULT_CHUNK_SIZE, encode_chunked_mt, encode_chunked_raw, encode_raw, mt_min_len,
 };
 #[cfg(all(test, feature = "parallel"))]
 pub(crate) use chunked::{SliceToggles, encode_chunked_mt_toggled};

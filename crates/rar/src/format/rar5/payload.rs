@@ -5,7 +5,7 @@
 //! from, so the chunk-reading source is pushed behind a [`ChunkReader`] seam
 //! and the read+decrypt and decode+verify cores live here once.
 
-use crate::codec::DecoderState;
+use crate::codec::lzss_huff::DecoderState;
 use crate::crypto;
 use crate::engine::DecryptedPayload;
 use crate::error::{RarError, RarResult};

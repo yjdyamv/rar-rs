@@ -47,15 +47,14 @@ fn analyze(path: &str) {
         let mut buf = vec![0u8; packed as usize];
         f.read_exact(&mut buf).unwrap();
         let variant = rar_rs::ArchiveVersion::from_v70(e.comp_version() == 1); // RAR7 v70
-        match rar_rs::codec::lzss_huff::analyze_stream(&buf, unpacked, e.comp_dict_size(), variant)
-        {
+        match rar_rs::internal::analyze_stream(&buf, unpacked, e.comp_dict_size(), variant) {
             Ok(a) => print_analysis(&a, &buf),
             Err(err) => println!("    analyze: {err}"),
         }
     }
 }
 
-fn print_analysis(a: &rar_rs::codec::lzss_huff::StreamAnalysis, packed: &[u8]) {
+fn print_analysis(a: &rar_rs::internal::StreamAnalysis, packed: &[u8]) {
     let n = a.blocks.len();
     println!(
         "    unpacked={} packed={} blocks={}",

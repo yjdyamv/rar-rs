@@ -103,11 +103,11 @@ pub use archive::{
     VerificationFailure, VerificationReport, WriteEntry, WriteReport, WriterOptions,
     discover_volumes, reconstruct_archive_path,
 };
-// Root re-exports of the public codec surface; the full item set lives at
-// `codec::lzss_huff`. The `parallel`-gated MT internals (`EncoderState`,
-// `encode_chunked_mt`) are still reachable by name at `codec::lzss_huff`, but
-// `#[doc(hidden)]`: they are handed to the benchmark examples (`mtbench`,
-// `mtwin`, …) through [`internal`], not offered as API.
+// Root re-exports of the supported codec surface: pack one member, unpack one
+// member, the options that choose how, and the two format limits callers plan
+// around. `codec` and `codec::lzss_huff` expose the same names and nothing
+// else; the parallel entry points reach the benchmark examples only through
+// [`internal`].
 /// Highest RAR5 key-derivation strength the format allows (`2^24` chained
 /// HMAC-SHA256 iterations), and therefore the largest value
 /// `WriterOptions::kdf_strength` accepts; also the default of
@@ -146,9 +146,23 @@ pub use version::ArchiveVersion;
 /// inline RR insertion) are format-level work and live in [`wire`] instead.
 #[doc(hidden)]
 pub mod internal {
+    /// The `analyze_stream` example walks one member's block tables.
+    pub use crate::codec::modern::lzss_huff::decode::{
+        BlockStat, StreamAnalysis, TraceSymbol, analyze_stream,
+    };
     /// The five benchmark examples continue a parallel encode across calls.
     #[cfg(feature = "parallel")]
-    pub use crate::codec::lzss_huff::{EncoderState, encode_chunked_mt};
+    pub use crate::codec::modern::lzss_huff::encode::EncoderState;
+    /// The no-options packer the codec's own tests and the timing examples use
+    /// when they want bytes and nothing else.
+    pub use crate::codec::modern::lzss_huff::encode::encode_raw;
+    /// The entry points the timing examples drive directly, and the filter-probe
+    /// vocabulary their signatures name ([`FilterSpec`] would otherwise be a
+    /// private type in a public signature).
+    pub use crate::codec::modern::lzss_huff::encode::{
+        FilterSpec, encode_chunked_mt, encode_with_auto_delta_filter, encode_with_auto_x86_filter,
+        encode_with_filters_continue, encode_with_filters_mt,
+    };
     /// The CLI's transactional replacement of a single archive.
     pub use crate::fs::atomic::StagedCopy;
     /// The CLI's transactional replacement of a whole volume set.

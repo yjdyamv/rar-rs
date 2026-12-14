@@ -57,7 +57,7 @@ fn encode_window(
     method: u8,
     dsl: u8,
     dict_bytes: Option<u64>,
-    state: &mut Option<crate::codec::EncoderState>,
+    state: &mut Option<crate::codec::lzss_huff::EncoderState>,
     window_records: &[lzss_huff::FilterSpec],
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> RarResult<Option<Vec<u8>>> {
@@ -614,7 +614,7 @@ pub(super) fn add_file_streaming(
             method: u8,
             dsl: u8,
             dict_bytes: Option<u64>,
-            state: &mut Option<crate::codec::EncoderState>,
+            state: &mut Option<crate::codec::lzss_huff::EncoderState>,
             spill: &mut File,
             packed_size: &mut u64,
             cancel: Option<&std::sync::atomic::AtomicBool>,

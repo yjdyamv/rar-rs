@@ -95,7 +95,7 @@ mod streamed_x86_regions {
             f.seek(SeekFrom::Start(offset)).unwrap();
             let mut buf = vec![0u8; packed as usize];
             f.read_exact(&mut buf).unwrap();
-            let analysis = rar_rs::codec::lzss_huff::analyze_stream(
+            let analysis = rar_rs::internal::analyze_stream(
                 &buf,
                 entry.size(),
                 entry.comp_dict_size(),

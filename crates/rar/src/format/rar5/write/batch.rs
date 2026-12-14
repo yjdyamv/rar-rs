@@ -301,7 +301,7 @@ fn prepare_data_entry(
     // window (tail + long-range history) within a member and resets
     // between members, so the batch archive stays byte-identical to
     // it while remaining parallel across members.
-    let mut state = crate::codec::EncoderState::default();
+    let mut state = crate::codec::lzss_huff::EncoderState::default();
     let total = data.len() as u64;
     let packed = if file_origin {
         // Mirror add_file's member encoding exactly for byte-identity:

@@ -6,7 +6,7 @@
 
 use std::io::{self, Write};
 
-use crate::codec::DecoderState;
+use crate::codec::lzss_huff::DecoderState;
 use crate::engine::Engine;
 use crate::error::RarResult;
 use crate::format::rar5::COMP_METHOD_STORE;

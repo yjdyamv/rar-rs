@@ -66,10 +66,11 @@ pub const FILE_FLAG_CRC32: u64 = 0x0004;
 // ── Compression Methods ────────────────────────────────────────────────────
 
 // Owned by the codec (the layer that switches on them); re-exported so the
-// container keeps one definition. `pub use` rather than an alias chain, so
-// this stays the single source for callers under `format::rar5`.
+// container keeps one definition. Crate-visible rather than an alias chain, so
+// this stays the single source for callers under `format::rar5` while the
+// codec keeps those constants off its own public surface.
 #[allow(unused_imports)]
-pub use crate::codec::lzss_huff::{
+pub(crate) use crate::codec::lzss_huff::{
     COMP_METHOD_BEST, COMP_METHOD_FASTEST, COMP_METHOD_NORMAL, COMP_METHOD_STORE,
 };
 

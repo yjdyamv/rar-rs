@@ -7,9 +7,12 @@
 //!
 //! License: BSD-2-Clause
 
-mod decode;
+// Crate-visible, not public: the supported names below are the whole codec API,
+// and `crate::internal` paths straight into `encode` for the parallel entry
+// points so that this module does not have to re-export them.
+pub(crate) mod decode;
 mod decoder;
-mod encode;
+pub(crate) mod encode;
 mod encoder;
 
 /// RAR5's length bonus: a match's *coded* length gains one for each distance
@@ -34,11 +37,19 @@ pub(crate) fn apply_length_bonus(length: u32, dist: u64) -> u32 {
     l
 }
 
-pub use decode::{
-    BlockStat, DecodeOptions, DecoderState, MAX_STREAMING_FILTER_BUFFER, StreamAnalysis,
-    TraceSymbol, analyze_stream, decode, decode_raw, decode_standalone,
-    decode_standalone_to_writer, decode_to_writer, trace_stream,
+// ── Supported surface ──────────────────────────────────────────────────────
+//
+// The published codec API is these seven names: unpack one member, pack one
+// member, the options that choose how, and the two format limits a caller has
+// to plan around. Everything else below is crate plumbing kept importable for
+// the archive code and the tests; the parallel entry points are reachable only
+// through [`crate::internal`].
+pub use decode::{decode, decode_standalone};
+pub use encode::{
+    DEFAULT_CHUNK_SIZE, EncodeOptions, MAX_FILTER_BLOCK_LENGTH, encode, encode_chunked,
 };
+
+pub(crate) use decode::{DecodeOptions, DecoderState, decode_to_writer};
 pub(crate) use encode::EncodeSpec;
 #[cfg(feature = "parallel")]
 pub(crate) use encode::encode_chunked_mt_with_progress;
@@ -46,18 +57,13 @@ pub(crate) use encode::encode_chunked_raw_with_lead;
 #[cfg(test)]
 pub(crate) use encode::set_fast_path_enabled;
 pub(crate) use encode::solid_filter_specs;
-pub use encode::{
-    DEFAULT_CHUNK_SIZE, EncodeOptions, FilterSpec, MAX_FILTER_BLOCK_LENGTH, MT_MIN_MEMBER_SIZE,
-    encode, encode_chunked, encode_chunked_raw, encode_raw, encode_with_auto_delta_filter,
-    encode_with_auto_x86_filter, encode_with_filters, encode_with_filters_continue,
-    encode_with_filters_mt, encode_with_progress_raw, mt_min_len, pick_delta_channel,
-};
-// Hidden at this level too, so `codec::lzss_huff` and `codec` do not advertise
-// the MT internals twice; `crate::internal` is the documented way to reach them.
-#[doc(hidden)]
-pub use encode::{EncoderState, encode_chunked_mt};
 pub(crate) use encode::{
-    FILTER_PROBE_LEN, FilterProbe, filter_transform_wins, member_filter_probes,
+    EncoderState, FILTER_PROBE_LEN, FilterProbe, encode_chunked_mt, filter_transform_wins,
+    member_filter_probes,
+};
+pub(crate) use encode::{
+    FilterSpec, encode_with_auto_delta_filter, encode_with_auto_x86_filter, encode_with_filters,
+    encode_with_filters_continue, encode_with_filters_mt, mt_min_len, pick_delta_channel,
 };
 #[cfg(all(test, feature = "parallel"))]
 pub(crate) use encoder::{SliceToggles, encode_chunked_mt_toggled};
@@ -72,18 +78,18 @@ pub(crate) use encoder::profile;
 // ── Tables / format constants ──────────────────────────────────────────────
 
 /// Huffman table symbol counts.
-pub const HUFF_BC: usize = 20;
+pub(crate) const HUFF_BC: usize = 20;
 /// Block-length code table size (RAR5 NC table).
-pub const HUFF_NC: usize = 306;
+pub(crate) const HUFF_NC: usize = 306;
 /// Distance code table size.
-pub const HUFF_DC: usize = 64;
+pub(crate) const HUFF_DC: usize = 64;
 /// RAR7 (v70) extended distance codes: 80 codes cover distances up to
 /// ~1 TB (the RAR5 table stops at 4 GB).
-pub const HUFF_DCX: usize = 80;
+pub(crate) const HUFF_DCX: usize = 80;
 /// Low-distance table size (`LD` table).
-pub const HUFF_LDC: usize = 16;
+pub(crate) const HUFF_LDC: usize = 16;
 /// Repeat-distance (`RC`) table size.
-pub const HUFF_RC: usize = 44;
+pub(crate) const HUFF_RC: usize = 44;
 
 // ── Compression methods ────────────────────────────────────────────────────
 //
@@ -93,13 +99,13 @@ pub const HUFF_RC: usize = 44;
 // container keeps one definition rather than a copy.
 
 /// Stored, not compressed.
-pub const COMP_METHOD_STORE: u8 = 0;
+pub(crate) const COMP_METHOD_STORE: u8 = 0;
 /// Fastest LZSS+Huffman level.
-pub const COMP_METHOD_FASTEST: u8 = 1;
+pub(crate) const COMP_METHOD_FASTEST: u8 = 1;
 /// Normal LZSS+Huffman level (the default).
-pub const COMP_METHOD_NORMAL: u8 = 3;
+pub(crate) const COMP_METHOD_NORMAL: u8 = 3;
 /// Best LZSS+Huffman level.
-pub const COMP_METHOD_BEST: u8 = 5;
+pub(crate) const COMP_METHOD_BEST: u8 = 5;
 
 /// Display name of a compression-method byte, for the public
 /// `ArchiveEntry::method_name` accessor. Same vocabulary as the
@@ -117,39 +123,39 @@ pub fn method_name(method: u8) -> &'static str {
 }
 
 /// Maximum Huffman code bit length.
-pub const MAX_CODE_LENGTH: usize = 15;
+pub(crate) const MAX_CODE_LENGTH: usize = 15;
 
 /// Quick lookup table size (2^QUICK_BITS entries).
-pub const QUICK_BITS: usize = 10;
+pub(crate) const QUICK_BITS: usize = 10;
 /// Number of entries in the quick (single-lookup) Huffman decode table.
-pub const QUICK_SIZE: usize = 1 << QUICK_BITS;
+pub(crate) const QUICK_SIZE: usize = 1 << QUICK_BITS;
 
 /// Special symbols in the NC table.
-pub const SYM_FILTER: usize = 256;
+pub(crate) const SYM_FILTER: usize = 256;
 /// Run-of-lengths symbol, repeating the previous match.
-pub const SYM_REPEAT: usize = 257;
+pub(crate) const SYM_REPEAT: usize = 257;
 /// Base symbol of the distance-cache references.
-pub const SYM_CACHE_BASE: usize = 258;
+pub(crate) const SYM_CACHE_BASE: usize = 258;
 /// Base symbol of ordinary match-length codes.
-pub const SYM_MATCH_BASE: usize = 262;
+pub(crate) const SYM_MATCH_BASE: usize = 262;
 
 /// Distance cache size.
-pub const DIST_CACHE_SIZE: usize = 4;
+pub(crate) const DIST_CACHE_SIZE: usize = 4;
 
 /// Filter types.
-pub const FILTER_DELTA: u8 = 0;
+pub(crate) const FILTER_DELTA: u8 = 0;
 /// x86 `E8` call-target filter.
-pub const FILTER_E8: u8 = 1;
+pub(crate) const FILTER_E8: u8 = 1;
 /// x86 `E8`/`E9` call/jump filter (the usual choice for code).
-pub const FILTER_E8E9: u8 = 2;
+pub(crate) const FILTER_E8E9: u8 = 2;
 /// ARM branch filter.
-pub const FILTER_ARM: u8 = 3;
+pub(crate) const FILTER_ARM: u8 = 3;
 
 /// Block header checksum seed.
-pub const BLOCK_CHECKSUM_SEED: u8 = 0x5A;
+pub(crate) const BLOCK_CHECKSUM_SEED: u8 = 0x5A;
 
 /// Nibble-based RLE escape value for Huffman table encoding.
-pub const NIBBLE_ESCAPE: u8 = 15;
+pub(crate) const NIBBLE_ESCAPE: u8 = 15;
 
 /// Serializes every test that toggles a process-global encoder switch: the
 /// matchless fast path, the price-table carry, the price tier, and the

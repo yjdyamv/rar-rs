@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::codec::DecoderState;
+use crate::codec::lzss_huff::DecoderState;
 use crate::crypto;
 
 use crate::fs::volume::volume_path;
@@ -252,7 +252,7 @@ pub(crate) struct SolidChain {
     /// `SolidReset::PerExtension` to detect when to reset the statistics.
     pub last_ext: Option<String>,
     /// Persistent RAR5 encoder state for solid archives.
-    pub encoder_state: Option<crate::codec::EncoderState>,
+    pub encoder_state: Option<crate::codec::lzss_huff::EncoderState>,
     /// Dictionary parameters `(comp_dict_size, dict_size_bytes)` of the
     /// current RAR5 solid chain's first member. The shared decoder window
     /// is fixed there (the reader builds one `DecoderState` from the chain
