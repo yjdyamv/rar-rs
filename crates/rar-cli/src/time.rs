@@ -3,11 +3,11 @@
 //! The civil/local-time primitives themselves live in the library
 //! ([`rar_rs::time`]): the CLI and the legacy format code need exactly the
 //! same offset and calendar math, and keeping two copies meant they could
-//! drift. Callers reach the library module directly (`rar_rs::time::…`).
+//! drift. Callers reach the library module directly (`rar_rs::internal::time::…`).
 
 use std::time::SystemTime;
 
-use rar_rs::time::{civil_from_days, local_civil_to_system_time};
+use rar_rs::internal::time::{civil_from_days, local_civil_to_system_time};
 
 /// Parse a `-tk<date>` argument: `YYYYMMDDHHMMSS` with optional `-`/`:`
 /// separators and optional trailing components (`2020`, `202001`,
@@ -88,7 +88,7 @@ pub fn format_auto_name(fmt: &str, y: i64, mo: u32, d: u32, h: u32, mi: u32, s: 
 /// Format a Unix timestamp as a local civil timestamp
 /// (`YYYY-MM-DD HH:MM:SS`), the way WinRAR lists member times.
 pub fn format_local_time(secs: u32) -> String {
-    let local = i64::from(rar_rs::time::epoch_to_local_civil(secs));
+    let local = i64::from(rar_rs::internal::time::epoch_to_local_civil(secs));
     let days = local.div_euclid(86_400);
     let tod = local.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
@@ -227,7 +227,7 @@ mod tests {
     fn tk_date_parses_forms_and_defaults() {
         // `parse_tk_date` must agree with the library's civil-to-instant
         // conversion (same offset source, no second copy).
-        let expect = rar_rs::time::local_civil_to_system_time;
+        let expect = rar_rs::internal::time::local_civil_to_system_time;
         assert_eq!(
             parse_tk_date("2020-01-01").unwrap(),
             expect(2020, 1, 1, 0, 0, 0)
@@ -321,7 +321,7 @@ mod tests {
         let secs: u32 = 1_700_000_000;
         // The CLI's formatting must agree with the library's civil encoding
         // (the offset has exactly one implementation).
-        let local = i64::from(rar_rs::time::epoch_to_local_civil(secs));
+        let local = i64::from(rar_rs::internal::time::epoch_to_local_civil(secs));
         let days = local.div_euclid(86_400);
         let tod = local.rem_euclid(86_400);
         let (y, mo, d) = civil_from_days(days);

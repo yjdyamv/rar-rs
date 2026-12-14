@@ -6,11 +6,12 @@
 //! helpers convert it back to an instant when an extracted file's timestamp
 //! is restored.
 //!
-//! These primitives are public because the CLI's `-ts`/`-tl` handling needs
-//! exactly the same conversions; before this module existed the offset and
-//! civil-day math was duplicated there, which meant the two copies could
-//! drift. The legacy format code (`format::shared::legacy_time`) builds the
-//! DOS fields on top of these.
+//! These primitives exist so the CLI's `-ts`/`-tl` handling and the legacy
+//! format code share one conversion: before this module existed the offset and
+//! civil-day math was duplicated on both sides and could drift. The module is
+//! `#[doc(hidden)]` and reached as [`crate::internal::time`] — it is plumbing
+//! for this repository's front end, not part of the supported API, even though
+//! the functions themselves are ordinary value transforms.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

@@ -834,7 +834,7 @@ pub(crate) fn cmd_change(
             let secs = if rar5 {
                 u64::from(entry.mtime())
             } else {
-                u64::from(rar_rs::time::local_civil_to_epoch(entry.mtime()))
+                u64::from(rar_rs::internal::time::local_civil_to_epoch(entry.mtime()))
             };
             UNIX_EPOCH
                 + Duration::from_secs(secs)

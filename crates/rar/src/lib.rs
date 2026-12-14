@@ -72,6 +72,7 @@ pub(crate) mod platform;
 
 // Legacy civil-time primitives (DOS/local-wall-clock conversions). Public
 // because the CLI's `-ts` handling needs the same math; see `time.rs`.
+#[doc(hidden)]
 pub mod time;
 
 // Unit tests that need an archive written by official software use the same
@@ -171,4 +172,7 @@ pub mod internal {
     pub use crate::fs::atomic::is_staging_name;
     /// Volume-set staging must tell a `.rev` companion from a member volume.
     pub use crate::recovery::rev3::rev_name_belongs_to_set;
+    /// The CLI's `-ts`/`-tl` handling converts between DOS time, local civil
+    /// seconds and `SystemTime` with exactly these primitives.
+    pub use crate::time;
 }
