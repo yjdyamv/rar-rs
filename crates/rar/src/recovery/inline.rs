@@ -219,27 +219,15 @@ fn seal_header(plain: &[u8], key: Option<&[u8; 32]>) -> Vec<u8> {
 /// Reserved width of the locator's offset fields, read back from the record
 /// already on disk (WinRAR and rar-rs always use one width for QO and RR).
 fn locator_width(extra: &[u8]) -> Option<usize> {
-    const LOCATOR_TYPE: u64 = 0x01;
-    const LOCATOR_FLAG_QUICK_OPEN: u64 = 0x0001;
-    let mut off = 0usize;
-    while off < extra.len() {
-        let (record_size, n) = vint::decode_from_slice(extra, off).ok()?;
-        let body = off + n;
-        let (record_type, tn) = vint::decode_from_slice(extra, body).ok()?;
-        if record_type == LOCATOR_TYPE {
-            let mut p = body + tn;
-            let (flags, ln) = vint::decode_from_slice(extra, p).ok()?;
-            p += ln;
-            if flags & LOCATOR_FLAG_QUICK_OPEN != 0 {
-                let (_, qn) = vint::decode_from_slice(extra, p).ok()?;
-                return Some(qn);
-            }
-            let (_rr, rn) = vint::decode_from_slice(extra, p).ok()?;
-            return Some(rn);
-        }
-        off = body + usize::try_from(record_size).ok()?;
-    }
-    None
+    let record = crate::format::rar5::headers::locator::parse_locator_record(extra)
+        .ok()
+        .flatten()?;
+    // WinRAR and rar-rs use one width for both fields, so either field gives
+    // the width a replacement has to keep.
+    record
+        .quick_open
+        .or(record.recovery)
+        .map(|field| field.span.len())
 }
 
 /// Append an inline recovery record to the legacy RAR 1.5–4.x volume at

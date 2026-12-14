@@ -13,6 +13,113 @@ pub(crate) const LOCATOR_TYPE: u64 = 0x01;
 pub(crate) const LOCATOR_FLAG_QUICK_OPEN: u64 = 0x0001;
 pub(crate) const LOCATOR_FLAG_RECOVERY: u64 = 0x0002;
 
+/// One locator offset field as stored in the extra area.
+#[derive(Clone, Debug)]
+pub(crate) struct LocatorField {
+    /// The stored offset (archive-relative; 0 is a placeholder).
+    pub(crate) value: u64,
+    /// The vint the value occupies, relative to the extra area. A rewrite
+    /// reuses its width so the record keeps its size.
+    pub(crate) span: std::ops::Range<usize>,
+}
+
+/// The locator record (type 0x01) read back out of a main header's extra area.
+pub(crate) struct LocatorRecord {
+    /// The whole record, from its size vint to its last field byte.
+    pub(crate) span: std::ops::Range<usize>,
+    /// Present when the quick-open flag bit is set — including a 0 placeholder.
+    pub(crate) quick_open: Option<LocatorField>,
+    /// Present when the recovery flag bit is set.
+    pub(crate) recovery: Option<LocatorField>,
+}
+
+/// Find and read the locator record in a main header's extra area.
+///
+/// `None` when the area holds no type-0x01 record. A field whose flag bit is
+/// set comes back as `Some` even when it stores 0: WinRAR sets the quick-open
+/// flag and leaves the field 0 when it wrote no quick-open record (its console
+/// `a` writes one only for larger archives), and a rewrite has to keep that
+/// distinction.
+///
+/// The record size convention differs between writers — WinRAR counts the type
+/// vint in the record size, older rar-rs archives count only the locator body —
+/// so the boundary is derived from the parsed fields and then required to
+/// match one of the two. Every other record in the area is checked for a
+/// consistent size, so a malformed area is reported here rather than mistyped
+/// by one of the callers.
+pub(crate) fn parse_locator_record(extra: &[u8]) -> RarResult<Option<LocatorRecord>> {
+    let mut found = None;
+    let mut off = 0usize;
+    while off < extra.len() {
+        let (record_size, size_len) = vint::decode_from_slice(extra, off)
+            .map_err(|e| RarError::format(format!("main header extra record: {e}")))?;
+        let type_start = off
+            .checked_add(size_len)
+            .ok_or_else(|| RarError::format("main header extra record offset overflows usize"))?;
+        let (record_type, type_len) = vint::decode_from_slice(extra, type_start)
+            .map_err(|e| RarError::format(format!("main header extra record type: {e}")))?;
+        let type_end = type_start
+            .checked_add(type_len)
+            .ok_or_else(|| RarError::format("main header extra record type overflows usize"))?;
+        if type_end > extra.len() {
+            return Err(RarError::format("truncated main header extra record type"));
+        }
+        let record_size = usize::try_from(record_size).map_err(|_| {
+            RarError::format("main header extra record size overflows host address space")
+        })?;
+        if record_type == LOCATOR_TYPE {
+            let mut p = type_end;
+            let (flags, n) = vint::decode_from_slice(extra, p)
+                .map_err(|e| RarError::format(format!("locator flags: {e}")))?;
+            p += n;
+            let mut quick_open = None;
+            if flags & LOCATOR_FLAG_QUICK_OPEN != 0 {
+                let (value, n) = vint::decode_from_slice(extra, p)
+                    .map_err(|e| RarError::format(format!("quick-open offset: {e}")))?;
+                quick_open = Some(LocatorField {
+                    value,
+                    span: p..p + n,
+                });
+                p += n;
+            }
+            let mut recovery = None;
+            if flags & LOCATOR_FLAG_RECOVERY != 0 {
+                let (value, n) = vint::decode_from_slice(extra, p)
+                    .map_err(|e| RarError::format(format!("recovery offset: {e}")))?;
+                recovery = Some(LocatorField {
+                    value,
+                    span: p..p + n,
+                });
+                p += n;
+            }
+            let counts_type = type_start.checked_add(record_size) == Some(p);
+            let excludes_type = type_end.checked_add(record_size) == Some(p);
+            if !counts_type && !excludes_type {
+                return Err(RarError::format(
+                    "malformed main header locator record size",
+                ));
+            }
+            if found.is_none() {
+                found = Some(LocatorRecord {
+                    span: off..p,
+                    quick_open,
+                    recovery,
+                });
+            }
+            off = p;
+        } else {
+            let rec_end = type_start
+                .checked_add(record_size)
+                .ok_or_else(|| RarError::format("main header extra record size overflows"))?;
+            if rec_end > extra.len() || rec_end < type_end {
+                return Err(RarError::format("truncated main header extra record"));
+            }
+            off = rec_end;
+        }
+    }
+    Ok(found)
+}
+
 /// Offset-field width used when the caller gives no size estimate (the
 /// historical rar-rs default). A 5-byte vint names offsets below 32 GiB.
 pub(crate) const DEFAULT_OFFSET_WIDTH: usize = 5;

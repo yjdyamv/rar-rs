@@ -3,6 +3,7 @@
 use std::io::{self, Read, Seek};
 
 use crate::error::{RarError, RarResult};
+use crate::format::rar5::headers::locator::{LocatorField, parse_locator_record};
 use crate::format::rar5::headers::{
     ArchiveHeader, BlockMeta, EndOfArchiveHeader, FileHeader, MAX_HEADER_SIZE, RawBlock, RawHeader,
 };
@@ -1102,9 +1103,6 @@ impl EndOfArchiveHeader {
 pub(crate) fn main_header_locator_fields(
     meta: &BlockMeta,
 ) -> RarResult<(Option<usize>, Option<usize>)> {
-    const LOCATOR_TYPE: u64 = 0x01;
-    const LOCATOR_FLAG_QUICK_OPEN: u64 = 0x0001;
-    const LOCATOR_FLAG_RECOVERY: u64 = 0x0002;
     let data = &meta.raw.header_data;
     let mut offset = 0usize;
     let (_, n) = vint::decode_from_slice(data, offset)
@@ -1142,81 +1140,18 @@ pub(crate) fn main_header_locator_fields(
         .and_then(|n| n.checked_add(offset))
         .ok_or_else(|| RarError::format("main header locator offset overflows usize"))?;
 
-    let mut e = 0usize;
-    while e < extra.len() {
-        let (rec_size, n) = vint::decode_from_slice(extra, e)
-            .map_err(|e| RarError::format(format!("extra record: {e}")))?;
-        e = e
-            .checked_add(n)
-            .ok_or_else(|| RarError::format("main header extra record offset overflows usize"))?;
-        let rec_start = e;
-        let rec_size = usize::try_from(rec_size).map_err(|_| {
-            RarError::format("main header extra record size overflows host address space")
-        })?;
-        let (rec_type, type_len) = vint::decode_from_slice(extra, e)
-            .map_err(|e| RarError::format(format!("extra record type: {e}")))?;
-        let type_end = e.checked_add(type_len).ok_or_else(|| {
-            RarError::format("main header extra record type offset overflows usize")
-        })?;
-        if type_end > extra.len() {
-            return Err(RarError::format("truncated main header extra record type"));
-        }
-        e = type_end;
-        if rec_type == LOCATOR_TYPE {
-            // WinRAR counts the type vint in the record size, while older
-            // rar-rs archives count only the locator body. Parse the known
-            // fields first, then require one of those exact boundaries.
-            let (loc_flags, n) = vint::decode_from_slice(extra, e)
-                .map_err(|e| RarError::format(format!("locator flags: {e}")))?;
-            e = e
-                .checked_add(n)
-                .ok_or_else(|| RarError::format("locator flags offset overflows usize"))?;
-            let mut qo = None;
-            if loc_flags & LOCATOR_FLAG_QUICK_OPEN != 0 {
-                qo = Some(extra_base.checked_add(e).ok_or_else(|| {
-                    RarError::format("quick-open locator offset overflows usize")
-                })?);
-                let (_, qn) = vint::decode_from_slice(extra, e)
-                    .map_err(|e| RarError::format(format!("quick-open offset: {e}")))?;
-                e = e
-                    .checked_add(qn)
-                    .ok_or_else(|| RarError::format("quick-open locator end overflows usize"))?;
-            }
-            let mut rr = None;
-            if loc_flags & LOCATOR_FLAG_RECOVERY != 0 {
-                rr =
-                    Some(extra_base.checked_add(e).ok_or_else(|| {
-                        RarError::format("recovery locator offset overflows usize")
-                    })?);
-                let (_, rn) = vint::decode_from_slice(extra, e)
-                    .map_err(|e| RarError::format(format!("recovery offset: {e}")))?;
-                e = e
-                    .checked_add(rn)
-                    .ok_or_else(|| RarError::format("recovery locator end overflows usize"))?;
-            }
-            let includes_type = rec_start
-                .checked_add(rec_size)
-                .is_some_and(|rec_end| rec_end == e);
-            let excludes_type = type_end
-                .checked_add(rec_size)
-                .is_some_and(|rec_end| rec_end == e);
-            if !includes_type && !excludes_type {
-                return Err(RarError::format(
-                    "malformed main header locator record size",
-                ));
-            }
-            return Ok((qo, rr));
-        }
-
-        let rec_end = rec_start
-            .checked_add(rec_size)
-            .ok_or_else(|| RarError::format("main header extra record size overflows usize"))?;
-        if rec_end > extra.len() || rec_end < type_end {
-            return Err(RarError::format("truncated main header extra record"));
-        }
-        e = rec_end;
-    }
-    Ok((None, None))
+    let Some(record) = parse_locator_record(extra)? else {
+        return Ok((None, None));
+    };
+    let field_offset = |field: LocatorField| -> RarResult<usize> {
+        extra_base
+            .checked_add(field.span.start)
+            .ok_or_else(|| RarError::format("main header locator offset overflows usize"))
+    };
+    Ok((
+        record.quick_open.map(field_offset).transpose()?,
+        record.recovery.map(field_offset).transpose()?,
+    ))
 }
 
 /// Read the quick-open offset out of a main archive header's extra area
@@ -1235,39 +1170,11 @@ pub(crate) fn locator_offsets(extra: &[u8]) -> (Option<u64>, Option<u64>) {
 }
 
 fn locator_offsets_inner(extra: &[u8]) -> Option<(Option<u64>, Option<u64>)> {
-    const LOCATOR_TYPE: u64 = 0x01;
-    const LOCATOR_FLAG_QUICK_OPEN: u64 = 0x0001;
-    const LOCATOR_FLAG_RECOVERY: u64 = 0x0002;
-    let mut e = 0usize;
-    while e < extra.len() {
-        let (rec_size, n) = vint::decode_from_slice(extra, e).ok()?;
-        e += n;
-        let rec_size = usize::try_from(rec_size).ok()?;
-        let rec_end = e.checked_add(rec_size)?;
-        if rec_end > extra.len() {
-            return None;
-        }
-        let (rec_type, tn) = vint::decode_from_slice(extra, e).ok()?;
-        e += tn;
-        if rec_type == LOCATOR_TYPE {
-            let (flags, fn_) = vint::decode_from_slice(extra, e).ok()?;
-            e += fn_;
-            let mut quick_open = None;
-            let mut recovery = None;
-            if flags & LOCATOR_FLAG_QUICK_OPEN != 0 {
-                let (value, vn) = vint::decode_from_slice(extra, e).ok()?;
-                e += vn;
-                quick_open = Some(value);
-            }
-            if flags & LOCATOR_FLAG_RECOVERY != 0 {
-                let (value, _) = vint::decode_from_slice(extra, e).ok()?;
-                recovery = Some(value);
-            }
-            return Some((quick_open, recovery));
-        }
-        e = rec_end;
-    }
-    None
+    let record = parse_locator_record(extra).ok().flatten()?;
+    Some((
+        record.quick_open.map(|field| field.value),
+        record.recovery.map(|field| field.value),
+    ))
 }
 
 /// Parse the block envelope out of a complete in-memory block
@@ -1311,64 +1218,18 @@ pub(crate) fn parse_block_bytes(data: &[u8]) -> RarResult<RawBlock> {
 /// Split a main archive header's extra area into the locator record
 /// contents (`had_qo`, `had_rr`) and the remaining records verbatim.
 pub(crate) fn split_main_extra(extra: &[u8]) -> RarResult<(bool, bool, Vec<u8>)> {
-    const LOCATOR_TYPE: u64 = 0x01;
-    const LOCATOR_FLAG_QUICK_OPEN: u64 = 0x0001;
-    const LOCATOR_FLAG_RECOVERY: u64 = 0x0002;
-    let mut had_qo = false;
-    let mut had_rr = false;
-    let mut rest = Vec::new();
-    let mut off = 0usize;
-    while off < extra.len() {
-        let (rec_size, n) = vint::decode_from_slice(extra, off)
-            .map_err(|e| RarError::format(format!("main header extra record: {e}")))?;
-        let rec_start = off
-            .checked_add(n)
-            .ok_or_else(|| RarError::format("main header extra record offset overflows usize"))?;
-        let (rec_type, tn) = vint::decode_from_slice(extra, rec_start)
-            .map_err(|e| RarError::format(format!("main header extra record type: {e}")))?;
-        if rec_type == LOCATOR_TYPE {
-            // The locator record size convention differs between writers
-            // (WinRAR counts the type byte, rar-rs does not), so the record
-            // boundary is derived from the parsed fields instead.
-            let mut p = rec_start
-                .checked_add(tn)
-                .ok_or_else(|| RarError::format("main header locator offset overflows usize"))?;
-            let (loc_flags, ln) = vint::decode_from_slice(extra, p)
-                .map_err(|e| RarError::format(format!("locator flags: {e}")))?;
-            p += ln;
-            if loc_flags & LOCATOR_FLAG_QUICK_OPEN != 0 {
-                let (qo, qn) = vint::decode_from_slice(extra, p)
-                    .map_err(|e| RarError::format(format!("quick-open offset: {e}")))?;
-                // A 0 offset means "no quick-open record". WinRAR always sets
-                // the flag but leaves the field 0 when it wrote no record (its
-                // console `a` writes one only for larger archives), and the
-                // quick-open fast path already treats 0 as unusable — so a
-                // rewrite must not invent a record from the placeholder.
-                had_qo = qo != 0;
-                p += qn;
-            }
-            if loc_flags & LOCATOR_FLAG_RECOVERY != 0 {
-                let (rr, rn) = vint::decode_from_slice(extra, p)
-                    .map_err(|e| RarError::format(format!("recovery offset: {e}")))?;
-                had_rr = rr != 0;
-                p += rn;
-            }
-            off = p;
-        } else {
-            let rec_size = usize::try_from(rec_size).map_err(|_| {
-                RarError::format("main header extra record size overflows host address space")
-            })?;
-            let rec_end = rec_start
-                .checked_add(rec_size)
-                .ok_or_else(|| RarError::format("main header extra record size overflows"))?;
-            if rec_end > extra.len() || rec_end <= rec_start {
-                return Err(RarError::format("malformed main header extra area"));
-            }
-            rest.extend_from_slice(&extra[off..rec_end]);
-            off = rec_end;
-        }
-    }
-    Ok((had_qo, had_rr, rest))
+    let Some(record) = parse_locator_record(extra)? else {
+        return Ok((false, false, extra.to_vec()));
+    };
+    // A 0 offset means "no record": WinRAR always sets the quick-open flag but
+    // leaves the field 0 when it wrote no record (its console `a` writes one
+    // only for larger archives), and the quick-open fast path already treats 0
+    // as unusable — so a rewrite must not invent a record from the placeholder.
+    let had_quick_open = record.quick_open.is_some_and(|field| field.value != 0);
+    let had_recovery = record.recovery.is_some_and(|field| field.value != 0);
+    let mut rest = extra[..record.span.start].to_vec();
+    rest.extend_from_slice(&extra[record.span.end..]);
+    Ok((had_quick_open, had_recovery, rest))
 }
 
 /// Parse the file redirection record out of an entry's extra area.
