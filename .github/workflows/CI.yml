@@ -753,7 +753,13 @@ jobs:
         # executes them, and they are the part a pull request actually needs.
         # Split out of the corpus step so that step can be release-only without
         # taking the unit tests with it.
-        run: cargo test -p rar-rs --lib --locked
+        #
+        # `--all-features` for the same reason `test` and `test-i686` pass it:
+        # `default = []`, so without it the `parallel` feature's tests are built
+        # by clippy and never run, and the Windows arms of the pooled paths
+        # would be the one combination no job executes. The feature only turns
+        # on rayon, so this is a recompile, not a second suite.
+        run: cargo test -p rar-rs --lib --all-features --locked
       - name: Cargo test (official-tool generated corpus)
         # Still release-shaped: it generates and decodes its whole legacy set,
         # which is worth a tag rather than every push (the interop suites moved
