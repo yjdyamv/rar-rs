@@ -119,9 +119,11 @@ fn official_unrar_validates_solid_legacy_filter_chain() {
             rar_rs::WriterOptions::default()
                 .compression(rar_rs::ArchiveVersion::V29)
                 .solid_mode(rar_rs::SolidMode::Continuous)
-                .filters(rar_rs::FilterOptions {
-                    x86: rar_rs::FilterMode::Forced,
-                    ..Default::default()
+                .filters({
+                    rar_rs::FilterOptions {
+                        x86: rar_rs::FilterMode::Forced,
+                        ..Default::default()
+                    }
                 }),
         )
         .unwrap_or_else(|e| panic!("create solid RAR4 + -mcx: {e}"));

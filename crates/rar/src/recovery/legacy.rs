@@ -348,6 +348,7 @@ fn scan_protect_stream<R: std::io::Read + std::io::Seek>(
 /// One damaged 512-byte sector of a legacy recovery record, on the sector grid
 /// anchored at the archive signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LegacyDamagedSector {
     /// Sector index.
     pub index: u32,
@@ -363,6 +364,7 @@ pub struct LegacyDamagedSector {
 /// archive was written. WinRAR reports one line per entry
 /// (`Sector N (offsets ...) damaged - data recovered|cannot recover data`).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LegacyRepair {
     /// Damaged sectors in index order, empty when the archive was intact.
     pub sectors: Vec<LegacyDamagedSector>,

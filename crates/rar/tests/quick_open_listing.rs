@@ -88,13 +88,12 @@ fn open_quick_reads_and_extracts_members() {
 
     let out = dir.path().join("out");
     quick
-        .extract_all_with_options(
-            &out,
+        .extract_all_with_options(&out, {
             rar_rs::ExtractOptions {
                 safe_paths: true,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .expect("extract via QO");
     for (name, expect) in &source {
         assert_eq!(

@@ -361,11 +361,11 @@ pub fn encode_with_filters_continue(
     out
 }
 
-/// Multi-threaded variant of [`encode_with_filters`] for an independent
+/// Multi-threaded variant of `encode_with_filters` for an independent
 /// member: the forward transform is identical, then the transformed member is
 /// encoded across the compression pool (the filter records lead the first
 /// slice's symbol stream), honouring `cancel` between chunks. `threads == 1`
-/// keeps the sequential path (byte-identical to [`encode_with_filters`]); the
+/// keeps the sequential path (byte-identical to `encode_with_filters`); the
 /// MT slices reset the repeat-distance cache per slice, the documented MT
 /// divergence.
 ///

@@ -24,6 +24,26 @@
 //! reader.extract_all("/tmp/output/").unwrap();
 //! ```
 //!
+//! ## What stays stable
+//!
+//! Three tiers, in the order to reach for them (ADR `docs/adr/0006`):
+//!
+//! 1. **Role facades** — [`ArchiveReader`], [`ArchiveWriter`] and
+//!    [`ArchiveEditor`], with the entry types, options and reports they take
+//!    and return. This is the supported surface; semver promises cover it.
+//! 2. **Named low-level entry points** — `codec` (pack/unpack one member) and
+//!    `wire` (container fields, crypto, recovery builders). Supported, but a
+//!    name is there because a documented use case needs it, and only that
+//!    name: the module docs say which.
+//! 3. **Not public** — the rest, including everything behind
+//!    `#[doc(hidden)] mod internal`. Internal API: it may change in a patch
+//!    release, and `internal` exists only so the CLI, the addon, the examples
+//!    and the tests can share code with the library.
+//!
+//! `crates/rar/tests/public_api.rs` pins the reachable names in
+//! `docs/public-api.txt`, so a new public name is a deliberate, reviewed
+//! change rather than a side effect of writing `pub`.
+//!
 //! ## License
 //!
 //! The project's own contributions are BSD-2-Clause (see LICENSE). Portions

@@ -76,14 +76,13 @@ fn ts_file_times_interop_with_winrar() {
         let out_dir = dir.path().join("ours_from_winrar_ts");
         std::fs::create_dir_all(&out_dir).unwrap();
         let mut ar = ArchiveReader::open(&theirs).unwrap();
-        ar.extract_all_with_options(
-            &out_dir,
+        ar.extract_all_with_options(&out_dir, {
             ExtractOptions {
                 set_creation_time: true,
                 set_access_time: true,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .unwrap();
         let extracted = out_dir.join(Path::new(&name).file_name().unwrap());
         let ours_ctime = created_time(&extracted);

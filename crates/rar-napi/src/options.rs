@@ -267,70 +267,72 @@ impl ExtractArchiveOptions {
       Some(0) => None,
       Some(value) => Some(value),
     };
-    Ok(rar_rs::ExtractOptions {
+    let mut options = rar_rs::ExtractOptions {
       safe_paths: true,
       flat_paths: self.flat.unwrap_or(false),
-      // Unset or 0 means unbounded: extraction to disk is streaming, so the
-      // limits are opt-in hardening (like the CLI's `--max-unpacked`).
-      max_unpacked_bytes: checked_optional_js_integer(
-        self.max_unpacked_bytes,
-        "maxUnpackedBytes",
-        0,
-        JS_MAX_SAFE_INTEGER as u64,
-      )?
-      .filter(|&value| value != 0),
-      max_total_unpacked_bytes: checked_optional_js_integer(
-        self.max_total_unpacked_bytes,
-        "maxTotalUnpackedBytes",
-        0,
-        JS_MAX_SAFE_INTEGER as u64,
-      )?
-      .filter(|&value| value != 0),
-      // Per-run worker count (`-mt<N>`), scoped to this extraction like
-      // `WriterOptions::threads` is scoped to one archive; unset falls back
-      // to the process-global default.
-      threads: checked_optional_js_usize(self.threads, "threads")?,
-      // Mark of the Web is not exposed through the JS API.
-      mark_web: None,
-      max_dict_size,
-      // The binding keeps the format maximum: a KDF-strength cap is a policy
-      // for bulk processing of untrusted archives, which the JS API does not
-      // model.
-      max_kdf_strength: rar_rs::MAX_KDF_STRENGTH,
-      max_metadata_bytes,
-      skip_existing: self.skip_existing.unwrap_or(false),
-      auto_rename: self.auto_rename.unwrap_or(false),
-      // The binding is non-interactive: never prompt for overwrites.
-      prompt_overwrite: false,
-      freshen: self.freshen.unwrap_or(false),
-      update: self.update.unwrap_or(false),
-      keep_broken: self.keep_broken.unwrap_or(false),
-      // The JS API does not expose `-ts-`; mtime is always restored.
-      set_mtime: true,
-      set_creation_time: self.set_creation_time.unwrap_or(false),
-      set_access_time: self.set_access_time.unwrap_or(false),
-      skip_links: self.skip_links.unwrap_or(false),
-      allow_unsafe_links: self.allow_unsafe_links.unwrap_or(false),
-      allow_incompatible_names: self.allow_incompatible_names.unwrap_or(false),
-      file_version_suffix: self.file_version_suffix.unwrap_or(false),
-      // The `-ap<path>` extraction prefix is a CLI switch; the JS API does
-      // not expose it.
-      strip_path_prefix: None,
-      // The default matters: `Abort` rejects the whole call on the first
-      // failing member (WinRAR's behaviour), `Collect` resolves and reports
-      // each failure in `ExtractionResult.failures`.
-      error_policy: if self.collect_errors.unwrap_or(false) {
-        rar_rs::ExtractErrorPolicy::Collect
-      } else {
-        rar_rs::ExtractErrorPolicy::Abort
-      },
-      // Installed by the task once it has the JS callback; see
-      // `ExtractArchiveTask::compute`.
-      cancel: None,
-      on_progress: None,
-      on_member_bytes: None,
-      ignore_attributes: false,
-    })
+      ..Default::default()
+    };
+    // Unset or 0 means unbounded: extraction to disk is streaming, so the
+    // limits are opt-in hardening (like the CLI's `--max-unpacked`).
+    options.max_unpacked_bytes = checked_optional_js_integer(
+      self.max_unpacked_bytes,
+      "maxUnpackedBytes",
+      0,
+      JS_MAX_SAFE_INTEGER as u64,
+    )?
+    .filter(|&value| value != 0);
+    options.max_total_unpacked_bytes = checked_optional_js_integer(
+      self.max_total_unpacked_bytes,
+      "maxTotalUnpackedBytes",
+      0,
+      JS_MAX_SAFE_INTEGER as u64,
+    )?
+    .filter(|&value| value != 0);
+    // Per-run worker count (`-mt<N>`), scoped to this extraction like
+    // `WriterOptions::threads` is scoped to one archive; unset falls back
+    // to the process-global default.
+    options.threads = checked_optional_js_usize(self.threads, "threads")?;
+    // Mark of the Web is not exposed through the JS API.
+    options.mark_web = None;
+    options.max_dict_size = max_dict_size;
+    // The binding keeps the format maximum: a KDF-strength cap is a policy
+    // for bulk processing of untrusted archives, which the JS API does not
+    // model.
+    options.max_kdf_strength = rar_rs::MAX_KDF_STRENGTH;
+    options.max_metadata_bytes = max_metadata_bytes;
+    options.skip_existing = self.skip_existing.unwrap_or(false);
+    options.auto_rename = self.auto_rename.unwrap_or(false);
+    // The binding is non-interactive: never prompt for overwrites.
+    options.prompt_overwrite = false;
+    options.freshen = self.freshen.unwrap_or(false);
+    options.update = self.update.unwrap_or(false);
+    options.keep_broken = self.keep_broken.unwrap_or(false);
+    // The JS API does not expose `-ts-`; mtime is always restored.
+    options.set_mtime = true;
+    options.set_creation_time = self.set_creation_time.unwrap_or(false);
+    options.set_access_time = self.set_access_time.unwrap_or(false);
+    options.skip_links = self.skip_links.unwrap_or(false);
+    options.allow_unsafe_links = self.allow_unsafe_links.unwrap_or(false);
+    options.allow_incompatible_names = self.allow_incompatible_names.unwrap_or(false);
+    options.file_version_suffix = self.file_version_suffix.unwrap_or(false);
+    // The `-ap<path>` extraction prefix is a CLI switch; the JS API does
+    // not expose it.
+    options.strip_path_prefix = None;
+    // The default matters: `Abort` rejects the whole call on the first
+    // failing member (WinRAR's behaviour), `Collect` resolves and reports
+    // each failure in `ExtractionResult.failures`.
+    options.error_policy = if self.collect_errors.unwrap_or(false) {
+      rar_rs::ExtractErrorPolicy::Collect
+    } else {
+      rar_rs::ExtractErrorPolicy::Abort
+    };
+    // Installed by the task once it has the JS callback; see
+    // `ExtractArchiveTask::compute`.
+    options.cancel = None;
+    options.on_progress = None;
+    options.on_member_bytes = None;
+    options.ignore_attributes = false;
+    Ok(options)
   }
 }
 

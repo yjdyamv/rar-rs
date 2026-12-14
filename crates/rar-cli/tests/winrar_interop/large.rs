@@ -37,15 +37,13 @@ fn huge_sparse_file_streamed_compression_roundtrips() {
     std::fs::create_dir_all(&ours).unwrap();
     {
         let mut rar = ArchiveReader::open(&arc).unwrap();
-        rar.extract_entry_with_options(
-            rar.unique_entry("huge.bin").unwrap(),
-            &ours,
+        rar.extract_entry_with_options(rar.unique_entry("huge.bin").unwrap(), &ours, {
             ExtractOptions {
                 max_unpacked_bytes: None,
                 max_total_unpacked_bytes: None,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .unwrap();
     }
     let meta = std::fs::metadata(ours.join("huge.bin")).unwrap();
@@ -122,15 +120,13 @@ fn huge_sparse_file_streamed_encrypted_multivolume_roundtrips() {
     {
         let mut rar =
             ArchiveReader::open_with(&arc, OpenOptions::new().password("s3cret")).unwrap();
-        rar.extract_entry_with_options(
-            rar.unique_entry("huge.bin").unwrap(),
-            &ours,
+        rar.extract_entry_with_options(rar.unique_entry("huge.bin").unwrap(), &ours, {
             ExtractOptions {
                 max_unpacked_bytes: None,
                 max_total_unpacked_bytes: None,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .unwrap();
     }
     assert_eq!(
@@ -191,15 +187,13 @@ fn rar5_huge_single_file_decodes_with_winrar() {
     std::fs::create_dir_all(&ours).unwrap();
     {
         let mut rar = ArchiveReader::open(&arc).unwrap();
-        rar.extract_entry_with_options(
-            rar.unique_entry("huge.bin").unwrap(),
-            &ours,
+        rar.extract_entry_with_options(rar.unique_entry("huge.bin").unwrap(), &ours, {
             ExtractOptions {
                 max_unpacked_bytes: None,
                 max_total_unpacked_bytes: None,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .unwrap();
     }
     assert_eq!(

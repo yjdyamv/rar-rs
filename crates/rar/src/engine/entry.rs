@@ -31,7 +31,6 @@ pub struct ArchiveEntry {
 /// preparation, and file entries are read (up to the batch member cap)
 /// before compression.
 #[derive(Debug, Clone, Copy)]
-#[non_exhaustive]
 pub enum BatchEntry<'a> {
     /// In-memory payload added under `name`.
     Bytes {
@@ -313,6 +312,7 @@ impl ArchiveEntry {
 /// Metadata for one NTFS alternate data stream (`-os`) attached to a member:
 /// enough for listing without decoding the payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StreamInfo {
     /// Catalog index of the owning member.
     pub owner_index: usize,

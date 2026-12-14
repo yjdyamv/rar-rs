@@ -285,13 +285,12 @@ fn flat_extraction_flattens_names_and_never_escapes() {
     std::fs::create_dir_all(&out).unwrap();
     {
         let mut rar = ArchiveReader::open(&path).unwrap();
-        rar.extract_all_with_options(
-            &out,
+        rar.extract_all_with_options(&out, {
             rar_rs::ExtractOptions {
                 flat_paths: true,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .unwrap();
     }
     assert_eq!(std::fs::read(out.join("file.txt")).unwrap(), b"flat");
@@ -312,13 +311,12 @@ fn flat_extraction_flattens_names_and_never_escapes() {
     {
         let mut rar = ArchiveReader::open(&evil).unwrap();
         let err = rar
-            .extract_all_with_options(
-                &out2,
+            .extract_all_with_options(&out2, {
                 rar_rs::ExtractOptions {
                     flat_paths: true,
                     ..Default::default()
-                },
-            )
+                }
+            })
             .unwrap_err();
         assert!(err.to_string().contains("security"), "{err}");
     }
@@ -341,26 +339,24 @@ fn extract_limits_reject_oversized_members() {
     }
     let mut rar = ArchiveReader::open(&path).unwrap();
     let err = rar
-        .read_entry_with_options(
-            rar.unique_entry("f.bin").unwrap(),
+        .read_entry_with_options(rar.unique_entry("f.bin").unwrap(), {
             rar_rs::ExtractOptions {
                 max_unpacked_bytes: Some(1000),
                 ..Default::default()
-            },
-        )
+            }
+        })
         .unwrap_err();
     assert!(err.to_string().contains("limit"), "{err}");
 
     let out = dir.path().join("out");
     let mut rar = ArchiveReader::open(&path).unwrap();
     let err = rar
-        .extract_all_with_options(
-            &out,
+        .extract_all_with_options(&out, {
             rar_rs::ExtractOptions {
                 max_total_unpacked_bytes: Some(10),
                 ..Default::default()
-            },
-        )
+            }
+        })
         .unwrap_err();
     assert!(err.to_string().contains("limit"), "{err}");
 }
@@ -938,15 +934,10 @@ fn dense_x86_multi_chunk_roundtrips_byte_identical() {
     // on nearly every chunk, the state transitions that used to break the
     // tree; the default 32 MiB dict / 4 MiB chunks also exercised.
     for (dict_log, chunk) in [(3u8, 64 * 1024usize), (4, 128 * 1024), (7, 4 * 1024 * 1024)] {
-        let packed = rar_rs::encode_chunked(
-            &data,
-            rar_rs::EncodeOptions {
-                chunk_size: chunk,
-                variant: rar_rs::ArchiveVersion::V50,
-                ..rar_rs::EncodeOptions::new(3, dict_log)
-            },
-        )
-        .expect("encode");
+        let mut opts = rar_rs::EncodeOptions::new(3, dict_log);
+        opts.chunk_size = chunk;
+        opts.variant = rar_rs::ArchiveVersion::V50;
+        let packed = rar_rs::encode_chunked(&data, opts).expect("encode");
         let back = rar_rs::decode_standalone(
             &packed,
             data.len() as u64,
@@ -1439,15 +1430,11 @@ fn extract_options_threads_drive_the_parallel_path() {
     for threads in [Some(2usize), Some(0)] {
         let out = dir.path().join(format!("out{}", threads.unwrap_or(99)));
         let mut reader = ArchiveReader::open(&path).unwrap();
-        let report = reader
-            .extract_all_with_options(
-                &out,
-                rar_rs::ExtractOptions {
-                    threads,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+        let options = rar_rs::ExtractOptions {
+            threads,
+            ..Default::default()
+        };
+        let report = reader.extract_all_with_options(&out, options).unwrap();
         assert_eq!(report.written_count(), members.len(), "threads={threads:?}");
         for (i, data) in members.iter().enumerate() {
             assert_eq!(

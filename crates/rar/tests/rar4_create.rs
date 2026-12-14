@@ -2031,13 +2031,12 @@ fn rar4_second_solid_run_starts_at_its_own_chain_head() {
 
     let mut archive = ArchiveReader::open(&arc).expect("reopen");
     let output = archive
-        .read_entry_with_options(
-            archive.unique_entry("b2.bin").unwrap(),
+        .read_entry_with_options(archive.unique_entry("b2.bin").unwrap(), {
             ExtractOptions {
                 max_unpacked_bytes: Some(1024),
                 ..Default::default()
-            },
-        )
+            }
+        })
         .expect("decode only the second solid run");
     assert_eq!(output, second);
 }

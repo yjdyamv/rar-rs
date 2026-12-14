@@ -1348,16 +1348,13 @@ mod rar5_solid_filters {
             &payload,
             FilterOptions::default(),
         );
-        let plain = build(
-            dir.path(),
-            &plain_path,
-            &payload,
+        let plain = build(dir.path(), &plain_path, &payload, {
             FilterOptions {
                 delta: FilterMode::Disabled,
                 x86: FilterMode::Disabled,
-                delta_channels: None,
-            },
-        );
+                ..Default::default()
+            }
+        });
         assert!(
             filtered < plain,
             "solid filtering should shrink the archive: {filtered} vs {plain}"

@@ -32,7 +32,6 @@ impl EntryWriteOptions {
 
 /// One borrowed entry to add with [`ArchiveWriter::add_batch`](crate::ArchiveWriter::add_batch).
 #[derive(Clone, Copy, Debug)]
-#[non_exhaustive]
 pub enum WriteEntry<'a> {
     /// In-memory bytes stored under `name`.
     Bytes {

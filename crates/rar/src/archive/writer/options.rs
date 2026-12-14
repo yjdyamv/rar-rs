@@ -151,7 +151,6 @@ impl TryFrom<usize> for ThreadCount {
 
 /// Controls whether and where solid compression chains are reset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum SolidMode {
     /// Do not share compression state between members.
     #[default]

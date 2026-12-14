@@ -22,7 +22,6 @@ pub enum RecoveryRecord {
 
 /// Controls how an [`ArchiveReader`](crate::ArchiveReader) discovers archive entries while opening.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum ScanStrategy {
     /// Scan the archive's blocks to build the complete entry catalog.
     #[default]

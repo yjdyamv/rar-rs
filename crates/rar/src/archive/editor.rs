@@ -162,7 +162,6 @@ impl ArchiveEditor {
 
 /// One structural edit in an [`EditPlan`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum EditOp {
     /// Delete the member identified by the ID (like `rar d`).
     Delete(EntryId),

@@ -46,13 +46,12 @@ fn main() -> rar_rs::RarResult<()> {
     reader.copy_entry_to(id, &mut sink)?;
     assert_eq!(sink, b"# example\n");
     let out = dir.join("out");
-    let extracted = reader.extract_all_with_options(
-        &out,
+    let extracted = reader.extract_all_with_options(&out, {
         ExtractOptions {
             threads: Some(2),
             ..Default::default()
-        },
-    )?;
+        }
+    })?;
     println!(
         "extracted {} members to {}",
         extracted.written_count(),

@@ -54,14 +54,13 @@ fn rar7_v70_archives_decode_with_mdx() {
     std::fs::create_dir_all(&out_dir).unwrap();
     let mut ar = ArchiveReader::open(&arc).unwrap();
     let err = ar
-        .extract_all_with_options(
-            &out_dir,
+        .extract_all_with_options(&out_dir, {
             ExtractOptions {
                 max_unpacked_bytes: None,
                 max_total_unpacked_bytes: None,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .unwrap_err();
     assert!(
         err.to_string().contains("dictionary size"),
@@ -72,15 +71,14 @@ fn rar7_v70_archives_decode_with_mdx() {
     let out_dir = dir.path().join("out_mdx");
     std::fs::create_dir_all(&out_dir).unwrap();
     let mut ar = ArchiveReader::open(&arc).unwrap();
-    ar.extract_all_with_options(
-        &out_dir,
+    ar.extract_all_with_options(&out_dir, {
         ExtractOptions {
             max_unpacked_bytes: None,
             max_total_unpacked_bytes: None,
             max_dict_size: None,
             ..Default::default()
-        },
-    )
+        }
+    })
     .unwrap();
     assert_eq!(file_sha256(&out_dir.join("big.bin")), file_sha256(&src));
 }
@@ -125,15 +123,14 @@ fn we_create_v70_archives_decode_everywhere() {
     std::fs::create_dir_all(&out_dir).unwrap();
     {
         let mut ar = ArchiveReader::open(&arc).unwrap();
-        ar.extract_all_with_options(
-            &out_dir,
+        ar.extract_all_with_options(&out_dir, {
             ExtractOptions {
                 max_unpacked_bytes: None,
                 max_total_unpacked_bytes: None,
                 max_dict_size: None,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .unwrap();
     }
     assert_eq!(file_sha256(&out_dir.join("big.bin")), file_sha256(&src));

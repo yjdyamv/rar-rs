@@ -75,9 +75,10 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 - `version.rs` — `ArchiveVersion` 单一版本表（v14–v70）；`LegacyCodec`
   （`pub(crate)`）折叠 legacy 别名并做读/写/repack/密码分派。
 - `options.rs` / `error.rs` / `write_progress.rs` — 选项、错误、进度。
-- `time.rs` — 公开的 legacy 民用时间原语（`days_from_civil` / `civil_from_days`
-  / `epoch_to_local_civil` / `local_civil_to_epoch` / `local_civil_now`）： RAR
-  1.3–4.x 头字段与 CLI 的 `-ts` 用同一份实现，不再两边各存一份。
+- `time.rs` — legacy 民用时间原语（`days_from_civil` / `civil_from_days`
+  / `epoch_to_local_civil` / `local_civil_to_epoch` / `local_civil_now`）。RAR
+  1.3–4.x 头字段与 CLI 的 `-ts` 用同一份实现，不再两边各存一份；模块是
+  `#[doc(hidden)]` 的，经 `crate::internal::time` 使用，不算公开面。
 - `fs/` — 原子暂存、有界读取、卷命名、安全路径。`fs/atomic/` 按角色分文件：
   `primitives`（临时名与单文件安装）、`staged`（`StagedFile`/`StagedCopy`）、
   `journal`（提交日志协议）、`set`（`StagedSet`/`commit_files`/恢复）。
@@ -162,8 +163,8 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
   （单卷 + `.rar/.rNN` 分卷、solid / 注释 / `-p`）。
 - `format/shared/` — 内部：跨格式读写。读编排（`extract/`：`open`/`members`/
   `dest`/`read` + 每操作唯一 family match，并行抽取仅 RAR5）、跨卷分片合并
-  （`split.rs`）、legacy 时间换算（`legacy_time.rs`；civil 原语在公开的
-  `crate::time`）、跨族校验和（`checksum.rs`：RAR13 文件头与 RAR4 分卷片段共用的
+  （`split.rs`）、legacy 时间换算（`legacy_time.rs`；civil 原语在
+  `crate::time`，经 `crate::internal` 门面使用）、跨族校验和（`checksum.rs`：RAR13 文件头与 RAR4 分卷片段共用的
   16 位滚动和）、通用 writer 适配器（`engine.rs`）、流访问（`stream.rs`）、
   格式中性成员写门面（`write_ops.rs`：`add*` 分发 + solid 链重置）。
 

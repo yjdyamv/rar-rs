@@ -126,14 +126,13 @@ fn long_range_matches_winrar_compression_ratio() {
     let out_dir = dir.path().join("out_ours");
     std::fs::create_dir_all(&out_dir).unwrap();
     let mut ar = ArchiveReader::open(&our_arc).unwrap();
-    ar.extract_all_with_options(
-        &out_dir,
+    ar.extract_all_with_options(&out_dir, {
         ExtractOptions {
             max_unpacked_bytes: None,
             max_total_unpacked_bytes: None,
             ..Default::default()
-        },
-    )
+        }
+    })
     .unwrap();
     assert_eq!(file_sha256(&out_dir.join("pair.bin")), file_sha256(&src));
 

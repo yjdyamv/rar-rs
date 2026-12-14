@@ -29,7 +29,11 @@ use super::*;
 /// it as `ExtractOptions { ..Default::default() }` so a new field only needs a
 /// decision where it actually matters — the CLI's `ExtractRequest::options`
 /// and the Node binding's option mapping list every field on purpose, while
-/// tests and examples stay untouched.
+/// tests and examples stay untouched. For that reason this type (like every
+/// other input option and input enum the caller builds) must stay free of
+/// `#[non_exhaustive]`: the attribute forbids `..Default::default()` from
+/// another crate (E0639). Sealing belongs on data the library returns and on
+/// error enums; `crates/rar/tests/option_literals.rs` pins the rule.
 ///
 /// # Equality
 ///
@@ -472,7 +476,6 @@ impl Default for ExtractOptions {
 /// [`Collect`](Self::Collect) instead, so one unreadable member does not hide
 /// the rest of the archive.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum ExtractErrorPolicy {
     /// Stop at the first failing member and return its error. The default.
     #[default]

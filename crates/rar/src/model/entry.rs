@@ -9,6 +9,7 @@ const DEFAULT_FILE_FLAGS: u64 = 0x0002 | 0x0004;
 
 /// Normalized file metadata shared by the supported RAR format families.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct FileHeader {
     /// Member name as stored (forward-slash separated, UTF-8).
     pub name: String,

@@ -1115,10 +1115,11 @@ pub fn parse_mark_web(spec: &str) -> Result<Option<rar_rs::MarkOfTheWeb>, String
             .collect();
         (!extensions.is_empty()).then_some(extensions)
     });
-    Ok(Some(rar_rs::MarkOfTheWeb {
+    let mark = rar_rs::MarkOfTheWeb {
         all_fields,
         extensions,
-    }))
+    };
+    Ok(Some(mark))
 }
 
 /// Print an informational message unless quiet mode is on (errors and

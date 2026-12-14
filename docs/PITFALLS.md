@@ -1020,7 +1020,12 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **选项结构可加性契约**：`ExtractOptions` 字段是
   `pub`，新加字段会打断穷举字面量的调用方——**用 `..Default::default()` 构造**；
   只有两个有意逐字段列出的映射点（CLI `ExtractRequest::options`、绑定
-  `options.rs`）。完全体（私有字段 + builder）留待破坏性发布。
+  `options.rs`）。完全体（私有字段 + builder）留待破坏性发布。所以**调用方
+  构造的类型（输入选项结构体、输入枚举）不能加 `#[non_exhaustive]`**：它会连
+  `..Default::default()` 一起禁掉（E0639），对输入枚举还逼下游写 `_` 分支、
+  吞掉“漏了新变体”的编译提醒。`#[non_exhaustive]` 只留给库返回的数据
+  （`FileHeader`、`StreamInfo`、`DerivedKeys`、恢复计划/条目）和错误枚举
+  （`RarError`、`ErrorCode` 等）。`crates/rar/tests/option_literals.rs` 钉住这条。
 - **错误构造集中化**：`RarError` 的构造一律经 `error.rs`
   的构造函数（文案风格单一来源：小写、无句点、家族前缀
   `RAR4:`/`RAR 1.3:`/`RAR5:`/`RARVM:`），匹配分支仍直接用变体。

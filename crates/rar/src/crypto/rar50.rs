@@ -97,6 +97,7 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
 ///
 /// Zeroized on drop.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
+#[non_exhaustive]
 pub struct DerivedKeys {
     /// AES-256 data/header encryption key.
     pub key: [u8; ENCR_KEY_SIZE],

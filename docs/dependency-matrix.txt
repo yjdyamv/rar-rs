@@ -34,4 +34,4 @@ version            -> (none)
 vint               -> (none)
 wire               -> crypto, format, recovery, vint
 write_progress     -> (none)
-(crate root)       -> codec, crypto, fs, recovery
+(crate root)       -> codec, crypto, fs, recovery, time

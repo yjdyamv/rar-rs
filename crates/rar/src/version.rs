@@ -43,7 +43,6 @@
 /// versions (`15`/`20`/`26`/`29`/`36`) and the RAR5 member codec versions
 /// (`50`/`70`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum ArchiveVersion {
     /// RAR 1.3/1.4 member: the `RE~^` container with the Unpack15 codec
     /// (member `unp_ver` 2). Its own container family, distinct from the

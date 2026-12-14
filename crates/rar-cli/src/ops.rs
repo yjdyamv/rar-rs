@@ -1523,15 +1523,7 @@ fn print_missing_volume_prefix(
     files: &[String],
     max_dict_size: Option<u64>,
 ) -> CliResult<()> {
-    let options = ExtractOptions {
-        max_unpacked_bytes: None,
-        max_total_unpacked_bytes: None,
-        max_dict_size: max_dict_size.or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)),
-        // The present volumes' payload belongs on stdout even when the last
-        // chunk is cut off; the report below is the failure, not a read error.
-        keep_broken: true,
-        ..Default::default()
-    };
+    let options = stdout_extract_options(max_dict_size);
     let wanted: Vec<_> = crate::selector::select_entries(
         rar.entries()
             .filter(|entry| !entry.is_dir())
@@ -1712,6 +1704,20 @@ pub(crate) fn verify_options() -> ExtractOptions {
     }
 }
 
+/// Options for `p`/`x -so`: a size cap would only truncate what the caller
+/// asked to see, and a cut member's readable prefix still belongs on stdout —
+/// official Rar streams it and then reports. Only the volume-cut case differs;
+/// nothing is left on disk.
+fn stdout_extract_options(max_dict_size: Option<u64>) -> ExtractOptions {
+    ExtractOptions {
+        max_unpacked_bytes: None,
+        max_total_unpacked_bytes: None,
+        max_dict_size: max_dict_size.or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)),
+        keep_broken: true,
+        ..Default::default()
+    }
+}
+
 /// Extraction size guards: reject a member (or a whole run) whose declared
 /// uncompressed size exceeds the given byte count. Disk extraction is
 /// otherwise unbounded like WinRAR/UnRAR, which is the right default for a
@@ -1852,46 +1858,46 @@ impl ExtractRequest {
     /// `--max-*-unpacked` guards are opt-in ceilings on *disk* growth —
     /// absent them, a decompression bomb is unconstrained.
     fn options(&self) -> ExtractOptions {
-        ExtractOptions {
+        let mut options = ExtractOptions {
             flat_paths: self.flat,
             max_unpacked_bytes: self.max_unpacked_bytes,
             max_total_unpacked_bytes: self.max_total_unpacked_bytes,
-            max_dict_size: self
-                .max_dict_size
-                .or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)),
-            // `-mt<N>`: scoped to this extraction, like the writer's.
-            threads: self.threads,
-            // `-om`: Mark of the Web propagation for this run.
-            mark_web: self.mark_web.clone(),
-            // `-f`/`-u` decide overwrites by timestamp themselves; without
-            // them the non-interactive default is skip-except-`-y`. An
-            // explicit `-o-` still wins.
-            skip_existing: if (self.freshen || self.update)
-                && self.overwrite.as_deref() != Some("never")
-            {
+            ..Default::default()
+        };
+        options.max_dict_size = self
+            .max_dict_size
+            .or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE));
+        // `-mt<N>`: scoped to this extraction, like the writer's.
+        options.threads = self.threads;
+        // `-om`: Mark of the Web propagation for this run.
+        options.mark_web = self.mark_web.clone();
+        // `-f`/`-u` decide overwrites by timestamp themselves; without them
+        // the non-interactive default is skip-except-`-y`. An explicit `-o-`
+        // still wins.
+        options.skip_existing =
+            if (self.freshen || self.update) && self.overwrite.as_deref() != Some("never") {
                 false
             } else {
                 output::skip_existing(self.overwrite.as_deref(), self.assume_yes, self.auto_rename)
-            },
-            auto_rename: self.auto_rename,
-            freshen: self.freshen,
-            update: self.update,
-            keep_broken: self.keep_broken,
-            set_mtime: self.set_mtime,
-            set_creation_time: self.set_creation_time,
-            set_access_time: self.set_access_time,
-            skip_links: self.skip_links,
-            allow_unsafe_links: self.allow_unsafe_links,
-            ignore_attributes: self.ignore_attributes,
-            allow_incompatible_names: self.allow_names,
-            file_version_suffix: matches!(self.version, VersionSelection::All)
-                || self
-                    .names
-                    .iter()
-                    .any(|name| split_version_selector(name).is_some()),
-            strip_path_prefix: self.strip_path_prefix.clone(),
-            ..Default::default()
-        }
+            };
+        options.auto_rename = self.auto_rename;
+        options.freshen = self.freshen;
+        options.update = self.update;
+        options.keep_broken = self.keep_broken;
+        options.set_mtime = self.set_mtime;
+        options.set_creation_time = self.set_creation_time;
+        options.set_access_time = self.set_access_time;
+        options.skip_links = self.skip_links;
+        options.allow_unsafe_links = self.allow_unsafe_links;
+        options.ignore_attributes = self.ignore_attributes;
+        options.allow_incompatible_names = self.allow_names;
+        options.file_version_suffix = matches!(self.version, VersionSelection::All)
+            || self
+                .names
+                .iter()
+                .any(|name| split_version_selector(name).is_some());
+        options.strip_path_prefix = self.strip_path_prefix.clone();
+        options
     }
 
     /// Whether the interactive prompt owns the overwrite decision: only in
@@ -2375,16 +2381,7 @@ fn extract_to_stdout(
         return Err(CliError::silent(crate::error::EXIT_NO_FILES));
     }
 
-    let options = ExtractOptions {
-        max_unpacked_bytes: None,
-        max_total_unpacked_bytes: None,
-        max_dict_size: max_dict_size.or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)),
-        // `p`/`x -so` send the payload to stdout, so the readable prefix of a
-        // cut member belongs there too — official streams it and then reports.
-        // Only the volume-cut case is affected; nothing is left on disk.
-        keep_broken: true,
-        ..Default::default()
-    };
+    let options = stdout_extract_options(max_dict_size);
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     for id in wanted {
@@ -2432,16 +2429,7 @@ pub fn print_members(
         return Err(CliError::silent(crate::error::EXIT_NO_FILES));
     }
 
-    let options = ExtractOptions {
-        max_unpacked_bytes: None,
-        max_total_unpacked_bytes: None,
-        max_dict_size: max_dict_size.or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)),
-        // `p`/`x -so` send the payload to stdout, so the readable prefix of a
-        // cut member belongs there too — official streams it and then reports.
-        // Only the volume-cut case is affected; nothing is left on disk.
-        keep_broken: true,
-        ..Default::default()
-    };
+    let options = stdout_extract_options(max_dict_size);
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     for id in wanted {

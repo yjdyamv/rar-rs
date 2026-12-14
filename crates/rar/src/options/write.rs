@@ -9,7 +9,6 @@ use super::*;
 /// this implementation's default (and WinRAR's `-sd`): the statistics are
 /// kept across the whole archive, including volume boundaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
 pub enum SolidReset {
     /// Keep the solid statistics across the whole archive (WinRAR `-sd`).
     #[default]
@@ -24,6 +23,10 @@ pub enum SolidReset {
 }
 
 /// How a compression filter participates in encoding (WinRAR `-mc`).
+///
+/// The variant set is closed by the format: `-mc<mode>`, `-mc<mode>-` and
+/// `-mc<mode>+` are the only three states, so this enum stays exhaustive on
+/// purpose; a fourth variant would be a breaking, documented change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FilterMode {
     /// Apply the filter only when it beats plain compression (the default).

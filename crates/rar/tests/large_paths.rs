@@ -107,15 +107,13 @@ fn large_sparse_streamed_compression_roundtrips() {
     {
         let mut rar = ArchiveReader::open(&arc).unwrap();
         let id = rar.unique_entry("big.bin").unwrap();
-        rar.extract_entry_with_options(
-            id,
-            &out,
+        rar.extract_entry_with_options(id, &out, {
             rar_rs::ExtractOptions {
                 max_unpacked_bytes: None,
                 max_total_unpacked_bytes: None,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .unwrap();
     }
     assert_eq!(std::fs::metadata(out.join("big.bin")).unwrap().len(), size);
@@ -170,15 +168,13 @@ fn large_streamed_encrypted_multivolume_roundtrips() {
         let mut rar =
             ArchiveReader::open_with(&volumes[0], OpenOptions::new().password("s3cret")).unwrap();
         let id = rar.unique_entry("big.bin").unwrap();
-        rar.extract_entry_with_options(
-            id,
-            &out,
+        rar.extract_entry_with_options(id, &out, {
             rar_rs::ExtractOptions {
                 max_unpacked_bytes: None,
                 max_total_unpacked_bytes: None,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .unwrap();
     }
     assert_eq!(
@@ -475,15 +471,13 @@ fn long_range_matches_roundtrip_at_scale() {
     {
         let mut rar = ArchiveReader::open(&arc).unwrap();
         let id = rar.unique_entry("pair.bin").unwrap();
-        rar.extract_entry_with_options(
-            id,
-            &out,
+        rar.extract_entry_with_options(id, &out, {
             rar_rs::ExtractOptions {
                 max_unpacked_bytes: None,
                 max_total_unpacked_bytes: None,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .unwrap();
     }
     assert_eq!(
@@ -562,6 +556,14 @@ fn large_streamed_delta_filter_is_measured_not_guessed() {
     data.truncate(size);
     std::fs::write(&src, &data).unwrap();
 
+    // `FilterOptions` is `#[non_exhaustive]`, so a literal is not available to
+    // an outside crate even in our own tests; name the three fields this test
+    // varies instead.
+    let filters = |delta: FilterMode, x86: FilterMode, channels: Option<u8>| FilterOptions {
+        delta,
+        x86,
+        delta_channels: channels,
+    };
     let create = |name: &str, filters: FilterOptions| -> u64 {
         let path = dir.path().join(name);
         let mut archive =
@@ -582,26 +584,15 @@ fn large_streamed_delta_filter_is_measured_not_guessed() {
     // filter sets instead of isolating the delta decision this test is about.
     let auto = create(
         "auto.rar",
-        FilterOptions {
-            x86: FilterMode::Disabled,
-            ..Default::default()
-        },
+        filters(FilterMode::Auto, FilterMode::Disabled, None),
     );
     let delta_off = create(
         "delta-off.rar",
-        FilterOptions {
-            delta: FilterMode::Disabled,
-            x86: FilterMode::Disabled,
-            ..Default::default()
-        },
+        filters(FilterMode::Disabled, FilterMode::Disabled, None),
     );
     let delta_forced = create(
         "delta-forced.rar",
-        FilterOptions {
-            delta: FilterMode::Forced,
-            delta_channels: Some(2),
-            x86: FilterMode::Disabled,
-        },
+        filters(FilterMode::Forced, FilterMode::Disabled, Some(2)),
     );
     // The member must really compress: if it stored, the filter decision never
     // mattered and the test would pass for the wrong reason.

@@ -340,10 +340,12 @@ fn unrar_reads_our_streamed_combined_forced_filters_output() {
 fn write_combined_forced(arc: &std::path::Path, src: &std::path::Path) {
     let mut rar = ArchiveWriter::create_with(
         arc,
-        WriterOptions::new().filters(FilterOptions {
-            delta: FilterMode::Forced,
-            x86: FilterMode::Forced,
-            delta_channels: Some(2),
+        WriterOptions::new().filters({
+            FilterOptions {
+                delta: FilterMode::Forced,
+                x86: FilterMode::Forced,
+                delta_channels: Some(2),
+            }
         }),
     )
     .unwrap();

@@ -1307,13 +1307,13 @@ impl Task for ExtractMemberTask {
       }
       // Streaming extract: no per-member or total size caps (only the default
       // 4 GiB dictionary cap, matching extract_archive).
-      let mut extract_opts = rar_rs::ExtractOptions {
+      let extract_opts = rar_rs::ExtractOptions {
         max_unpacked_bytes: None,
         max_total_unpacked_bytes: None,
         max_dict_size: Some(rar_rs::ExtractOptions::DEFAULT_MAX_DICT_SIZE),
+        cancel: self.cancel.take(),
         ..Default::default()
       };
-      extract_opts.cancel = self.cancel.take();
       let path = archive
         .extract_entry_with_options(id, dest, extract_opts)
         .map_err(to_napi_error)?;

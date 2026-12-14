@@ -30,7 +30,7 @@ fn prompt_options() -> ExtractOptions {
     ExtractOptions {
         prompt_overwrite: true,
         skip_existing: false,
-        ..ExtractOptions::default()
+        ..Default::default()
     }
 }
 
@@ -159,14 +159,13 @@ fn auto_rename_takes_precedence_over_the_prompt() {
         counter.fetch_add(1, Ordering::Relaxed);
         OverwriteChoice::Skip
     })));
-    rar.extract_all_with_options(
-        &dest,
+    rar.extract_all_with_options(&dest, {
         ExtractOptions {
             prompt_overwrite: true,
             auto_rename: true,
-            ..ExtractOptions::default()
-        },
-    )
+            ..Default::default()
+        }
+    })
     .unwrap();
 
     assert_eq!(

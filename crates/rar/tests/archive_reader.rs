@@ -139,14 +139,12 @@ fn duplicate_entries_are_addressable_by_id() {
         .extract_entry(ids[0], &output)
         .expect("extract first");
     let second_path = reader
-        .extract_entry_with_options(
-            ids[1],
-            &output,
+        .extract_entry_with_options(ids[1], &output, {
             ExtractOptions {
                 auto_rename: true,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .expect("extract second");
     assert_ne!(first_path, second_path);
     assert_eq!(
@@ -179,13 +177,12 @@ fn auto_rename_numbers_without_nesting_the_suffix() {
     let output = dir.path().join("output");
     let mut reader = ArchiveReader::open(&path).expect("open");
     let report = reader
-        .extract_all_with_options(
-            &output,
+        .extract_all_with_options(&output, {
             ExtractOptions {
                 auto_rename: true,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .expect("extract");
     let names: Vec<String> = report
         .written()
@@ -310,10 +307,12 @@ fn verification_enforces_the_total_unpacked_limit() {
 
     let mut reader = ArchiveReader::open(&path).expect("open reader");
     let error = reader
-        .verify_with_options(ExtractOptions {
-            max_unpacked_bytes: Some(20),
-            max_total_unpacked_bytes: Some(20),
-            ..Default::default()
+        .verify_with_options({
+            ExtractOptions {
+                max_unpacked_bytes: Some(20),
+                max_total_unpacked_bytes: Some(20),
+                ..Default::default()
+            }
         })
         .expect_err("aggregate limit must reject the archive");
     assert!(matches!(error, RarError::LimitExceeded { limit: 20, .. }));
@@ -379,14 +378,12 @@ fn extraction_reports_written_and_skipped_members() {
     let output = dir.path().join("out");
 
     let error = reader
-        .extract_ids_with_options(
-            &ids,
-            &output,
+        .extract_ids_with_options(&ids, &output, {
             ExtractOptions {
                 max_total_unpacked_bytes: Some(20),
                 ..Default::default()
-            },
-        )
+            }
+        })
         .expect_err("the selected members must respect the total cap");
     assert!(matches!(error, RarError::LimitExceeded { limit: 20, .. }));
 
@@ -402,13 +399,12 @@ fn extraction_reports_written_and_skipped_members() {
     );
 
     let report = reader
-        .extract_all_with_options(
-            &output,
+        .extract_all_with_options(&output, {
             ExtractOptions {
                 skip_existing: true,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .expect("re-extract with skip-existing");
     assert_eq!(report.written_count(), 0);
     assert_eq!(report.skipped_count(), 2);
@@ -573,14 +569,12 @@ fn collect_policy_collects_failures_on_the_id_selected_path() {
         .map(|entry| entry.id())
         .collect();
     let report = reader
-        .extract_ids_with_options(
-            &ids,
-            &output,
+        .extract_ids_with_options(&ids, &output, {
             ExtractOptions {
                 error_policy: ExtractErrorPolicy::Collect,
                 ..Default::default()
-            },
-        )
+            }
+        })
         .expect("Collect finishes the run");
     assert_eq!(report.failed_count(), 1, "the bad member is recorded");
     assert_eq!(report.failures()[0].name(), "same.bin");

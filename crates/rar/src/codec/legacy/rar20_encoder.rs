@@ -160,7 +160,6 @@ fn enc_err(msg: &'static str) -> RarError {
 // ═══════════════════════════════════════════════════════════════════════════
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct EncodeOptions {
     pub max_match_candidates: usize,
     pub max_match_distance: usize,

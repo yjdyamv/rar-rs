@@ -1550,13 +1550,12 @@ fn unsafe_symlink_targets_are_allowed_when_safe_paths_are_off() {
     let out = dir.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let mut rar = ArchiveReader::open(&path).unwrap();
-    rar.extract_all_with_options(
-        &out,
+    rar.extract_all_with_options(&out, {
         rar_rs::ExtractOptions {
             safe_paths: false,
             ..Default::default()
-        },
-    )
+        }
+    })
     .unwrap();
     assert_eq!(
         std::fs::read_link(out.join("lnk")).unwrap(),
