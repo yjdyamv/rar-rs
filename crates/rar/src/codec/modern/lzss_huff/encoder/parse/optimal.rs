@@ -14,12 +14,13 @@ pub(super) use std::sync::atomic::Ordering;
 pub(super) use super::super::super::MAX_CODE_LENGTH;
 pub(super) use super::super::super::{
     HUFF_DC, HUFF_DCX, HUFF_LDC, HUFF_NC, HUFF_RC, SYM_CACHE_BASE, SYM_MATCH_BASE, SYM_REPEAT,
+    apply_length_bonus,
 };
 #[cfg(feature = "parallel")]
 pub(super) use super::super::emit::ensure_nonzero;
 pub(super) use super::super::emit::{
-    apply_length_bonus, cache_find, cache_push, cache_touch, encode_distance_slot,
-    encode_length_slot, remove_length_bonus,
+    cache_find, cache_push, cache_touch, encode_distance_slot, encode_length_slot,
+    remove_length_bonus,
 };
 pub(super) use super::collect::{
     BlockMatches, BlockSource, DISABLE_MATCHLESS_FAST_PATH, FAST_RECOVER_INTERVAL,
@@ -259,7 +260,7 @@ pub(crate) fn find_matches_in_range(
                         length: raw_length,
                     });
                     cache_push(dist_cache, dist as u32);
-                    *last_length = apply_length_bonus(raw_length, dist as u32);
+                    *last_length = apply_length_bonus(raw_length, dist as u64);
                 } else {
                     for i in 0..length {
                         symbols.push(Symbol::Literal(data[pos + i]));

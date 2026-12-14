@@ -6,7 +6,7 @@
 //! drifts. The parse itself is untouched by this policy, so the token stream
 //! is byte-identical whatever the grouping.
 
-use super::super::emit::apply_length_bonus;
+use super::super::super::apply_length_bonus;
 use super::super::*;
 /// Cap for grouping parsed symbols into *emitted* blocks. The RAR5 size
 /// field allows blocks up to 4 GiB, so this is purely an encoder choice:
@@ -97,7 +97,7 @@ pub(crate) fn find_block_end_adaptive(
                 last_len = 0;
             }
             Symbol::Match { distance, length } => {
-                last_len = apply_length_bonus(*length, *distance);
+                last_len = apply_length_bonus(*length, u64::from(*distance));
                 count += last_len as usize;
                 span_out += last_len as usize;
                 cur[LIT + dist_bucket(*distance)] += 1;

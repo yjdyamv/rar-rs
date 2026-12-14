@@ -610,20 +610,7 @@ pub(super) fn cache_touch(cache: &mut [u32; DIST_CACHE_SIZE], idx: usize) {
     cache[0] = val;
 }
 
-pub(super) fn apply_length_bonus(length: u32, dist: u32) -> u32 {
-    let mut l = length;
-    if dist > 0x100 {
-        l += 1;
-    }
-    if dist > 0x2000 {
-        l += 1;
-    }
-    if dist > 0x40000 {
-        l += 1;
-    }
-    l
-}
-
+/// Undo [`super::super::apply_length_bonus`], which owns the bands.
 pub(super) fn remove_length_bonus(length: u32, dist: u32) -> u32 {
     let mut l = length;
     if dist > 0x100 {

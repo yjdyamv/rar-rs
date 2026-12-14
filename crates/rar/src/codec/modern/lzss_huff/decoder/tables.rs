@@ -198,22 +198,6 @@ pub(super) fn dist_cache_touch(cache: &mut [u64; DIST_CACHE_SIZE], idx: usize) -
     value
 }
 
-// ── Length Bonus ────────────────────────────────────────────────────────────
-
-pub(super) fn apply_length_bonus_u64(length: u32, dist: u64) -> u32 {
-    let mut l = length;
-    if dist > 0x100 {
-        l += 1;
-    }
-    if dist > 0x2000 {
-        l += 1;
-    }
-    if dist > 0x40000 {
-        l += 1;
-    }
-    l
-}
-
 // ── Filter Parsing ─────────────────────────────────────────────────────────
 
 pub(super) fn parse_filter(reader: &mut BitReader, write_pos: u64) -> RarResult<PendingFilter> {

@@ -8,12 +8,12 @@
 
 use super::*;
 
+use super::super::apply_length_bonus;
 use super::super::{
     BLOCK_CHECKSUM_SEED, DIST_CACHE_SIZE, SYM_CACHE_BASE, SYM_FILTER, SYM_MATCH_BASE, SYM_REPEAT,
 };
 use super::tables::{
-    apply_length_bonus_u64, decode_distance, decode_length, dist_cache_push, dist_cache_touch,
-    parse_filter, read_tables,
+    decode_distance, decode_length, dist_cache_push, dist_cache_touch, parse_filter, read_tables,
 };
 use crate::codec::common::bitstream::BitReader;
 use crate::codec::common::huffman::{DecodeTable, decode_symbol};
@@ -381,7 +381,7 @@ impl<'d, 's> SymbolReader<'d, 's> {
             Ok(dist) => dist,
             Err(msg) => return self.fail(format_err(msg)),
         };
-        length = apply_length_bonus_u64(length, dist);
+        length = apply_length_bonus(length, dist);
         self.state.last_length = length;
         dist_cache_push(&mut self.state.dist_cache, dist);
         self.pos += length as u64;
