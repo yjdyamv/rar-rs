@@ -188,6 +188,26 @@ impl<'reader, 'query> EntryMatches<'reader, 'query> {
     }
 }
 
+impl EntryMatches<'_, '_> {
+    /// The one member with this name: a missing name is
+    /// [`RarError::MemberNotFound`], duplicates are
+    /// [`RarError::AmbiguousMember`] with the number of matches.
+    ///
+    /// Both archive facades (`RarReader`, `RarEditor`) resolve a name through
+    /// this, so they cannot disagree about which entry a name refers to.
+    pub(crate) fn unique(mut self) -> RarResult<EntryId> {
+        let name = self.name;
+        let Some(first) = self.next() else {
+            return Err(RarError::member_not_found(name.to_string()));
+        };
+        let additional = self.count();
+        if additional != 0 {
+            return Err(RarError::ambiguous_member(name.to_string(), additional + 1));
+        }
+        Ok(first.id())
+    }
+}
+
 impl<'reader> Iterator for EntryMatches<'reader, '_> {
     type Item = EntryRef<'reader>;
 

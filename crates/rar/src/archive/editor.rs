@@ -127,15 +127,7 @@ impl ArchiveEditor {
     /// return [`RarError::AmbiguousMember`] with the number of matches.
     /// Use [`Self::entries_named`] to pick a duplicate by ID.
     pub fn unique_entry(&self, name: &str) -> RarResult<EntryId> {
-        let mut matches = self.entries_named(name);
-        let first = matches
-            .next()
-            .ok_or_else(|| RarError::member_not_found(name.to_string()))?;
-        let additional = matches.count();
-        if additional != 0 {
-            return Err(RarError::ambiguous_member(name.to_string(), additional + 1));
-        }
-        Ok(first.id())
+        self.entries_named(name).unique()
     }
 
     /// Whether member `id` can be replaced in place (see [`EditPlan::replace`]):

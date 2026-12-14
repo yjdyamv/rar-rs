@@ -404,15 +404,7 @@ impl ArchiveReader {
     /// Missing names return [`RarError::MemberNotFound`]; duplicate names
     /// return [`RarError::AmbiguousMember`] with the number of matches.
     pub fn unique_entry(&self, name: &str) -> RarResult<EntryId> {
-        let mut matches = self.entries_named(name);
-        let first = matches
-            .next()
-            .ok_or_else(|| RarError::member_not_found(name.to_string()))?;
-        let additional = matches.count();
-        if additional != 0 {
-            return Err(RarError::ambiguous_member(name.to_string(), additional + 1));
-        }
-        Ok(first.id())
+        self.entries_named(name).unique()
     }
 
     /// Read one member into memory with the safe default limits.
