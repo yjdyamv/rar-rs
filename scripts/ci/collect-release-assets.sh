@@ -45,6 +45,7 @@ fail() {
 # The release contract: one addon per published platform, no more, no less.
 EXPECTED_ADDONS=(
   rar-rs-napi.darwin-arm64.node
+  rar-rs-napi.darwin-x64.node
   rar-rs-napi.win32-x64-msvc.node
   rar-rs-napi.win32-ia32-msvc.node
   rar-rs-napi.win32-arm64-msvc.node
@@ -59,6 +60,7 @@ EXPECTED_ADDONS=(
 # build the CLI and why the other two do not.
 EXPECTED_CLI=(
   rar-rs-cli.darwin-arm64.tar.gz
+  rar-rs-cli.darwin-x64.tar.gz
   rar-rs-cli.win32-x64-msvc.tar.gz
   rar-rs-cli.win32-ia32-msvc.tar.gz
   rar-rs-cli.win32-arm64-msvc.tar.gz

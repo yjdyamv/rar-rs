@@ -1,14 +1,15 @@
 // The `build` job's matrix — one entry per published native addon.
 //
 // It is a file rather than a literal `matrix:` block because pull requests run
-// a single entry (the one marked `smoke`) and tags run all nine, and the two selections
-// have to come from the same list: a smoke target that drifted away from the
-// one the release builds would rehearse a build nobody ships, and a target
-// added here only (not to the list below) would be discovered by the release.
-// The workflow picks the entries with `node -e` in the `build-matrix` job.
+// a single entry (the one marked `smoke`) and tags run all ten, and the two
+// selections have to come from the same list: a smoke target that drifted away
+// from the one the release builds would rehearse a build nobody ships, and a
+// target added here only (not to the list below) would be discovered by the
+// release. The workflow picks the entries with `node -e` in the `build-matrix`
+// job.
 //
 // Contract with the release: `scripts/ci/collect-release-assets.sh` lists the
-// same nine `addon` names — and, on a `--cli` run, the `cli` subset — and fails
+// same ten `addon` names — and, on a `--cli` run, the `cli` subset — and fails
 // if the downloaded artifacts do not match them exactly, so adding a platform
 // means adding it here *and* there, which `scripts/ci/test-release-scripts.sh`
 // keeps honest.
@@ -31,6 +32,13 @@ module.exports = [
     addon: 'rar-rs-napi.darwin-arm64.node',
     cli: 'rar-rs-cli.darwin-arm64.tar.gz',
     build: 'npx napi build --platform --release --target aarch64-apple-darwin --js binding.js --dts binding.d.ts',
+  },
+  {
+    host: 'macos-26-intel',
+    target: 'x86_64-apple-darwin',
+    addon: 'rar-rs-napi.darwin-x64.node',
+    cli: 'rar-rs-cli.darwin-x64.tar.gz',
+    build: 'npx napi build --platform --release --target x86_64-apple-darwin --js binding.js --dts binding.d.ts',
   },
   {
     host: 'windows-latest',

@@ -7,7 +7,7 @@
 # without being asked, and what the npm tarball carries — are enforced on every
 # push,
 # not discovered by the first tag. These scripts are pure filesystem/git logic plus a stubbed `gh`, so
-# seconds of fixtures here replace a nine-target rebuild.
+# seconds of fixtures here replace a ten-target rebuild.
 #
 # Run from anywhere: bash scripts/ci/test-release-scripts.sh
 set -euo pipefail
@@ -172,6 +172,7 @@ fi
 # ---------------------------------------------------------------------------
 addon_targets=(
   darwin-arm64
+  darwin-x64
   win32-x64-msvc
   win32-ia32-msvc
   win32-arm64-msvc
@@ -193,6 +194,7 @@ wasi_files=(
 )
 cli_archives=(
   rar-rs-cli.darwin-arm64.tar.gz
+  rar-rs-cli.darwin-x64.tar.gz
   rar-rs-cli.win32-x64-msvc.tar.gz
   rar-rs-cli.win32-ia32-msvc.tar.gz
   rar-rs-cli.win32-arm64-msvc.tar.gz
@@ -392,7 +394,7 @@ mkdir -p "$payload" "$npm_package/LICENSES"
 
 # Three native targets plus the WASI one stand in for the real matrix: the
 # script derives what it expects from `napi.targets`, so a fixture with three
-# triples and three addons exercises the same arithmetic as nine.
+# triples and three addons exercises the same arithmetic as ten.
 cat >"$npm_package/package.json" <<'JSON'
 {
   "name": "@yjdyamv/rar-rs",
