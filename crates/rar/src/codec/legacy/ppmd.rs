@@ -632,11 +632,7 @@ impl PpmdDecoder {
                 return Err(Error::InvalidData("RAR PPMd order is invalid"));
             }
             let dictionary_mb = max_mb.unwrap_or(0) as usize + 1;
-            self.max_contexts = model_context_limit(dictionary_mb);
-            self.suballoc
-                .reset(dictionary_mb.saturating_mul(1024 * 1024));
-            self.init_model(max_order);
-            self.allocated = true;
+            self.reset_model(max_order, dictionary_mb);
             if crate::tuning::present("RAR_RS_MTTIME") {
                 eprintln!(
                     "MTTIME ppmd header order={max_order} dictionary_mb={dictionary_mb} esc_char={}",
@@ -918,6 +914,21 @@ impl PpmdDecoder {
                 mask[state.symbol as usize] = false;
             }
         }
+    }
+
+    /// Give the model a fresh dictionary of `dictionary_mb` mebibytes and
+    /// `max_order` contexts — what a reset header in the bitstream and
+    /// `PpmdEncoder::new` both have to do before the first symbol.
+    ///
+    /// The pool is sized here first because [`Self::init_model`] restarts with
+    /// whatever size it finds (an unseeded pool restarts unbounded), and the
+    /// dictionary size decides the text/units split the allocator works from.
+    fn reset_model(&mut self, max_order: usize, dictionary_mb: usize) {
+        self.max_contexts = model_context_limit(dictionary_mb);
+        self.suballoc
+            .reset(dictionary_mb.saturating_mul(1024 * 1024));
+        self.init_model(max_order);
+        self.allocated = true;
     }
 
     fn init_model(&mut self, max_order: usize) {
@@ -1712,12 +1723,7 @@ impl PpmdEncoder {
             return Err(Error::InvalidData("RAR PPMd dictionary size is invalid"));
         }
         let mut model = PpmdDecoder::new();
-        model.max_contexts = model_context_limit(dictionary_mb);
-        model
-            .suballoc
-            .reset(dictionary_mb.saturating_mul(1024 * 1024));
-        model.init_model(max_order);
-        model.allocated = true;
+        model.reset_model(max_order, dictionary_mb);
         Ok(Self {
             model,
             range: RangeEncoder::new(),
