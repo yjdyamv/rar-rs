@@ -766,12 +766,19 @@ jobs:
         env:
           SA_REQUIRE_WINRAR: "1"
         run: bash scripts/ci/test-generated-corpus.sh
-      - name: Cargo test (CLI switch contract + binding unit tests)
+      - name: Cargo test (CLI switch contract)
+        # Two steps, not one `run:` block. The default shell on a Windows runner
+        # is `pwsh`, which has no `-e`: GitHub's wrapper only appends
+        # `exit $LASTEXITCODE` at the *end* of the script, so in a block with
+        # two commands the first one's failure was overwritten by the second
+        # one's success — a red `cli_behavior` passed green. One command per
+        # step keeps the default shell honest and names the failing suite in
+        # the run's step list.
+        run: cargo test -p rar-cli --locked --bins --test cli_behavior --test volume_bare_name
+      - name: Cargo test (binding unit tests)
         # The binding's `error.rs`/`guard.rs` tests pin the public error
         # contract (code + status + marker prefix); clippy only compiles them.
-        run: |
-          cargo test -p rar-cli --locked --bins --test cli_behavior --test volume_bare_name
-          cargo test -p rar-rs-napi --lib --locked
+        run: cargo test -p rar-rs-napi --lib --locked
   # The Windows half of the official-tool cross-checks (see `test-interop`),
   # split out of `test-windows` so both compile and run in parallel: on its own
   # this job was the single longest step of `test-windows` (~3 of its ~6 min).
