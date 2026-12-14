@@ -8,10 +8,19 @@
 use crate::engine::ArchiveEntry;
 use crate::model::FileHeader;
 
-/// Everything a redirect (link/copy) member carries: the type follows the
-/// RAR5 convention (1 = Unix symlink, 2 = Windows symlink, 3 = Windows
-/// junction, 4 = hardlink, 5 = file copy) and `target` is the referenced
-/// member name.
+/// Redirect type codes, as stored in [`RedirectSpec::redir_type`].
+///
+/// The writer picks one and the extractor switches on it, so a code that
+/// means different things on the two sides is a link that unpacks as the wrong
+/// kind of link.
+pub(crate) const REDIR_UNIX_SYMLINK: u64 = 0x01;
+pub(crate) const REDIR_WINDOWS_SYMLINK: u64 = 0x02;
+pub(crate) const REDIR_WINDOWS_JUNCTION: u64 = 0x03;
+pub(crate) const REDIR_HARDLINK: u64 = 0x04;
+pub(crate) const REDIR_FILE_COPY: u64 = 0x05;
+
+/// Everything a redirect (link/copy) member carries: the type is one of the
+/// `REDIR_*` codes and `target` is the referenced member name.
 ///
 /// Family-neutral vocabulary: the RAR5 header parser constructs it and the
 /// shared extractor consumes it, so it lives here rather than in the RAR5

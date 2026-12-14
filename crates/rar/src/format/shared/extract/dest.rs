@@ -7,7 +7,10 @@ use std::time::UNIX_EPOCH;
 
 use crate::engine::Engine;
 use crate::error::{RarError, RarResult};
-use crate::format::shared::entry_ext::RedirectSpec;
+use crate::format::shared::entry_ext::{
+    REDIR_FILE_COPY, REDIR_HARDLINK, REDIR_UNIX_SYMLINK, REDIR_WINDOWS_JUNCTION,
+    REDIR_WINDOWS_SYMLINK, RedirectSpec,
+};
 #[cfg(any(unix, windows))]
 use crate::fs::safe_path::resolve_redirect_target;
 use crate::fs::safe_path::sanitize_archive_path_corrected;
@@ -441,11 +444,6 @@ pub(crate) fn extract_redirection(
     dest_path: &Path,
     redir: &RedirectSpec,
 ) -> RarResult<Option<PathBuf>> {
-    const REDIR_UNIX_SYMLINK: u64 = 0x01;
-    const REDIR_WINDOWS_SYMLINK: u64 = 0x02;
-    const REDIR_WINDOWS_JUNCTION: u64 = 0x03;
-    const REDIR_HARDLINK: u64 = 0x04;
-    const REDIR_FILE_COPY: u64 = 0x05;
     // A link body is an attacker-controlled string, so it goes through the
     // safe-path policy just like member names do: a link whose target
     // escapes the destination would let a later member (or any other

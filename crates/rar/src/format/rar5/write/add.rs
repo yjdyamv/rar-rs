@@ -27,6 +27,7 @@ use crate::format::rar5::headers::{
 use crate::format::rar5::{
     COMP_METHOD_STORE, FILE_FLAG_CRC32, FILE_FLAG_DIRECTORY, FILE_FLAG_TIME_UNIX, level_to_method,
 };
+use crate::format::shared::entry_ext::{REDIR_HARDLINK, REDIR_WINDOWS_JUNCTION};
 use crate::format::shared::write_ops::archive_name_from_path;
 use crate::model::FileHeader;
 
@@ -520,12 +521,6 @@ pub(crate) fn add_redirect_with_time(
         ));
     }
     crate::format::shared::write_ops::reset_solid_chain(cx);
-    // Redirect type 3: a Windows junction (always a directory).
-    const REDIR_WINDOWS_JUNCTION: u64 = 0x03;
-    // Redirect type 4: a hard link. WinRAR records its target file's size as
-    // the member's unpacked size (the link shares the same data); symlinks and
-    // junctions keep size 0.
-    const REDIR_HARD_LINK: u64 = 0x04;
     // A junction is a directory redirect; WinRAR flags it as one and drops the
     // (meaningless) CRC32, while a file symlink / hardlink keeps the CRC32.
     let is_directory = redir_type == REDIR_WINDOWS_JUNCTION;
@@ -561,7 +556,10 @@ pub(crate) fn add_redirect_with_time(
     );
     let fh = FileHeader {
         name: name.replace('\\', "/"),
-        unpacked_size: if redir_type == REDIR_HARD_LINK {
+        // WinRAR records a hard link's target file size as the member's
+        // unpacked size (the link shares the same data); symlinks, junctions
+        // and copies keep size 0.
+        unpacked_size: if redir_type == REDIR_HARDLINK {
             size
         } else {
             0
