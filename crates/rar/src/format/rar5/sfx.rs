@@ -26,12 +26,9 @@ use super::headers::{build_main_header, build_service_block, frame_block};
 use super::{
     ARCHIVE_FLAG_RECOVERY, ARCHIVE_FLAG_VOLUME, BLOCK_FLAG_DATA_AREA, BLOCK_FLAG_EXTRA_DATA,
     BLOCK_FLAG_SKIP_IF_UNKNOWN, BLOCK_TYPE_ARCHIVE_HEADER, BLOCK_TYPE_ENCRYPT_HEADER,
-    BLOCK_TYPE_END_ARCHIVE, BLOCK_TYPE_FILE_HEADER, BLOCK_TYPE_SERVICE_HEADER, RAR5_SIGNATURE,
+    BLOCK_TYPE_END_ARCHIVE, BLOCK_TYPE_FILE_HEADER, BLOCK_TYPE_SERVICE_HEADER,
+    QUICK_OPEN_AUTO_THRESHOLD, RAR5_SIGNATURE,
 };
-
-/// A member earns a quick-open entry only when its packed data run exceeds this
-/// (the automatic rule; matches `archive::create::QUICK_OPEN_AUTO_THRESHOLD`).
-const QUICK_OPEN_AUTO_THRESHOLD: usize = 4096;
 
 /// Rewrite `payload` (a standalone RAR5 archive, no SFX stub) the way official
 /// `rar s` does before embedding it. A non-RAR5 or unsupported archive is
@@ -316,7 +313,7 @@ fn try_reserialize(payload: &[u8]) -> RarResult<Vec<u8>> {
             let start = out.len();
             let mut qo_payload = Vec::new();
             for (member_pos, data_size, header) in members {
-                if *data_size > QUICK_OPEN_AUTO_THRESHOLD {
+                if *data_size as u64 > QUICK_OPEN_AUTO_THRESHOLD {
                     let rel = start - member_pos;
                     qo_payload.extend(encode_entry(rel as u64, header));
                 }

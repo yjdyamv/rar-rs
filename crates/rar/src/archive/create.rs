@@ -29,11 +29,8 @@ mod finalize;
 mod legacy;
 
 /// Longest member data run a volume may hold without earning a quick-open
-/// record. WinRAR's default (no `-qo` switch) writes the "QO" record only for
-/// volumes that carry a longer run; the main header keeps reserving the
-/// locator either way. Measured against 7.23 and 6.23: 4096 bytes writes no
-/// record, 4097 does.
-pub(super) const QUICK_OPEN_AUTO_THRESHOLD: u64 = 4096;
+/// record (see [`crate::format::rar5::QUICK_OPEN_AUTO_THRESHOLD`]).
+pub(super) use crate::format::rar5::QUICK_OPEN_AUTO_THRESHOLD;
 
 /// Clear `ARCHIVE_FLAG_VOLUME` in a staged single-volume archive's main header
 /// and recompute its CRC, in place. Used when a `-v` set turned out to hold a
