@@ -15,8 +15,9 @@ mod encoder;
 /// RAR5's length bonus: a match's *coded* length gains one for each distance
 /// band it clears (`>0x100`, `>0x2000`, `>0x40000`), so a decoder adds them
 /// back before copying. Encoder and decoder both read this one table — the
-/// encoder when it turns a real length into a coded one
-/// ([`encoder::emit::remove_length_bonus`] is its inverse), the decoder when
+/// encoder when it turns a real length into a coded one (`remove_length_bonus`
+/// in `encoder::emit` is its inverse; not a link because that module is private
+/// to `encoder` and rustdoc refuses to resolve it from here), the decoder when
 /// it turns the coded length back. Changing a band on one side alone
 /// desynchronises every archive the encoder writes.
 pub(crate) fn apply_length_bonus(length: u32, dist: u64) -> u32 {
