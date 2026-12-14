@@ -29,7 +29,9 @@ use crate::codec::legacy::encode_core::{
     SHORT_BITS, match_length_adjustment, push_old_offset,
 };
 use crate::codec::legacy::ppmd::PpmdEncoder;
-use crate::codec::legacy::rar29::MAX_HISTORY;
+use crate::codec::legacy::rar29::{
+    LEVEL_COUNT, LOW_OFFSET_COUNT, MAIN_COUNT, MAX_HISTORY, OFFSET_COUNT, TABLE_COUNT,
+};
 use crate::codec::lzss_huff::DIST_CACHE_SIZE;
 use crate::error::{RarError, RarResult};
 
@@ -207,14 +209,6 @@ use self::ppmd_encode::ppmd_chain_packed;
 
 pub(crate) use self::filters::{Rar29FilterCandidate, Rar29FilterKind, split_rar29_filter_range};
 pub(crate) use self::ppmd_encode::encode_ppmd_member_packed;
-
-// ── Table geometry ─────────────────────────────────────────────────────────
-
-const MAIN_COUNT: usize = 299;
-const OFFSET_COUNT: usize = 60;
-const LOW_OFFSET_COUNT: usize = 17;
-const LEVEL_COUNT: usize = 20;
-const TABLE_COUNT: usize = MAIN_COUNT + OFFSET_COUNT + LOW_OFFSET_COUNT + LENGTH_COUNT;
 
 // ── Encoder tuning constants ──────────────────────────────────────────────
 

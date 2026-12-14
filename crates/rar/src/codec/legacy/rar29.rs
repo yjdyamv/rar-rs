@@ -32,11 +32,17 @@ use crate::error::{RarError, RarResult};
 
 // ── Table geometry ─────────────────────────────────────────────────────────
 
-const MAIN_COUNT: usize = 299;
-const OFFSET_COUNT: usize = 60;
-const LOW_OFFSET_COUNT: usize = 17;
-const LEVEL_COUNT: usize = 20;
-const TABLE_COUNT: usize = MAIN_COUNT + OFFSET_COUNT + LOW_OFFSET_COUNT + LENGTH_COUNT;
+/// Huffman table geometry of the RAR3/4 format: the main/offset alphabets, the
+/// low-offset alphabet, and the length-coded level count.
+///
+/// The two halves size their tables from these — the decoder builds and indexes
+/// them, the encoder writes the same shapes — so they are the format's, not
+/// either side's, and live here for the same reason [`MAX_HISTORY`] does.
+pub(super) const MAIN_COUNT: usize = 299;
+pub(super) const OFFSET_COUNT: usize = 60;
+pub(super) const LOW_OFFSET_COUNT: usize = 17;
+pub(super) const LEVEL_COUNT: usize = 20;
+pub(super) const TABLE_COUNT: usize = MAIN_COUNT + OFFSET_COUNT + LOW_OFFSET_COUNT + LENGTH_COUNT;
 
 /// The RAR3/4 sliding window, 4 MiB.
 ///

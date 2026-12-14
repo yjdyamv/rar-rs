@@ -18,12 +18,20 @@ use super::encode_core::{
 use super::lz::{BitReader, Error as E, History, Huffman, Res, fill_levels};
 use crate::error::{RarError, RarResult};
 
-const MAIN_COUNT: usize = 298;
-const OFFSET_COUNT: usize = 48;
-const LEVEL_COUNT: usize = 19;
-const TABLE_COUNT: usize = MAIN_COUNT + OFFSET_COUNT + LENGTH_COUNT;
-const AUDIO_COUNT: usize = 257;
-const MAX_CHANNELS: usize = 4;
+/// Huffman table geometry of the RAR2.0 format: the main/offset alphabets, the
+/// length-coded level count, and the audio run model's alphabet and channel
+/// ceiling.
+///
+/// The two halves size their tables from these — the decoder builds and indexes
+/// them, the encoder writes the same shapes — so they are the format's, not
+/// either side's, and live here for the same reason [`MAX_HISTORY`] does.
+pub(super) const MAIN_COUNT: usize = 298;
+pub(super) const OFFSET_COUNT: usize = 48;
+pub(super) const LEVEL_COUNT: usize = 19;
+pub(super) const TABLE_COUNT: usize = MAIN_COUNT + OFFSET_COUNT + LENGTH_COUNT;
+pub(super) const AUDIO_COUNT: usize = 257;
+pub(super) const MAX_CHANNELS: usize = 4;
+
 const OLD_LEVEL_COUNT: usize = AUDIO_COUNT * MAX_CHANNELS;
 
 /// The RAR2.0 sliding window, 1 MiB.
