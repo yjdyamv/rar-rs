@@ -613,9 +613,10 @@ const STREAM_SINK_FLUSH: usize = 64 * 1024;
 /// byte and a small buffer, so a streamed member's packed output is bounded.
 struct StreamingBitSink<'a, W: Write> {
     writer: &'a mut W,
+    /// The bit packing itself, shared with the in-memory sink: both must turn
+    /// the same tokens into the same bytes.
+    bits: BitWriter,
     buf: Vec<u8>,
-    current_byte: u8,
-    bit_pos: u8,
     written: u64,
     error: Option<std::io::Error>,
 }
@@ -624,17 +625,19 @@ impl<'a, W: Write> StreamingBitSink<'a, W> {
     fn new(writer: &'a mut W) -> Self {
         Self {
             writer,
+            bits: BitWriter::new(),
             buf: Vec::with_capacity(STREAM_SINK_FLUSH),
-            current_byte: 0,
-            bit_pos: 0,
             written: 0,
             error: None,
         }
     }
 
-    fn push_byte(&mut self, byte: u8) {
-        self.buf.push(byte);
-        self.written += 1;
+    /// Move the bytes `bits` just completed into the buffer, counting them and
+    /// flushing once the buffer is due.
+    fn drain_bits(&mut self) {
+        let before = self.buf.len();
+        self.bits.drain_append(&mut self.buf);
+        self.written += (self.buf.len() - before) as u64;
         if self.buf.len() >= STREAM_SINK_FLUSH {
             self.flush_buf();
         }
@@ -660,12 +663,8 @@ impl<'a, W: Write> StreamingBitSink<'a, W> {
     }
 
     fn finish(mut self) -> RarResult<u64> {
-        if self.bit_pos > 0 {
-            let byte = self.current_byte;
-            self.push_byte(byte);
-            self.current_byte = 0;
-            self.bit_pos = 0;
-        }
+        self.bits.flush_align();
+        self.drain_bits();
         self.flush_buf();
         self.check()?;
         Ok(self.written)
@@ -674,25 +673,8 @@ impl<'a, W: Write> StreamingBitSink<'a, W> {
 
 impl<W: Write> BitSink for StreamingBitSink<'_, W> {
     fn write_bits(&mut self, value: u32, n: u8) {
-        if n == 0 {
-            return;
-        }
-        let mut remaining = n;
-        while remaining > 0 {
-            let avail = 8 - self.bit_pos;
-            let take = avail.min(remaining);
-            let shift = remaining - take;
-            let bits = ((value >> shift) & ((1 << take) - 1)) as u8;
-            self.current_byte |= bits << (avail - take);
-            self.bit_pos += take;
-            remaining -= take;
-            if self.bit_pos >= 8 {
-                let byte = self.current_byte;
-                self.push_byte(byte);
-                self.current_byte = 0;
-                self.bit_pos = 0;
-            }
-        }
+        self.bits.write_bits(value, n);
+        self.drain_bits();
     }
 }
 

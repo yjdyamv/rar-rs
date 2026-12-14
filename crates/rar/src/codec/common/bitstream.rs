@@ -257,6 +257,12 @@ impl BitWriter {
         Ok(())
     }
 
+    /// Move the whole bytes packed so far into `out`, keeping the partial
+    /// byte — [`Self::drain_to`] for a buffer, which cannot fail.
+    pub(crate) fn drain_append(&mut self, out: &mut Vec<u8>) {
+        out.append(&mut self.buf);
+    }
+
     /// Pad and hand over the final partial byte, ending the bit stream.
     pub fn finish_to<W: std::io::Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
         self.flush_align();
