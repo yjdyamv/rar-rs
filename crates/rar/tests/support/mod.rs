@@ -59,11 +59,6 @@ pub struct BlockInfo {
     pub(crate) start: usize,
     pub(crate) header_len: usize,
     pub(crate) block_type: u64,
-    #[allow(dead_code)]
-    pub(crate) flags: u64,
-    #[allow(dead_code)]
-    pub(crate) extra_size: u64,
-    #[allow(dead_code)]
     pub(crate) data_size: u64,
     pub(crate) body: Vec<u8>,
 }
@@ -79,8 +74,6 @@ pub fn scan_blocks(data: &[u8]) -> Vec<BlockInfo> {
             start: meta.block_start as usize,
             header_len: (meta.data_offset - meta.block_start - 4) as usize,
             block_type: meta.block_type,
-            flags: meta.flags,
-            extra_size: 0,
             data_size: meta.raw.data_size,
             body: meta.raw.header_data,
         });

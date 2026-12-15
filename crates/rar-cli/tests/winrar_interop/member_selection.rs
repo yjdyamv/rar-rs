@@ -11,7 +11,7 @@ use rar_rs::ArchiveReader;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::support::{rar_bin, temp_dir, unrar_bin};
+use crate::support::{rar_bin, set_mtime, temp_dir, unrar_bin};
 
 /// The `rar`/`unrar` binaries built by this crate.
 const OUR_RAR: &str = env!("CARGO_BIN_EXE_rar");
@@ -292,11 +292,14 @@ fn file_versions_follow_winrar() {
     std::fs::create_dir_all(&src).unwrap();
     let file = src.join("f.txt");
     std::fs::write(&file, "first\n").unwrap();
+    // Pin the archived mtime to an exact second instead of sleeping.
+    set_mtime(&file, std::time::Duration::from_secs(1_700_000_000));
     let (code, out) = run_in(&official, &["a", "-idq", "-m0", "v.rar", "f.txt"], &src);
     assert_eq!(code, Some(0), "official a: {out}");
-    // A different second (the archive stores mtime at second precision).
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    // The archive stores mtime at second precision; a one-second step makes
+    // the new version newer by exactly one tick.
     std::fs::write(&file, "second\n").unwrap();
+    set_mtime(&file, std::time::Duration::from_secs(1_700_000_002));
     let (code, out) = run_in(
         &official,
         &["a", "-idq", "-m0", "-ver", "v.rar", "f.txt"],

@@ -3,7 +3,7 @@ use std::io::Write;
 use rar_rs::{CompressionLevel, EntryWriteOptions};
 
 use crate::support::{
-    RAR_CLI, UNRAR_CLI, cli_names, make_temp_dir, pseudo_random_bytes, set_mtime_ago,
+    RAR_CLI, UNRAR_CLI, cli_names, make_temp_dir, pseudo_random_bytes, set_mtime, set_mtime_ago,
 };
 // ── WinRAR CLI parity batch 3: -sl/-sm/-ed, -tn/-to, -si, -tk, -p-/-c-, ──
 // ── -ierr, -ad ────────────────────────────────────────────────────────────
@@ -1815,7 +1815,10 @@ fn cli_qo_plus_and_minus_accepted() {
 #[test]
 fn cli_create_freshen_update_switches() {
     let dir = make_temp_dir();
-    std::fs::write(dir.path().join("f1.txt"), b"one").unwrap();
+    let f1 = dir.path().join("f1.txt");
+    std::fs::write(&f1, b"one").unwrap();
+    // Pin the archived mtime instead of sleeping past a wall-clock second.
+    set_mtime(&f1, std::time::Duration::from_secs(1_700_000_000));
     let base = dir.path().join("base.rar");
     let status = std::process::Command::new(RAR_CLI)
         .args(["a", "-idq"])
@@ -1826,8 +1829,8 @@ fn cli_create_freshen_update_switches() {
         .unwrap();
     assert!(status.success());
 
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    std::fs::write(dir.path().join("f1.txt"), b"one-newer").unwrap();
+    std::fs::write(&f1, b"one-newer").unwrap();
+    set_mtime(&f1, std::time::Duration::from_secs(1_700_000_002));
     std::fs::write(dir.path().join("f2.txt"), b"two").unwrap();
 
     // -f: only the existing f1 is replaced, f2 stays out.

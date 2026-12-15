@@ -98,6 +98,18 @@ pub(crate) fn temp_dir() -> tempfile::TempDir {
     tempfile::tempdir().expect("tempdir")
 }
 
+/// Set a file's mtime to an exact instant so timestamp-ordering tests do not
+/// depend on sleeping across a wall-clock second.
+pub(crate) fn set_mtime(path: &Path, since_epoch: std::time::Duration) {
+    let t = std::time::UNIX_EPOCH + since_epoch;
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(t))
+        .unwrap();
+}
+
 /// Run a command, returning (status, stdout+stderr).
 pub(crate) fn run(cmd: &mut Command) -> (bool, String) {
     let out = cmd.output().expect("run command");
