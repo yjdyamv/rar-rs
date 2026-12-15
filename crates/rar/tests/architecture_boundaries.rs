@@ -750,7 +750,7 @@ fn per_call_extract_options_stay_out_of_engine_state_and_format() {
         .filter(|path| {
             let rel = path
                 .strip_prefix(&src)
-                .unwrap_or(&path)
+                .unwrap_or(path)
                 .to_string_lossy()
                 .replace('\\', "/");
             !rel.ends_with("tests.rs") && !rel.contains("tests/")

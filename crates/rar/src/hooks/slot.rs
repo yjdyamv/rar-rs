@@ -52,10 +52,7 @@ impl<F: ?Sized> CallbackSlot<F> {
     pub(crate) fn with<R>(&self, call: impl FnOnce(&mut F) -> R) -> Option<R> {
         let mut guard = self.lock();
         let callback = guard.as_mut()?;
-        match catch_unwind(AssertUnwindSafe(|| call(callback))) {
-            Ok(value) => Some(value),
-            Err(_) => None,
-        }
+        catch_unwind(AssertUnwindSafe(|| call(callback))).ok()
     }
 }
 

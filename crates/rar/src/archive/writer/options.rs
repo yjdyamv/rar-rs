@@ -61,7 +61,7 @@ pub(crate) fn install_writer_hooks(hooks: Hooks, archive: &mut RarArchive) {
 /// [`with_volume_start`](Self::with_volume_start) observes the same sink.
 /// Callbacks are `FnMut`, so they cannot be duplicated; clone before
 /// installing callbacks when two writers need independent sinks.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct WriterOptions {
     /// The canonical internal write policy; the public builder setters mutate
     /// this value directly instead of mirroring it in a second struct.
@@ -75,17 +75,6 @@ pub struct WriterOptions {
     /// reported together with every other validation error at create time.
     pub(crate) deferred_error: Option<&'static str>,
     pub(crate) hooks: Hooks,
-}
-
-impl Default for WriterOptions {
-    fn default() -> Self {
-        Self {
-            policy: CreateOptions::default(),
-            dictionary_size: None,
-            deferred_error: None,
-            hooks: Hooks::default(),
-        }
-    }
 }
 
 impl WriterOptions {
@@ -600,11 +589,12 @@ pub struct AppendOptions {
 
 impl Default for AppendOptions {
     fn default() -> Self {
-        let mut policy = AppendSettings::default();
-        // `save_mtime` defaults to on for both create and append.
-        policy.save_mtime = true;
         Self {
-            policy,
+            policy: AppendSettings {
+                // `save_mtime` defaults to on for both create and append.
+                save_mtime: true,
+                ..AppendSettings::default()
+            },
             thread_count: None,
             hooks: Hooks::default(),
         }
