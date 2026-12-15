@@ -1186,7 +1186,13 @@ fn cli_listing_marks_missing_timestamps() {
             .add_bytes("file.txt", b"payload", rar_rs::EntryWriteOptions::new())
             .unwrap();
         // A redirect created without a time (the pre-2026-09 CLI shape).
-        writer.add_redirect("link.txt", 1, "file.txt").unwrap();
+        writer
+            .add_redirect_member(rar_rs::RedirectMember::new(
+                "link.txt",
+                rar_rs::RedirectType::UnixSymlink,
+                "file.txt",
+            ))
+            .unwrap();
         writer.finish().unwrap();
     }
 

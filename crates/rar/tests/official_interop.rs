@@ -6,6 +6,8 @@ mod support;
 use support::*;
 
 use rar_rs::{ArchiveReader, CompressionLevel, EntryWriteOptions};
+#[cfg(unix)]
+use rar_rs::{RedirectMember, RedirectType};
 
 /// The official-binary tests skip when `SA_OFFICIAL_RAR` / `SA_OFFICIAL_UNRAR`
 /// are not configured. The skip prints a visible marker so a green run is not
@@ -1447,7 +1449,12 @@ fn official_redirection_cross_validation() {
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
         )
         .unwrap();
-        ar.add_redirect("lnk.txt", 1, "target.txt").unwrap();
+        ar.add_redirect_member(RedirectMember::new(
+            "lnk.txt",
+            RedirectType::UnixSymlink,
+            "target.txt",
+        ))
+        .unwrap();
         ar.finish().unwrap();
     }
     let unrar = official_tool("SA_OFFICIAL_UNRAR").unwrap_or(rar_bin.clone());

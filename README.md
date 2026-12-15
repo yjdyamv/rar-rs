@@ -127,7 +127,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Per-archive and per-run tuning follows the same shape: `WriterOptions::threads`
+Per-archive and per-run tuning follows the same shape: `WriterOptions::thread_count`
 for the writer, `ExtractOptions::threads` for one extraction (both fall back to
 `set_compression_threads` / `set_extraction_threads`), and
 `ExtractOptions::with_cancel` / `with_progress` for one run. The long-lived

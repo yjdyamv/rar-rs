@@ -5,7 +5,7 @@ mod support;
 #[allow(unused_imports)]
 use support::*;
 
-use rar_rs::{ArchiveEditor, ArchiveReader, ArchiveWriter};
+use rar_rs::{ArchiveEditor, ArchiveReader, ArchiveWriter, RedirectMember, RedirectType};
 
 /// Official-binary gate for the gated interop assertions below: skipping
 /// prints a visible marker (so a green run is not mistaken for interop
@@ -387,9 +387,18 @@ fn redirect_members_are_replaced_on_reextract() {
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
         rar.add_bytes("dir/target.txt", b"target content", opts0)
             .unwrap();
-        rar.add_redirect("dir/lnk.txt", 1, "target.txt").unwrap();
-        rar.add_redirect("dir/hard.txt", 4, "dir/target.txt")
-            .unwrap();
+        rar.add_redirect_member(RedirectMember::new(
+            "dir/lnk.txt",
+            RedirectType::UnixSymlink,
+            "target.txt",
+        ))
+        .unwrap();
+        rar.add_redirect_member(RedirectMember::new(
+            "dir/hard.txt",
+            RedirectType::Hardlink,
+            "dir/target.txt",
+        ))
+        .unwrap();
         rar.finish().unwrap();
     }
 
@@ -1405,10 +1414,19 @@ fn symlink_and_hardlink_redirects_extract() {
         rar.add_bytes("dir/target.txt", b"target content", opts0)
             .unwrap();
         // Symlink entries: no data, redirect extra record only.
-        rar.add_redirect("dir/lnk.txt", 1, "target.txt").unwrap();
+        rar.add_redirect_member(RedirectMember::new(
+            "dir/lnk.txt",
+            RedirectType::UnixSymlink,
+            "target.txt",
+        ))
+        .unwrap();
         // Hardlink entry referencing the data member.
-        rar.add_redirect("dir/hard.txt", 4, "dir/target.txt")
-            .unwrap();
+        rar.add_redirect_member(RedirectMember::new(
+            "dir/hard.txt",
+            RedirectType::Hardlink,
+            "dir/target.txt",
+        ))
+        .unwrap();
         rar.finish().unwrap();
     }
 
@@ -1469,7 +1487,12 @@ fn symlink_targets_escaping_the_destination_are_skipped() {
                 .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
             rar.add_bytes("dir/target.txt", b"target content", opts0)
                 .unwrap();
-            rar.add_redirect("dir/lnk", 1, target).unwrap();
+            rar.add_redirect_member(RedirectMember::new(
+                "dir/lnk",
+                RedirectType::UnixSymlink,
+                target,
+            ))
+            .unwrap();
             rar.finish().unwrap();
         }
 
@@ -1510,13 +1533,21 @@ fn contained_symlink_targets_extract() {
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
         rar.add_bytes("dir/target.txt", b"target content", opts0)
             .unwrap();
-        rar.add_redirect("dir/nested/up", 1, "../target.txt")
-            .unwrap();
+        rar.add_redirect_member(RedirectMember::new(
+            "dir/nested/up",
+            RedirectType::UnixSymlink,
+            "../target.txt",
+        ))
+        .unwrap();
         // POSIX resolves `..` through the preceding component, so `nested`
         // must exist for the link to be readable; Windows folds the path
         // lexically. The other link already creates `dir/nested`.
-        rar.add_redirect("dir/sideways", 1, "nested/../target.txt")
-            .unwrap();
+        rar.add_redirect_member(RedirectMember::new(
+            "dir/sideways",
+            RedirectType::UnixSymlink,
+            "nested/../target.txt",
+        ))
+        .unwrap();
         rar.finish().unwrap();
     }
 
@@ -1543,7 +1574,12 @@ fn unsafe_symlink_targets_are_allowed_when_safe_paths_are_off() {
     let path = dir.path().join("trusted.rar");
     {
         let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
-        rar.add_redirect("lnk", 1, "/etc/passwd").unwrap();
+        rar.add_redirect_member(RedirectMember::new(
+            "lnk",
+            RedirectType::UnixSymlink,
+            "/etc/passwd",
+        ))
+        .unwrap();
         rar.finish().unwrap();
     }
 
@@ -1577,7 +1613,13 @@ fn rar4_rejects_redirect_members() {
     let opts0 = rar_rs::EntryWriteOptions::new()
         .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
     rar.add_bytes("target.txt", b"x", opts0).unwrap();
-    let err = rar.add_redirect("lnk.txt", 5, "target.txt").unwrap_err();
+    let err = rar
+        .add_redirect_member(RedirectMember::new(
+            "lnk.txt",
+            RedirectType::FileCopy,
+            "target.txt",
+        ))
+        .unwrap_err();
     assert!(matches!(err, rar_rs::RarError::Unsupported(_)));
     assert!(err.to_string().contains("redirect"), "got: {err}");
     let err = rar.finish().unwrap_err();

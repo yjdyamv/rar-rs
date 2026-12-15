@@ -138,10 +138,9 @@ impl ArchiveWriter {
         self.apply(|archive| archive.add_directory_only(path, name))
     }
 
-    /// Add a link/copy redirect member (Unix or Windows symlink, junction,
-    /// hardlink, or file copy) whose payload is a reference to another
-    /// member. Mirrors the legacy `RarArchive::add_redirect`; callers add
-    /// redirects after their data members, preserving archive order.
+    /// Add a link/copy redirect member by raw wire type code. Prefer
+    /// [`Self::add_redirect_member`], which names the kind.
+    #[deprecated(note = "use `add_redirect_member(RedirectMember::new(...))`")]
     pub fn add_redirect(&mut self, name: &str, redir_type: u64, target: &str) -> RarResult<()> {
         self.apply(|archive| archive.add_redirect(name, redir_type, target))
     }
@@ -161,9 +160,9 @@ impl ArchiveWriter {
         })
     }
 
-    /// Add a redirect member carrying the link's modification time (WinRAR
-    /// stores it like a regular member's; `mtime_ns` adds the high-precision
-    /// FILE_TIME extra record when non-zero).
+    /// Add a redirect member carrying the link's modification time. Prefer
+    /// [`Self::add_redirect_member`].
+    #[deprecated(note = "use `add_redirect_member(RedirectMember::new(...).with_mtime(...))`")]
     pub fn add_redirect_with_time(
         &mut self,
         name: &str,
@@ -177,9 +176,11 @@ impl ArchiveWriter {
         })
     }
 
-    /// [`Self::add_redirect_with_time`] with an explicit declared size: WinRAR
-    /// records a hard-link member's unpacked size as the target file's size
-    /// (symlinks/junctions keep 0).
+    /// [`Self::add_redirect_with_time`] with an explicit declared size.
+    /// Prefer [`Self::add_redirect_member`].
+    #[deprecated(
+        note = "use `add_redirect_member(RedirectMember::new(...).with_size(...).with_mtime(...))`"
+    )]
     pub fn add_redirect_with_time_and_size(
         &mut self,
         name: &str,

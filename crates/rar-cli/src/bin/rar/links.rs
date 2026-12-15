@@ -12,11 +12,12 @@ use std::path::Path;
 
 use crate::info;
 use crate::name_policy::Collected;
+use rar_rs::RedirectType;
 
 /// A redirect to append after the data members.
 pub(crate) struct LinkRedirect {
     pub name: String,
-    pub redir_type: u64,
+    pub kind: RedirectType,
     pub target: String,
     /// The link's own modification time (seconds since the Unix epoch).
     pub mtime: u32,
@@ -38,11 +39,17 @@ fn link_mtime(path: &Path) -> (u32, u32) {
 }
 
 /// Build one redirect record with the link's timestamp attached.
-fn redirect(name: &str, redir_type: u64, target: String, path: &Path, size: u64) -> LinkRedirect {
+fn redirect(
+    name: &str,
+    kind: RedirectType,
+    target: String,
+    path: &Path,
+    size: u64,
+) -> LinkRedirect {
     let (mtime, mtime_ns) = link_mtime(path);
     LinkRedirect {
         name: name.to_string(),
-        redir_type,
+        kind,
         target,
         mtime,
         mtime_ns,
@@ -50,15 +57,19 @@ fn redirect(name: &str, redir_type: u64, target: String, path: &Path, size: u64)
     }
 }
 
-/// WinRAR's redirect type for a stored link: Windows keeps symlinks (2) and
-/// junctions (3) apart, Unix writes a Unix symlink (1).
-fn symlink_redir_type(path: &Path) -> u64 {
+/// WinRAR's redirect type for a stored link: Windows keeps symlinks and
+/// junctions apart, Unix writes a Unix symlink.
+fn symlink_redir_type(path: &Path) -> RedirectType {
     #[cfg(windows)]
-    let kind = if is_windows_junction(path) { 3 } else { 2 };
+    let kind = if is_windows_junction(path) {
+        RedirectType::WindowsJunction
+    } else {
+        RedirectType::WindowsSymlink
+    };
     #[cfg(not(windows))]
     let kind = {
         let _ = path;
-        1
+        RedirectType::UnixSymlink
     };
     kind
 }
@@ -245,7 +256,7 @@ pub(crate) fn apply_identical_redirects(
             copy[i] = true;
             redirects.push(redirect(
                 &collected[i].name,
-                5,
+                RedirectType::FileCopy,
                 first.name.clone(),
                 &collected[i].path,
                 0,
@@ -350,7 +361,13 @@ pub(crate) fn split_link_redirects(
                     // WinRAR declares a hard-link member's size as the target
                     // file's size (the link shares the same data).
                     let size = std::fs::metadata(&c.path).map(|m| m.len()).unwrap_or(0);
-                    redirects.push(redirect(&c.name, 4, first.clone(), &c.path, size));
+                    redirects.push(redirect(
+                        &c.name,
+                        RedirectType::Hardlink,
+                        first.clone(),
+                        &c.path,
+                        size,
+                    ));
                     continue;
                 }
                 seen.insert(id, c.name.clone());

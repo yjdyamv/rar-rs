@@ -674,7 +674,15 @@ fn tiny_volume_size_rejects_directory_and_redirect_members() {
     let redir = dir.path().join("tinyredir.rar");
     let mut writer =
         ArchiveWriter::create_with(&redir, WriterOptions::new().volume_size(16)).unwrap();
-    assert!(writer.add_redirect("link", 1, "target.bin").is_err());
+    assert!(
+        writer
+            .add_redirect_member(RedirectMember::new(
+                "link",
+                RedirectType::UnixSymlink,
+                "target.bin"
+            ))
+            .is_err()
+    );
     drop(writer);
 }
 

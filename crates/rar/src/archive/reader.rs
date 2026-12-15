@@ -628,9 +628,18 @@ impl ArchiveReader {
         })
     }
 
-    /// Extract the listed member IDs, returning what was written and what the
-    /// skip-existing policy left untouched. The CLI routes every `x`/`e` run
-    /// through it, filtered or not.
+    /// Extract the listed member IDs with safe default options.
+    pub fn extract_ids(
+        &mut self,
+        ids: &[EntryId],
+        destination: impl AsRef<Path>,
+    ) -> RarResult<ExtractionReport> {
+        self.extract_ids_with_options(ids, destination, ExtractOptions::default())
+    }
+
+    /// Extract the listed member IDs with explicit options, returning what
+    /// was written and what the skip-existing policy left untouched. The CLI
+    /// routes every `x`/`e` run through it, filtered or not.
     ///
     /// The listed members are checked against `max_total_unpacked_bytes`
     /// up front (before anything is written), unlike a whole-archive
@@ -642,16 +651,6 @@ impl ArchiveReader {
     /// the summed size of the **listed** members (so a filtered run still
     /// reaches 100%), and `Collect` records a failing member in
     /// [`ExtractionReport::failures`] instead of ending the run.
-    pub fn extract_ids(
-        &mut self,
-        ids: &[EntryId],
-        destination: impl AsRef<Path>,
-    ) -> RarResult<ExtractionReport> {
-        self.extract_ids_with_options(ids, destination, ExtractOptions::default())
-    }
-
-    /// Extract the listed member IDs with explicit options, returning what
-    /// was written and what the skip-existing policy left untouched.
     pub fn extract_ids_with_options(
         &mut self,
         ids: &[EntryId],

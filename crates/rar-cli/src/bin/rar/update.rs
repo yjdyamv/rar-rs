@@ -510,13 +510,17 @@ fn cmd_update_freshen(
                 .map_err(|error| CliError::from(error).context("append staged members"))?;
             for redirect in &redirects {
                 staged
-                    .add_redirect_with_time_and_size(
-                        &redirect.name,
-                        redirect.redir_type,
-                        &redirect.target,
-                        redirect.size,
-                        redirect.mtime,
-                        (redirect.mtime_ns != 0).then_some(redirect.mtime_ns),
+                    .add_redirect_member(
+                        rar_rs::RedirectMember::new(
+                            &redirect.name,
+                            redirect.kind,
+                            &redirect.target,
+                        )
+                        .with_size(redirect.size)
+                        .with_mtime(
+                            redirect.mtime,
+                            (redirect.mtime_ns != 0).then_some(redirect.mtime_ns),
+                        ),
                     )
                     .map_err(|error| {
                         CliError::from(error).context(format!("link {}", redirect.name))

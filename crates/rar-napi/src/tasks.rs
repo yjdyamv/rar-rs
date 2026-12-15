@@ -60,7 +60,7 @@ enum PlannedEntry {
   },
   Redirect {
     name: String,
-    redir_type: u64,
+    kind: rar_rs::RedirectType,
     target: String,
   },
 }
@@ -91,10 +91,10 @@ struct PreparedEntries {
   total_bytes: u64,
 }
 
-/// One redirect entry ready for `ArchiveWriter::add_redirect`.
+/// One redirect entry ready for `ArchiveWriter::add_redirect_member`.
 struct PlannedRedirect {
   name: String,
-  redir_type: u64,
+  kind: rar_rs::RedirectType,
   target: String,
 }
 
@@ -176,13 +176,9 @@ impl PreparedEntries {
       .entries
       .iter()
       .filter_map(|entry| match entry {
-        PlannedEntry::Redirect {
-          name,
-          redir_type,
-          target,
-        } => Some(PlannedRedirect {
+        PlannedEntry::Redirect { name, kind, target } => Some(PlannedRedirect {
           name: name.clone(),
-          redir_type: *redir_type,
+          kind: *kind,
           target: target.clone(),
         }),
         _ => None,
@@ -275,6 +271,7 @@ fn plan_entries(entries: &[EntryInput]) -> Result<Vec<PlannedEntry>> {
       }
       "redirect" => {
         let redir_type = checked_js_integer(e.redir_type.unwrap_or(f64::NAN), "redir_type", 1, 5)?;
+        let kind = rar_rs::RedirectType::try_from(redir_type).map_err(to_napi_error)?;
         let name = e
           .name
           .clone()
@@ -289,11 +286,7 @@ fn plan_entries(entries: &[EntryInput]) -> Result<Vec<PlannedEntry>> {
             "redirect entry `name` and `target` must be non-empty",
           ));
         }
-        planned.push(PlannedEntry::Redirect {
-          name,
-          redir_type,
-          target,
-        });
+        planned.push(PlannedEntry::Redirect { name, kind, target });
       }
       other => {
         return Err(Error::new(
@@ -391,7 +384,11 @@ fn add_entries_and_finish(
   // target name is what matters, not the archive order).
   for redirect in redirects {
     writer
-      .add_redirect(&redirect.name, redirect.redir_type, &redirect.target)
+      .add_redirect_member(rar_rs::RedirectMember::new(
+        &redirect.name,
+        redirect.kind,
+        &redirect.target,
+      ))
       .map_err(to_napi_error)?;
   }
   let report = writer.finish().map_err(to_napi_error)?;
