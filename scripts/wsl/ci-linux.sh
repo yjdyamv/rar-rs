@@ -162,7 +162,7 @@ fi
 
 if want 12; then
   step "12/20 dependency gate (cargo deny: advisories/licenses/sources)"
-  run cargo deny check --all-features --locked
+  run cargo deny --all-features --locked check
 fi
 
 if want 13; then

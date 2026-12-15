@@ -1,6 +1,6 @@
 # cargo-deny configuration: dependency vulnerability and license gate.
 #
-# Run with `cargo deny check --all-features --locked` (CI job `lint`, step
+# Run with `cargo deny --all-features --locked check` (CI job `lint`, step
 # "Dependency advisories, licenses and sources"). The flags match the clippy
 # step's, so the same feature set is judged. The tool covers a different axis
 # than the rest of CI: `cargo clippy` checks this tree, `cargo-deny` checks

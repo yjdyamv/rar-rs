@@ -157,7 +157,7 @@ RUSTDOCFLAGS="-D warnings --document-private-items" run cargo doc --workspace --
 
 step "dependency gate (cargo deny)"
 if cargo deny --version >/dev/null 2>&1; then
-  run cargo deny check --all-features --locked
+  run cargo deny --all-features --locked check
 else
   echo "  SKIP: cargo-deny not installed (cargo install cargo-deny --locked)"
 fi
