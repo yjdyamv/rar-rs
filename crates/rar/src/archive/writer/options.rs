@@ -11,7 +11,7 @@ use crate::hooks::Hooks;
 pub use crate::options::ThreadCount;
 use crate::options::{
     AppendSettings, CancelToken, CreateOptions, DictionarySize, FilterOptions, Password,
-    SolidReset, TimePrecision,
+    QuickOpenPolicy, RecoveryRecordChoice, RecoveryVolumesChoice, TimePrecision,
 };
 pub use crate::values::{CompressionLevel, SolidMode};
 use crate::version::ArchiveVersion;
@@ -69,6 +69,11 @@ pub struct WriterOptions {
     /// Kept until projection because v70/v50 dictionary mapping depends on the
     /// final compression version.
     pub(crate) dictionary_size: Option<DictionarySize>,
+    /// Deferred validation error for conflicting builder calls whose policy is
+    /// represented by a single enum variant (mutually exclusive recovery
+    /// choices). The public builder methods are infallible, so the conflict is
+    /// reported together with every other validation error at create time.
+    pub(crate) deferred_error: Option<&'static str>,
     pub(crate) hooks: Hooks,
 }
 
@@ -77,6 +82,7 @@ impl Default for WriterOptions {
         Self {
             policy: CreateOptions::default(),
             dictionary_size: None,
+            deferred_error: None,
             hooks: Hooks::default(),
         }
     }
@@ -108,14 +114,7 @@ impl WriterOptions {
     /// Select solid compression behavior.
     #[must_use]
     pub fn solid_mode(mut self, mode: SolidMode) -> Self {
-        let (solid, reset) = match mode {
-            SolidMode::Disabled => (false, SolidReset::Continuous),
-            SolidMode::Continuous => (true, SolidReset::Continuous),
-            SolidMode::PerVolume => (true, SolidReset::PerVolume),
-            SolidMode::PerExtension => (true, SolidReset::PerExtension),
-        };
-        self.policy.solid = solid;
-        self.policy.solid_reset = reset;
+        self.policy.solid = mode;
         self
     }
 
@@ -126,7 +125,13 @@ impl WriterOptions {
     /// only for volumes that carry a long data run.
     #[must_use]
     pub fn quick_open(mut self, enabled: bool) -> Self {
-        self.policy.quick_open = enabled;
+        self.policy.quick_open = if enabled {
+            QuickOpenPolicy::Always
+        } else if self.policy.quick_open.is_automatic() {
+            QuickOpenPolicy::Automatic
+        } else {
+            QuickOpenPolicy::Off
+        };
         self
     }
 
@@ -141,7 +146,13 @@ impl WriterOptions {
     /// `-qo-`'s spelling, which clears this flag too.
     #[must_use]
     pub fn quick_open_automatic(mut self, enabled: bool) -> Self {
-        self.policy.quick_open_auto = enabled;
+        self.policy.quick_open = if enabled {
+            QuickOpenPolicy::Automatic
+        } else if self.policy.quick_open.is_automatic() {
+            QuickOpenPolicy::Off
+        } else {
+            self.policy.quick_open
+        };
         self
     }
 
@@ -227,7 +238,16 @@ impl WriterOptions {
     /// or, for RAR5, fail the close with an invalid shard count.
     #[must_use]
     pub fn recovery_percent(mut self, percent: u8) -> Self {
-        self.policy.recovery_percent = (percent > 0).then_some(percent);
+        let next = if percent > 0 {
+            RecoveryRecordChoice::Percent(percent)
+        } else {
+            RecoveryRecordChoice::None
+        };
+        if matches!(self.policy.recovery, RecoveryRecordChoice::Sectors(_)) {
+            self.deferred_error =
+                Some("recovery percent and an exact recovery-sector count are mutually exclusive");
+        }
+        self.policy.recovery = next;
         self
     }
 
@@ -238,14 +258,25 @@ impl WriterOptions {
     /// [`Self::volume_size`] each volume gets its own `sectors`-sector record.
     #[must_use]
     pub fn recovery_sectors(mut self, sectors: u32) -> Self {
-        self.policy.recovery_sectors = Some(sectors);
+        if matches!(self.policy.recovery, RecoveryRecordChoice::Percent(_)) {
+            self.deferred_error =
+                Some("recovery percent and an exact recovery-sector count are mutually exclusive");
+        }
+        self.policy.recovery = RecoveryRecordChoice::Sectors(sectors);
         self
     }
 
     /// Create recovery volumes using a percentage of the data-volume count.
     #[must_use]
     pub fn recovery_volumes_percent(mut self, percent: u8) -> Self {
-        self.policy.recovery_volumes_percent = Some(percent);
+        if matches!(
+            self.policy.recovery_volumes,
+            RecoveryVolumesChoice::Count(_)
+        ) {
+            self.deferred_error =
+                Some("recovery-volume percent and exact count are mutually exclusive");
+        }
+        self.policy.recovery_volumes = RecoveryVolumesChoice::Percent(percent);
         self
     }
 
@@ -256,7 +287,14 @@ impl WriterOptions {
     /// `InvalidOption`.
     #[must_use]
     pub fn recovery_volume_count(mut self, count: u32) -> Self {
-        self.policy.recovery_volume_count = Some(count);
+        if matches!(
+            self.policy.recovery_volumes,
+            RecoveryVolumesChoice::Percent(_)
+        ) {
+            self.deferred_error =
+                Some("recovery-volume percent and exact count are mutually exclusive");
+        }
+        self.policy.recovery_volumes = RecoveryVolumesChoice::Count(count);
         self
     }
 
@@ -326,7 +364,7 @@ impl WriterOptions {
     /// Select timestamp precision (default: full nanoseconds).
     #[must_use]
     pub fn time_precision(mut self, precision: TimePrecision) -> Self {
-        self.policy.time_precision_seconds = precision == TimePrecision::Seconds;
+        self.policy.time_precision = precision;
         self
     }
 
@@ -447,6 +485,9 @@ impl WriterOptions {
     }
 
     fn validated_policy(&self) -> RarResult<CreateOptions> {
+        if let Some(message) = self.deferred_error {
+            return Err(RarError::invalid_option(message));
+        }
         if let Some(channels) = self.policy.filters.delta_channels
             && !(1..=31).contains(&channels)
         {
@@ -509,7 +550,9 @@ impl WriterOptions {
 
 impl PartialEq for WriterOptions {
     fn eq(&self, other: &Self) -> bool {
-        self.policy == other.policy && self.dictionary_size == other.dictionary_size
+        self.policy == other.policy
+            && self.dictionary_size == other.dictionary_size
+            && self.deferred_error == other.deferred_error
     }
 }
 
@@ -521,23 +564,20 @@ impl fmt::Debug for WriterOptions {
         f.debug_struct("WriterOptions")
             .field("compression", &policy.compression)
             .field("solid", &policy.solid)
-            .field("solid_reset", &policy.solid_reset)
             .field("quick_open", &policy.quick_open)
-            .field("quick_open_auto", &policy.quick_open_auto)
             .field("blake2", &policy.blake2)
             .field("password", &policy.password)
             .field("encrypt_headers", &policy.encrypt_headers)
             .field("kdf_strength", &policy.kdf_strength)
-            .field("recovery_percent", &policy.recovery_percent)
-            .field("recovery_volumes_percent", &policy.recovery_volumes_percent)
-            .field("recovery_volume_count", &policy.recovery_volume_count)
+            .field("recovery", &policy.recovery)
+            .field("recovery_volumes", &policy.recovery_volumes)
             .field("volume_size", &policy.volume_size)
             .field("volume_sizes", &policy.volume_sizes)
             .field("old_numbering", &policy.old_numbering)
             .field("dictionary_size", &self.dictionary_size)
             .field("save_ctime", &policy.save_ctime)
             .field("save_atime", &policy.save_atime)
-            .field("time_precision_seconds", &policy.time_precision_seconds)
+            .field("time_precision", &policy.time_precision)
             .field("save_mtime", &policy.save_mtime)
             .field("save_owner", &policy.save_owner)
             .field("save_streams", &policy.save_streams)
@@ -698,7 +738,7 @@ impl AppendOptions {
     /// Select timestamp precision for appended members (default: nanoseconds).
     #[must_use]
     pub fn time_precision(mut self, precision: TimePrecision) -> Self {
-        self.policy.time_precision_seconds = precision == TimePrecision::Seconds;
+        self.policy.time_precision = precision;
         self
     }
 
@@ -776,7 +816,7 @@ impl fmt::Debug for AppendOptions {
             .field("save_ctime", &policy.save_ctime)
             .field("save_atime", &policy.save_atime)
             .field("save_mtime", &policy.save_mtime)
-            .field("time_precision_seconds", &policy.time_precision_seconds)
+            .field("time_precision", &policy.time_precision)
             .field("save_owner", &policy.save_owner)
             .field("save_streams", &policy.save_streams)
             .field("ignore_attributes", &policy.ignore_attributes)

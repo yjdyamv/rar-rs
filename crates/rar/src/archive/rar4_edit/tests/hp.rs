@@ -25,7 +25,11 @@ fn build_hp(path: &std::path::Path, members: &[(&str, &[u8])], solid: bool) {
         path,
         crate::options::CreateOptions {
             compression: crate::version::ArchiveVersion::V29,
-            solid,
+            solid: if solid {
+                crate::values::SolidMode::Continuous
+            } else {
+                crate::values::SolidMode::Disabled
+            },
             password: Some(HP.into()),
             encrypt_headers: true,
             ..Default::default()

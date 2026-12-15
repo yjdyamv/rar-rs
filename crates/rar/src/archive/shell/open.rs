@@ -201,7 +201,8 @@ impl RarArchive {
             write.meta.ctime = settings.save_ctime;
             write.meta.atime = settings.save_atime;
             write.meta.mtime = settings.save_mtime;
-            write.meta.time_precision_seconds = settings.time_precision_seconds;
+            write.meta.time_precision_seconds =
+                settings.time_precision == crate::options::TimePrecision::Seconds;
             write.meta.owner = settings.save_owner;
             write.meta.streams = settings.save_streams;
             write.meta.ignore_attributes = settings.ignore_attributes;

@@ -225,7 +225,7 @@ pub(crate) fn repack_solid_archive(
                 &tmp_path,
                 crate::options::CreateOptions {
                     compression: target_version,
-                    solid: true,
+                    solid: crate::values::SolidMode::Continuous,
                     password: password.as_deref().map(crate::options::Password::from),
                     encrypt_headers: hp,
                     ..Default::default()
@@ -510,7 +510,11 @@ pub(crate) fn repack_multivolume_archive(
                 &staged_path,
                 crate::options::CreateOptions {
                     compression: target_version,
-                    solid,
+                    solid: if solid {
+                        crate::values::SolidMode::Continuous
+                    } else {
+                        crate::values::SolidMode::Disabled
+                    },
                     password: password.as_deref().map(crate::options::Password::from),
                     encrypt_headers: hp,
                     volume_size: Some(volume_size),
@@ -520,8 +524,15 @@ pub(crate) fn repack_multivolume_archive(
                     // set, not a fresh `-v` create (matching the RAR5 edit
                     // path, which installs its own names).
                     demote_single_volume: false,
-                    recovery_percent: rr_percent,
-                    recovery_sectors: rr_sectors,
+                    recovery: match (rr_percent, rr_sectors) {
+                        (Some(percent), _) => {
+                            crate::options::RecoveryRecordChoice::Percent(percent)
+                        }
+                        (None, Some(sectors)) => {
+                            crate::options::RecoveryRecordChoice::Sectors(sectors)
+                        }
+                        (None, None) => crate::options::RecoveryRecordChoice::None,
+                    },
                     ..Default::default()
                 },
             )?;

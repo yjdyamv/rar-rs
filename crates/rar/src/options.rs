@@ -27,7 +27,10 @@ pub(crate) use read::ReadLimits;
 pub use read::ReadOptions;
 pub(crate) use write::AppendSettings;
 pub(crate) use write::SolidReset;
-pub(crate) use write::{CreateOptions, validate_dictionary};
+pub(crate) use write::{
+    CreateOptions, QuickOpenPolicy, RecoveryRecordChoice, RecoveryVolumesChoice,
+    validate_dictionary,
+};
 pub use write::{FilterMode, FilterOptions, ThreadCount, TimePrecision};
 
 #[cfg(test)]

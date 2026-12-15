@@ -513,10 +513,8 @@ fn recovery_install_paths(
 pub(super) struct WriteOptionFlags {
     quick_open: bool,
     blake2: bool,
-    recovery_percent: Option<u8>,
-    recovery_sectors: Option<u32>,
-    recovery_volumes_percent: Option<u8>,
-    recovery_volume_count: Option<u32>,
+    recovery: crate::options::RecoveryRecordChoice,
+    recovery_volumes: crate::options::RecoveryVolumesChoice,
     save_owner: bool,
     save_streams: bool,
     has_dictionary: bool,
@@ -530,15 +528,11 @@ impl WriteOptionFlags {
     /// into it).
     pub(super) fn from_create(options: &crate::options::CreateOptions) -> Self {
         Self {
-            quick_open: options.quick_open || options.quick_open_auto,
+            quick_open: options.quick_open.reserves_locator(),
             blake2: options.blake2,
-            // `new_with_options` already dropped a zero percent ("no record",
-            // like WinRAR's `-rr0%`), so both write surfaces arrive here with
-            // `Some(1..=100)` or `None`.
-            recovery_percent: options.recovery_percent,
-            recovery_sectors: options.recovery_sectors.filter(|count| *count > 0),
-            recovery_volumes_percent: options.recovery_volumes_percent,
-            recovery_volume_count: options.recovery_volume_count,
+            // `new_with_options` already normalized zero choices to None.
+            recovery: options.recovery,
+            recovery_volumes: options.recovery_volumes,
             save_owner: options.save_owner,
             save_streams: options.save_streams,
             // The legacy pipeline picks its own per-member window, so either
@@ -573,10 +567,8 @@ pub(super) fn validate_append_settings(
         &WriteOptionFlags {
             quick_open: false,
             blake2: settings.blake2,
-            recovery_percent: None,
-            recovery_sectors: None,
-            recovery_volumes_percent: None,
-            recovery_volume_count: None,
+            recovery: crate::options::RecoveryRecordChoice::None,
+            recovery_volumes: crate::options::RecoveryVolumesChoice::None,
             save_owner: settings.save_owner,
             save_streams: settings.save_streams,
             has_dictionary: settings.dictionary_size.is_some(),
@@ -617,10 +609,10 @@ pub(super) fn validate_write_options(
             crate::format::rar13::create::Rar13WriteOptions {
                 quick_open: flags.quick_open,
                 blake2: flags.blake2,
-                recovery_percent: flags.recovery_percent,
-                recovery_sectors: flags.recovery_sectors.filter(|count| *count > 0),
-                recovery_volumes_percent: flags.recovery_volumes_percent,
-                recovery_volume_count: flags.recovery_volume_count,
+                recovery_percent: flags.recovery.percent(),
+                recovery_sectors: flags.recovery.sectors().filter(|count| *count > 0),
+                recovery_volumes_percent: flags.recovery_volumes.percent(),
+                recovery_volume_count: flags.recovery_volumes.count(),
                 save_owner: flags.save_owner,
                 save_streams: flags.save_streams,
                 has_dictionary: flags.has_dictionary,
@@ -630,7 +622,7 @@ pub(super) fn validate_write_options(
     }
     // Parity sectors are the legacy RAR4 record's native unit; a RAR5 record is
     // sized by percent, so an exact count would otherwise be dropped silently.
-    if flags.recovery_sectors.is_some_and(|count| count > 0) && version.is_rar50_plus() {
+    if flags.recovery.sectors().is_some_and(|count| count > 0) && version.is_rar50_plus() {
         return Err(RarError::invalid_option(
             "an exact recovery-sector count is a legacy RAR4 option; a RAR5 recovery record is sized by percent",
         ));

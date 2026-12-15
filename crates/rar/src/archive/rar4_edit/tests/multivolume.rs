@@ -259,7 +259,7 @@ fn multivolume_solid_delete_repacks_the_chain() {
             &base,
             crate::options::CreateOptions {
                 compression: ArchiveVersion::V29,
-                solid: true,
+                solid: crate::values::SolidMode::Continuous,
                 volume_size: Some(32 * 1024),
                 ..Default::default()
             },
@@ -309,7 +309,7 @@ fn multivolume_delete_keeps_comment_and_recovery() {
             crate::options::CreateOptions {
                 compression: ArchiveVersion::V29,
                 volume_size: Some(32 * 1024),
-                recovery_percent: Some(10),
+                recovery: crate::options::RecoveryRecordChoice::Percent(10),
                 ..Default::default()
             },
         )
@@ -467,7 +467,7 @@ fn multivolume_solid_append_repacks_the_chain() {
             &base,
             crate::options::CreateOptions {
                 compression: ArchiveVersion::V29,
-                solid: true,
+                solid: crate::values::SolidMode::Continuous,
                 volume_size: Some(32 * 1024),
                 ..Default::default()
             },
@@ -564,7 +564,7 @@ fn multivolume_rr_strength_change_rebuilds_records() {
             crate::options::CreateOptions {
                 compression: ArchiveVersion::V29,
                 volume_size: Some(32 * 1024),
-                recovery_percent: Some(3),
+                recovery: crate::options::RecoveryRecordChoice::Percent(3),
                 ..Default::default()
             },
         )
@@ -749,8 +749,8 @@ fn multivolume_rr_change_rescales_recovery_volumes() {
             crate::options::CreateOptions {
                 compression: ArchiveVersion::V29,
                 volume_size: Some(16 * 1024),
-                recovery_percent: Some(3),
-                recovery_volumes_percent: Some(100),
+                recovery: crate::options::RecoveryRecordChoice::Percent(3),
+                recovery_volumes: crate::options::RecoveryVolumesChoice::Percent(100),
                 ..Default::default()
             },
         )

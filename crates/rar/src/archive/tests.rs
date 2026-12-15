@@ -54,13 +54,7 @@ fn create_options_reject_the_same_combinations_as_the_typed_builder() {
     let path = dir.path().join("invalid-combo.rar");
     for options in [
         crate::options::CreateOptions {
-            recovery_volume_count: Some(1),
-            ..Default::default()
-        },
-        crate::options::CreateOptions {
-            recovery_volumes_percent: Some(5),
-            recovery_volume_count: Some(1),
-            volume_size: Some(32 * 1024),
+            recovery_volumes: crate::options::RecoveryVolumesChoice::Count(1),
             ..Default::default()
         },
         crate::options::CreateOptions {
@@ -266,7 +260,7 @@ fn quick_open_volumes_cache_each_volume_headers_in_that_volume() {
         let mut ar = RarArchive::create_with_options(
             &base,
             crate::options::CreateOptions {
-                quick_open: true,
+                quick_open: crate::options::QuickOpenPolicy::Always,
                 volume_size: Some(32 * 1024),
                 ..Default::default()
             },
@@ -351,9 +345,9 @@ fn quick_open_and_recovery_records_share_the_volume_tail() {
         let mut ar = RarArchive::create_with_options(
             &base,
             crate::options::CreateOptions {
-                quick_open: true,
+                quick_open: crate::options::QuickOpenPolicy::Always,
                 volume_size: Some(32 * 1024),
-                recovery_percent: Some(5),
+                recovery: crate::options::RecoveryRecordChoice::Percent(5),
                 ..Default::default()
             },
         )
@@ -395,7 +389,7 @@ fn recovery_volume_count_follows_the_request() {
             &base,
             crate::options::CreateOptions {
                 volume_size: Some(32768),
-                recovery_volume_count: Some(10),
+                recovery_volumes: crate::options::RecoveryVolumesChoice::Count(10),
                 ..Default::default()
             },
         )
@@ -436,7 +430,7 @@ fn recovery_volume_exact_count_roundtrip() {
             &base,
             crate::options::CreateOptions {
                 volume_size: Some(32768),
-                recovery_volume_count: Some(2),
+                recovery_volumes: crate::options::RecoveryVolumesChoice::Count(2),
                 ..Default::default()
             },
         )
@@ -468,8 +462,8 @@ fn inline_recovery_records_cover_every_volume_of_a_set() {
             &base,
             crate::options::CreateOptions {
                 volume_size: Some(32768),
-                recovery_percent: Some(5),
-                recovery_volumes_percent: Some(20),
+                recovery: crate::options::RecoveryRecordChoice::Percent(5),
+                recovery_volumes: crate::options::RecoveryVolumesChoice::Percent(20),
                 ..Default::default()
             },
         )
@@ -524,7 +518,7 @@ fn recovery_volumes_roundtrip_and_repair() {
             &base,
             crate::options::CreateOptions {
                 volume_size: Some(32768),
-                recovery_volumes_percent: Some(20),
+                recovery_volumes: crate::options::RecoveryVolumesChoice::Percent(20),
                 ..Default::default()
             },
         )
@@ -642,7 +636,10 @@ fn zero_percent_recovery_writes_no_record_in_either_format() {
                 &path,
                 CreateOptions {
                     compression: version,
-                    recovery_percent: percent,
+                    recovery: percent.map_or(
+                        crate::options::RecoveryRecordChoice::None,
+                        crate::options::RecoveryRecordChoice::Percent,
+                    ),
                     ..Default::default()
                 },
             )
@@ -682,7 +679,7 @@ fn recovery_record_roundtrip_and_repair() {
         let mut ar = RarArchive::create_with_options(
             &path,
             crate::options::CreateOptions {
-                recovery_percent: Some(5),
+                recovery: crate::options::RecoveryRecordChoice::Percent(5),
                 ..Default::default()
             },
         )
@@ -727,7 +724,7 @@ fn recovery_record_relocates_damaged_shards_from_twin_file_blocks() {
         let mut ar = RarArchive::create_with_options(
             &path,
             crate::options::CreateOptions {
-                recovery_percent: Some(5),
+                recovery: crate::options::RecoveryRecordChoice::Percent(5),
                 ..Default::default()
             },
         )
@@ -782,7 +779,7 @@ fn recovery_record_refuses_damage_without_twin_or_parity_capacity() {
         let mut ar = RarArchive::create_with_options(
             &path,
             crate::options::CreateOptions {
-                recovery_percent: Some(5),
+                recovery: crate::options::RecoveryRecordChoice::Percent(5),
                 ..Default::default()
             },
         )
@@ -823,7 +820,7 @@ fn recovery_record_with_password_and_headers() {
             crate::options::CreateOptions {
                 password: Some("pw".into()),
                 encrypt_headers: true,
-                recovery_percent: Some(10),
+                recovery: crate::options::RecoveryRecordChoice::Percent(10),
                 ..Default::default()
             },
         )
@@ -957,7 +954,7 @@ fn in_memory_sink_archive_is_well_formed() {
     use std::io::{Cursor, Read, Seek, SeekFrom};
 
     let opts = crate::options::CreateOptions {
-        quick_open: true,
+        quick_open: crate::options::QuickOpenPolicy::Always,
         ..Default::default()
     };
     let mut ar = RarArchive::create_with_sink(
@@ -1379,7 +1376,7 @@ fn failed_finalize_is_not_retried_by_a_second_close() {
     let mut archive = RarArchive::create_with_options(
         &target,
         crate::options::CreateOptions {
-            quick_open: true,
+            quick_open: crate::options::QuickOpenPolicy::Always,
             ..Default::default()
         },
     )
@@ -1591,7 +1588,7 @@ fn quick_open_only_archive_can_be_appended() {
         let mut archive = RarArchive::create_with_options(
             &path,
             crate::options::CreateOptions {
-                quick_open: true,
+                quick_open: crate::options::QuickOpenPolicy::Always,
                 ..Default::default()
             },
         )
@@ -1710,7 +1707,7 @@ fn abort_clears_recovery_state_and_disarms_later_close() {
         let mut archive = RarArchive::create_with_options(
             &inline_path,
             crate::options::CreateOptions {
-                recovery_percent: Some(10),
+                recovery: crate::options::RecoveryRecordChoice::Percent(10),
                 ..Default::default()
             },
         )
@@ -1731,7 +1728,7 @@ fn abort_clears_recovery_state_and_disarms_later_close() {
             &volumes_path,
             crate::options::CreateOptions {
                 volume_size: Some(32 * 1024),
-                recovery_volume_count: Some(1),
+                recovery_volumes: crate::options::RecoveryVolumesChoice::Count(1),
                 ..Default::default()
             },
         )
@@ -1971,7 +1968,7 @@ fn writer_solid_chain_applies_member_filters_and_stays_solid() {
             &path,
             crate::options::CreateOptions {
                 compression: ArchiveVersion::V29,
-                solid: true,
+                solid: crate::values::SolidMode::Continuous,
                 filters,
                 ..Default::default()
             },

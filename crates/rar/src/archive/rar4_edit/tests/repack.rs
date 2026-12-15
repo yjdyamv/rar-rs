@@ -11,7 +11,7 @@ fn build_solid(path: &std::path::Path, payloads: &[(&str, &[u8])]) {
         path,
         crate::options::CreateOptions {
             compression: crate::version::ArchiveVersion::V29,
-            solid: true,
+            solid: crate::values::SolidMode::Continuous,
             ..Default::default()
         },
     )
@@ -48,7 +48,7 @@ fn delete_stored_member_of_solid_chain_repacks() {
             &path,
             crate::options::CreateOptions {
                 compression: crate::version::ArchiveVersion::V29,
-                solid: true,
+                solid: crate::values::SolidMode::Continuous,
                 ..Default::default()
             },
         )
@@ -163,7 +163,7 @@ fn member_comment_set_and_cleared() {
             &path,
             crate::options::CreateOptions {
                 compression: crate::version::ArchiveVersion::V29,
-                solid: false,
+                solid: crate::values::SolidMode::Disabled,
                 ..Default::default()
             },
         )
@@ -389,7 +389,7 @@ fn solid_sectioned_content_decode_regression() {
             &path,
             crate::options::CreateOptions {
                 compression: crate::version::ArchiveVersion::V29,
-                solid: true,
+                solid: crate::values::SolidMode::Continuous,
                 ..Default::default()
             },
         )
@@ -416,7 +416,7 @@ fn solid_repack_preserves_member_attributes() {
             &path,
             crate::options::CreateOptions {
                 compression: crate::version::ArchiveVersion::V29,
-                solid: true,
+                solid: crate::values::SolidMode::Continuous,
                 ..Default::default()
             },
         )

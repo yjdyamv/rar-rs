@@ -622,7 +622,7 @@ fn member_comment_uses_the_official_cmt_block_layout() {
             &path,
             crate::options::CreateOptions {
                 compression: crate::version::ArchiveVersion::V29,
-                solid: false,
+                solid: crate::values::SolidMode::Disabled,
                 ..Default::default()
             },
         )

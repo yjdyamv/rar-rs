@@ -1401,7 +1401,7 @@ mod encrypted_quick_open_tests {
             let mut ar = RarArchive::create_with_options(
                 &path,
                 crate::options::CreateOptions {
-                    quick_open: true,
+                    quick_open: crate::options::QuickOpenPolicy::Always,
                     encrypt_headers: true,
                     password: Some("pw".into()),
                     ..Default::default()

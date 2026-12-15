@@ -85,3 +85,19 @@ pub enum SolidMode {
     /// Reset the solid chain when the next member's extension changes.
     PerExtension,
 }
+
+impl SolidMode {
+    /// Whether consecutive compressed members share one solid chain.
+    pub(crate) fn is_solid(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    /// Runtime chain-reset policy derived from this mode.
+    pub(crate) fn reset(self) -> crate::options::SolidReset {
+        match self {
+            Self::Disabled | Self::Continuous => crate::options::SolidReset::Continuous,
+            Self::PerVolume => crate::options::SolidReset::PerVolume,
+            Self::PerExtension => crate::options::SolidReset::PerExtension,
+        }
+    }
+}

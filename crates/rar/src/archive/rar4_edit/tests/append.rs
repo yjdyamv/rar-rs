@@ -104,7 +104,7 @@ fn append_solid_defers_repack_and_locked_refuse() {
             &solid,
             crate::options::CreateOptions {
                 compression: crate::version::ArchiveVersion::V29,
-                solid: true,
+                solid: crate::values::SolidMode::Continuous,
                 ..Default::default()
             },
         )
@@ -156,7 +156,7 @@ fn solid_append_preserves_comment_and_rebuilds_rr() {
             &path,
             crate::options::CreateOptions {
                 compression: crate::version::ArchiveVersion::V29,
-                solid: true,
+                solid: crate::values::SolidMode::Continuous,
                 ..Default::default()
             },
         )

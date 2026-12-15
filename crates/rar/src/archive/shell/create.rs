@@ -43,7 +43,7 @@ impl RarArchive {
                 "in-memory sinks are not supported for RAR 1.3/1.4 archives",
             ));
         }
-        if opts.recovery_volumes_percent.is_some() || opts.recovery_volume_count.is_some() {
+        if opts.recovery_volumes.is_some() {
             return Err(RarError::unsupported(
                 "recovery volumes require files on disk",
             ));
@@ -68,8 +68,13 @@ impl RarArchive {
         // record nobody asked for — or fail the RAR5 close on a zero shard
         // count. Normalized once here so every read of these fields below
         // (option validation, the record itself, the volume budget) agrees.
-        opts.recovery_percent = opts.recovery_percent.filter(|percent| *percent > 0);
-        opts.recovery_sectors = opts.recovery_sectors.filter(|sectors| *sectors > 0);
+        opts.recovery = match opts.recovery {
+            crate::options::RecoveryRecordChoice::Percent(0)
+            | crate::options::RecoveryRecordChoice::Sectors(0) => {
+                crate::options::RecoveryRecordChoice::None
+            }
+            choice => choice,
+        };
         opts.password = opts.password.filter(|password| !password.is_empty());
         opts.validate()?;
         let is_rar4 = opts.compression.is_rar15_to40();
@@ -91,8 +96,8 @@ impl RarArchive {
         // each volume's QO record is sealed under the archive key.
         // Automatic mode still reserves the locator, so it turns the "quick
         // open is on" switch on too and only gates the record itself.
-        let quick_open = opts.quick_open || opts.quick_open_auto;
-        let quick_open_auto = opts.quick_open_auto;
+        let quick_open = opts.quick_open.reserves_locator();
+        let quick_open_auto = opts.quick_open.is_automatic();
         // WinRAR sizes the locator's offset fields from an estimate of the
         // archive's input size — the sum of the member sizes, measured against
         // 6.23: a 600-byte input still gets 4-byte fields when it compresses to
@@ -124,10 +129,10 @@ impl RarArchive {
             kdf_strength: opts.kdf_strength,
             archive_encr: None,
             archive_keys: None,
-            recovery_percent: opts.recovery_percent,
-            recovery_sectors: opts.recovery_sectors,
-            recovery_volumes_percent: opts.recovery_volumes_percent,
-            recovery_volumes_count: opts.recovery_volume_count,
+            recovery_percent: opts.recovery.percent(),
+            recovery_sectors: opts.recovery.sectors(),
+            recovery_volumes_percent: opts.recovery_volumes.percent(),
+            recovery_volumes_count: opts.recovery_volumes.count(),
             cancel: None,
             volume_paths: Vec::new(),
             progress: None,
@@ -136,8 +141,8 @@ impl RarArchive {
             read: None,
             write: Some(WriteState {
                 solid: SolidChain {
-                    mode: opts.solid,
-                    reset: opts.solid_reset,
+                    mode: opts.solid.is_solid(),
+                    reset: opts.solid.reset(),
                     last_ext: None,
                     encoder_state: None,
                     chain_dict: None,
@@ -171,7 +176,8 @@ impl RarArchive {
                     save_archive_metadata: opts.save_archive_metadata,
                     archive_metadata_time: opts.archive_metadata_time,
                     archive_metadata_base: opts.archive_metadata_base,
-                    time_precision_seconds: opts.time_precision_seconds,
+                    time_precision_seconds: opts.time_precision
+                        == crate::options::TimePrecision::Seconds,
                     blake2: opts.blake2,
                 },
                 locator: LocatorState {

@@ -67,6 +67,90 @@ pub(crate) enum SolidReset {
     PerExtension,
 }
 
+/// RAR5 quick-open record policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum QuickOpenPolicy {
+    /// Do not write quick-open records (default).
+    #[default]
+    Off,
+    /// Write a record only for volumes that earn one.
+    Automatic,
+    /// Write a record for every volume.
+    Always,
+}
+
+impl QuickOpenPolicy {
+    /// Whether the locator reserves quick-open offsets.
+    pub(crate) fn reserves_locator(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// Whether records follow WinRAR's data-run threshold.
+    pub(crate) fn is_automatic(self) -> bool {
+        matches!(self, Self::Automatic)
+    }
+}
+
+/// Inline recovery-record sizing choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RecoveryRecordChoice {
+    /// No inline recovery record.
+    #[default]
+    None,
+    /// Protect a percentage of the archive (`-rr<N>%`).
+    Percent(u8),
+    /// Use an exact number of parity sectors (`-rr<N>`, legacy RAR4).
+    Sectors(u32),
+}
+
+impl RecoveryRecordChoice {
+    pub(crate) fn percent(self) -> Option<u8> {
+        match self {
+            Self::Percent(percent) => Some(percent),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sectors(self) -> Option<u32> {
+        match self {
+            Self::Sectors(sectors) => Some(sectors),
+            _ => None,
+        }
+    }
+}
+
+/// Recovery-volume generation choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RecoveryVolumesChoice {
+    /// No recovery volumes.
+    #[default]
+    None,
+    /// Percentage of the data-volume count (`-rv<N>%`).
+    Percent(u8),
+    /// Exact number of recovery volumes.
+    Count(u32),
+}
+
+impl RecoveryVolumesChoice {
+    pub(crate) fn percent(self) -> Option<u8> {
+        match self {
+            Self::Percent(percent) => Some(percent),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn count(self) -> Option<u32> {
+        match self {
+            Self::Count(count) => Some(count),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_some(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
 /// How a compression filter participates in encoding (WinRAR `-mc`).
 ///
 /// The variant set is closed by the format: `-mc<mode>`, `-mc<mode>-` and
@@ -135,28 +219,14 @@ pub(crate) struct CreateOptions {
     /// writers emit the upstream base version instead, so they are rejected
     /// rather than silently downgraded.
     pub compression: ArchiveVersion,
-    /// Create a solid archive: consecutive compressed members share one
-    /// LZ window (better ratio, slower random access). Solid state can remain
-    /// continuous across volumes or reset according to [`SolidReset`].
-    pub solid: bool,
-    /// How the solid chain is split (WinRAR `-s` modifiers `-sd`/`-sv`/`-se`).
-    /// `Continuous` keeps the statistics across the whole archive (the
-    /// default); `PerVolume` resets at every volume boundary; `PerExtension`
-    /// resets when the member's file extension changes. Non-solid archives
-    /// ignore this.
-    pub solid_reset: SolidReset,
-    /// Add a RAR5 quick-open ("QO") service record containing a copy of
-    /// every file header. A volume set carries one record per volume (each
-    /// caching that volume's own copies of the headers), the way WinRAR
-    /// does. With header encryption the record's header and data area are
-    /// sealed under the archive key.
-    pub quick_open: bool,
-    /// Write that record only when the volume earns it, WinRAR's default:
-    /// a record appears iff some member's data run in the volume is longer
-    /// than 4096 bytes. The main header still reserves the locator either
-    /// way, so a volume without a record keeps the zeroed offsets WinRAR
-    /// writes. `false` pairs with `quick_open` as "always write it".
-    pub quick_open_auto: bool,
+    /// Solid-compression policy, combining whether chains are solid and where
+    /// they reset (WinRAR `-s` modifiers `-sd`/`-sv`/`-se`).
+    pub solid: crate::values::SolidMode,
+    /// RAR5 quick-open ("QO") record policy. A volume set carries one record
+    /// per volume (each caching that volume's own copies of the headers), the
+    /// way WinRAR does. With header encryption the record's header and data
+    /// area are sealed under the archive key.
+    pub quick_open: QuickOpenPolicy,
     /// Expected final archive size, used to reserve the locator's QO/RR
     /// offset fields at the width WinRAR would use for an archive that size
     /// (see [`WriterOptions::estimated_size`](crate::WriterOptions::estimated_size)).
@@ -184,20 +254,13 @@ pub(crate) struct CreateOptions {
     /// [`ExtractOptions::max_kdf_strength`]). Ignored by the legacy
     /// containers, which have no such field.
     pub kdf_strength: u8,
-    /// Add an inline recovery record protecting this percent (0-100) of the
-    /// archive (WinRAR `-rr<N>%`). Combined with `volume_size`, every data
-    /// volume carries its own record protecting that volume (WinRAR `-rr`
-    /// with `-v`), and it may be combined with `.rev` recovery volumes.
-    pub recovery_percent: Option<u8>,
-    /// Add an inline recovery record with exactly this many parity sectors
-    /// (WinRAR RAR4 `-rr<N>`). Mutually exclusive with `recovery_percent`.
-    pub recovery_sectors: Option<u32>,
-    /// Create this many `.rev` recovery volumes as a percentage of the
-    /// data volume count (WinRAR `-rvN%`). Requires `volume_size`.
-    pub recovery_volumes_percent: Option<u8>,
-    /// Create exactly this many `.rev` recovery volumes, auto-capped at
-    /// the data volume count. Requires `volume_size`.
-    pub recovery_volume_count: Option<u32>,
+    /// Inline recovery-record sizing choice (WinRAR `-rr<N>%` or legacy
+    /// RAR4 `-rr<N>` sectors). Combined with `volume_size`, every data volume
+    /// carries its own record protecting that volume.
+    pub recovery: RecoveryRecordChoice,
+    /// `.rev` recovery-volume generation choice (WinRAR `-rvN%` or an exact
+    /// count). Requires `volume_size`.
+    pub recovery_volumes: RecoveryVolumesChoice,
     /// Volume size in bytes; when set, produces a multi-volume archive.
     pub volume_size: Option<u64>,
     /// WinRAR's repeated `-v`: the first entry sizes volume 1, the second
@@ -251,9 +314,9 @@ pub(crate) struct CreateOptions {
     /// Save the last access time in the FILE_TIME extra record, like
     /// WinRAR's `-tsa`.
     pub save_atime: bool,
-    /// Store timestamps at 1-second precision instead of nanoseconds,
-    /// like WinRAR's `-ts...1` (all times of a member share one precision).
-    pub time_precision_seconds: bool,
+    /// Timestamp storage precision, like WinRAR's `-ts...1` (all times of a
+    /// member share one precision).
+    pub time_precision: TimePrecision,
     /// Save the modification time (like WinRAR's `-tsm`; always on unless
     /// `-tsm-` / `-ts-` is given).
     pub save_mtime: bool,
@@ -292,16 +355,13 @@ impl CreateOptions {
     pub(crate) fn validate(&self) -> RarResult<()> {
         require_writable_version(self.compression)?;
         validate_locator_estimate(self.estimated_size, self.compression)?;
-        validate_solid_reset(self.compression, self.solid_reset)?;
+        validate_solid_mode(self.compression, self.solid)?;
         validate_dictionary(self.dict_size_log, self.dict_size_bytes)?;
         validate_combinations(CombinationRules {
             encrypt_headers: self.encrypt_headers,
             password: self.password.as_deref(),
             kdf_strength: self.kdf_strength,
-            recovery_percent: self.recovery_percent,
-            recovery_sectors: self.recovery_sectors,
-            recovery_volumes_percent: self.recovery_volumes_percent,
-            recovery_volume_count: self.recovery_volume_count,
+            recovery_volumes: self.recovery_volumes,
             volume_size: self.volume_size,
         })
     }
@@ -323,11 +383,12 @@ pub(crate) fn require_writable_version(version: ArchiveVersion) -> RarResult<()>
 /// Solid-chain resets the legacy writers cannot express: pre-RAR3 chains
 /// are position-derived (`MHD_SOLID`) with no per-member reset flag, and the
 /// RAR4 writer implements `-se` only for `v29` (no `-sv`).
-pub(crate) fn validate_solid_reset(
+pub(crate) fn validate_solid_mode(
     compression: ArchiveVersion,
-    solid_reset: SolidReset,
+    solid: crate::values::SolidMode,
 ) -> RarResult<()> {
-    if solid_reset == SolidReset::Continuous {
+    use crate::values::SolidMode;
+    if matches!(solid, SolidMode::Disabled | SolidMode::Continuous) {
         return Ok(());
     }
     if compression.is_rar13() || matches!(compression, ArchiveVersion::V15 | ArchiveVersion::V20) {
@@ -335,7 +396,7 @@ pub(crate) fn validate_solid_reset(
             "solid-chain resets (-se/-sv) are not supported for RAR 1.3/1.4/1.5/2.x archives",
         ));
     }
-    if compression.is_rar15_to40() && solid_reset == SolidReset::PerVolume {
+    if compression.is_rar15_to40() && solid == SolidMode::PerVolume {
         return Err(RarError::invalid_option(
             "per-volume solid resets (-sv) are not supported for RAR4 archives",
         ));
@@ -402,10 +463,7 @@ pub(crate) struct CombinationRules<'a> {
     pub encrypt_headers: bool,
     pub password: Option<&'a str>,
     pub kdf_strength: u8,
-    pub recovery_percent: Option<u8>,
-    pub recovery_sectors: Option<u32>,
-    pub recovery_volumes_percent: Option<u8>,
-    pub recovery_volume_count: Option<u32>,
+    pub recovery_volumes: RecoveryVolumesChoice,
     pub volume_size: Option<u64>,
 }
 
@@ -426,21 +484,9 @@ pub(crate) fn validate_combinations(rules: CombinationRules<'_>) -> RarResult<()
             "header encryption requires a non-empty password",
         ));
     }
-    if rules.recovery_percent.is_some() && rules.recovery_sectors.is_some() {
-        return Err(RarError::invalid_option(
-            "recovery percent and an exact recovery-sector count are mutually exclusive",
-        ));
-    }
-    if rules.recovery_volumes_percent.is_some() && rules.recovery_volume_count.is_some() {
-        return Err(RarError::invalid_option(
-            "recovery-volume percent and exact count are mutually exclusive",
-        ));
-    }
     // A zero percent is defined by the format as the minimum (`max(1, …)`) and
     // a zero count asks for no recovery volumes, so neither is rejected.
-    if (rules.recovery_volumes_percent.is_some() || rules.recovery_volume_count.is_some())
-        && rules.volume_size.is_none()
-    {
+    if rules.recovery_volumes.is_some() && rules.volume_size.is_none() {
         return Err(RarError::invalid_option(
             "recovery volumes require a data-volume size",
         ));
@@ -460,7 +506,7 @@ pub(crate) struct AppendSettings {
     pub save_ctime: bool,
     pub save_atime: bool,
     pub save_mtime: bool,
-    pub time_precision_seconds: bool,
+    pub time_precision: TimePrecision,
     pub save_owner: bool,
     pub save_streams: bool,
     pub ignore_attributes: bool,
@@ -472,20 +518,16 @@ impl Default for CreateOptions {
     fn default() -> Self {
         Self {
             compression: ArchiveVersion::V50,
-            solid: false,
-            solid_reset: SolidReset::Continuous,
-            quick_open: false,
-            quick_open_auto: false,
+            solid: crate::values::SolidMode::Disabled,
+            quick_open: QuickOpenPolicy::Off,
             estimated_size: None,
             blake2: false,
             password: None,
             encrypt_headers: false,
             kdf_strength: DEFAULT_KDF_STRENGTH,
-            recovery_percent: None,
-            recovery_sectors: None,
+            recovery: RecoveryRecordChoice::None,
             volume_sizes: Vec::new(),
-            recovery_volumes_percent: None,
-            recovery_volume_count: None,
+            recovery_volumes: RecoveryVolumesChoice::None,
             volume_size: None,
             old_numbering: false,
             demote_single_volume: true,
@@ -496,7 +538,7 @@ impl Default for CreateOptions {
             filters: FilterOptions::default(),
             save_ctime: false,
             save_atime: false,
-            time_precision_seconds: false,
+            time_precision: TimePrecision::Nanoseconds,
             save_mtime: true,
             save_owner: false,
             save_streams: false,
