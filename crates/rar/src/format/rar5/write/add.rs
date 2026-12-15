@@ -10,7 +10,7 @@ pub(super) mod meta;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use super::layout::{
     DICT_BASE_FLOOR, SAMPLE_PROBE_HEAD, dict_params_for, hash_file, sample_is_incompressible,
@@ -165,13 +165,7 @@ pub(crate) fn add_file_rar5(
         )));
     }
     let file_size = meta.len();
-    let mtime = unix_time_secs_u32(meta.modified().unwrap_or(SystemTime::now()));
-    let mtime_ns = meta
-        .modified()
-        .unwrap_or(SystemTime::now())
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos();
+    let (mtime, mtime_ns) = crate::format::shared::write_ops::mtime_secs_nanos(&meta);
     let time_extra = time_extra_for(cx, &meta, path, mtime, mtime_ns);
     let owner_extra = owner_extra_for(cx, &meta);
 

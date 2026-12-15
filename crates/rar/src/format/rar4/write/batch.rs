@@ -9,7 +9,6 @@
 
 use std::fs::{self, File};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::encode::{best_rar29_member, encode_legacy_codec_member};
 use super::member::Rar4PreparedMember;
@@ -39,21 +38,8 @@ pub(crate) fn prepare_rar4_file_member(
 ) -> RarResult<Rar4PreparedMember> {
     let meta = fs::metadata(path)?;
     let file_size = meta.len();
-    let mtime = meta
-        .modified()
-        .unwrap_or(SystemTime::now())
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as u32;
-    let mtime_ns = if precision_seconds {
-        0
-    } else {
-        meta.modified()
-            .unwrap_or(SystemTime::now())
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .subsec_nanos()
-    };
+    let (mtime, full_mtime_ns) = crate::format::shared::write_ops::mtime_secs_nanos(&meta);
+    let mtime_ns = if precision_seconds { 0 } else { full_mtime_ns };
     let attr = crate::platform::rar4_file_attributes(&meta, ignore_attributes);
     let (ctime, atime) = crate::format::rar4::write::member_extra_times(
         save_ctime,

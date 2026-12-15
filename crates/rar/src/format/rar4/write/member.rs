@@ -10,7 +10,6 @@ use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::emit::{Rar4SplitParams, emit_rar4_segment, emit_rar4_split};
 use super::encode::{encode_rar4_member, rar4_member_encrypt};
@@ -131,12 +130,7 @@ pub(crate) fn add_file_rar4(
     let file_size = meta.len();
     // Preserve the host's metadata and its encoding in both header and model.
     let attr = crate::platform::rar4_file_attributes(&meta, cx.write_ctx().meta.ignore_attributes);
-    let mtime = meta
-        .modified()
-        .unwrap_or(SystemTime::now())
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as u32;
+    let (mtime, full_mtime_ns) = crate::format::shared::write_ops::mtime_secs_nanos(&meta);
     let name = match arcname {
         Some(s) => s.to_string(),
         None => archive_name_from_path(path)?,
@@ -149,15 +143,7 @@ pub(crate) fn add_file_rar4(
 
     // `-ts1` drops every fractional second of the member.
     let precision_seconds = cx.write_ctx().meta.time_precision_seconds;
-    let mtime_ns = if precision_seconds {
-        0
-    } else {
-        meta.modified()
-            .unwrap_or(SystemTime::now())
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .subsec_nanos()
-    };
+    let mtime_ns = if precision_seconds { 0 } else { full_mtime_ns };
     let (ctime, atime) = crate::format::rar4::write::member_extra_times(
         cx.write_ctx().meta.ctime,
         cx.write_ctx().meta.atime,

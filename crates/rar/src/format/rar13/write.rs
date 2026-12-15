@@ -25,7 +25,6 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{
     DEFAULT_UNP_VER, LHD_COMMENT, LHD_PASSWORD, LHD_SOLID, LHD_SPLIT_AFTER, LHD_SPLIT_BEFORE,
@@ -851,12 +850,7 @@ pub(crate) fn add_file_rar13(
     }
     let file_size = meta.len();
     super::create::ensure_member_size(file_size)?;
-    let mtime = meta
-        .modified()
-        .unwrap_or(SystemTime::now())
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as u32;
+    let (mtime, _) = crate::format::shared::write_ops::mtime_secs_nanos(&meta);
     let name = match arcname {
         Some(name) => name.to_string(),
         None => crate::format::shared::write_ops::archive_name_from_path(path)?,

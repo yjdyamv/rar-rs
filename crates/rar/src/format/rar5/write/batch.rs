@@ -7,7 +7,7 @@
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use super::add::meta::{mtime_record, owner_extra_cfg, time_extra_cfg, unix_time_secs_u32};
 use super::layout::{DICT_BASE_FLOOR, dict_params_for, sample_is_incompressible};
@@ -519,13 +519,7 @@ fn prepare_file_entry(
         )));
     }
     let file_size = meta.len();
-    let mtime = unix_time_secs_u32(meta.modified().unwrap_or(SystemTime::now()));
-    let mtime_ns = meta
-        .modified()
-        .unwrap_or(SystemTime::now())
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos();
+    let (mtime, mtime_ns) = crate::format::shared::write_ops::mtime_secs_nanos(&meta);
     let time_extra = time_extra_cfg(
         ctx.save_ctime,
         ctx.save_atime,

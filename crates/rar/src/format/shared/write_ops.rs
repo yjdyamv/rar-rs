@@ -52,14 +52,18 @@ fn require_existing_path(path: &Path) -> RarResult<()> {
 
 /// Split a filesystem timestamp into the `(seconds, nanoseconds)` fields
 /// the archive writers take. A failed `modified()` call falls back to the
-/// current time, like the old per-writer code did.
-fn mtime_secs_nanos(meta: &fs::Metadata) -> (u32, u32) {
+/// current time; seconds saturate at `u32::MAX` instead of wrapping on the
+/// 32-bit DOS/RAR4 time field.
+pub(crate) fn mtime_secs_nanos(meta: &fs::Metadata) -> (u32, u32) {
     let duration = meta
         .modified()
         .unwrap_or_else(|_| SystemTime::now())
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    (duration.as_secs() as u32, duration.subsec_nanos())
+    (
+        u32::try_from(duration.as_secs()).unwrap_or(u32::MAX),
+        duration.subsec_nanos(),
+    )
 }
 
 /// The current Unix time as the `(seconds, nanoseconds)` pair used by the
