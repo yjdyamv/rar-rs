@@ -43,17 +43,12 @@ impl RarArchive {
         }
     }
 
-    /// Install a cancellation flag. The flag is an `Arc<AtomicBool>` the
-    /// caller owns: set it to `true` from any thread and the current
-    /// create / append / extract / read / repair operation returns
-    /// [`crate::RarError::Cancelled`] at its next per-member or per-chunk
-    /// check point (at most one chunk or member later). Pass `None` to
-    /// disable cancellation.
-    ///
-    /// The binding layer uses this to honor an `AbortSignal`: wrap the
-    /// signal in a shared flag before starting the `AsyncTask`.
-    pub fn set_cancel_flag(&mut self, flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) {
-        self.cancel = flag;
+    /// Install a cancellation token. Signalling the token from any thread
+    /// aborts the current create / append / extract / read / repair operation
+    /// at its next per-member or per-chunk check point. Pass `None` to disable
+    /// cancellation.
+    pub(crate) fn set_cancel_token(&mut self, token: Option<crate::hooks::CancelToken>) {
+        self.cancel = token;
     }
 
     /// Set the compression thread count for this archive (like `-mt<N>`),
@@ -308,14 +303,10 @@ impl RarArchive {
         let member = self
             .progress
             .as_ref()
-            .and_then(|progress| progress.lock().ok())
-            .and_then(|mut tracker| tracker.take_member_callback());
-        self.progress = callback
-            .map(|cb| std::sync::Arc::new(std::sync::Mutex::new(ProgressTracker::new(Some(cb)))));
-        if let (Some(member), Some(progress)) = (member, &self.progress)
-            && let Ok(mut tracker) = progress.lock()
-        {
-            tracker.set_member_callback(Some(member));
+            .and_then(ProgressHandle::take_member_callback);
+        self.progress = callback.map(|cb| ProgressHandle::new(Some(cb)));
+        if let (Some(member), Some(progress)) = (member, &self.progress) {
+            progress.set_member_callback(Some(member));
         }
         self.progress_member = 0;
     }
@@ -350,15 +341,12 @@ impl RarArchive {
     /// callback, it is a display hook rather than a monotonic total).
     pub fn set_member_progress_callback(
         &mut self,
-        callback: Option<crate::write_progress::WriteMemberProgressCallback>,
+        callback: Option<Box<crate::hooks::MemberProgressFn>>,
     ) {
-        let progress = self.progress.get_or_insert_with(|| {
-            std::sync::Arc::new(std::sync::Mutex::new(ProgressTracker::new(None)))
-        });
-        progress
-            .lock()
-            .expect("progress lock")
-            .set_member_callback(callback);
+        let progress = self
+            .progress
+            .get_or_insert_with(|| ProgressHandle::new(None));
+        progress.set_member_callback(callback);
     }
 
     /// Override the progress denominator. `add_batch` sets this automatically
@@ -366,7 +354,7 @@ impl RarArchive {
     /// to the member's own size when this is left unset.
     pub fn set_progress_total(&mut self, total: u64) {
         if let Some(progress) = &self.progress {
-            progress.lock().expect("progress lock").set_total(total);
+            progress.set_total(total);
         }
     }
 }

@@ -3,21 +3,6 @@
 
 use super::*;
 
-/// Internal progress sink for one whole-archive extraction.
-///
-/// Cloning the owning options shares the sink, so the run that consumes it and
-/// the value it came from report to the same callback. Installed with
-/// `with_progress`; callers never name this type.
-pub(crate) type ExtractionProgress = std::sync::Arc<std::sync::Mutex<Option<ExtractionCallback>>>;
-
-pub(crate) type ExtractionCallback = Box<dyn FnMut(u64, u64) + Send>;
-
-/// Internal in-flight per-member byte sink.
-pub(crate) type ExtractionMemberBytes =
-    std::sync::Arc<std::sync::Mutex<Option<ExtractionMemberBytesCallback>>>;
-
-pub(crate) type ExtractionMemberBytesCallback = Box<dyn FnMut(usize, u64, u64) + Send>;
-
 /// Read-side limits shared by [`ReadOptions`] and [`ExtractOptions`].
 ///
 /// One projection owns the defaults and validation so the two public option
@@ -100,46 +85,6 @@ impl ReadLimits {
     }
 }
 
-/// Progress/cancel hooks shared by read and extract option types.
-///
-/// Cloning copies the callback handles, not the closures: a clone made after
-/// installing a callback observes the same sink.
-#[derive(Clone, Default)]
-pub(crate) struct ProgressHooks {
-    pub(crate) on_progress: Option<ExtractionProgress>,
-    pub(crate) on_member_bytes: Option<ExtractionMemberBytes>,
-    pub(crate) cancel: Option<CancelToken>,
-}
-
-impl ProgressHooks {
-    pub(crate) fn with_progress_closure(
-        &mut self,
-        progress: impl FnMut(u64, u64) + Send + 'static,
-    ) {
-        self.on_progress = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(
-            progress,
-        )))));
-    }
-
-    pub(crate) fn with_member_progress_closure(
-        &mut self,
-        progress: impl FnMut(usize, u64, u64) + Send + 'static,
-    ) {
-        self.on_member_bytes = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(
-            progress,
-        )))));
-    }
-
-    pub(crate) fn with_cancel_token(&mut self, cancel: impl Into<CancelToken>) {
-        self.cancel = Some(cancel.into());
-    }
-
-    /// Borrow the run's cancellation flag in the crate's internal `Arc` form.
-    pub(crate) fn cancel_arc(&self) -> Option<Arc<AtomicBool>> {
-        self.cancel.as_ref().map(|token| token.clone().into_arc())
-    }
-}
-
 /// Options controlling single-member reads, streaming copies and verification.
 ///
 /// Build with [`ReadOptions::new`] or `Default` and chain the setters. Fields
@@ -161,7 +106,7 @@ pub struct ReadOptions {
     pub(crate) limits: ReadLimits,
     pub(crate) threads: Option<ThreadCount>,
     pub(crate) allow_truncated: bool,
-    pub(crate) hooks: ProgressHooks,
+    pub(crate) hooks: Hooks,
 }
 
 impl ReadOptions {
@@ -267,9 +212,9 @@ impl ReadOptions {
         self
     }
 
-    /// Borrow the run's cancellation flag in the crate's internal `Arc` form.
-    pub(crate) fn cancel_arc(&self) -> Option<Arc<AtomicBool>> {
-        self.hooks.cancel_arc()
+    /// The run's cancellation token, when one was installed.
+    pub(crate) fn cancel_token(&self) -> Option<CancelToken> {
+        self.hooks.cancel_token()
     }
 
     pub(crate) fn validate(&self) -> RarResult<()> {
@@ -312,7 +257,7 @@ impl std::fmt::Debug for ReadOptions {
             .field("allow_truncated", &self.allow_truncated)
             .field(
                 "on_progress",
-                &if self.hooks.on_progress.is_some() {
+                &if self.hooks.has_progress() {
                     "Some(callback)"
                 } else {
                     "None"
@@ -320,7 +265,7 @@ impl std::fmt::Debug for ReadOptions {
             )
             .field(
                 "on_member_bytes",
-                &if self.hooks.on_member_bytes.is_some() {
+                &if self.hooks.has_member_progress() {
                     "Some(callback)"
                 } else {
                     "None"
@@ -328,7 +273,7 @@ impl std::fmt::Debug for ReadOptions {
             )
             .field(
                 "cancel",
-                &if self.hooks.cancel.is_some() {
+                &if self.hooks.has_cancel() {
                     "Some(flag)"
                 } else {
                     "None"

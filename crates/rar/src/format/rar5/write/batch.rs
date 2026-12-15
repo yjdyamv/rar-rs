@@ -20,9 +20,9 @@ use crate::error::RarError;
 use crate::error::RarResult;
 use crate::format::rar5::{COMP_METHOD_STORE, level_to_method};
 use crate::format::shared::write_ops::archive_name_from_path;
+use crate::hooks::ProgressHandle;
 use crate::parallel::BatchWorkerGuard;
 use crate::parallel::{PARALLEL_COMPRESS_MAX_MEMBER, PARALLEL_COMPRESS_WAVE_BUDGET};
-use crate::write_progress::ProgressTracker;
 
 /// Counts how often a batch member took the per-member MT branch. Test seam:
 /// the gate is a routing decision, so it needs a counter rather than a byte
@@ -55,7 +55,7 @@ pub(crate) fn add_batch_parallel_rar5(
     entries: &[BatchEntry<'_>],
 ) -> RarResult<()> {
     crate::format::shared::write_ops::progress_set_batch_total(cx, entries)?;
-    let progress = cx.progress_slot().map(|(tracker, _)| tracker);
+    let progress = cx.progress_handle();
     let mut i = 0usize;
     while i < entries.len() {
         cx.check_cancel()?;
@@ -121,7 +121,7 @@ pub(crate) fn add_batch_parallel_rar5(
 fn prepare_batch_wave(
     cx: &dyn Engine,
     wave: &[(usize, BatchEntry<'_>)],
-    progress: Option<&std::sync::Arc<std::sync::Mutex<ProgressTracker>>>,
+    progress: Option<&ProgressHandle>,
     threads: usize,
 ) -> RarResult<Vec<(usize, PreparedEntry)>> {
     use rayon::prelude::*;
@@ -188,10 +188,7 @@ fn prepare_batch_wave(
                                 }
                                 BatchEntry::Directory { .. } => 0,
                             };
-                            progress
-                                .lock()
-                                .expect("progress lock")
-                                .report(idx, total, total);
+                            progress.report(idx, total, total);
                         }
                         (idx, p)
                     })
@@ -225,7 +222,7 @@ fn prepare_data_entry(
     owner_extra: Option<Vec<u8>>,
     file_origin: bool,
     member: usize,
-    progress: Option<&std::sync::Arc<std::sync::Mutex<ProgressTracker>>>,
+    progress: Option<&ProgressHandle>,
 ) -> RarResult<PreparedEntry> {
     let method = level_to_method(level);
     let stored = method == COMP_METHOD_STORE || sample_is_incompressible(data, method);
@@ -241,10 +238,7 @@ fn prepare_data_entry(
             for chunk in data.chunks(256 * 1024) {
                 hasher.update(chunk);
                 done += chunk.len() as u64;
-                progress
-                    .lock()
-                    .expect("progress lock")
-                    .report(member, done, total);
+                progress.report(member, done, total);
             }
             hasher.finalize()
         } else {
@@ -266,11 +260,7 @@ fn prepare_data_entry(
         // The write-back safety net in `write_prepared_entry` treats
         // this as a no-op (delta is already accounted).
         if let Some(progress) = progress {
-            progress.lock().expect("progress lock").report(
-                member,
-                data.len() as u64,
-                data.len() as u64,
-            );
+            progress.report(member, data.len() as u64, data.len() as u64);
         }
         return prepared_from_payload(
             ctx,
@@ -303,6 +293,8 @@ fn prepare_data_entry(
     // it while remaining parallel across members.
     let mut state = crate::codec::lzss_huff::EncoderState::default();
     let total = data.len() as u64;
+    let cancel_token = ctx.cancel.as_ref();
+    let cancel_ref = cancel_token.map(crate::hooks::CancelToken::as_atomic);
     let packed = if file_origin {
         // Mirror add_file's member encoding exactly for byte-identity:
         // the automatic delta (multimedia) filter runs first, then the
@@ -311,7 +303,6 @@ fn prepare_data_entry(
         // A filtered member is written standalone (non-solid); otherwise
         // the member is compressed in bounded chunks with one shared
         // encoder state across chunks.
-        let cancel_ref = ctx.cancel.as_deref();
         let variant = crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some());
         match super::filter_policy::encode_with_filter_policy(
             data,
@@ -344,10 +335,7 @@ fn prepare_data_entry(
                     let progress = progress.cloned();
                     let mut cb = move |done: u64, _total: u64| {
                         if let Some(progress) = &progress {
-                            progress
-                                .lock()
-                                .expect("progress lock")
-                                .report(member, done, total);
+                            progress.report(member, done, total);
                         }
                     };
                     crate::codec::lzss_huff::encode_chunked_mt_with_progress(
@@ -365,7 +353,7 @@ fn prepare_data_entry(
                         &mut state,
                         ctx.threads,
                         Some(&mut cb),
-                        ctx.cancel.as_deref(),
+                        cancel_ref,
                     )?
                 } else {
                     let mut packed = Vec::new();
@@ -381,18 +369,14 @@ fn prepare_data_entry(
                     let cell_ref = &processed_cell;
                     let mut cb = move |done: u64, _chunk_total: u64| {
                         if let Some(progress) = progress {
-                            progress.lock().expect("progress lock").report(
-                                member,
-                                cell_ref.get() + done,
-                                total,
-                            );
+                            progress.report(member, cell_ref.get() + done, total);
                         }
                     };
                     for chunk in data.chunks(crate::codec::DEFAULT_CHUNK_SIZE) {
                         if ctx
                             .cancel
                             .as_ref()
-                            .is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+                            .is_some_and(crate::hooks::CancelToken::is_cancelled)
                         {
                             return Err(RarError::Cancelled);
                         }
@@ -434,10 +418,7 @@ fn prepare_data_entry(
             let progress = progress.cloned();
             let mut cb = move |done: u64, _total: u64| {
                 if let Some(progress) = &progress {
-                    progress
-                        .lock()
-                        .expect("progress lock")
-                        .report(member, done, total);
+                    progress.report(member, done, total);
                 }
             };
             crate::codec::lzss_huff::encode_chunked_mt_with_progress(
@@ -453,7 +434,7 @@ fn prepare_data_entry(
                 &mut state,
                 ctx.threads,
                 Some(&mut cb),
-                ctx.cancel.as_deref(),
+                cancel_ref,
             )?
         } else {
             lzss_huff::encode_chunked(
@@ -509,7 +490,7 @@ fn prepare_file_entry(
     arcname: Option<&str>,
     level: u8,
     member: usize,
-    progress: Option<&std::sync::Arc<std::sync::Mutex<ProgressTracker>>>,
+    progress: Option<&ProgressHandle>,
 ) -> RarResult<PreparedEntry> {
     let meta = fs::metadata(path)?;
     if !meta.is_file() {
@@ -612,21 +593,16 @@ fn write_prepared_entry(cx: &mut dyn Engine, entry: PreparedEntry) -> RarResult<
     // delta when the payload is written back to the archive stream, so a
     // member can never leave the bar short of the full total. It is a
     // no-op when the member already reported its full size.
-    if let Some((progress, member)) = cx.progress_slot() {
-        let unpacked_size = entry.plan.unpacked_size;
-        progress
-            .lock()
-            .expect("progress lock")
-            .report(member, unpacked_size, unpacked_size);
+    let member = cx.progress_member();
+    let unpacked_size = entry.plan.unpacked_size;
+    if let Some(progress) = cx.progress_handle() {
+        progress.report(member, unpacked_size, unpacked_size);
     }
     super::emit::write_file_entry(cx, &entry.plan, &entry.payload)?;
     // The payload is on the archive stream now; only here is the member's
     // display line allowed to close with `OK`.
-    if let Some((progress, member)) = cx.progress_slot() {
-        progress
-            .lock()
-            .expect("progress lock")
-            .complete(member, entry.plan.unpacked_size);
+    if let Some(progress) = cx.progress_handle() {
+        progress.complete(member, unpacked_size);
     }
     Ok(())
 }

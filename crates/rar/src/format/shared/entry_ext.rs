@@ -1,6 +1,6 @@
 //! Format-side accessors on the public entry type.
 //!
-//! `ArchiveEntry` itself is format-neutral data and lives in
+//! `EntryMetadata` itself is format-neutral data and lives in
 //! [`crate::engine`]. These two accessors are not: `redirect` reads an RAR5
 //! extra record, and `has_mtime` switches on RAR5 file flags and the FILE_TIME
 //! record. As inherent impls they stay public API wherever they are written.

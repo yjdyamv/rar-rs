@@ -56,7 +56,7 @@ impl RarArchive {
             .iter()
             .position(|e| e.name() == name)
             .ok_or_else(|| RarError::member_not_found(name.to_string()))?;
-        crate::format::shared::extract::read::read_at_index_with_options(self, target_idx, opts)
+        crate::format::shared::extract::read::read_entry_at(self, target_idx, opts)
     }
 
     /// Test the integrity of every member (like `rar t`): each member is
@@ -74,7 +74,7 @@ impl RarArchive {
                 continue;
             }
             checked += 1;
-            if crate::format::shared::extract::read::read_at_index_with_options(
+            if crate::format::shared::extract::read::read_entry_at(
                 self,
                 index,
                 crate::options::ExtractOptions::default(),

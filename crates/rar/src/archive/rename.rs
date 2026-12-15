@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::ArchiveEntry;
+use super::EntryMetadata;
 use crate::error::{RarError, RarResult};
 
 /// Build the `index -> new name` map for a set of rename pairs, expanding a
@@ -11,7 +11,7 @@ use crate::error::{RarError, RarResult};
 /// A stale index fails with [`RarError::StaleEntryId`]. Returns the map and
 /// the number of explicit (non-expanded) renames.
 pub(crate) fn build_rename_map(
-    entries: &[ArchiveEntry],
+    entries: &[EntryMetadata],
     renames: &[(usize, String)],
 ) -> RarResult<(HashMap<usize, String>, usize)> {
     let mut map: HashMap<usize, String> = HashMap::new();

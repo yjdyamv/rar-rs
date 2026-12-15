@@ -17,19 +17,18 @@
 //! `rename_entries`) are thin wrappers around it.
 
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::Mutex;
 use std::time::SystemTime;
 
-use super::ArchiveEntry;
+use super::EntryMetadata;
 use super::RarArchive;
 use super::entries::{Entries, Entry, EntryId, EntryMatches};
 use super::metadata::{ArchiveHealth, ArchiveInfo};
 use super::open_options::{OpenOptions, ScanStrategy};
 use crate::error::{RarError, RarResult};
+use crate::hooks::{CallbackSlot, ProgressFn, ProgressHandle};
 use crate::options::CancelToken;
 
-type EditProgressSlot = Arc<Mutex<Option<Box<dyn FnMut(u64, u64) + Send>>>>;
+type EditProgressSlot = CallbackSlot<ProgressFn>;
 
 /// Options for [`ArchiveEditor::apply_with`].
 ///
@@ -40,7 +39,7 @@ type EditProgressSlot = Arc<Mutex<Option<Box<dyn FnMut(u64, u64) + Send>>>>;
 #[derive(Clone, Default)]
 pub struct EditOptions {
     pub(crate) cancel: Option<CancelToken>,
-    pub(crate) progress: Option<EditProgressSlot>,
+    pub(crate) progress: EditProgressSlot,
     pub(crate) archive_origin: Option<(bool, Option<SystemTime>)>,
 }
 
@@ -62,8 +61,8 @@ impl EditOptions {
     /// Install a rewrite progress callback: `(done, total)` over the payload
     /// work of the transaction.
     #[must_use]
-    pub fn with_progress(mut self, progress: impl FnMut(u64, u64) + Send + 'static) -> Self {
-        self.progress = Some(Arc::new(Mutex::new(Some(Box::new(progress)))));
+    pub fn with_progress(self, progress: impl FnMut(u64, u64) + Send + 'static) -> Self {
+        self.progress.install(Box::new(progress));
         self
     }
 
@@ -88,7 +87,7 @@ impl std::fmt::Debug for EditOptions {
         f.debug_struct("EditOptions")
             .field("archive_origin", &self.archive_origin)
             .field("cancel", &self.cancel.is_some())
-            .field("progress", &self.progress.is_some())
+            .field("progress", &self.progress.is_installed())
             .finish()
     }
 }
@@ -140,7 +139,12 @@ impl ArchiveEditor {
     /// a quick-open scan is rejected up front instead of letting a rewrite
     /// drop members it never saw. Use [`ScanStrategy::Full`] (the default).
     pub fn open_with(path: impl AsRef<Path>, options: OpenOptions) -> RarResult<Self> {
-        let (password, scan_strategy, max_kdf_strength, cancel) = options.into_parts();
+        let OpenOptions {
+            password,
+            scan_strategy,
+            max_kdf_strength,
+            cancel,
+        } = options;
         if scan_strategy != ScanStrategy::Full {
             return Err(RarError::invalid_option(
                 "editing requires a full catalog scan",
@@ -219,7 +223,7 @@ impl ArchiveEditor {
                 catalog_truncated: ctx.catalog_truncated,
                 main_header_damaged: ctx.main_header_damaged,
                 end_header_damaged: ctx.end_header_damaged,
-                any_member_damaged: self.archive.entries.iter().any(ArchiveEntry::damaged),
+                any_member_damaged: self.archive.entries.iter().any(EntryMetadata::damaged),
                 truncated_service: ctx.truncated_service.clone(),
             },
         }
@@ -585,21 +589,18 @@ impl ArchiveEditor {
 
         let previous_cancel = options.cancel.as_ref().map(|token| {
             let previous = self.archive.cancel.clone();
-            self.archive.cancel = Some(token.clone().into_arc());
+            self.archive.cancel = Some(token.clone());
             previous
         });
         let previous_progress = self.archive.progress.take();
         let previous_progress_member = self.archive.progress_member;
-        if let Some(slot) = options.progress {
+        if options.progress.is_installed() {
+            let slot = options.progress.clone();
             self.archive.progress_member = 0;
-            self.archive.progress = Some(Arc::new(Mutex::new(
-                crate::write_progress::ProgressTracker::new(Some(Box::new(move |done, total| {
-                    let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if let Some(callback) = guard.as_mut() {
-                        callback(done, total);
-                    }
-                }))),
-            )));
+            self.archive.progress =
+                Some(ProgressHandle::new(Some(Box::new(move |done, total| {
+                    slot.with(|callback| callback(done, total));
+                }))));
         }
         let result = self.apply_inner(&plan);
         self.archive.progress = previous_progress;

@@ -51,6 +51,28 @@ pub enum ArchiveFamily {
     Rar5Plus,
 }
 
+impl ArchiveFamily {
+    /// Whether this is the DOS-era RAR 1.3/1.4 (`RE~^`) container family.
+    pub const fn is_rar13(self) -> bool {
+        matches!(self, Self::Rar13To14)
+    }
+
+    /// Whether this is the RAR 1.5–4.x (`Rar!\x1a\x07\x00`) container family.
+    pub const fn is_rar15_to40(self) -> bool {
+        matches!(self, Self::Rar15To40)
+    }
+
+    /// Whether this is either legacy container family (RAR 1.3–4.x).
+    pub const fn is_rar13_to40(self) -> bool {
+        !self.is_rar5_plus()
+    }
+
+    /// Whether this is the modern RAR5/RAR7 container family.
+    pub const fn is_rar5_plus(self) -> bool {
+        matches!(self, Self::Rar5Plus)
+    }
+}
+
 /// The member codec family selected by an [`ArchiveVersion`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]

@@ -240,13 +240,7 @@ pub(super) fn part_width_candidates(width: usize) -> Vec<usize> {
 /// data-volume scoring as the recovery-volume scan in `layout`, so a stale scan
 /// never claims another set's parity files. Matching is ASCII
 /// case-insensitive, like the official tools on Windows.
-///
-/// Public because the staging seam takes the verdict as an injected
-/// predicate: `fs` is a leaf layer and must not name `recovery` (see
-/// `tests/architecture_boundaries.rs`), so callers above both — the `rar`
-/// CLI's staging wrapper, and `archive`'s volume commits — pass this
-/// function in.
-pub fn rev_name_belongs_to_set(parent: &Path, base: &str, name: &str) -> bool {
+pub(crate) fn rev_name_belongs_to_set(parent: &Path, base: &str, name: &str) -> bool {
     let mut trailer_owned = false;
     let mut best: Option<(usize, String)> = None;
     for candidate in rev_name_candidates(name) {
@@ -274,6 +268,38 @@ pub fn rev_name_belongs_to_set(parent: &Path, base: &str, name: &str) -> bool {
         return true;
     }
     best.is_some_and(|(_, candidate_base)| candidate_base.eq_ignore_ascii_case(base))
+}
+
+/// `.rev` recovery volumes present next to the set whose first data volume is
+/// `first`, sorted by name. Rebuild regenerates the same number of parity
+/// volumes, so callers that only need the count can use `.len()`.
+pub fn recovery_volumes_of(first: &Path) -> Vec<PathBuf> {
+    let Some(name) = first.file_name().and_then(|name| name.to_str()) else {
+        return Vec::new();
+    };
+    let parent = first
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let base = name
+        .split_once(".part")
+        .map(|(base, _)| base)
+        .or_else(|| name.strip_suffix(".rar"))
+        .unwrap_or(name);
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut volumes: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| rev_name_belongs_to_set(parent, base, name))
+        })
+        .collect();
+    volumes.sort();
+    volumes
 }
 
 /// Whether a path (a data volume or any `.rev`) belongs to a legacy RAR

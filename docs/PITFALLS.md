@@ -1390,19 +1390,20 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `open_salvage_with_password`）与卷注释这类高频快捷入口，且内部走与完整选项相同的
   路径。
 - **取消与进度统一挂在选项上**：`CancelToken` 是唯一取消类型（`Clone`、共享
-  `Arc<AtomicBool>`、实现 `From<Arc<AtomicBool>>`）；整命令用途传给
+  `AtomicBool`、实现 `From<Arc<AtomicBool>>`）；整命令用途传给
   `OpenOptions` / `SalvageOptions` / `WriterOptions` / `AppendOptions` /
   `EditOptions` / `RecoveryOptions`，按次覆盖用 `ExtractOptions` / `ReadOptions`
-  的 `with_cancel`。句柄上不再有 `set_cancel_flag`、`set_overwrite_prompt` 或
-  `set_*_callback` 这类可变状态设置器。回调 panic 必须被隔离且不得毒化内部锁
-  （`write_progress`、`extract_progress` 与选项回调包装都用
-  `catch_unwind` + `unwrap_or_else(poisoned.into_inner())`，回归
-  `api_contract::panicking_progress_callback_does_not_poison_or_abort_extraction`）。
+  的 `with_cancel`。句柄上不再有可变的 `set_cancel_flag`、`set_overwrite_prompt`
+  或公开的 `set_*_callback` 设置器。回调 panic 必须被隔离且不得毒化内部锁：
+  `hooks` 的 `CallbackSlot` / `ProgressHandle` 是唯一实现
+  （`catch_unwind` + `unwrap_or_else(poisoned.into_inner())`），回归
+  `api_contract::panicking_progress_callback_does_not_poison_or_abort_extraction`
+  与 `hooks::progress::tests::panicking_callback_does_not_poison_later_reports`。
 - **读与抽取选项分离**：`ReadOptions` 只承载解码/内存上限、线程、取消与进度，供
   `read_entry_with` / `copy_entry_to_with` / `verify_with` / `verify_ids_with`
   复用；`ExtractOptions` 额外承载 `PathLayout`、`ExistingFilePolicy`、
   `MarkOfTheWeb`、时间/属性恢复、链接与错误策略。两者共享 `pub(crate)` 的
-  `ReadLimits` / `ProgressHooks` 投影，默认安全上限保持一致（4 GiB 成员 / 32 GiB
+  `ReadLimits` / `Hooks` 投影，默认安全上限保持一致（4 GiB 成员 / 32 GiB
   总量 / 4 GiB 字典 / 64 MiB 元数据）；CLI 与 N-API 显式解除上限以保持流式行为。
 - **覆盖策略不可表达矛盾组合**：`ExistingFilePolicy { Overwrite, Skip, Rename,
   Freshen, Update, Ask(Arc<OverwritePrompt>) }` 取代五个互斥 bool；`Ask` 的提示
@@ -1469,13 +1470,13 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   否则同一个 `ExtractOptions` 会因为「id 列表是否恰好覆盖整档」而给出两种行为
   ——CLI 的每一次带选择器的 `x`/`e` 都走按 id 那条，2026-09-30 修的就是它： 按 id
   路径曾经直接 `?` 抛出，`Collect` 静默退化成 `Abort`。
-- **进度 sink 只借用，绝不取走**：私有的进度槽（`options/read.rs` 的
-  `ExtractionProgress` 类型别名）是 `Arc<Mutex<Option<Box<dyn FnMut>>>>`，抽取**不得** `guard.take()` 把调用方的
-  闭包移进本轮 tracker——`ExtractOptions` 是 `Clone`
-  且文档承诺「克隆体报告给同一个 回调」，取走之后第二轮静默无报告，而被清空的
-  `Option` 看起来只是"没装回调"。 正确做法（`members.rs::start_progress`）：克隆
-  Arc，把闭包**包**进本轮 tracker，逐成员基线留在 tracker 里，于是复用同一
-  options 值的两轮各自从 0 走到自己的 `total`。同理，`bytes_total`
+- **进度 sink 只借用，绝不取走**：私有的进度槽（`hooks` 的 `CallbackSlot`）是
+  共享的 `Arc<Mutex<Option<Box<dyn FnMut>>>>`，抽取**不得**把调用方的闭包从槽里
+  移进本轮 tracker——`ExtractOptions` 是 `Clone` 且文档承诺「克隆体报告给同一个
+  回调」，取走之后第二轮静默无报告，而被清空的 `Option` 看起来只是"没装回调"。
+  正确做法（`members.rs::start_progress`）：克隆槽，把槽调用**包**进本轮 tracker，
+  逐成员基线留在 tracker 里，于是复用同一 options 值的两轮各自从 0 走到自己的
+  `total`。同理，`bytes_total`
   是**本轮将写的成员**之和：按 id 抽取 时是被选中的那些，否则过滤抽取永远走不到
   100%。
 - **RAR5

@@ -1,6 +1,6 @@
 //! Whole-archive and single-member extraction.
 //!
-//! [`extract_all_with`] picks the parallel path for large archives
+//! [`extract_all`] picks the parallel path for large archives
 //! when the memory budget allows, otherwise streams member by member;
 //! [`extract_entry`] is the shared per-member body.
 
@@ -9,11 +9,11 @@ use super::dest;
 use std::fs::{self, File};
 use std::io::Write;
 
-use crate::extract_progress::MemberByteCounter;
+use crate::hooks::{MemberByteCounter, ProgressHandle};
 use std::path::{Path, PathBuf};
 
 use crate::engine::Engine;
-use crate::engine::{ArchiveEntry, MAX_DICT_SIZE_LOG};
+use crate::engine::{EntryMetadata, MAX_DICT_SIZE_LOG};
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::{create_temp, replace_file};
 use crate::fs::safe_path::sanitize_archive_path_corrected;
@@ -48,7 +48,7 @@ pub(crate) enum Destination {
 
 /// Whether an outcome for `entry` belongs in an [`ExtractionReport`]:
 /// directories (their creation is silent) and `-ol-`-skipped links do not.
-fn reports_outcome(entry: &ArchiveEntry, options: &crate::options::ExtractOptions) -> bool {
+fn reports_outcome(entry: &EntryMetadata, options: &crate::options::ExtractOptions) -> bool {
     !is_directory_entry(entry) && !(options.skip_links && entry.is_redirect())
 }
 
@@ -57,7 +57,7 @@ fn reports_outcome(entry: &ArchiveEntry, options: &crate::options::ExtractOption
 /// reparse point), but the member is still materialized as a link, so it must
 /// never take the directory path — not in destination resolution (flat mode
 /// folds directories into the destination root) and not in extraction.
-fn is_directory_entry(entry: &ArchiveEntry) -> bool {
+fn is_directory_entry(entry: &EntryMetadata) -> bool {
     entry.is_dir() && !entry.is_redirect()
 }
 
@@ -506,19 +506,18 @@ pub(crate) fn validate_entry_limits(cx: &dyn Engine, idx: usize) -> RarResult<()
 /// guard was not held), matching the writer's "a bad callback cannot break the
 /// operation" policy.
 pub(crate) fn start_progress(
-    on_progress: Option<crate::options::ExtractionProgress>,
+    on_progress: crate::hooks::CallbackSlot<crate::hooks::ProgressFn>,
     total: u64,
-) -> Option<std::sync::Arc<std::sync::Mutex<crate::write_progress::ProgressTracker>>> {
-    let sink = on_progress?;
-    let callback: crate::options::ExtractionCallback = Box::new(move |committed, total| {
-        let mut guard = sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(callback) = guard.as_mut() {
-            callback(committed, total);
-        }
+) -> Option<ProgressHandle> {
+    if !on_progress.is_installed() {
+        return None;
+    }
+    let callback: Box<crate::hooks::ProgressFn> = Box::new(move |committed, total| {
+        on_progress.with(|callback| callback(committed, total));
     });
-    let mut tracker = crate::write_progress::ProgressTracker::new(Some(callback));
-    tracker.set_total(total);
-    Some(std::sync::Arc::new(std::sync::Mutex::new(tracker)))
+    let handle = ProgressHandle::new(Some(callback));
+    handle.set_total(total);
+    Some(handle)
 }
 
 /// The one place a multi-member extraction decides what a member's outcome
@@ -538,7 +537,7 @@ pub(crate) fn record_member_outcome(
     outcome: RarResult<PathBuf>,
     policy: crate::options::ExtractErrorPolicy,
     report: &mut ExtractionReport,
-    progress: Option<&std::sync::Arc<std::sync::Mutex<crate::write_progress::ProgressTracker>>>,
+    progress: Option<&ProgressHandle>,
 ) -> RarResult<()> {
     match outcome {
         Ok(path) => {
@@ -551,10 +550,7 @@ pub(crate) fn record_member_outcome(
                 .last()
                 .is_some_and(|written| written == &path);
             if landed && let Some(progress) = progress {
-                progress
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .report(member, size, size);
+                progress.report(member, size, size);
             }
             Ok(())
         }
@@ -575,10 +571,10 @@ pub(crate) fn record_member_outcome(
 
 /// Extract all archive contents with explicit options, returning what was
 /// written and what the skip-existing policy left untouched.
-pub(crate) fn extract_all_with(
+pub(crate) fn extract_all(
     cx: &mut dyn Engine,
     dest_dir: impl AsRef<Path>,
-    mut opts: crate::options::ExtractOptions,
+    opts: crate::options::ExtractOptions,
 ) -> RarResult<ExtractionReport> {
     let dest = dest_dir.as_ref();
     fs::create_dir_all(dest)?;
@@ -591,7 +587,7 @@ pub(crate) fn extract_all_with(
         .iter()
         .map(|entry| entry.header.unpacked_size)
         .fold(0u64, u64::saturating_add);
-    let progress = start_progress(opts.hooks.on_progress.take(), total);
+    let progress = start_progress(opts.hooks.progress.clone(), total);
 
     if let Some(report) = extract_all_parallel(cx, dest, opts.clone())? {
         return Ok(report);
@@ -635,20 +631,9 @@ fn prepare_extraction(cx: &mut dyn Engine, opts: &crate::options::ExtractOptions
     crate::format::shared::extract::ensure_full_catalog(cx)
 }
 
-/// Extract an entry selected by its archive-order catalog index.
-pub(crate) fn extract_at_index_with_options(
-    cx: &mut dyn Engine,
-    idx: usize,
-    dest_dir: impl AsRef<Path>,
-    opts: crate::options::ExtractOptions,
-) -> RarResult<PathBuf> {
-    let mut report = ExtractionReport::default();
-    extract_index_with_options(cx, idx, dest_dir, opts, &mut report)
-}
-
-/// [`extract_at_index_with_options`] with the outcome recorded in `report`:
-/// batch callers build one report for the whole run.
-pub(crate) fn extract_index_with_options(
+/// Extract an entry selected by its archive-order catalog index, recording the
+/// outcome in `report` (batch callers share one report for the whole run).
+pub(crate) fn extract_entry_at(
     cx: &mut dyn Engine,
     idx: usize,
     dest_dir: impl AsRef<Path>,
@@ -709,7 +694,7 @@ pub(crate) fn extract_index_with_options(
 /// and parallel (phase 3) paths call this, so they stay identical.
 fn resolve_dest_path(
     cx: &dyn Engine,
-    entry: &ArchiveEntry,
+    entry: &EntryMetadata,
     dest_dir: &Path,
 ) -> RarResult<Destination> {
     resolve_dest_path_with(cx, entry, dest_dir, &cx.read_ctx().extract_options)
@@ -760,7 +745,7 @@ fn correct_host_invalid_name(name: &str) -> Option<String> {
 /// resolve members outside the extraction loop.
 pub(crate) fn resolve_dest_path_with(
     cx: &dyn Engine,
-    entry: &ArchiveEntry,
+    entry: &EntryMetadata,
     dest_dir: &Path,
     options: &crate::options::ExtractOptions,
 ) -> RarResult<Destination> {
@@ -968,7 +953,7 @@ enum MemberTarget {
 /// paths so the directory/redirect/`-ol-` policy cannot drift between them.
 fn resolve_member_target(
     cx: &mut dyn Engine,
-    entry: &ArchiveEntry,
+    entry: &EntryMetadata,
     dest_dir: &Path,
     report: &mut ExtractionReport,
 ) -> RarResult<MemberTarget> {
@@ -1061,7 +1046,7 @@ fn resolve_member_target(
 fn extract_entry(
     cx: &mut dyn Engine,
     idx: usize,
-    entry: &ArchiveEntry,
+    entry: &EntryMetadata,
     dest_dir: &Path,
     report: &mut ExtractionReport,
 ) -> RarResult<PathBuf> {
@@ -1073,7 +1058,7 @@ fn extract_entry(
     };
 
     let keep_broken = cx.read_ctx().extract_options.keep_broken;
-    let bytes = cx.read_ctx().extract_options.hooks.on_member_bytes.clone();
+    let bytes = cx.read_ctx().extract_options.hooks.member_progress.clone();
     let member_total = entry.header.unpacked_size;
     materialize_member_file(&dest_path, keep_broken, |file| {
         let mut counted = MemberByteCounter::new(file, bytes, idx, member_total);
@@ -1090,7 +1075,7 @@ fn extract_entry(
 fn finish_member(
     cx: &mut dyn Engine,
     idx: usize,
-    entry: &ArchiveEntry,
+    entry: &EntryMetadata,
     dest_path: PathBuf,
     report: &mut ExtractionReport,
 ) -> RarResult<PathBuf> {
@@ -1197,7 +1182,7 @@ struct LegacyParallelContext {
 /// share decoder state and must stay on the sequential path.
 #[cfg(feature = "parallel")]
 fn parallel_solid_member(cx: &dyn Engine, idx: usize) -> bool {
-    if cx.is_rar13_to40() {
+    if cx.family().is_rar13_to40() {
         crate::format::rar4::extract::is_rar4_solid_member(cx, idx)
     } else {
         crate::format::rar5::extract::solid::is_solid_chain_member(cx, idx)
@@ -1205,7 +1190,7 @@ fn parallel_solid_member(cx: &dyn Engine, idx: usize) -> bool {
 }
 #[cfg(feature = "parallel")]
 fn legacy_parallel_context(cx: &mut dyn Engine) -> Option<LegacyParallelContext> {
-    if cx.is_rar50_plus() {
+    if cx.family().is_rar5_plus() {
         return None;
     }
     let (volume_paths, password) = {
@@ -1383,9 +1368,9 @@ fn pool_plan<'a>(
 ) -> Option<PoolPlan> {
     if !crate::format::shared::extract::supports_parallel_extract(cx)
         || count < PARALLEL_MIN_MEMBERS
-        || cx.progress_slot().is_some()
-        || opts.hooks.on_progress.is_some()
-        || opts.hooks.on_member_bytes.is_some()
+        || cx.progress_handle().is_some()
+        || opts.hooks.has_progress()
+        || opts.hooks.has_member_progress()
         || matches!(
             opts.existing_files,
             crate::options::ExistingFilePolicy::Ask(_)
@@ -1393,7 +1378,7 @@ fn pool_plan<'a>(
     {
         return None;
     }
-    let rar5 = cx.is_rar50_plus();
+    let rar5 = cx.family().is_rar5_plus();
     let mut total_packed = 0u64;
     let mut total_unpacked = 0u64;
     let mut sizes = Vec::with_capacity(count);
@@ -1610,7 +1595,7 @@ pub(crate) fn extract_all_parallel(
 /// discarded, so a `t` run holds at most the packed payloads plus the
 /// largest member buffer per worker.
 #[cfg_attr(not(feature = "parallel"), allow(unused_variables, dead_code))]
-pub(crate) fn verify_indices_parallel(
+pub(crate) fn verify_members_parallel(
     cx: &mut dyn Engine,
     indices: &[usize],
     opts: &crate::options::ExtractOptions,

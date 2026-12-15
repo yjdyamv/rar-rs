@@ -14,7 +14,7 @@ use std::path::Path;
 use super::emit::{Rar4SplitParams, emit_rar4_segment, emit_rar4_split};
 use super::encode::{encode_rar4_member, rar4_member_encrypt};
 use super::stream::add_rar4_file_streaming;
-use crate::engine::{ArchiveEntry, Engine, STREAM_COMPRESS_THRESHOLD};
+use crate::engine::{Engine, EntryMetadata, STREAM_COMPRESS_THRESHOLD};
 use crate::error::{RarError, RarResult};
 use crate::format::shared::write_ops::archive_name_from_path;
 use crate::model::FileHeader;
@@ -84,7 +84,7 @@ pub(super) fn push_rar4_entry(
     chunks: Vec<crate::model::DataChunk>,
     unp_ver: u8,
 ) {
-    cx.push_entry(crate::engine::ArchiveEntry {
+    cx.push_entry(crate::engine::EntryMetadata {
         header: crate::model::FileHeader {
             name,
             unpacked_size,
@@ -137,7 +137,7 @@ pub(crate) fn add_file_rar4(
     };
     let name = name.replace('\\', "/");
 
-    if cx.progress_slot().is_some() {
+    if cx.progress_handle().is_some() {
         cx.report_progress(0, file_size);
     }
 
@@ -766,7 +766,7 @@ pub(crate) fn write_rar4_dir_entry(
     stream.write_all(&header_bytes)?;
     cx.add_bytes_written(header_on_disk);
     let head_crc = u16::from_le_bytes([hdr[0], hdr[1]]);
-    cx.push_entry(ArchiveEntry {
+    cx.push_entry(EntryMetadata {
         header: FileHeader {
             name: name.to_string(),
             unpacked_size: 0,

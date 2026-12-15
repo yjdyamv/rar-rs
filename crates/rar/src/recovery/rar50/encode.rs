@@ -9,8 +9,8 @@ use super::plan::{
     split_prefix_shard_ranges, split_prefix_shards,
 };
 use super::{Error, Result, shared_gf16};
-use crate::write_progress::ProgressReporter;
-use crate::write_progress::{WriteOperation, WriteProgressEvent};
+use crate::hooks::ProgressReporter;
+use crate::hooks::{WriteOperation, WriteProgressEvent};
 
 /// Apply `apply` to every parity row.
 ///

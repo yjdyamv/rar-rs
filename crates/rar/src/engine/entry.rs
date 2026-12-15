@@ -63,9 +63,6 @@ pub struct EntryMetadata {
     pub(crate) damaged: bool,
 }
 
-/// Migration alias for [`EntryMetadata`].
-pub type ArchiveEntry = EntryMetadata;
-
 /// One entry to add through the batch paths: the facade's
 /// [`ArchiveWriter::add_batch`](crate::ArchiveWriter::add_batch) accepts
 /// [`WriteEntry`](crate::WriteEntry) values and converts them into this type.
@@ -140,9 +137,9 @@ pub(crate) struct BatchPrepareCtx<'a> {
     /// a member only has spare workers to hand its MT slices to when the wave
     /// is smaller than `threads`; slicing anyway nests MT in a saturated pool.
     pub(crate) wave_len: usize,
-    /// Caller-owned cancellation flag, checked per chunk in the parallel
+    /// Caller-owned cancellation token, checked per chunk in the parallel
     /// prepare loop; `None` = never cancelled.
-    pub(crate) cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub(crate) cancel: Option<crate::hooks::CancelToken>,
 }
 
 impl EntryMetadata {

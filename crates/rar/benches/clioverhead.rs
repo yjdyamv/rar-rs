@@ -57,7 +57,9 @@ fn main() {
 /// Raw codec path, exactly as the batch writer's file_origin branch runs
 /// it: auto delta attempt first, then auto x86 attempt.
 fn run_codec(file: &str, level: u8, threads: usize) {
-    use rar_rs::internal::{encode_with_auto_delta_filter, encode_with_auto_x86_filter};
+    use rar_rs::internal::codec_bench::{
+        encode_with_auto_delta_filter, encode_with_auto_x86_filter,
+    };
 
     let data = std::fs::read(file).expect("read corpus");
     let method = level.min(5);
@@ -76,12 +78,12 @@ fn run_codec(file: &str, level: u8, threads: usize) {
                 Some(filtered) if filtered.len() < data.len() => filtered,
                 _ => {
                     // The writer's other fallback: windowed MT chunk encode.
-                    rar_rs::internal::encode_chunked_mt(
+                    rar_rs::internal::codec_bench::encode_chunked_mt(
                         &data,
                         method,
                         dsl,
                         rar_rs::codec::lzss_huff::DEFAULT_CHUNK_SIZE,
-                        &mut rar_rs::internal::EncoderState::default(),
+                        &mut rar_rs::internal::codec_bench::EncoderState::default(),
                         threads,
                         true,
                         variant,

@@ -1,8 +1,6 @@
 //! Public option structs for archive creation and extraction.
 
 use std::ops::Deref;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use zeroize::Zeroizing;
 
@@ -10,14 +8,14 @@ use crate::crypto::{ENCR_PBKDF2_ITER_LOG, MAX_KDF_COUNT_LOG};
 use crate::error::{RarError, RarResult};
 use crate::version::ArchiveVersion;
 
-mod cancel;
 mod dictionary;
 mod extract;
 mod password;
 mod read;
 mod write;
 
-pub use cancel::CancelToken;
+pub use crate::hooks::CancelToken;
+pub(crate) use crate::hooks::Hooks;
 #[cfg(test)]
 pub(crate) use dictionary::DEFAULT_RAR7_DICTIONARY_BYTES;
 pub use dictionary::{DictionarySize, parse_dict_bytes, parse_dict_size, parse_dict_size_rar4};
@@ -25,10 +23,8 @@ pub(crate) use dictionary::{MAX_METADATA_BYTES, MAX_RAR7_DICTIONARY_BYTES, MIN_D
 pub use extract::*;
 pub(crate) use extract::{UnpackedLimitPhase, UnpackedSizeBudget};
 pub use password::*;
+pub(crate) use read::ReadLimits;
 pub use read::ReadOptions;
-pub(crate) use read::{
-    ExtractionCallback, ExtractionMemberBytes, ExtractionProgress, ProgressHooks, ReadLimits,
-};
 pub(crate) use write::AppendSettings;
 pub(crate) use write::SolidReset;
 pub(crate) use write::WriteMetadataSettings;

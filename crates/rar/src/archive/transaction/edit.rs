@@ -347,7 +347,7 @@ impl RarArchive {
             self.rewrite_multivolume(&deleted, chains, rename_map, comment)?;
         } else {
             let src_path = self.path.clone();
-            let (mut staged, file) = crate::fs::atomic::StagedFile::create(&src_path)?;
+            let (staged, file) = crate::fs::atomic::StagedFile::create(&src_path)?;
             let tmp_path = staged.path().to_path_buf();
             let mut reader = File::open(&src_path)?;
             self.stream = Some(Box::new(file));

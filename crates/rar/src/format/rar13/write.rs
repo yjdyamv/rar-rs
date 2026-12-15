@@ -32,7 +32,7 @@ use super::{
     MHD_SOLID, MHD_VOLUME,
 };
 use crate::codec::legacy::rar15_encoder::{EncodeOptions, Unpack15Encoder};
-use crate::engine::{ArchiveEntry, Engine, LegacySolidEncoder, STREAM_COMPRESS_THRESHOLD};
+use crate::engine::{Engine, EntryMetadata, LegacySolidEncoder, STREAM_COMPRESS_THRESHOLD};
 use crate::error::{RarError, RarResult};
 use crate::format::shared::engine::{CountingWriter, SpillGuard};
 use crate::model::DataChunk;
@@ -424,21 +424,18 @@ fn add_rar13_file_streaming(
             } else {
                 Unpack15Encoder::with_options(rar13_encode_options(level))
             };
-            let progress = cx.progress_slot();
+            let progress = cx.progress_handle();
+            let member_index = cx.progress_member();
             let cancel = cx.cancel_token();
             let mut report = |position: usize| -> bool {
                 if cancel
                     .as_ref()
-                    .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+                    .is_some_and(crate::hooks::CancelToken::is_cancelled)
                 {
                     return false;
                 }
-                if let Some((progress, member_index)) = &progress {
-                    progress.lock().expect("progress lock").report(
-                        *member_index,
-                        position as u64,
-                        file_size,
-                    );
+                if let Some(progress) = &progress {
+                    progress.report(member_index, position as u64, file_size);
                 }
                 true
             };
@@ -814,7 +811,7 @@ fn push_rar13_entry(
 ) -> RarResult<()> {
     let data_offset = chunks.first().map_or(0, |chunk| chunk.data_offset);
     let packed_size = chunks.iter().map(|chunk| chunk.packed_size).sum();
-    cx.push_entry(ArchiveEntry {
+    cx.push_entry(EntryMetadata {
         header: crate::model::FileHeader {
             name: member.name.to_string(),
             unpacked_size: member.unpacked_size,

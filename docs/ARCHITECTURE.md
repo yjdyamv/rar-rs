@@ -74,7 +74,11 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 - `model/` — 格式中立模型（`entry.rs` / `chunk.rs` / `redirect.rs`）；`RedirectType` 的线码校验在模型内直接构造 `RarError`，因此 `model` 向根级叶子 `error` 有一条向下边（不是向上依赖），记录在 `docs/dependency-matrix.txt`。
 - `version.rs` — `ArchiveVersion` 单一版本表（v14–v70）；`LegacyCodec`
   （`pub(crate)`）折叠 legacy 别名并做读/写/repack/密码分派。
-- `options.rs` / `error.rs` / `write_progress.rs` — 选项、错误、进度。
+- `options.rs` / `error.rs` — 选项与错误。
+- `hooks/` — 共享取消、回调槽、进度 tracker/handle 与成员字节计数（`CancelToken`
+  仍由 `options` 公开重导出）；所有回调 panic 隔离与锁恢复只在这里实现一份。
+- `values.rs` — `CompressionLevel` / `SolidMode` 等跨 `archive` 与 `format` 的输入值类型，
+  由门面重导出保持公开路径不变。
 - `time.rs` — legacy 民用时间原语（`days_from_civil` / `civil_from_days`
   / `epoch_to_local_civil` / `local_civil_to_epoch` / `local_civil_now`）。RAR
   1.3–4.x 头字段与 CLI 的 `-ts` 用同一份实现，不再两边各存一份；模块是

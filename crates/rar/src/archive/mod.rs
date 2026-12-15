@@ -26,6 +26,7 @@ mod reader;
 mod reconstruct;
 mod rename;
 mod shell;
+pub(crate) mod staging;
 mod transaction;
 mod volume_comment;
 mod writer;
@@ -40,7 +41,6 @@ pub(crate) use crate::engine::{
     ArchiveStream, DecryptedPayload, Mode, PendingCommit, StreamRecord, cancel_requested,
 };
 
-pub(crate) use crate::engine::ArchiveEntry;
 pub(crate) use crate::engine::BatchEntry;
 pub use crate::engine::discover_volumes;
 pub use crate::engine::{Checksum, EntryKind, EntryMetadata, RawTimes, StreamInfo};

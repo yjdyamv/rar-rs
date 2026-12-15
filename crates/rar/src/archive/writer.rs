@@ -51,7 +51,7 @@ impl ArchiveWriter {
         let hooks = options.hooks.take();
         let legacy = options.into_legacy()?;
         let mut archive = RarArchive::create_with_options(&path, legacy)?;
-        hooks.install(&mut archive);
+        options::install_writer_hooks(hooks, &mut archive);
         Ok(Self {
             archive: Some(archive),
             path,
@@ -91,7 +91,7 @@ impl ArchiveWriter {
             archive.abort();
             return Err(error);
         }
-        hooks.install(&mut archive);
+        options::install_writer_hooks(hooks, &mut archive);
         Ok(Self {
             archive: Some(archive),
             path,
@@ -117,7 +117,7 @@ impl ArchiveWriter {
         options: EntryWriteOptions,
     ) -> RarResult<()> {
         let path = path.as_ref();
-        let result = self.apply(|archive| archive.add(path, options.level().get()));
+        let result = self.apply(|archive| archive.add_path(path, options.level().get()));
         add_path_io_context(result, "read", path)
     }
 
@@ -134,7 +134,7 @@ impl ArchiveWriter {
         options: EntryWriteOptions,
     ) -> RarResult<()> {
         let path = path.as_ref();
-        let result = self.apply(|archive| archive.add_as(path, name, options.level().get()));
+        let result = self.apply(|archive| archive.add_path_as(path, name, options.level().get()));
         add_path_io_context(result, "read", path)
     }
 
@@ -162,7 +162,7 @@ impl ArchiveWriter {
             .ok_or_else(|| RarError::invalid_option("directory path has no file name"))?
             .to_string_lossy()
             .into_owned();
-        let result = self.apply(|archive| archive.add_directory_only(path, &name));
+        let result = self.apply(|archive| archive.add_directory(path, &name));
         add_path_io_context(result, "read metadata", path)
     }
 
@@ -170,7 +170,7 @@ impl ArchiveWriter {
     /// recursively adding its children.
     pub fn add_directory_as(&mut self, path: impl AsRef<Path>, name: &str) -> RarResult<()> {
         let path = path.as_ref();
-        let result = self.apply(|archive| archive.add_directory_only(path, name));
+        let result = self.apply(|archive| archive.add_directory(path, name));
         add_path_io_context(result, "read metadata", path)
     }
 

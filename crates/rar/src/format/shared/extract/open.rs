@@ -103,10 +103,10 @@ pub(crate) fn probe_header_encryption(cx: &dyn Engine) -> bool {
     if cx.header_encryption() {
         return true;
     }
-    if cx.is_rar13() {
+    if cx.family().is_rar13() {
         return false;
     }
-    if cx.is_rar15_to40() {
+    if cx.family().is_rar15_to40() {
         return cx.read_ctx().legacy.header_encrypted;
     }
     cx.read_ctx().header_encrypted

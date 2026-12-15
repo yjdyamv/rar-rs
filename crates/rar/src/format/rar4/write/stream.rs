@@ -107,22 +107,18 @@ pub(super) fn add_rar4_file_streaming(
         > = None;
         {
             let codec = LegacyCodec::from_unp_ver(cx.write_ctx().solid.rar4_unp_ver);
-            let progress = cx.progress_slot().map(|(p, _)| p);
+            let progress = cx.progress_handle();
             let cancel = cx.cancel_token();
-            let member = cx.progress_slot().map(|(_, m)| m).unwrap_or(0);
+            let member = cx.progress_member();
             let mut report = |position: usize| -> bool {
                 if cancel
                     .as_ref()
-                    .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+                    .is_some_and(crate::hooks::CancelToken::is_cancelled)
                 {
                     return false;
                 }
                 if let Some(progress) = &progress {
-                    progress.lock().expect("progress lock").report(
-                        member,
-                        position as u64,
-                        file_size,
-                    );
+                    progress.report(member, position as u64, file_size);
                 }
                 true
             };

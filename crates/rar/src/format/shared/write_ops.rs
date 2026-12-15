@@ -76,7 +76,7 @@ fn now_unix_secs_nanos() -> (u32, u32) {
 }
 
 /// Add a file from the filesystem to the archive.
-pub(crate) fn add(
+pub(crate) fn add_path(
     cx: &mut dyn Engine,
     path: impl AsRef<Path>,
     compression_level: u8,
@@ -86,7 +86,7 @@ pub(crate) fn add(
     require_existing_path(path)?;
 
     if path.is_dir() {
-        add_directory(cx, path, None, true, compression_level)
+        add_directory_recursive(cx, path, None, true, compression_level)
     } else {
         add_file(cx, path, None, compression_level)
     }
@@ -96,7 +96,7 @@ pub(crate) fn add(
 ///
 /// `arcname` overrides the entry name in the archive. For directories the
 /// children keep the same relative layout beneath `arcname`.
-pub(crate) fn add_as(
+pub(crate) fn add_path_as(
     cx: &mut dyn Engine,
     path: impl AsRef<Path>,
     arcname: &str,
@@ -110,7 +110,7 @@ pub(crate) fn add_as(
     let arcname = arcname.trim_start_matches('/').to_string();
 
     if path.is_dir() {
-        add_directory(cx, path, Some(&arcname), true, compression_level)
+        add_directory_recursive(cx, path, Some(&arcname), true, compression_level)
     } else {
         add_file(cx, path, Some(&arcname), compression_level)
     }
@@ -124,9 +124,9 @@ pub(crate) fn add_file(
     arcname: Option<&str>,
     level: u8,
 ) -> RarResult<()> {
-    if cx.is_rar13() {
+    if cx.family().is_rar13() {
         crate::format::rar13::write::add_file_rar13(cx, path, arcname, level)
-    } else if cx.is_rar15_to40() {
+    } else if cx.family().is_rar15_to40() {
         crate::format::rar4::write::member::add_file_rar4(cx, path, arcname, level)
     } else {
         crate::format::rar5::write::add::add_file_rar5(cx, path, arcname, level)
@@ -141,7 +141,7 @@ pub(crate) fn add_bytes(
     compression_level: u8,
 ) -> RarResult<()> {
     cx.check_cancel()?;
-    if cx.is_rar13() {
+    if cx.family().is_rar13() {
         let name = arcname.replace('\\', "/");
         let (mtime, mtime_ns) = now_unix_secs_nanos();
         return crate::format::rar13::write::add_rar13_data(
@@ -154,7 +154,7 @@ pub(crate) fn add_bytes(
             None,
         );
     }
-    if cx.is_rar15_to40() {
+    if cx.family().is_rar15_to40() {
         // RAR4 members are encoded through the same pipeline as
         // `add_file_rar4` (CRC, LZ/PPMd/filter/STORE candidates,
         // per-member encryption, volume splitting) with the current
@@ -192,7 +192,7 @@ fn rar4_solid_dir_keeps_chain(cx: &dyn Engine) -> bool {
 /// Writes the directory header without traversing children. Callers that
 /// enumerate files themselves (e.g. with exclusion filtering) use this to
 /// keep empty directories and the directory structure in the archive.
-pub(crate) fn add_directory_only(
+pub(crate) fn add_directory(
     cx: &mut dyn Engine,
     path: impl AsRef<Path>,
     arcname: &str,
@@ -207,10 +207,10 @@ pub(crate) fn add_directory_only(
     let meta = fs::metadata(path)?;
     let (mtime, mtime_ns) = mtime_secs_nanos(&meta);
 
-    if cx.is_rar13() {
+    if cx.family().is_rar13() {
         return crate::format::rar13::write::write_rar13_dir_entry(cx, &name, mtime, mtime_ns);
     }
-    if cx.is_rar15_to40() {
+    if cx.family().is_rar15_to40() {
         return crate::format::rar4::write::member::write_rar4_dir_entry(
             cx, &name, &meta, mtime, mtime_ns, path,
         );
@@ -219,7 +219,7 @@ pub(crate) fn add_directory_only(
 }
 
 /// Add a directory, optionally recursing into its children.
-fn add_directory(
+fn add_directory_recursive(
     cx: &mut dyn Engine,
     path: &Path,
     arcname: Option<&str>,
@@ -272,9 +272,9 @@ fn add_directory_inner(
 
     let meta = fs::metadata(path)?;
     let (mtime, mtime_ns) = mtime_secs_nanos(&meta);
-    if cx.is_rar13() {
+    if cx.family().is_rar13() {
         crate::format::rar13::write::write_rar13_dir_entry(cx, &name, mtime, mtime_ns)?;
-    } else if cx.is_rar15_to40() {
+    } else if cx.family().is_rar15_to40() {
         crate::format::rar4::write::member::write_rar4_dir_entry(
             cx, &name, &meta, mtime, mtime_ns, path,
         )?;
@@ -315,7 +315,7 @@ fn add_directory_inner(
 /// the whole path otherwise and this fn does not exist there.
 #[cfg(feature = "parallel")]
 fn add_batch_parallel(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarResult<Option<()>> {
-    if cx.is_rar50_plus()
+    if cx.family().is_rar5_plus()
         && !cx.write_ctx().solid.mode
         && !cx.write_ctx().meta.streams
         && !entries.is_empty()
@@ -326,7 +326,7 @@ fn add_batch_parallel(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarRes
     // (solid runs stay sequential - shared window; a deferred solid append
     // buffers its additions for the close-time repack and must never
     // stream-write).
-    if cx.is_rar15_to40()
+    if cx.family().is_rar15_to40()
         && !cx.write_ctx().solid.mode
         && !cx.write_ctx().rar4.solid_append
         && !entries.is_empty()
@@ -363,7 +363,7 @@ pub(crate) fn add_batch(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarR
 /// member header carries the same value. Single-add streaming has no known
 /// member set; emission then falls back to a per-member safe value.
 fn set_rar4_dict_bits(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarResult<()> {
-    if !cx.is_rar15_to40() {
+    if !cx.family().is_rar15_to40() {
         return Ok(());
     }
     let solid = cx.write_ctx().solid.mode;
@@ -414,7 +414,7 @@ fn set_rar4_dict_bits(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarRes
 /// for the legacy families (they have their own dictionary rules) and for
 /// non-solid archives.
 fn set_rar5_solid_dict_basis(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarResult<()> {
-    if cx.is_rar13_to40() || !cx.write_ctx().solid.mode || entries.is_empty() {
+    if cx.family().is_rar13_to40() || !cx.write_ctx().solid.mode || entries.is_empty() {
         return Ok(());
     }
     let mut max = 0u64;
@@ -451,11 +451,8 @@ pub(crate) fn progress_set_batch_total(
         };
         total = total.saturating_add(size);
     }
-    if let Some((progress, _)) = cx.progress_slot() {
-        progress
-            .lock()
-            .expect("progress lock")
-            .set_batch_total(total);
+    if let Some(progress) = cx.progress_handle() {
+        progress.set_batch_total(total);
     }
     Ok(())
 }
@@ -469,8 +466,8 @@ pub(crate) fn add_batch_entry_sequential(
     match *entry {
         BatchEntry::Bytes { name, data, level } => add_bytes(cx, name, data, level),
         BatchEntry::File { path, name, level } => match name {
-            Some(name) => add_as(cx, path, name, level),
-            None => add(cx, path, level),
+            Some(name) => add_path_as(cx, path, name, level),
+            None => add_path(cx, path, level),
         },
         BatchEntry::Directory { path, name } => {
             let name = match name {
@@ -481,7 +478,7 @@ pub(crate) fn add_batch_entry_sequential(
                     .to_string_lossy()
                     .into_owned(),
             };
-            add_directory_only(cx, path, &name)
+            add_directory(cx, path, &name)
         }
     }
 }
@@ -492,8 +489,8 @@ pub(crate) fn add_batch_entry_sequential(
 /// not drop the carried encoder for them (doing so desynchronises every
 /// later member of the run).
 pub(crate) fn solid_chain_is_position_derived(cx: &dyn Engine) -> bool {
-    cx.is_rar13()
-        || (cx.is_rar15_to40()
+    cx.family().is_rar13()
+        || (cx.family().is_rar15_to40()
             && crate::version::LegacyCodec::from_unp_ver(cx.write_ctx().solid.rar4_unp_ver)
                 != Some(crate::version::LegacyCodec::Rar29))
 }

@@ -6,7 +6,7 @@ use crate::engine::Engine;
 use crate::error::{RarError, RarResult};
 
 /// Read an entry selected by its archive-order catalog index.
-pub(crate) fn read_at_index_with_options(
+pub(crate) fn read_entry_at(
     cx: &mut dyn Engine,
     target_idx: usize,
     opts: crate::options::ExtractOptions,
@@ -22,7 +22,7 @@ pub(crate) fn read_at_index_with_options(
 }
 
 /// Stream an entry selected by its archive-order catalog index.
-pub(crate) fn read_to_writer_at_index_with_options(
+pub(crate) fn copy_entry_to_index(
     cx: &mut dyn Engine,
     target_idx: usize,
     writer: &mut dyn Write,

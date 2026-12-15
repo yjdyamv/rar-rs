@@ -10,16 +10,12 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use crate::engine::BatchEntry;
 use crate::error::RarResult;
-use crate::write_progress::ProgressTracker;
+use crate::hooks::{CallbackSlot, ProgressFn, ProgressHandle};
 
 use super::{ExtractionReport, RarArchive};
-
-/// The per-run write-progress tracker an extraction loop reports through.
-type ExtractionProgressTracker = Arc<Mutex<ProgressTracker>>;
 
 /// Verify the listed archive-order member indices on the Rayon pool.
 ///
@@ -29,72 +25,56 @@ type ExtractionProgressTracker = Arc<Mutex<ProgressTracker>>;
 /// (progress, cancel) by the worker that produced it.
 #[cfg(feature = "parallel")]
 impl RarArchive {
-    pub(crate) fn verify_indices_parallel(
+    pub(crate) fn verify_members_parallel(
         &mut self,
         indices: &[usize],
         opts: &crate::options::ReadOptions,
     ) -> RarResult<Option<crate::format::shared::extract::members::VerifyBatch>> {
         let projected = opts.clone().into_extract_options();
-        crate::format::shared::extract::members::verify_indices_parallel(self, indices, &projected)
+        crate::format::shared::extract::members::verify_members_parallel(self, indices, &projected)
     }
 }
 
 impl RarArchive {
     /// Read an entry selected by its archive-order catalog index.
-    pub(crate) fn read_at_index_with_options(
+    pub(crate) fn read_entry_at(
         &mut self,
         target_idx: usize,
         opts: crate::options::ExtractOptions,
     ) -> RarResult<Vec<u8>> {
-        crate::format::shared::extract::read::read_at_index_with_options(self, target_idx, opts)
+        crate::format::shared::extract::read::read_entry_at(self, target_idx, opts)
     }
 
     /// Stream an entry selected by its archive-order catalog index.
-    pub(crate) fn read_to_writer_at_index_with_options(
+    pub(crate) fn copy_entry_to_index(
         &mut self,
         target_idx: usize,
         writer: &mut dyn Write,
         opts: crate::options::ExtractOptions,
     ) -> RarResult<u64> {
-        crate::format::shared::extract::read::read_to_writer_at_index_with_options(
-            self, target_idx, writer, opts,
-        )
+        crate::format::shared::extract::read::copy_entry_to_index(self, target_idx, writer, opts)
     }
 
     /// Extract every member, returning what was written and what the
     /// skip-existing policy left untouched.
-    pub(crate) fn extract_all_with(
+    pub(crate) fn extract_all(
         &mut self,
         dest_dir: impl AsRef<Path>,
         opts: crate::options::ExtractOptions,
     ) -> RarResult<ExtractionReport> {
-        crate::format::shared::extract::members::extract_all_with(self, dest_dir, opts)
+        crate::format::shared::extract::members::extract_all(self, dest_dir, opts)
     }
 
-    /// Extract one member selected by its archive-order catalog index.
-    pub(crate) fn extract_at_index_with_options(
-        &mut self,
-        idx: usize,
-        dest_dir: impl AsRef<Path>,
-        opts: crate::options::ExtractOptions,
-    ) -> RarResult<PathBuf> {
-        crate::format::shared::extract::members::extract_at_index_with_options(
-            self, idx, dest_dir, opts,
-        )
-    }
-
-    /// [`Self::extract_at_index_with_options`] recording into a shared
-    /// report, for batch callers.
-    pub(crate) fn extract_index_with_options(
+    /// Extract one member selected by its archive-order catalog index,
+    /// recording the member outcome in `report`.
+    pub(crate) fn extract_entry_at(
         &mut self,
         idx: usize,
         dest_dir: impl AsRef<Path>,
         opts: crate::options::ExtractOptions,
         report: &mut ExtractionReport,
     ) -> RarResult<PathBuf> {
-        crate::format::shared::extract::members::extract_index_with_options(
-            self, idx, dest_dir, opts, report,
-        )
+        crate::format::shared::extract::members::extract_entry_at(self, idx, dest_dir, opts, report)
     }
 
     /// Whether the archive's headers are encrypted (`-hp`).
@@ -112,9 +92,9 @@ impl RarArchive {
     /// [`start_progress`](crate::format::shared::extract::members::start_progress)).
     pub(crate) fn start_extraction_progress(
         &self,
-        on_progress: Option<crate::options::ExtractionProgress>,
+        on_progress: CallbackSlot<ProgressFn>,
         total: u64,
-    ) -> Option<ExtractionProgressTracker> {
+    ) -> Option<ProgressHandle> {
         crate::format::shared::extract::members::start_progress(on_progress, total)
     }
 
@@ -130,7 +110,7 @@ impl RarArchive {
         outcome: RarResult<PathBuf>,
         opts: &crate::options::ExtractOptions,
         report: &mut ExtractionReport,
-        progress: Option<&ExtractionProgressTracker>,
+        progress: Option<&ProgressHandle>,
     ) -> RarResult<()> {
         crate::format::shared::extract::members::record_member_outcome(
             member,
@@ -173,32 +153,32 @@ impl RarArchive {
 
     /// Add a path (file or directory) to the archive, dispatching on the
     /// container family.
-    pub(crate) fn add(&mut self, path: impl AsRef<Path>, compression_level: u8) -> RarResult<()> {
+    pub(crate) fn add_path(
+        &mut self,
+        path: impl AsRef<Path>,
+        compression_level: u8,
+    ) -> RarResult<()> {
         self.with_single_member_progress_slot(|archive| {
-            crate::format::shared::write_ops::add(archive, path, compression_level)
+            crate::format::shared::write_ops::add_path(archive, path, compression_level)
         })
     }
 
-    /// [`Self::add`] under a caller-supplied archive name.
-    pub(crate) fn add_as(
+    /// [`Self::add_path`] under a caller-supplied archive name.
+    pub(crate) fn add_path_as(
         &mut self,
         path: impl AsRef<Path>,
         arcname: &str,
         compression_level: u8,
     ) -> RarResult<()> {
         self.with_single_member_progress_slot(|archive| {
-            crate::format::shared::write_ops::add_as(archive, path, arcname, compression_level)
+            crate::format::shared::write_ops::add_path_as(archive, path, arcname, compression_level)
         })
     }
 
     /// Add a directory entry without recursing into its children.
-    pub(crate) fn add_directory_only(
-        &mut self,
-        path: impl AsRef<Path>,
-        arcname: &str,
-    ) -> RarResult<()> {
+    pub(crate) fn add_directory(&mut self, path: impl AsRef<Path>, arcname: &str) -> RarResult<()> {
         self.with_single_member_progress_slot(|archive| {
-            crate::format::shared::write_ops::add_directory_only(archive, path, arcname)
+            crate::format::shared::write_ops::add_directory(archive, path, arcname)
         })
     }
 

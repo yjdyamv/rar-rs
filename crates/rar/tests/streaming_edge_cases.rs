@@ -94,7 +94,7 @@ mod streamed_x86_regions {
             f.seek(SeekFrom::Start(offset)).unwrap();
             let mut buf = vec![0u8; packed as usize];
             f.read_exact(&mut buf).unwrap();
-            let analysis = rar_rs::internal::analyze_stream(
+            let analysis = rar_rs::internal::codec_bench::analyze_stream(
                 &buf,
                 entry.unpacked_size(),
                 entry.comp_dict_size(),
@@ -704,7 +704,7 @@ mod multivolume_edit_encrypted {
         std::fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| rar_rs::internal::is_staging_name(name))
+            .filter(|name| rar_rs::internal::testing::is_staging_name(name))
             .collect()
     }
 

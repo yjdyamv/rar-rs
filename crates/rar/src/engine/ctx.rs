@@ -32,15 +32,13 @@
 //! a function needs. `docs/ARCHITECTURE.md` describes the seam.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 
 use crate::crypto;
 use crate::detect::ArchiveFamily;
 use crate::error::RarResult;
-use crate::write_progress::ProgressTracker;
+use crate::hooks::{CancelToken, ProgressHandle};
 
-use super::{ArchiveEntry, ArchiveStream, Mode, ReadState, WriteState, cancel_requested};
+use super::{ArchiveStream, EntryMetadata, Mode, ReadState, WriteState};
 
 /// Disjoint borrows of the engine's state.
 ///
@@ -63,15 +61,15 @@ pub(crate) struct Parts<'a> {
     /// Read-side state; `None` when the archive is not open for reading.
     pub read: &'a mut Option<Box<ReadState>>,
     /// The member catalog, in archive order.
-    pub entries: &'a mut Vec<ArchiveEntry>,
+    pub entries: &'a mut Vec<EntryMetadata>,
     /// The underlying stream; `None` before one is opened.
     pub stream: &'a mut Option<Box<dyn ArchiveStream>>,
     /// Every volume of the set, in order.
     pub volume_paths: &'a [PathBuf],
     /// The archive password, when one was supplied.
     pub password: Option<&'a str>,
-    /// The caller's cancellation flag, when one is installed.
-    pub cancel: Option<&'a AtomicBool>,
+    /// The caller's cancellation token, when one is installed.
+    pub cancel: Option<&'a CancelToken>,
 }
 
 impl Parts<'_> {
@@ -106,20 +104,6 @@ pub(crate) trait EngineState {
     fn set_family(&mut self, family: ArchiveFamily);
     /// The archive is open for reading, writing or appending.
     fn mode(&self) -> Mode;
-
-    /// Whether the container is the RAR 1.5–4.x family.
-    fn is_rar15_to40(&self) -> bool;
-    /// Whether the container is the RAR 1.3/1.4 family.
-    fn is_rar13(&self) -> bool;
-    /// Whether the container is any legacy family (RAR 1.3–4.x).
-    fn is_rar13_to40(&self) -> bool {
-        self.is_rar15_to40() || self.is_rar13()
-    }
-    /// Whether the container is the modern RAR5/RAR7 family (`Rar50Plus`).
-    #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
-    fn is_rar50_plus(&self) -> bool {
-        self.family() == ArchiveFamily::Rar5Plus
-    }
 }
 
 /// The member catalog: the ordered entry list and its identity token.
@@ -130,11 +114,11 @@ pub(crate) trait EngineState {
 /// [`EntryId`](crate::EntryId) stay owned here.
 pub(crate) trait CatalogOps {
     /// The member catalog built so far, in archive order.
-    fn entries(&self) -> &[ArchiveEntry];
+    fn entries(&self) -> &[EntryMetadata];
     /// Drop every catalog entry (a scan rebuilds it from scratch).
     fn clear_catalog(&mut self);
     /// Replace the whole catalog (a scan publishes its result at once).
-    fn replace_catalog(&mut self, entries: Vec<ArchiveEntry>);
+    fn replace_catalog(&mut self, entries: Vec<EntryMetadata>);
     /// Rotate the catalog identity token so previously issued [`EntryId`]s
     /// are rejected (see [`ReadState::catalog_token`]).
     ///
@@ -145,7 +129,7 @@ pub(crate) trait CatalogOps {
     /// The single append point: the writer pipelines must not push into the
     /// catalog themselves, so "archive order" and the payload-offset identity
     /// used by [`EntryId`](crate::EntryId) have one owner.
-    fn push_entry(&mut self, entry: ArchiveEntry);
+    fn push_entry(&mut self, entry: EntryMetadata);
 }
 
 /// The underlying archive stream.
@@ -240,22 +224,24 @@ pub(crate) trait VolumeOps {
 pub(crate) trait WriteServices {
     /// Compression worker count for this archive (`-mt`).
     fn effective_threads(&self) -> usize;
-    /// The shared progress tracker and the index of the member currently
-    /// being written, for callers that drive the tracker themselves (the
-    /// parallel waves). `None` when no callback is installed.
-    fn progress_slot(&self) -> Option<(Arc<Mutex<ProgressTracker>>, usize)>;
+    /// The shared progress handle, for callers that drive the tracker
+    /// themselves (the parallel waves). `None` when no callback is installed.
+    fn progress_handle(&self) -> Option<ProgressHandle>;
+    /// The index of the member currently being written.
+    fn progress_member(&self) -> usize;
     /// Point progress reporting at member `index` of the current batch.
     fn set_progress_member(&mut self, index: usize);
     /// Report `done` of `member_total` bytes for the current member.
     fn report_progress(&mut self, done: u64, member_total: u64);
-    /// The caller's cancellation flag, for passing to a spawned worker.
-    fn cancel_token(&self) -> Option<Arc<AtomicBool>>;
-    /// The caller's cancellation flag as a plain view.
-    fn cancel_flag(&self) -> Option<&AtomicBool>;
+    /// The caller's cancellation token, for passing to a spawned worker.
+    fn cancel_token(&self) -> Option<CancelToken>;
     /// Fail with [`RarError::Cancelled`](crate::RarError::Cancelled) when the
-    /// caller's flag has been raised.
+    /// caller's token has been signalled.
     fn check_cancel(&self) -> RarResult<()> {
-        if cancel_requested(self.cancel_flag()) {
+        if self
+            .cancel_token()
+            .is_some_and(|token| token.is_cancelled())
+        {
             return Err(crate::error::RarError::Cancelled);
         }
         Ok(())

@@ -42,7 +42,7 @@ impl RarArchive {
         let path = path.as_ref();
         let mut archive =
             Self::new_for_mode(path.to_path_buf(), Mode::Read, password.map(Password::from));
-        archive.cancel = cancel.map(crate::options::CancelToken::into_arc);
+        archive.cancel = cancel;
         archive
             .read_ctx_mut()
             .extract_options
@@ -82,7 +82,7 @@ impl RarArchive {
         let path = path.as_ref();
         let mut archive =
             Self::new_for_mode(path.to_path_buf(), Mode::Read, password.map(Password::from));
-        archive.cancel = cancel.map(crate::options::CancelToken::into_arc);
+        archive.cancel = cancel;
         archive
             .read_ctx_mut()
             .extract_options

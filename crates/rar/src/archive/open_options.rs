@@ -71,23 +71,6 @@ impl OpenOptions {
         Self::default()
     }
 
-    /// Split into the values the archive shell installs before the scan.
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        Option<Password>,
-        ScanStrategy,
-        Option<u8>,
-        Option<CancelToken>,
-    ) {
-        (
-            self.password,
-            self.scan_strategy,
-            self.max_kdf_strength,
-            self.cancel,
-        )
-    }
-
     /// Install a cancellation token for the open scan and later default
     /// operations through this handle. Per-run options may override it.
     #[must_use]

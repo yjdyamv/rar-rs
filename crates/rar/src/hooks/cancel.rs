@@ -32,7 +32,8 @@ impl CancelToken {
         self.0.store(false, std::sync::atomic::Ordering::Release);
     }
 
-    /// Borrow the underlying atomic flag.
+    /// Borrow the underlying atomic flag. Leaf codec/format entry points that
+    /// predate `CancelToken` can still take a plain flag reference.
     pub fn as_atomic(&self) -> &std::sync::atomic::AtomicBool {
         &self.0
     }

@@ -37,11 +37,10 @@ pub mod rev50;
 
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 
 use crate::detect::{ArchiveFamily, SFX_SCAN_LIMIT, find_archive_start};
 use crate::error::{RarError, RarResult};
-use crate::options::{CancelToken, Password, ProgressHooks};
+use crate::options::{CancelToken, Hooks, Password};
 
 impl From<rar50::Error> for RarError {
     fn from(e: rar50::Error) -> Self {
@@ -64,7 +63,7 @@ impl From<rar50::Error> for RarError {
 #[derive(Clone, Default)]
 pub struct RecoveryOptions {
     pub(crate) password: Option<Password>,
-    pub(crate) hooks: ProgressHooks,
+    pub(crate) hooks: Hooks,
 }
 
 impl RecoveryOptions {
@@ -109,25 +108,13 @@ impl RecoveryOptions {
     }
 
     pub(crate) fn cancel_token(&self) -> Option<CancelToken> {
-        self.hooks.cancel.clone()
-    }
-
-    pub(crate) fn cancel_flag(&self) -> Option<&AtomicBool> {
-        self.hooks.cancel.as_ref().map(CancelToken::as_atomic)
+        self.hooks.cancel_token()
     }
 
     pub(crate) fn progress_callback(&self) -> impl FnMut(u64, u64) {
-        let sink = self.hooks.on_progress.clone();
+        let slot = self.hooks.progress.clone();
         move |done, total| {
-            let Some(sink) = &sink else {
-                return;
-            };
-            let mut guard = sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(callback) = guard.as_mut() {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    callback(done, total);
-                }));
-            }
+            slot.with(|callback| callback(done, total));
         }
     }
 }
@@ -136,8 +123,8 @@ impl std::fmt::Debug for RecoveryOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RecoveryOptions")
             .field("password", &self.password)
-            .field("cancel", &self.hooks.cancel.is_some())
-            .field("progress", &self.hooks.on_progress.is_some())
+            .field("cancel", &self.hooks.has_cancel())
+            .field("progress", &self.hooks.has_progress())
             .finish()
     }
 }
@@ -239,7 +226,8 @@ pub fn repair_archive_with(
     let src = src.as_ref();
     let dst = dst.as_ref();
     let family = archive_family_of(src)?;
-    let cancel = options.cancel_flag();
+    let cancel_token = options.cancel_token();
+    let cancel = cancel_token.as_ref().map(CancelToken::as_atomic);
     let mut progress = options.progress_callback();
     match family {
         ArchiveFamily::Rar15To40 => {
@@ -265,14 +253,13 @@ pub fn repair_archive_with(
         ArchiveFamily::Rar5Plus => {
             let mut input =
                 std::fs::File::open(src).map_err(|e| RarError::io_context_with("open", src, e))?;
-            let (mut staged, mut output) =
-                crate::fs::atomic::StagedFile::create(dst).map_err(|e| {
-                    if e.io_error().is_some() {
-                        RarError::context(format!("create {}", dst.display()), e)
-                    } else {
-                        e
-                    }
-                })?;
+            let (staged, mut output) = crate::fs::atomic::StagedFile::create(dst).map_err(|e| {
+                if e.io_error().is_some() {
+                    RarError::context(format!("create {}", dst.display()), e)
+                } else {
+                    e
+                }
+            })?;
             let (repaired, record_truncated) = rar50::repair_inline_recovery_archive_path(
                 &mut input,
                 &mut output,
@@ -323,7 +310,8 @@ pub fn rebuild_missing_volumes_with(
             "rebuild_missing_volumes_with does not accept a password: .rev recovery volumes are not encrypted with the archive password",
         ));
     }
-    let cancel = options.cancel_flag();
+    let cancel_token = options.cancel_token();
+    let cancel = cancel_token.as_ref().map(CancelToken::as_atomic);
     let mut progress = options.progress_callback();
     rev50::rebuild_missing_volumes_with(first_volume.as_ref(), cancel, Some(&mut progress))
 }

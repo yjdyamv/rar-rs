@@ -19,7 +19,7 @@ use super::layout::{
 use crate::codec::lzss_huff;
 use crate::engine::Engine;
 use crate::engine::MemberPlan;
-use crate::engine::{ArchiveEntry, Mode, STREAM_COMPRESS_THRESHOLD};
+use crate::engine::{EntryMetadata, Mode, STREAM_COMPRESS_THRESHOLD};
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::headers::{
     file_time_extra_record, file_time_extra_record_windows, redirect_extra_bytes,
@@ -178,7 +178,7 @@ pub(crate) fn add_file_rar5(
     };
     let name = name.replace('\\', "/");
 
-    if cx.progress_slot().is_some() {
+    if cx.progress_handle().is_some() {
         cx.report_progress(0, file_size);
     }
 
@@ -204,11 +204,12 @@ pub(crate) fn add_file_rar5(
         // memory regardless of file size. Encrypted STORE is encrypted
         // on the fly with a chained CBC state (also bounded memory).
         crate::format::shared::write_ops::reset_solid_chain(cx);
+        let cancel = cx.cancel_token();
         let (plain_crc, plain_blake) = hash_file(
             path,
             file_size,
             cx.write_ctx().meta.blake2,
-            cx.cancel_flag(),
+            cancel.as_ref().map(crate::hooks::CancelToken::as_atomic),
         )?;
         let fields = MemberFields {
             name: &name,
@@ -491,12 +492,12 @@ pub(crate) fn add_redirect_with_time(
     mtime: u32,
     mtime_ns: Option<u32>,
 ) -> RarResult<()> {
-    if cx.is_rar15_to40() {
+    if cx.family().is_rar15_to40() {
         return Err(RarError::unsupported(
             "redirect members are not supported for RAR4 archives",
         ));
     }
-    if cx.is_rar13() {
+    if cx.family().is_rar13() {
         return Err(RarError::unsupported(
             "redirect members are not supported for RAR 1.3/1.4 archives",
         ));
@@ -566,7 +567,7 @@ pub(crate) fn add_redirect_with_time(
     cx.record_quick_open_entry(&hdr_bytes, 0)?;
     cx.write_block_header(&hdr_bytes)?;
     cx.add_bytes_written(hdr_on_disk);
-    cx.push_entry(ArchiveEntry {
+    cx.push_entry(EntryMetadata {
         header: fh,
         chunks: Vec::new(),
         damaged: false,
@@ -623,7 +624,7 @@ pub(crate) fn write_rar5_dir_entry(
     cx.record_quick_open_entry(&hdr_bytes, 0)?;
     cx.write_block_header(&hdr_bytes)?;
     cx.add_bytes_written(hdr_on_disk);
-    cx.push_entry(ArchiveEntry {
+    cx.push_entry(EntryMetadata {
         header: fh,
         chunks: Vec::new(),
         damaged: false,
@@ -687,16 +688,11 @@ pub(crate) fn add_bytes_rar5(
             // the value used for the header comes from the same rule.
             cx.begin_solid_member();
         }
-        let (member, shared) = match cx.progress_slot() {
-            Some((tracker, member)) => (member, Some(tracker)),
-            None => (0, None),
-        };
+        let member = cx.progress_member();
+        let shared = cx.progress_handle();
         let mut cb = move |done: u64, total: u64| {
             if let Some(shared) = &shared {
-                shared
-                    .lock()
-                    .expect("progress lock")
-                    .report(member, done, total);
+                shared.report(member, done, total);
             }
         };
         let progress: Option<&mut dyn FnMut(u64, u64)> = Some(&mut cb);

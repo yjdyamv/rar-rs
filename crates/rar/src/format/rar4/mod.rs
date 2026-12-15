@@ -18,7 +18,7 @@ mod envelope;
 pub(crate) mod extract;
 mod read;
 pub(crate) mod write;
-use crate::engine::ArchiveEntry;
+use crate::engine::EntryMetadata;
 use crate::error::{RarError, RarResult};
 use crate::format::decode_system_ansi;
 use crate::format::shared::split::{SplitMerge, SplitMergeError};
@@ -214,7 +214,7 @@ impl Rar4VolumeScan {
         stream: &mut (impl Read + Seek),
         volume_index: usize,
         password: Option<&str>,
-        out: &mut Vec<ArchiveEntry>,
+        out: &mut Vec<EntryMetadata>,
         salvage: bool,
     ) -> RarResult<()> {
         // Set when this volume's main header carries MHD_PASSWORD: every
@@ -318,7 +318,7 @@ impl Rar4VolumeScan {
                         is_final: !split_after,
                         extra_data: Vec::new(),
                     };
-                    let entry = ArchiveEntry {
+                    let entry = EntryMetadata {
                         header: fh,
                         chunks: vec![chunk],
                         damaged: block.damaged,
@@ -462,7 +462,7 @@ impl Rar4VolumeScan {
     /// Strict scans report it; salvaged ones publish the entry so `l` can list
     /// what the present volumes carry (official does that and exits 0, while
     /// `t`/`x` refuse through the CLI's missing-volume check).
-    pub(crate) fn finish(self, out: &mut Vec<ArchiveEntry>, salvage: bool) -> RarResult<()> {
+    pub(crate) fn finish(self, out: &mut Vec<EntryMetadata>, salvage: bool) -> RarResult<()> {
         match self.merge.take_pending() {
             Some(entry) if salvage => {
                 out.push(entry);
@@ -719,7 +719,7 @@ fn parse_file_header(block: &Rar4Block) -> RarResult<FileHeader> {
     // The writer stamps the running platform (`platform::rar4_host_os`),
     // so 2 and 3 are the pair our own archives carry. The model keeps the raw
     // byte so display can distinguish DOS/OS/2 from Windows;
-    // `ArchiveEntry::host_os` normalizes it onto the shared axis.
+    // `EntryMetadata::host_os` normalizes it onto the shared axis.
     let host_os_u64 = u64::from(host_os);
 
     // Data offset = where this block's data area starts on disk: past the

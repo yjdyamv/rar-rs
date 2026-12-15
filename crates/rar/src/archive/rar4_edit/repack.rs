@@ -536,7 +536,7 @@ pub(crate) fn repack_multivolume_archive(
                 } else if solid {
                     crate::format::rar4::extract::rar4_decode_solid_through(archive, member.index)?
                 } else {
-                    crate::format::shared::extract::read::read_at_index_with_options(
+                    crate::format::shared::extract::read::read_entry_at(
                         archive,
                         member.index,
                         crate::options::ExtractOptions::default(),
@@ -597,7 +597,7 @@ pub(crate) fn repack_multivolume_archive(
                 if staged.entries[index].is_dir() {
                     continue;
                 }
-                crate::format::shared::extract::read::read_at_index_with_options(
+                crate::format::shared::extract::read::read_entry_at(
                     &mut staged,
                     index,
                     crate::options::ExtractOptions::default(),

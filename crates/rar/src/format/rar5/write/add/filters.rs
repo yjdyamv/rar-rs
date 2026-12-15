@@ -89,7 +89,10 @@ pub(super) fn try_auto_filters(
 ) -> RarResult<Option<Vec<u8>>> {
     let variant = crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some());
     let threads = cx.effective_threads();
-    let cancel = cx.cancel_token();
+    let cancel_token = cx.cancel_token();
+    let cancel = cancel_token
+        .as_ref()
+        .map(crate::hooks::CancelToken::as_atomic);
     filter_policy::encode_with_filter_policy(
         data,
         method,
@@ -97,7 +100,7 @@ pub(super) fn try_auto_filters(
         variant,
         cx.write_ctx().compression.filters,
         threads,
-        cancel.as_deref(),
+        cancel,
     )
 }
 
@@ -161,7 +164,10 @@ pub(super) fn try_solid_filters(
             _ => return Ok(None),
         },
     };
-    let cancel = cx.cancel_token();
+    let cancel_token = cx.cancel_token();
+    let cancel = cancel_token
+        .as_ref()
+        .map(crate::hooks::CancelToken::as_atomic);
     let packed = {
         let state = cx
             .write_ctx_mut()
@@ -170,14 +176,7 @@ pub(super) fn try_solid_filters(
             .as_mut()
             .expect("encoder state seeded");
         lzss_huff::encode_with_filters_continue(
-            data,
-            method,
-            dsl,
-            &specs,
-            variant,
-            threads,
-            state,
-            cancel.as_deref(),
+            data, method, dsl, &specs, variant, threads, state, cancel,
         )?
     };
     if packed.len() as u64 >= data.len() as u64 {

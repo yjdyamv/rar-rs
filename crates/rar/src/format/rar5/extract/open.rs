@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-use crate::engine::{ArchiveEntry, Engine, StreamRecord};
+use crate::engine::{Engine, EntryMetadata, StreamRecord};
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::headers::{
     ArchiveHeader, BlockMeta, RawBlock, parse_service_block_name, quick_open,
@@ -25,9 +25,9 @@ use crate::model::{DataChunk, FileHeader};
 /// merging, the entry/chunk ceilings and "STM" ownership behave identically
 /// by volume count.
 struct CatalogBuilder {
-    entries: Vec<ArchiveEntry>,
+    entries: Vec<EntryMetadata>,
     streams: Vec<StreamRecord>,
-    pending: Option<ArchiveEntry>,
+    pending: Option<EntryMetadata>,
     /// Owner of a "STM" record that may appear after its member's final
     /// chunk (in any volume).
     last_file_index: Option<usize>,
@@ -191,7 +191,7 @@ impl CatalogBuilder {
                     }
                 }
             };
-            if crate::engine::cancel_requested(cancel) {
+            if cancel.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
                 return Err(RarError::Cancelled);
             }
             let raw = &meta.raw;
@@ -286,13 +286,13 @@ impl CatalogBuilder {
                             ));
                         }
                     } else if continues_to {
-                        self.pending = Some(ArchiveEntry {
+                        self.pending = Some(EntryMetadata {
                             header: fh,
                             chunks: vec![chunk],
                             damaged: meta.damaged,
                         });
                     } else {
-                        self.entries.push(ArchiveEntry {
+                        self.entries.push(EntryMetadata {
                             header: fh,
                             chunks: vec![chunk],
                             damaged: meta.damaged,
@@ -799,12 +799,16 @@ fn rebuild_catalog_capped(
             // end block, so the walk stops early and the flag goes back to
             // false. Every volume's walk therefore has to report its own
             // verdict instead of the set keeping an earlier `true`.
+            let cancel_token = cx.cancel_token();
+            let cancel = cancel_token
+                .as_ref()
+                .map(crate::hooks::CancelToken::as_atomic);
             let scanned = builder.scan_source(
                 &mut stream,
                 vol_idx,
                 volume_len,
                 cx.password(),
-                cx.cancel_flag(),
+                cancel,
                 salvage,
             );
             saw_end_block = match scanned {
@@ -828,7 +832,10 @@ fn rebuild_catalog_capped(
         // where the skip seek fails on Linux instead of hitting EOF.
         let volume_len = crate::format::shared::stream_len(cx.stream_mut()?)?;
         let password = cx.password().map(str::to_owned);
-        let cancel = cx.cancel_token();
+        let cancel_token = cx.cancel_token();
+        let cancel = cancel_token
+            .as_ref()
+            .map(crate::hooks::CancelToken::as_atomic);
         let start = cx.sfx_offset() + RAR5_SIGNATURE.len() as u64;
         cx.stream_mut()?.seek(SeekFrom::Start(start))?;
         saw_end_block = {
@@ -837,7 +844,7 @@ fn rebuild_catalog_capped(
                 0,
                 volume_len,
                 password.as_deref(),
-                cancel.as_deref(),
+                cancel,
                 salvage,
             );
             match scanned {
@@ -928,7 +935,7 @@ fn rebuild_catalog_capped(
 ///
 /// The payload layout lives in [`crate::format::rar5::headers::quick_open`],
 /// which verifies the entry CRCs and returns `(relative offset, header
-/// bytes)` pairs. Here the cached headers are parsed into [`ArchiveEntry`]s:
+/// bytes)` pairs. Here the cached headers are parsed into [`EntryMetadata`]s:
 /// the `qo_abs` → data-area offset arithmetic, the entry/chunk ceilings and
 /// the header-block checks stay on this side.
 ///
@@ -957,7 +964,7 @@ fn unseal_service_payload(payload: &[u8], key: &[u8; 32]) -> Option<Vec<u8>> {
     Some(plain)
 }
 
-fn parse_quick_open_payload(payload: &[u8], qo_abs: u64) -> RarResult<Vec<ArchiveEntry>> {
+fn parse_quick_open_payload(payload: &[u8], qo_abs: u64) -> RarResult<Vec<EntryMetadata>> {
     parse_quick_open_payload_capped(payload, qo_abs, MAX_CATALOG_ENTRIES)
 }
 
@@ -969,7 +976,7 @@ fn parse_quick_open_payload_capped(
     payload: &[u8],
     qo_abs: u64,
     max_entries: usize,
-) -> RarResult<Vec<ArchiveEntry>> {
+) -> RarResult<Vec<EntryMetadata>> {
     let catalog = quick_open::decode_payload(payload, max_entries)?;
     let mut entries = Vec::with_capacity(catalog.len());
     for (rel, header_bytes) in catalog {
@@ -993,7 +1000,7 @@ fn parse_quick_open_payload_capped(
             is_final: true,
             extra_data: fh.extra_data.clone(),
         };
-        entries.push(ArchiveEntry {
+        entries.push(EntryMetadata {
             header: fh,
             chunks: vec![chunk],
             damaged: false,

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use super::entries::{Entries, Entry, EntryId, EntryMatches};
 use super::metadata::{ArchiveHealth, ArchiveInfo};
 use super::open_options::{OpenOptions, RecoveryRecord, SalvageOptions};
-use super::{ArchiveEntry, ExtractionReport, RarArchive};
+use super::{EntryMetadata, ExtractionReport, RarArchive};
 use crate::error::{RarError, RarResult};
 use crate::options::{ExtractOptions, ReadOptions, UnpackedLimitPhase, UnpackedSizeBudget};
 
@@ -101,7 +101,7 @@ fn verify_parallel(
     if indices.len() != ids.len() {
         return Ok(None);
     }
-    let Some(results) = reader.archive.verify_indices_parallel(&indices, options)? else {
+    let Some(results) = reader.archive.verify_members_parallel(&indices, options)? else {
         return Ok(None);
     };
     for (idx, result) in results {
@@ -374,7 +374,7 @@ impl ArchiveReader {
     /// all there, but at least one header had to be trusted anyway, so a read
     /// command reports the damage and exits 3.
     pub fn any_damaged(&self) -> bool {
-        self.archive.entries.iter().any(ArchiveEntry::damaged)
+        self.archive.entries.iter().any(EntryMetadata::damaged)
     }
 
     /// Whether the RAR5 main header declares a quick-open record.
@@ -438,14 +438,12 @@ impl ArchiveReader {
     /// Read one member into memory with explicit read options.
     pub fn read_entry_with(&mut self, id: EntryId, options: ReadOptions) -> RarResult<Vec<u8>> {
         options.validate()?;
-        let cancel = options.cancel_arc();
+        let cancel = options.cancel_token();
         self.with_run_cancel_flag(cancel, move |reader| {
             let extract_options = options.into_extract_options();
-            reader.resolve_id(id).and_then(|index| {
-                reader
-                    .archive
-                    .read_at_index_with_options(index, extract_options)
-            })
+            reader
+                .resolve_id(id)
+                .and_then(|index| reader.archive.read_entry_at(index, extract_options))
         })
     }
 
@@ -462,13 +460,13 @@ impl ArchiveReader {
         options: ReadOptions,
     ) -> RarResult<u64> {
         options.validate()?;
-        let cancel = options.cancel_arc();
+        let cancel = options.cancel_token();
         self.with_run_cancel_flag(cancel, move |reader| {
             let extract_options = options.into_extract_options();
             reader.resolve_id(id).and_then(|index| {
                 reader
                     .archive
-                    .read_to_writer_at_index_with_options(index, writer, extract_options)
+                    .copy_entry_to_index(index, writer, extract_options)
             })
         })
     }
@@ -492,12 +490,13 @@ impl ArchiveReader {
         options: ExtractOptions,
     ) -> RarResult<PathBuf> {
         options.validate()?;
-        let cancel = options.cancel_arc();
+        let cancel = options.cancel_token();
         self.with_run_cancel_flag(cancel, move |reader| {
             reader.resolve_id(id).and_then(|index| {
+                let mut report = ExtractionReport::default();
                 reader
                     .archive
-                    .extract_at_index_with_options(index, destination, options)
+                    .extract_entry_at(index, destination, options, &mut report)
             })
         })
     }
@@ -539,7 +538,7 @@ impl ArchiveReader {
         options: ReadOptions,
     ) -> RarResult<VerificationReport> {
         options.validate()?;
-        let cancel = options.cancel_arc();
+        let cancel = options.cancel_token();
         let mut budget = UnpackedSizeBudget::new(options.limits.max_total_unpacked_bytes);
         for &id in ids {
             let entry = self.entry(id)?;
@@ -581,7 +580,7 @@ impl ArchiveReader {
         }
 
         let mut sink = std::io::sink();
-        let bytes_sink = options.hooks.on_member_bytes.clone();
+        let bytes_sink = options.hooks.member_progress.clone();
 
         for &id in ids {
             // Verification decodes into `sink`; wrap it so a progress display
@@ -596,7 +595,7 @@ impl ArchiveReader {
                 ),
                 Err(_) => (0, 0),
             };
-            let mut counted = crate::extract_progress::MemberByteCounter::new(
+            let mut counted = crate::hooks::MemberByteCounter::new(
                 &mut sink,
                 bytes_sink.clone(),
                 index,
@@ -607,10 +606,7 @@ impl ArchiveReader {
                     // The byte counter stops one byte short (the CRC check has
                     // not run yet); a clean decode is the member's completion.
                     drop(counted);
-                    crate::extract_progress::report_member_done(
-                        &options.hooks.on_progress,
-                        member_size,
-                    );
+                    crate::hooks::report_member_done(&options.hooks.progress, member_size);
                 }
                 Err(error) => {
                     if matches!(error, RarError::Cancelled) {
@@ -660,7 +656,7 @@ impl ArchiveReader {
     /// Extract all archive entries with safe default options.
     pub fn extract_all(&mut self, destination: impl AsRef<Path>) -> RarResult<ExtractionReport> {
         self.archive
-            .extract_all_with(destination, ExtractOptions::default())
+            .extract_all(destination, ExtractOptions::default())
     }
 
     /// Extract all archive entries with explicit options, returning what was
@@ -671,9 +667,9 @@ impl ArchiveReader {
         options: ExtractOptions,
     ) -> RarResult<ExtractionReport> {
         options.validate()?;
-        let cancel = options.cancel_arc();
+        let cancel = options.cancel_token();
         self.with_run_cancel_flag(cancel, move |reader| {
-            reader.archive.extract_all_with(destination, options)
+            reader.archive.extract_all(destination, options)
         })
     }
 
@@ -707,7 +703,7 @@ impl ArchiveReader {
         options: ExtractOptions,
     ) -> RarResult<ExtractionReport> {
         options.validate()?;
-        let cancel = options.cancel_arc();
+        let cancel = options.cancel_token();
         self.with_run_cancel_flag(cancel, |reader| {
             reader.extract_ids_inner(ids, destination, options)
         })
@@ -741,24 +737,21 @@ impl ArchiveReader {
         if indexes.len() == self.archive.entries.len()
             && indexes.iter().enumerate().all(|(i, &idx)| i == idx)
         {
-            return self.archive.extract_all_with(destination, options);
+            return self.archive.extract_all(destination, options);
         }
 
         let progress = self
             .archive
-            .start_extraction_progress(options.hooks.on_progress.clone(), budget.total());
+            .start_extraction_progress(options.hooks.progress.clone(), budget.total());
         let mut report = ExtractionReport::default();
         for &id in ids {
             // Resolve freshly per member: the first extraction can rebuild a
             // quick-open catalog, which may reorder the indexes.
             let index = self.resolve_id(id)?;
             let entry = self.archive.entries[index].clone();
-            let outcome = self.archive.extract_index_with_options(
-                index,
-                destination,
-                options.clone(),
-                &mut report,
-            );
+            let outcome =
+                self.archive
+                    .extract_entry_at(index, destination, options.clone(), &mut report);
             // Keyed by the catalog index, not the position in `ids`:
             // `ExtractionFailure::index` is documented as the member's
             // archive-order position, and it is unique within the run too, so
@@ -823,17 +816,17 @@ impl ArchiveReader {
     /// handle-level [`OpenOptions::with_cancel`] token).
     fn with_run_cancel_flag<T>(
         &mut self,
-        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        cancel: Option<crate::hooks::CancelToken>,
         run: impl FnOnce(&mut Self) -> RarResult<T>,
     ) -> RarResult<T> {
         let previous = cancel.map(|flag| {
             let previous = self.archive.cancel.clone();
-            self.archive.set_cancel_flag(Some(flag));
+            self.archive.set_cancel_token(Some(flag));
             previous
         });
         let result = run(self);
         if let Some(previous) = previous {
-            self.archive.set_cancel_flag(previous);
+            self.archive.set_cancel_token(previous);
         }
         result
     }

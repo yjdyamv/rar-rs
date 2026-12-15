@@ -19,7 +19,7 @@ use crate::error::{RarError, RarResult};
 /// Ceiling on how many entries a catalog may hold. A full scan's entry count
 /// is bounded only by the physical archive size, and the quick-open payload
 /// can describe millions of small entries; neither may expand into multi-GiB
-/// allocation of `ArchiveEntry`/`FileHeader` objects. The bound is far above
+/// allocation of `EntryMetadata`/`FileHeader` objects. The bound is far above
 /// any real archive, so only hand-made inputs are rejected.
 pub(crate) const MAX_CATALOG_ENTRIES: usize = 1_000_000;
 
@@ -61,7 +61,7 @@ pub(crate) fn check_chunk_cap(count: usize, max: usize, member: &str) -> RarResu
 /// decoded bytes.
 #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
 pub(crate) fn supports_parallel_extract(cx: &dyn Engine) -> bool {
-    !cx.is_rar13()
+    !cx.family().is_rar13()
 }
 
 /// Maximum packed bytes accepted when the payload must be aggregated in
@@ -84,7 +84,7 @@ pub(crate) fn max_packed_bytes(cx: &dyn Engine) -> u64 {
 /// only RAR5 has one — the legacy families always scan, so this is a no-op
 /// for them. The family reference stays in this dispatcher.
 pub(crate) fn ensure_full_catalog(cx: &mut dyn Engine) -> RarResult<()> {
-    if cx.is_rar13_to40() {
+    if cx.family().is_rar13_to40() {
         return Ok(());
     }
     crate::format::rar5::extract::open::ensure_full_catalog(cx)
@@ -92,7 +92,7 @@ pub(crate) fn ensure_full_catalog(cx: &mut dyn Engine) -> RarResult<()> {
 
 /// Decode member `idx` to memory, honoring the family's solid chains.
 pub(crate) fn decode_entry_at(cx: &mut dyn Engine, idx: usize) -> RarResult<Vec<u8>> {
-    if cx.is_rar13_to40() {
+    if cx.family().is_rar13_to40() {
         return crate::format::rar4::extract::decode_rar4_at(cx, idx);
     }
     if crate::format::rar5::extract::solid::is_solid_chain_member(cx, idx) {
@@ -108,7 +108,7 @@ pub(crate) fn decode_entry_to(
     idx: usize,
     writer: &mut dyn std::io::Write,
 ) -> RarResult<u64> {
-    if cx.is_rar13_to40() {
+    if cx.family().is_rar13_to40() {
         return crate::format::rar4::extract::decode_rar4_to(cx, idx, writer);
     }
     if crate::format::rar5::extract::solid::is_solid_chain_member(cx, idx) {

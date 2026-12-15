@@ -73,10 +73,10 @@ pub mod error;
 // per-family container code (`format`). Kept below both so neither has to
 // depend on the other.
 mod engine;
-// In-flight per-member byte counter shared by disk extraction and
-// verification (display-only progress; see `with_member_progress`).
-mod extract_progress;
 mod fs;
+// Cancellation, panic-isolated callback slots and progress tracking shared by
+// every option surface and operation.
+mod hooks;
 // Generic `std::io` helpers owned by no single layer, so that the public
 // `codec` never has to reach into `fs` for one loop.
 mod io_util;
@@ -118,7 +118,9 @@ pub mod version;
 #[doc(hidden)]
 pub mod vint;
 pub mod wire;
-mod write_progress;
+// Shared input value types (`CompressionLevel`, `SolidMode`), defined below
+// `archive` so `format`/`engine` can name them without raw primitives.
+mod values;
 
 pub use archive::{
     AppendOptions, ArchiveEditor, ArchiveHealth, ArchiveInfo, ArchiveOrigin, ArchiveReader,
@@ -173,31 +175,46 @@ pub use version::{ArchiveFamily, ArchiveVersion, Codec};
 /// inline RR insertion) are format-level work and live in [`wire`] instead.
 #[doc(hidden)]
 pub mod internal {
-    /// The `analyze_stream` example walks one member's block tables.
-    pub use crate::codec::modern::lzss_huff::decode::{
-        BlockStat, StreamAnalysis, TraceSymbol, analyze_stream,
-    };
-    /// The five benchmark examples continue a parallel encode across calls.
-    #[cfg(feature = "parallel")]
-    pub use crate::codec::modern::lzss_huff::encode::EncoderState;
-    /// The no-options packer the codec's own tests and the timing examples use
-    /// when they want bytes and nothing else.
-    pub use crate::codec::modern::lzss_huff::encode::encode_raw;
-    /// The entry points the timing examples drive directly, and the filter-probe
-    /// vocabulary their signatures name ([`FilterSpec`] would otherwise be a
-    /// private type in a public signature).
-    pub use crate::codec::modern::lzss_huff::encode::{
-        FilterSpec, encode_chunked_mt, encode_with_auto_delta_filter, encode_with_auto_x86_filter,
-        encode_with_filters_continue, encode_with_filters_mt,
-    };
-    /// The CLI's transactional replacement of a single archive.
-    pub use crate::fs::atomic::StagedCopy;
-    /// The CLI's transactional replacement of a whole volume set.
-    pub use crate::fs::atomic::StagedVolumeSet;
-    /// Tests filter the library's staging files out of scanned directories.
-    pub use crate::fs::atomic::is_staging_name;
-    /// Volume-set staging must tell a `.rev` companion from a member volume.
-    pub use crate::recovery::rev3::rev_name_belongs_to_set;
+    /// Benchmark/analysis-only codec seams.
+    pub mod codec_bench {
+        /// The `analyze_stream` example walks one member's block tables.
+        pub use crate::codec::modern::lzss_huff::decode::{
+            BlockStat, StreamAnalysis, TraceSymbol, analyze_stream,
+        };
+        /// The five benchmark examples continue a parallel encode across calls.
+        #[cfg(feature = "parallel")]
+        pub use crate::codec::modern::lzss_huff::encode::EncoderState;
+        /// The no-options packer the codec's own tests and timing examples use.
+        pub use crate::codec::modern::lzss_huff::encode::encode_raw;
+        /// The entry points the timing examples drive directly, and the
+        /// filter-probe vocabulary their signatures name.
+        pub use crate::codec::modern::lzss_huff::encode::{
+            FilterSpec, encode_chunked_mt, encode_with_auto_delta_filter,
+            encode_with_auto_x86_filter, encode_with_filters_continue, encode_with_filters_mt,
+        };
+    }
+
+    /// Transactional replacement handles used by the CLI and tests.
+    pub mod staging {
+        /// Replacement of a single archive.
+        pub use crate::archive::staging::StagedVolumeSet;
+        /// Replacement of a single archive file.
+        pub use crate::fs::atomic::StagedCopy;
+    }
+
+    /// Recovery-volume set queries used by CLI diagnostics.
+    pub mod recovery {
+        /// `.rev` recovery volumes present next to the set containing `first`.
+        pub use crate::recovery::rev3::recovery_volumes_of;
+    }
+
+    /// Test helpers for filtering the library's staging files out of scanned
+    /// directories.
+    pub mod testing {
+        /// Whether `path` is a library staging/journal file name.
+        pub use crate::fs::atomic::is_staging_name;
+    }
+
     /// The CLI's `-ts`/`-tl` handling converts between DOS time, local civil
     /// seconds and `SystemTime` with exactly these primitives.
     pub use crate::time;

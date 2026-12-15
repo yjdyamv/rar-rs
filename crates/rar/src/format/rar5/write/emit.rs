@@ -3,8 +3,8 @@
 //! paths.
 
 use crate::crypto;
-use crate::engine::ArchiveEntry;
 use crate::engine::Engine;
+use crate::engine::EntryMetadata;
 use crate::engine::MemberPlan;
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::{
@@ -145,7 +145,7 @@ pub(crate) fn write_file_entry(
             is_final: true,
             extra_data: plan.extra_data.clone(),
         };
-        cx.push_entry(ArchiveEntry {
+        cx.push_entry(EntryMetadata {
             header: FileHeader {
                 data_offset,
                 ..fh_base
@@ -198,7 +198,7 @@ pub(crate) fn write_file_entry(
             is_final: true,
             extra_data: plan.extra_data.clone(),
         };
-        cx.push_entry(ArchiveEntry {
+        cx.push_entry(EntryMetadata {
             header: FileHeader {
                 data_offset,
                 ..fh_base
@@ -294,7 +294,7 @@ pub(super) fn write_split_member(
         let data_offset = cx.stream_mut()?.stream_position()?;
         let volume_index = cx.current_volume_index();
         cx.add_bytes_written(hdr_size);
-        cx.push_entry(ArchiveEntry {
+        cx.push_entry(EntryMetadata {
             header: FileHeader {
                 data_offset,
                 ..fh_base
@@ -508,7 +508,7 @@ pub(super) fn write_split_member(
     // The header's `data_offset` mirrors the first chunk's on-disk
     // offset, like the single-volume and fits-entirely paths.
     let data_offset = chunks.first().map_or(0, |chunk| chunk.data_offset);
-    cx.push_entry(ArchiveEntry {
+    cx.push_entry(EntryMetadata {
         header: FileHeader {
             packed_size: total_packed,
             data_offset,

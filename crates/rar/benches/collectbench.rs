@@ -41,8 +41,8 @@ fn main() {
 
     rar_rs::set_compression_threads(threads);
     let t = Instant::now();
-    let mut seed = rar_rs::internal::EncoderState::default();
-    let packed = rar_rs::internal::encode_chunked_mt(
+    let mut seed = rar_rs::internal::codec_bench::EncoderState::default();
+    let packed = rar_rs::internal::codec_bench::encode_chunked_mt(
         &data,
         level,
         DICT,

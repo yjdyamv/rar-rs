@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 
 /// How extracted members are placed under the destination directory.
@@ -103,7 +105,7 @@ pub struct ExtractOptions {
     pub(crate) file_version_suffix: bool,
     pub(crate) strip_path_prefix: Option<String>,
     pub(crate) error_policy: ExtractErrorPolicy,
-    pub(crate) hooks: ProgressHooks,
+    pub(crate) hooks: Hooks,
     pub(crate) ignore_attributes: bool,
 }
 
@@ -419,9 +421,9 @@ impl ExtractOptions {
         self
     }
 
-    /// Borrow the run's cancellation flag in the crate's internal `Arc` form.
-    pub(crate) fn cancel_arc(&self) -> Option<Arc<AtomicBool>> {
-        self.hooks.cancel_arc()
+    /// The run's cancellation token, when one was installed.
+    pub(crate) fn cancel_token(&self) -> Option<CancelToken> {
+        self.hooks.cancel_token()
     }
 
     /// Whether `other` carries the same extraction policy as `self`.
@@ -514,7 +516,7 @@ impl std::fmt::Debug for ExtractOptions {
             .field("ignore_attributes", &self.ignore_attributes)
             .field(
                 "on_progress",
-                &if self.hooks.on_progress.is_some() {
+                &if self.hooks.has_progress() {
                     "Some(callback)"
                 } else {
                     "None"
@@ -522,7 +524,7 @@ impl std::fmt::Debug for ExtractOptions {
             )
             .field(
                 "on_member_bytes",
-                &if self.hooks.on_member_bytes.is_some() {
+                &if self.hooks.has_member_progress() {
                     "Some(callback)"
                 } else {
                     "None"
@@ -530,7 +532,7 @@ impl std::fmt::Debug for ExtractOptions {
             )
             .field(
                 "cancel",
-                &if self.hooks.cancel.is_some() {
+                &if self.hooks.has_cancel() {
                     "Some(flag)"
                 } else {
                     "None"
@@ -559,7 +561,7 @@ impl Default for ExtractOptions {
             file_version_suffix: false,
             strip_path_prefix: None,
             error_policy: ExtractErrorPolicy::Abort,
-            hooks: ProgressHooks::default(),
+            hooks: Hooks::default(),
             ignore_attributes: false,
         }
     }

@@ -13,8 +13,8 @@ use super::emit::SplitPhase;
 use super::engine::payload_stream;
 use crate::codec::lzss_huff;
 use crate::crypto;
-use crate::engine::ArchiveEntry;
 use crate::engine::Engine;
+use crate::engine::EntryMetadata;
 use crate::engine::MemberPlan;
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::{COMP_METHOD_STORE, FILE_FLAG_CRC32, FILE_FLAG_TIME_UNIX};
@@ -221,10 +221,8 @@ fn write_streamed_payload(
     // The progress destination is read before the stream is borrowed: the
     // writer holds `stream_mut()` and the tracker at the same time, which
     // two `&mut dyn Engine` calls cannot.
-    let (progress_member, progress_shared) = match cx.progress_slot() {
-        Some((tracker, member)) => (member, Some(tracker)),
-        None => (0, None),
-    };
+    let progress_member = cx.progress_member();
+    let progress_shared = cx.progress_handle();
 
     if cx.write_ctx().output.volume_size.is_none() {
         // ── Single-volume ──
@@ -263,7 +261,7 @@ fn write_streamed_payload(
         }
         let stream = cx.stream_mut()?;
         let data_offset = stream.stream_position()? - packed_size;
-        cx.push_entry(ArchiveEntry {
+        cx.push_entry(EntryMetadata {
             header: FileHeader {
                 data_offset,
                 ..fh_base
@@ -588,8 +586,11 @@ pub(super) fn add_file_streaming(
     let mut bytes_read = 0u64;
     let mut packed_size = 0u64;
     let threads = cx.effective_threads();
-    let cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = cx.cancel_token();
-    let cancel_ref = cancel_flag.as_deref();
+    let cancel_token = cx.cancel_token();
+    let cancel_flag = cancel_token
+        .as_ref()
+        .map(crate::hooks::CancelToken::as_atomic);
+    let cancel_ref = cancel_flag;
     let (spill_path, spill_file) = crate::fs::atomic::create_temp(cx.path())?;
     let _spill_guard = SpillGuard(spill_path.clone());
     let mut spill = spill_file;

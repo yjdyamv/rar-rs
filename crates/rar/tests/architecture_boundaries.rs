@@ -334,6 +334,7 @@ fn layers_below_format_do_not_depend_on_it() {
         "src/codec",
         "src/crypto",
         "src/fs",
+        "src/hooks",
         "src/model",
     ] {
         rust_sources_below(&manifest_dir.join(dir), &mut sources);
@@ -345,7 +346,7 @@ fn layers_below_format_do_not_depend_on_it() {
         "src/vint.rs",
         "src/parallel.rs",
         "src/io_util.rs",
-        "src/write_progress.rs",
+        "src/values.rs",
         "src/crc32.rs",
     ] {
         sources.push(manifest_dir.join(file));
@@ -358,10 +359,10 @@ fn layers_below_format_do_not_depend_on_it() {
 }
 
 /// The root vocabulary files are true leaves: `detect`/`version`/`vint`/
-/// `time`/`error`/`platform`/`io_util`/`parallel`/`write_progress`/`crc32`
-/// must not reference any higher layer. (They have no outbound
-/// edges today; a future need must fail here so the ordering is re-reviewed
-/// instead of silently inverted.)
+/// `time`/`error`/`platform`/`io_util`/`parallel`/`crc32`/`hooks`/`values`
+/// must not reference any higher layer. (They have no outbound edges except
+/// `values -> error`; a future need must fail here so the ordering is
+/// re-reviewed instead of silently inverted.)
 #[test]
 fn root_vocabulary_files_stay_leaves() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -378,7 +379,12 @@ fn root_vocabulary_files_stay_leaves() {
         "src/platform.rs",
         "src/io_util.rs",
         "src/parallel.rs",
-        "src/write_progress.rs",
+        "src/hooks/mod.rs",
+        "src/hooks/cancel.rs",
+        "src/hooks/slot.rs",
+        "src/hooks/progress.rs",
+        "src/hooks/member_counter.rs",
+        "src/values.rs",
         "src/crc32.rs",
     ]
     .iter()
@@ -694,7 +700,7 @@ fn serial_arm_is_a_block_in_one_function() {
         "encode_with_filters_continue",
         "encode_with_filters_mt",
         "extract_all_parallel",
-        "verify_indices_parallel",
+        "verify_members_parallel",
     ];
     let mut seen = Vec::new();
     for path in &sources {

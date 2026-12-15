@@ -1,161 +1,50 @@
 //! Writer option types: [`WriterOptions`], [`AppendOptions`] and the
-//! compression/solid/thread value types they use. Progress hooks are owned by
-//! [`WriterHooks`] so the two option surfaces cannot drift apart.
+//! compression/solid/thread value types they use. Callback/cancellation hooks
+//! are owned by the shared `hooks` module so every option surface cannot drift
+//! apart.
 
 use std::fmt;
-use std::sync::Arc;
-use std::sync::Mutex;
 
 use crate::archive::RarArchive;
 use crate::error::{RarError, RarResult};
+use crate::hooks::Hooks;
 pub use crate::options::ThreadCount;
 use crate::options::{
     AppendSettings, CancelToken, CreateOptions, DictionarySize, FilterOptions, Password,
     SolidReset, TimePrecision, WriteMetadataSettings,
 };
+pub use crate::values::{CompressionLevel, SolidMode};
 use crate::version::ArchiveVersion;
 
-/// Shared progress slot so a [`WriterOptions`] value stays reusable and
-/// cloneable; the engine consumes a plain `FnMut`.
-type ProgressSlot = Arc<Mutex<Option<Box<dyn FnMut(u64, u64) + Send>>>>;
-type MemberProgressSlot = Arc<Mutex<Option<crate::write_progress::WriteMemberProgressCallback>>>;
-type VolumeStartSlot = Arc<Mutex<Option<Box<dyn FnMut(u64) -> bool + Send>>>>;
-
-/// Display/cancel hooks shared by [`WriterOptions`] and [`AppendOptions`],
-/// lifted out of the options before option projection, then installed on the
-/// engine once it exists.
-#[derive(Clone, Default)]
-pub(crate) struct WriterHooks {
-    progress: Option<ProgressSlot>,
-    member_progress: Option<MemberProgressSlot>,
-    volume_start: Option<VolumeStartSlot>,
-    cancel: Option<CancelToken>,
-    progress_total: Option<u64>,
-}
-
-impl WriterHooks {
-    pub(crate) fn take(&mut self) -> Self {
-        std::mem::take(self)
+/// Install a writer's callback/cancellation hooks on the archive shell once.
+pub(crate) fn install_writer_hooks(hooks: Hooks, archive: &mut RarArchive) {
+    if let Some(token) = hooks.cancel.clone() {
+        archive.set_cancel_token(Some(token));
     }
-
-    pub(crate) fn install(self, archive: &mut RarArchive) {
-        if let Some(flag) = self.cancel {
-            archive.set_cancel_flag(Some(flag.into_arc()));
-        }
-        if let Some(slot) = self.progress {
-            archive.set_progress_callback(Some(Box::new(move |done, total| {
-                let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some(callback) = guard.as_mut() {
-                    callback(done, total);
-                }
-            })));
-        }
-        if let Some(slot) = self.member_progress {
-            archive.set_member_progress_callback(Some(Box::new(move |index, done, total| {
-                let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some(callback) = guard.as_mut() {
-                    callback(index, done, total);
-                }
-            })));
-        }
-        // The total lives on the progress tracker, so it can only be
-        // installed once a tracker exists; setting it before the callbacks
-        // above would be dropped on the floor.
-        if let Some(total) = self.progress_total {
-            archive.set_progress_total(total);
-        }
-        if let Some(slot) = self.volume_start {
-            archive.set_volume_start_callback(Some(Box::new(move |number| {
-                let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                guard
-                    .as_mut()
-                    .map(|callback| callback(number))
-                    .unwrap_or(true)
-            })));
-        }
+    if hooks.has_progress() {
+        let slot = hooks.progress.clone();
+        archive.set_progress_callback(Some(Box::new(move |done, total| {
+            slot.with(|callback| callback(done, total));
+        })));
     }
-}
-
-/// A validated archive-member compression level in the range `0..=5`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct CompressionLevel(u8);
-
-impl CompressionLevel {
-    /// Store input without compression.
-    pub const STORE: Self = Self(0);
-    /// Fastest compression.
-    pub const FASTEST: Self = Self(1);
-    /// Fast compression.
-    pub const FAST: Self = Self(2);
-    /// Normal compression, used by default.
-    pub const NORMAL: Self = Self(3);
-    /// Good compression.
-    pub const GOOD: Self = Self(4);
-    /// Best compression.
-    pub const BEST: Self = Self(5);
-
-    /// Return the numeric compression level.
-    pub const fn get(self) -> u8 {
-        self.0
+    if hooks.has_member_progress() {
+        let slot = hooks.member_progress.clone();
+        archive.set_member_progress_callback(Some(Box::new(move |index, done, total| {
+            slot.with(|callback| callback(index, done, total));
+        })));
     }
-}
-
-impl Default for CompressionLevel {
-    fn default() -> Self {
-        Self::NORMAL
+    // The total lives on the progress tracker, so it can only be installed
+    // once a tracker exists; setting it before the callbacks above would be
+    // dropped on the floor.
+    if let Some(total) = hooks.progress_total {
+        archive.set_progress_total(total);
     }
-}
-
-impl std::fmt::Display for CompressionLevel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
+    if hooks.has_volume_start() {
+        let slot = hooks.volume_start.clone();
+        archive.set_volume_start_callback(Some(Box::new(move |number| {
+            slot.with(|callback| callback(number)).unwrap_or(true)
+        })));
     }
-}
-
-impl std::str::FromStr for CompressionLevel {
-    type Err = RarError;
-
-    fn from_str(spec: &str) -> Result<Self, Self::Err> {
-        let value: u8 = spec
-            .trim()
-            .parse()
-            .map_err(|_| RarError::invalid_option(format!("invalid compression level: {spec}")))?;
-        Self::try_from(value)
-    }
-}
-
-impl TryFrom<u8> for CompressionLevel {
-    type Error = RarError;
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        if value <= Self::BEST.get() {
-            Ok(Self(value))
-        } else {
-            Err(RarError::invalid_option(format!(
-                "compression level must be in 0..=5, got {value}"
-            )))
-        }
-    }
-}
-
-impl From<CompressionLevel> for u8 {
-    fn from(level: CompressionLevel) -> Self {
-        level.get()
-    }
-}
-
-/// Controls whether and where solid compression chains are reset.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum SolidMode {
-    /// Do not share compression state between members.
-    #[default]
-    Disabled,
-    /// Keep one solid chain across the archive, including volume boundaries.
-    Continuous,
-    /// Reset the solid chain at every volume boundary.
-    PerVolume,
-    /// Reset the solid chain when the next member's extension changes.
-    PerExtension,
 }
 
 /// Options used by [`ArchiveWriter::create_with`](crate::ArchiveWriter::create_with).
@@ -199,7 +88,7 @@ pub struct WriterOptions {
     /// Shared member/archive metadata policy (also used by `AppendOptions`).
     pub(crate) meta: WriteMetadataSettings,
     pub(crate) thread_count: Option<ThreadCount>,
-    pub(crate) hooks: WriterHooks,
+    pub(crate) hooks: Hooks,
 }
 
 impl Default for WriterOptions {
@@ -224,7 +113,7 @@ impl Default for WriterOptions {
             rar4_dict_bits: None,
             meta: WriteMetadataSettings::default(),
             thread_count: None,
-            hooks: WriterHooks::default(),
+            hooks: Hooks::default(),
         }
     }
 }
@@ -544,7 +433,7 @@ impl WriterOptions {
     /// must not block on the writer.
     #[must_use]
     pub fn with_progress(mut self, progress: impl FnMut(u64, u64) + Send + 'static) -> Self {
-        self.hooks.progress = Some(Arc::new(Mutex::new(Some(Box::new(progress)))));
+        self.hooks.with_progress_closure(progress);
         self
     }
 
@@ -556,7 +445,7 @@ impl WriterOptions {
         mut self,
         progress: impl FnMut(usize, u64, u64) + Send + 'static,
     ) -> Self {
-        self.hooks.member_progress = Some(Arc::new(Mutex::new(Some(Box::new(progress)))));
+        self.hooks.with_member_progress_closure(progress);
         self
     }
 
@@ -565,7 +454,7 @@ impl WriterOptions {
     /// compression chunks.
     #[must_use]
     pub fn with_cancel(mut self, cancel: impl Into<CancelToken>) -> Self {
-        self.hooks.cancel = Some(cancel.into());
+        self.hooks.with_cancel_token(cancel);
         self
     }
 
@@ -573,7 +462,7 @@ impl WriterOptions {
     /// volume before it is written; returning `false` cancels the volume set.
     #[must_use]
     pub fn with_volume_start(mut self, prompt: impl FnMut(u64) -> bool + Send + 'static) -> Self {
-        self.hooks.volume_start = Some(Arc::new(Mutex::new(Some(Box::new(prompt)))));
+        self.hooks.with_volume_start_closure(prompt);
         self
     }
 
@@ -766,7 +655,7 @@ pub struct AppendOptions {
     pub(crate) volume_size: Option<u64>,
     /// Shared member/archive metadata policy (also used by `WriterOptions`).
     pub(crate) meta: WriteMetadataSettings,
-    pub(crate) hooks: WriterHooks,
+    pub(crate) hooks: Hooks,
 }
 
 impl AppendOptions {
@@ -811,7 +700,7 @@ impl AppendOptions {
     /// [`WriterOptions::with_progress`].
     #[must_use]
     pub fn with_progress(mut self, progress: impl FnMut(u64, u64) + Send + 'static) -> Self {
-        self.hooks.progress = Some(Arc::new(Mutex::new(Some(Box::new(progress)))));
+        self.hooks.with_progress_closure(progress);
         self
     }
 
@@ -822,14 +711,14 @@ impl AppendOptions {
         mut self,
         progress: impl FnMut(usize, u64, u64) + Send + 'static,
     ) -> Self {
-        self.hooks.member_progress = Some(Arc::new(Mutex::new(Some(Box::new(progress)))));
+        self.hooks.with_member_progress_closure(progress);
         self
     }
 
     /// Install a cooperative cancel flag; see [`WriterOptions::with_cancel`].
     #[must_use]
     pub fn with_cancel(mut self, cancel: impl Into<CancelToken>) -> Self {
-        self.hooks.cancel = Some(cancel.into());
+        self.hooks.with_cancel_token(cancel);
         self
     }
 
@@ -837,7 +726,7 @@ impl AppendOptions {
     /// [`WriterOptions::with_volume_start`].
     #[must_use]
     pub fn with_volume_start(mut self, prompt: impl FnMut(u64) -> bool + Send + 'static) -> Self {
-        self.hooks.volume_start = Some(Arc::new(Mutex::new(Some(Box::new(prompt)))));
+        self.hooks.with_volume_start_closure(prompt);
         self
     }
 

@@ -18,9 +18,9 @@ use crate::format::rar5::{
     BLOCK_TYPE_SERVICE_HEADER,
 };
 use crate::fs::atomic::{copy_prefix, create_temp, install_durable};
+use crate::hooks::ProgressHandle;
 use crate::options::Password;
 use crate::vint;
-use crate::write_progress::ProgressTracker;
 
 use super::*;
 use crate::engine::{
@@ -55,7 +55,7 @@ pub struct RarArchive {
     /// recovery record or patch the wrong offset): `RarArchive::close` and
     /// [`Drop`] both refuse to re-enter it.
     pub(crate) finalize_started: bool,
-    pub(crate) entries: Vec<ArchiveEntry>,
+    pub(crate) entries: Vec<EntryMetadata>,
     /// The archive stream: a file, or any caller-provided seekable
     /// read/write sink (in-memory `Cursor` in tests, stdin/stdout for
     /// future `-si` support).
@@ -98,14 +98,12 @@ pub struct RarArchive {
     pub(crate) recovery_volumes_count: Option<u32>,
     /// All volume file paths (multi-volume archives).
     pub(crate) volume_paths: Vec<PathBuf>,
-    /// Optional progress callback invoked during compression. Since the
+    /// Optional progress handle invoked during compression. Since the
     /// `parallel` feature compresses waves of members concurrently, the
-    /// tracker behind this field aggregates every member's deltas into one
+    /// tracker behind this handle aggregates every member's deltas into one
     /// monotonic stream; the callback observes `(committed, total)` where
-    /// `total` is the whole write operation's input byte count. See
-    /// [`crate::write_progress::ProgressTracker`].
-    pub(crate) progress:
-        Option<std::sync::Arc<std::sync::Mutex<crate::write_progress::ProgressTracker>>>,
+    /// `total` is the whole write operation's input byte count.
+    pub(crate) progress: Option<ProgressHandle>,
     /// Index (into the current batch) of the member being written. Set by
     /// `add_batch` before each sequential member so its per-member progress
     /// is routed to the right tracker slot.
@@ -114,11 +112,10 @@ pub struct RarArchive {
     /// right before a multi-volume write starts it (`-vp` pause hook). Only
     /// the `rar` CLI installs one.
     pub(crate) volume_start: Option<Box<dyn FnMut(u64) -> bool + Send>>,
-    /// Caller-owned cancellation flag: when set to true, long-running
+    /// Caller-owned cancellation token: when set, long-running
     /// create/extract/repair operations abort at their next check point
-    /// with [`crate::RarError::Cancelled`]. Installed with
-    /// [`Self::set_cancel_flag`]; `None` = never cancelled.
-    pub(crate) cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// with [`crate::RarError::Cancelled`]. `None` = never cancelled.
+    pub(crate) cancel: Option<crate::hooks::CancelToken>,
     /// Read-side state (solid decode, extract options, NTFS streams).
     /// Present when the archive is opened for reading or appending.
     /// Boxed: it inlines the decoder's Huffman tables (~19 KiB), and a

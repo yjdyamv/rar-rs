@@ -9,17 +9,15 @@
 //! so there is nothing to implement for it here.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 
 use crate::crypto;
 use crate::detect::ArchiveFamily;
 use crate::engine::{
-    ArchiveEntry, ArchiveStream, CatalogOps, EngineState, HeaderCryptoOps, Mode, Parts, ReadState,
+    ArchiveStream, CatalogOps, EngineState, EntryMetadata, HeaderCryptoOps, Mode, Parts, ReadState,
     StreamOps, VolumeOps, WriteServices, WriteState,
 };
 use crate::error::RarResult;
-use crate::write_progress::ProgressTracker;
+use crate::hooks::{CancelToken, ProgressHandle};
 
 use super::RarArchive;
 
@@ -47,7 +45,7 @@ impl EngineState for RarArchive {
             stream: &mut self.stream,
             volume_paths: &self.volume_paths,
             password: self.password.as_deref(),
-            cancel: self.cancel.as_deref(),
+            cancel: self.cancel.as_ref(),
         }
     }
 
@@ -62,22 +60,10 @@ impl EngineState for RarArchive {
     fn mode(&self) -> Mode {
         self.mode
     }
-
-    fn is_rar15_to40(&self) -> bool {
-        RarArchive::is_rar15_to40(self)
-    }
-
-    fn is_rar13(&self) -> bool {
-        RarArchive::is_rar13(self)
-    }
-
-    fn is_rar50_plus(&self) -> bool {
-        RarArchive::is_rar50_plus(self)
-    }
 }
 
 impl CatalogOps for RarArchive {
-    fn entries(&self) -> &[ArchiveEntry] {
+    fn entries(&self) -> &[EntryMetadata] {
         &self.entries
     }
 
@@ -85,7 +71,7 @@ impl CatalogOps for RarArchive {
         self.entries.clear();
     }
 
-    fn replace_catalog(&mut self, entries: Vec<ArchiveEntry>) {
+    fn replace_catalog(&mut self, entries: Vec<EntryMetadata>) {
         self.entries = entries;
     }
 
@@ -93,7 +79,7 @@ impl CatalogOps for RarArchive {
         RarArchive::reset_catalog_token(self)
     }
 
-    fn push_entry(&mut self, entry: ArchiveEntry) {
+    fn push_entry(&mut self, entry: EntryMetadata) {
         self.entries.push(entry);
     }
 }
@@ -216,8 +202,12 @@ impl WriteServices for RarArchive {
         RarArchive::effective_threads(self)
     }
 
-    fn progress_slot(&self) -> Option<(Arc<Mutex<ProgressTracker>>, usize)> {
-        self.progress.clone().map(|p| (p, self.progress_member))
+    fn progress_handle(&self) -> Option<ProgressHandle> {
+        self.progress.clone()
+    }
+
+    fn progress_member(&self) -> usize {
+        self.progress_member
     }
 
     fn set_progress_member(&mut self, index: usize) {
@@ -225,25 +215,21 @@ impl WriteServices for RarArchive {
     }
 
     fn report_progress(&mut self, done: u64, member_total: u64) {
-        if let Some((progress, member)) = self.progress_slot() {
-            let mut tracker = progress.lock().expect("progress lock");
-            tracker.report(member, done, member_total);
+        if let Some(progress) = self.progress.clone() {
+            let member = self.progress_member;
+            progress.report(member, done, member_total);
             // Several writers (RAR4, the legacy codecs) only report a
             // member's first and last byte; completing here keeps their
             // display lines from staying open without adding an explicit
             // `complete` call to every codec path.
             if done >= member_total {
-                tracker.complete(member, member_total);
+                progress.complete(member, member_total);
             }
         }
     }
 
-    fn cancel_token(&self) -> Option<Arc<AtomicBool>> {
+    fn cancel_token(&self) -> Option<CancelToken> {
         self.cancel.clone()
-    }
-
-    fn cancel_flag(&self) -> Option<&AtomicBool> {
-        self.cancel.as_deref()
     }
 
     fn record_quick_open_entry(&mut self, header_bytes: &[u8], packed_run: u64) -> RarResult<()> {

@@ -281,7 +281,7 @@ pub(crate) fn read_packed_data(cx: &mut dyn Engine, idx: usize) -> RarResult<Dec
         },
         || {
             if p.cancel
-                .is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+                .is_some_and(crate::hooks::CancelToken::is_cancelled)
             {
                 return Err(RarError::Cancelled);
             }

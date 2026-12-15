@@ -566,22 +566,23 @@ fn staged_file_drops_its_temp_when_uncommitted() {
 /// A failed install (here: the destination is a directory) keeps the
 /// staged file until drop, so a caller can retry or clean it.
 #[test]
-fn staged_file_keeps_the_stage_when_commit_fails() {
+fn staged_file_sweeps_the_stage_when_commit_fails() {
     use std::io::Write;
 
     let dir = tempfile::tempdir().unwrap();
     let dest = dir.path().join("t.rar");
     std::fs::create_dir(&dest).unwrap();
 
-    let (mut staged, mut file) = super::StagedFile::create(&dest).unwrap();
+    let (staged, mut file) = super::StagedFile::create(&dest).unwrap();
     file.write_all(b"new").unwrap();
     drop(file);
     let staged_path = staged.path().to_path_buf();
 
     assert!(staged.commit().is_err());
-    assert!(staged_path.exists(), "the failed stage is kept until drop");
-    drop(staged);
-    assert!(!staged_path.exists());
+    assert!(
+        !staged_path.exists(),
+        "the failed commit sweeps its stage immediately"
+    );
     assert!(dest.is_dir(), "the destination must stay untouched");
 }
 
@@ -593,7 +594,7 @@ fn staged_file_commits_over_the_destination() {
     let dest = dir.path().join("archive.rar");
     std::fs::write(&dest, b"original").unwrap();
 
-    let (mut staged, mut file) = super::StagedFile::create(&dest).unwrap();
+    let (staged, mut file) = super::StagedFile::create(&dest).unwrap();
     let staged_path = staged.path().to_path_buf();
     file.write_all(b"durable").unwrap();
     drop(file);
@@ -612,7 +613,7 @@ fn staged_copy_installs_the_copy_over_the_original() {
     std::fs::write(&dest, b"original").unwrap();
 
     let staged_path = {
-        let mut staged = super::StagedCopy::create(&dest).unwrap();
+        let staged = super::StagedCopy::create(&dest).unwrap();
         assert_eq!(std::fs::read(staged.path()).unwrap(), b"original");
         std::fs::write(staged.path(), b"updated").unwrap();
         let staged_path = staged.path().to_path_buf();
@@ -643,23 +644,24 @@ fn staged_copy_drops_uncommitted_copies() {
     assert!(!staged_path.exists());
 }
 
-/// A failed commit keeps the staged copy until drop, so a caller can
-/// retry or clean it, and never touches the original.
+/// A failed commit sweeps the staged copy immediately and never touches the
+/// original.
 #[test]
-fn staged_copy_keeps_the_stage_when_commit_fails() {
+fn staged_copy_sweeps_the_stage_when_commit_fails() {
     let dir = tempfile::tempdir().unwrap();
     let dest = dir.path().join("archive.rar");
     std::fs::write(&dest, b"original").unwrap();
 
-    let mut staged = super::StagedCopy::create(&dest).unwrap();
+    let staged = super::StagedCopy::create(&dest).unwrap();
     let staged_path = staged.path().to_path_buf();
     std::fs::remove_file(&dest).unwrap();
     std::fs::create_dir(&dest).unwrap();
 
     assert!(staged.commit().is_err());
-    assert!(staged_path.exists(), "the failed stage is kept until drop");
-    drop(staged);
-    assert!(!staged_path.exists());
+    assert!(
+        !staged_path.exists(),
+        "the failed commit sweeps its stage immediately"
+    );
     assert!(dest.is_dir(), "the destination must stay untouched");
 }
 
@@ -754,8 +756,6 @@ fn staged_set_failed_commit_cleans_the_staged_files() {
     std::fs::remove_file(&second_staged).unwrap();
 
     assert!(set.commit().is_err());
-    // The failed set keeps its staged files until drop cleans them.
-    drop(set);
     assert_eq!(std::fs::read(&first).unwrap(), b"old-1");
     assert_eq!(std::fs::read(&second).unwrap(), b"old-2");
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
@@ -808,7 +808,6 @@ fn staged_set_failed_commit_restores_a_parked_original() {
     std::fs::remove_file(&staged).unwrap();
 
     assert!(set.commit().is_err());
-    drop(set);
     assert_eq!(std::fs::read(&final_path).unwrap(), b"damaged");
     assert!(!parked.exists(), "the parked copy must be moved back");
 }
@@ -919,7 +918,6 @@ fn staged_set_park_rename_failure_restores_earlier_parks() {
     set.park(&missing, missing_parked.clone());
 
     assert!(set.commit().is_err());
-    drop(set);
     assert_eq!(std::fs::read(&first).unwrap(), b"damaged-1");
     assert!(
         !first_parked.exists(),

@@ -8,7 +8,7 @@
 //! here once so the two families cannot drift; each family maps
 //! [`SplitMergeError`] to its own message.
 
-use crate::engine::ArchiveEntry;
+use crate::engine::EntryMetadata;
 use crate::format::shared::extract::MAX_MEMBER_CHUNKS;
 
 /// Why a fragment could not be merged.
@@ -33,7 +33,7 @@ pub(crate) enum SplitMergeError {
 
 /// Merge state for one volume-set scan.
 pub(crate) struct SplitMerge {
-    pending: Option<ArchiveEntry>,
+    pending: Option<EntryMetadata>,
     /// Ceiling on the chunks one member may accumulate (see
     /// [`MAX_MEMBER_CHUNKS`]). A field rather than the constant directly so a
     /// test can drive the bound without materialising a million fragments.
@@ -61,10 +61,10 @@ impl SplitMerge {
     /// untouched.
     pub(crate) fn push(
         &mut self,
-        entry: ArchiveEntry,
+        entry: EntryMetadata,
         split_before: bool,
         split_after: bool,
-    ) -> Result<Option<ArchiveEntry>, SplitMergeError> {
+    ) -> Result<Option<EntryMetadata>, SplitMergeError> {
         if split_before {
             let Some(pending) = self.pending.as_mut() else {
                 return Err(SplitMergeError::ContinuationWithoutStart {
@@ -117,7 +117,7 @@ impl SplitMerge {
     /// The member whose data continues in the next volume, if any: a
     /// per-member comment block that follows a volume's last fragment
     /// belongs to it.
-    pub(crate) fn pending_mut(&mut self) -> Option<&mut ArchiveEntry> {
+    pub(crate) fn pending_mut(&mut self) -> Option<&mut EntryMetadata> {
         self.pending.as_mut()
     }
 
@@ -125,7 +125,7 @@ impl SplitMerge {
     /// publish it truncated (its header still carries the name, size and
     /// time), which is how official `l` lists an incomplete set instead of
     /// printing an error and nothing else.
-    pub(crate) fn take_pending(mut self) -> Option<ArchiveEntry> {
+    pub(crate) fn take_pending(mut self) -> Option<EntryMetadata> {
         self.pending.take()
     }
 
@@ -151,8 +151,8 @@ mod tests {
         packed: u64,
         crc: u32,
         unpacked: u64,
-    ) -> ArchiveEntry {
-        ArchiveEntry {
+    ) -> EntryMetadata {
+        EntryMetadata {
             header: FileHeader {
                 name: name.to_string(),
                 packed_size: packed,

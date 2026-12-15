@@ -19,7 +19,6 @@ use std::io::Write;
 
 use crate::crypto;
 use crate::crypto::ENCR_IV_SIZE;
-use crate::detect::ArchiveFamily;
 use crate::engine::WriteState;
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::read_write_create;
@@ -30,22 +29,22 @@ use super::{PendingCommit, RarArchive, cancel_requested};
 impl RarArchive {
     /// Whether the container is the legacy RAR 1.5–4.x family.
     pub(crate) fn is_rar15_to40(&self) -> bool {
-        self.family == ArchiveFamily::Rar15To40
+        self.family.is_rar15_to40()
     }
 
     /// Whether the container is the RAR 1.3/1.4 family.
     pub(crate) fn is_rar13(&self) -> bool {
-        self.family == ArchiveFamily::Rar13To14
+        self.family.is_rar13()
     }
 
     /// Whether the container is any legacy family (RAR 1.3–4.x).
     pub(crate) fn is_rar13_to40(&self) -> bool {
-        self.is_rar15_to40() || self.is_rar13()
+        self.family.is_rar13_to40()
     }
 
-    /// Whether the container is the modern RAR5/RAR7 family (`Rar50Plus`).
+    /// Whether the container is the modern RAR5/RAR7 family (`Rar5Plus`).
     pub(crate) fn is_rar50_plus(&self) -> bool {
-        self.family == ArchiveFamily::Rar5Plus
+        self.family.is_rar5_plus()
     }
 
     /// Verify the password against a parsed archive-encryption (header
@@ -220,7 +219,7 @@ impl RarArchive {
     /// Check the cancellation flag; returns [`crate::RarError::Cancelled`]
     /// when the caller requested an abort.
     pub(crate) fn check_cancel(&self) -> RarResult<()> {
-        if cancel_requested(self.cancel.as_deref()) {
+        if cancel_requested(self.cancel.as_ref()) {
             return Err(RarError::Cancelled);
         }
         Ok(())
@@ -250,10 +249,7 @@ impl RarArchive {
     pub(crate) fn report_rewrite_progress(&mut self, processed: u64, total: u64) {
         if let Some(progress) = self.progress.clone() {
             let member = self.progress_member;
-            progress
-                .lock()
-                .expect("progress lock")
-                .report(member, processed, total);
+            progress.report(member, processed, total);
         }
     }
 }

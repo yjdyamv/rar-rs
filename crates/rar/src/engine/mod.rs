@@ -4,7 +4,7 @@
 //! the object the public facades drive) and [`crate::format`] (the per-family
 //! container code). The per-family readers and writers have to name the state
 //! an open archive carries ([`ReadState`], [`WriteState`]), the entry types
-//! ([`ArchiveEntry`], [`BatchEntry`]) and a handful of limits — so those live
+//! ([`EntryMetadata`], [`BatchEntry`]) and a handful of limits — so those live
 //! here rather than in `archive`, and `archive` implements the per-family
 //! operations on top instead of the other way round.
 //!
@@ -24,9 +24,9 @@ pub(crate) use ctx::{
 };
 pub use discovery::discover_volumes;
 pub(crate) use entry::BatchEntry;
-pub use entry::{ArchiveEntry, Checksum, EntryKind, EntryMetadata, RawTimes, StreamInfo};
 #[cfg(feature = "parallel")]
 pub(crate) use entry::{BatchPrepareCtx, PreparedEntry};
+pub use entry::{Checksum, EntryKind, EntryMetadata, RawTimes, StreamInfo};
 pub(crate) use plan::MemberPlan;
 pub(crate) use state::{
     CompressionSettings, DecryptedPayload, LegacyDecoder, LegacySolidEncoder, LocatorState,
@@ -51,7 +51,7 @@ pub(crate) const STREAM_COMPRESS_THRESHOLD: u64 = 64 * 1024 * 1024;
 pub trait ArchiveStream: Read + Write + Seek {}
 impl<T: Read + Write + Seek> ArchiveStream for T {}
 
-/// True when the caller-owned cancellation flag has been raised.
-pub(crate) fn cancel_requested(cancel: Option<&std::sync::atomic::AtomicBool>) -> bool {
-    cancel.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+/// True when the caller-owned cancellation token has been signalled.
+pub(crate) fn cancel_requested(cancel: Option<&crate::hooks::CancelToken>) -> bool {
+    cancel.is_some_and(crate::hooks::CancelToken::is_cancelled)
 }

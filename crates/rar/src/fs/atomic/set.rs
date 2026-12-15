@@ -74,7 +74,7 @@ impl StagedSet {
     /// Install every tracked file as one journaled commit. On failure the
     /// set is rolled back and its staged files are kept (still uncommitted)
     /// until drop.
-    pub(crate) fn commit(&mut self) -> RarResult<()> {
+    pub(crate) fn commit(mut self) -> RarResult<()> {
         let result = commit_files_impl(&self.parent, &self.base, &self.install, &[], &self.parks);
         if result.is_ok() {
             self.committed = true;

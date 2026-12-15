@@ -571,7 +571,7 @@ pub(crate) fn repair_legacy_archive_path_with_control(
     report_progress(0, total);
     // Keep the write atomic: stage next to the destination, then rename.
     use std::io::Write;
-    let (mut staged, mut file) =
+    let (staged, mut file) =
         crate::fs::atomic::StagedFile::create(dst).map_err(|e| annotate_staged_io(dst, e))?;
     file.write_all(&rebuilt)
         .map_err(|e| RarError::io_context_with("write", dst, e))?;

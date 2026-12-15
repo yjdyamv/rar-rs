@@ -1815,7 +1815,7 @@ fn rar4_writer_comment_precedes_a_directory_first_member() {
         )
         .unwrap();
         archive.set_rar4_writer_comment(Some(b"queued comment".to_vec()));
-        archive.add(&sub, 0).unwrap();
+        archive.add_path(&sub, 0).unwrap();
         archive.add_bytes("a.txt", b"data", 0).unwrap();
         archive.close().unwrap();
     }
@@ -1879,7 +1879,7 @@ fn writer_filter_policy_controls_member_filters() {
         // (`-m1`..`-m3`) emit one whole-member E8E9 record instead (see
         // `filter_policy.rs`), which is deliberately not what this test is
         // about.
-        archive.add(&src, 4).unwrap();
+        archive.add_path(&src, 4).unwrap();
         archive.close().unwrap();
 
         let mut archive = RarArchive::open(&path).unwrap();
@@ -1977,8 +1977,8 @@ fn writer_solid_chain_applies_member_filters_and_stays_solid() {
             },
         )
         .unwrap();
-        archive.add(&first, 3).unwrap();
-        archive.add(&second, 3).unwrap();
+        archive.add_path(&first, 3).unwrap();
+        archive.add_path(&second, 3).unwrap();
         archive.close().unwrap();
 
         let mut archive = RarArchive::open(&path).unwrap();

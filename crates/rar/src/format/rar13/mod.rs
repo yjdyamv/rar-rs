@@ -13,7 +13,7 @@ pub(crate) mod write;
 use std::io::{Read, Seek, SeekFrom};
 
 use crate::detect::RAR13_SIGNATURE;
-use crate::engine::ArchiveEntry;
+use crate::engine::EntryMetadata;
 use crate::error::{RarError, RarResult};
 use crate::format::shared::extract::{MAX_CATALOG_ENTRIES, check_entry_cap};
 use crate::model::{DataChunk, FileHeader};
@@ -53,7 +53,7 @@ pub(crate) const FILE_HEAD_BASE_SIZE: usize = 21;
 pub(crate) struct Volume {
     pub flags: u8,
     pub extra: Vec<u8>,
-    pub entries: Vec<ArchiveEntry>,
+    pub entries: Vec<EntryMetadata>,
 }
 
 /// Decode a DOS-era member name: valid UTF-8 passes through, otherwise the
@@ -150,7 +150,7 @@ pub(crate) fn parse_volume(
             comment,
             ..Default::default()
         };
-        entries.push(ArchiveEntry {
+        entries.push(EntryMetadata {
             header,
             chunks: vec![DataChunk {
                 volume_index: 0,

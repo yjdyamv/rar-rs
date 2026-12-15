@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
-use crate::write_progress::ProgressTracker;
+use crate::hooks::ProgressHandle;
 
 /// Wraps a writer and counts the bytes written through it.
 pub(crate) struct CountingWriter<'a> {
@@ -45,7 +45,7 @@ pub(crate) struct ProgressWriter<'a> {
     pub(crate) total: u64,
     pub(crate) written: u64,
     pub(crate) member: usize,
-    pub(crate) progress: Option<std::sync::Arc<std::sync::Mutex<ProgressTracker>>>,
+    pub(crate) progress: Option<ProgressHandle>,
 }
 
 impl Write for ProgressWriter<'_> {
@@ -55,10 +55,9 @@ impl Write for ProgressWriter<'_> {
         if let Some(progress) = &self.progress {
             let member = self.member;
             let reached_total = self.written >= self.total;
-            let mut tracker = progress.lock().expect("progress lock");
-            tracker.report(member, self.written, self.total);
+            progress.report(member, self.written, self.total);
             if reached_total {
-                tracker.complete(member, self.total);
+                progress.complete(member, self.total);
             }
         }
         Ok(n)
