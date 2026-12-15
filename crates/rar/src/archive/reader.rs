@@ -15,7 +15,7 @@ use super::entries::{Entries, EntryId, EntryMatches, EntryRef};
 use super::open_options::{OpenOptions, RecoveryRecord, SalvageOptions};
 use super::{ArchiveEntry, ExtractionReport, RarArchive};
 use crate::error::{RarError, RarResult};
-use crate::options::ExtractOptions;
+use crate::options::{ExtractOptions, UnpackedLimitPhase, UnpackedSizeBudget};
 
 /// One member that failed archive verification.
 #[derive(Debug)]
@@ -496,25 +496,9 @@ impl ArchiveReader {
     ) -> RarResult<VerificationReport> {
         options.validate()?;
         let mut ids = Vec::new();
-        let mut total_unpacked = 0u64;
+        let mut budget = UnpackedSizeBudget::new(options.max_total_unpacked_bytes);
         for entry in self.entries().filter(|entry| !entry.is_dir()) {
-            total_unpacked = total_unpacked.checked_add(entry.size()).ok_or_else(|| {
-                RarError::limit_exceeded(
-                    options.max_total_unpacked_bytes.unwrap_or(u64::MAX),
-                    "total unpacked size overflow while verifying archive",
-                )
-            })?;
-            if let Some(limit) = options.max_total_unpacked_bytes
-                && total_unpacked > limit
-            {
-                return Err(RarError::limit_exceeded(
-                    limit,
-                    format!(
-                        "total unpacked size {total_unpacked} exceeds limit while verifying {}",
-                        entry.name()
-                    ),
-                ));
-            }
+            budget.charge(entry.size(), entry.name(), UnpackedLimitPhase::Verifying)?;
             ids.push(entry.id());
         }
         self.verify_ids_with_options(&ids, options)
@@ -527,26 +511,10 @@ impl ArchiveReader {
         options: ExtractOptions,
     ) -> RarResult<VerificationReport> {
         options.validate()?;
-        let mut total_unpacked = 0u64;
+        let mut budget = UnpackedSizeBudget::new(options.max_total_unpacked_bytes);
         for &id in ids {
             let entry = self.entry(id)?;
-            total_unpacked = total_unpacked.checked_add(entry.size()).ok_or_else(|| {
-                RarError::limit_exceeded(
-                    options.max_total_unpacked_bytes.unwrap_or(u64::MAX),
-                    "total unpacked size overflow while verifying archive",
-                )
-            })?;
-            if let Some(limit) = options.max_total_unpacked_bytes
-                && total_unpacked > limit
-            {
-                return Err(RarError::limit_exceeded(
-                    limit,
-                    format!(
-                        "total unpacked size {total_unpacked} exceeds limit while verifying {}",
-                        entry.name()
-                    ),
-                ));
-            }
+            budget.charge(entry.size(), entry.name(), UnpackedLimitPhase::Verifying)?;
         }
 
         let mut failures = Vec::new();
@@ -688,26 +656,10 @@ impl ArchiveReader {
         destination: impl AsRef<Path>,
         options: ExtractOptions,
     ) -> RarResult<ExtractionReport> {
-        let mut total_unpacked = 0u64;
+        let mut budget = UnpackedSizeBudget::new(options.max_total_unpacked_bytes);
         for &id in ids {
             let entry = self.entry(id)?;
-            total_unpacked = total_unpacked.checked_add(entry.size()).ok_or_else(|| {
-                RarError::limit_exceeded(
-                    options.max_total_unpacked_bytes.unwrap_or(u64::MAX),
-                    "total unpacked size overflow",
-                )
-            })?;
-            if let Some(limit) = options.max_total_unpacked_bytes
-                && total_unpacked > limit
-            {
-                return Err(RarError::limit_exceeded(
-                    limit,
-                    format!(
-                        "total unpacked size {total_unpacked} exceeds limit while extracting {}",
-                        entry.name()
-                    ),
-                ));
-            }
+            budget.charge(entry.size(), entry.name(), UnpackedLimitPhase::Extracting)?;
         }
 
         let destination = destination.as_ref();
@@ -726,7 +678,7 @@ impl ArchiveReader {
 
         let progress = self
             .archive
-            .start_extraction_progress(options.on_progress.clone(), total_unpacked);
+            .start_extraction_progress(options.on_progress.clone(), budget.total());
         let mut report = ExtractionReport::default();
         for &id in ids {
             // Resolve freshly per member: the first extraction can rebuild a

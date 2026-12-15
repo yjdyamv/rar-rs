@@ -17,6 +17,7 @@ use crate::engine::{ArchiveEntry, MAX_DICT_SIZE_LOG};
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::{create_temp, replace_file};
 use crate::fs::safe_path::sanitize_archive_path_corrected;
+use crate::options::{UnpackedLimitPhase, UnpackedSizeBudget};
 
 /// Destination resolution outcome for one member; the serial and parallel
 /// extraction paths share it so `-e`, `-o-` and `-or` behave identically.
@@ -604,30 +605,16 @@ pub(crate) fn extract_all_with_options(
         return Ok(report);
     }
 
-    let mut total_unpacked = 0u64;
+    let mut budget = UnpackedSizeBudget::new(opts.max_total_unpacked_bytes);
     let mut report = ExtractionReport::default();
     let entries: Vec<_> = cx.entries().to_vec();
     for (index, entry) in entries.iter().enumerate() {
         cx.check_cancel()?;
-        total_unpacked = total_unpacked
-            .checked_add(entry.header.unpacked_size)
-            .ok_or_else(|| {
-                RarError::limit_exceeded(
-                    opts.max_total_unpacked_bytes.unwrap_or(u64::MAX),
-                    "total unpacked size overflow",
-                )
-            })?;
-        if let Some(limit) = opts.max_total_unpacked_bytes
-            && total_unpacked > limit
-        {
-            return Err(RarError::limit_exceeded(
-                limit,
-                format!(
-                    "total unpacked size {total_unpacked} exceeds limit while extracting {}",
-                    entry.name()
-                ),
-            ));
-        }
+        budget.charge(
+            entry.header.unpacked_size,
+            entry.name(),
+            UnpackedLimitPhase::Extracting,
+        )?;
         let outcome = extract_entry(cx, index, entry, dest, &mut report);
         record_member_outcome(
             index,

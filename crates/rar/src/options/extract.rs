@@ -225,6 +225,76 @@ pub struct ExtractOptions {
     pub ignore_attributes: bool,
 }
 
+/// Which operation is charging the total-unpacked budget, for error text.
+#[derive(Clone, Copy)]
+pub(crate) enum UnpackedLimitPhase {
+    /// Verification (`t` / `verify`).
+    Verifying,
+    /// Extraction (`x` / `e` / single-member extract).
+    Extracting,
+}
+
+impl UnpackedLimitPhase {
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Verifying => "verifying",
+            Self::Extracting => "extracting",
+        }
+    }
+
+    fn overflow_message(self) -> &'static str {
+        match self {
+            Self::Verifying => "total unpacked size overflow while verifying archive",
+            Self::Extracting => "total unpacked size overflow",
+        }
+    }
+}
+
+/// Running sum of declared member sizes checked against
+/// [`ExtractOptions::max_total_unpacked_bytes`].
+///
+/// Every path that walks selected members before writing — whole-archive
+/// extraction, id-filtered extraction and verification — charges this one
+/// accumulator, so overflow and cap semantics stay identical.
+pub(crate) struct UnpackedSizeBudget {
+    total: u64,
+    limit: Option<u64>,
+}
+
+impl UnpackedSizeBudget {
+    pub(crate) fn new(limit: Option<u64>) -> Self {
+        Self { total: 0, limit }
+    }
+
+    pub(crate) fn charge(
+        &mut self,
+        size: u64,
+        member: &str,
+        phase: UnpackedLimitPhase,
+    ) -> RarResult<()> {
+        self.total = self.total.checked_add(size).ok_or_else(|| {
+            RarError::limit_exceeded(self.limit.unwrap_or(u64::MAX), phase.overflow_message())
+        })?;
+        if let Some(limit) = self.limit
+            && self.total > limit
+        {
+            return Err(RarError::limit_exceeded(
+                limit,
+                format!(
+                    "total unpacked size {} exceeds limit while {} {member}",
+                    self.total,
+                    phase.verb()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn total(&self) -> u64 {
+        self.total
+    }
+}
+
 impl ExtractOptions {
     /// Default dictionary cap (`Some(4 GiB)`), like WinRAR, which refuses
     /// archives whose dictionary exceeds 4 GiB (RAR7) unless `-mdx<size>`

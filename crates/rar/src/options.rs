@@ -20,6 +20,7 @@ pub(crate) use dictionary::DEFAULT_RAR7_DICTIONARY_BYTES;
 pub use dictionary::{DictionarySize, parse_dict_bytes, parse_dict_size, parse_dict_size_rar4};
 pub(crate) use dictionary::{MAX_METADATA_BYTES, MAX_RAR7_DICTIONARY_BYTES, MIN_DICTIONARY_BYTES};
 pub use extract::*;
+pub(crate) use extract::{UnpackedLimitPhase, UnpackedSizeBudget};
 pub use password::*;
 pub(crate) use write::{
     CombinationRules, CreateOptions, require_writable_version, validate_combinations,
@@ -125,6 +126,37 @@ mod tests {
         assert_eq!(parse_dict_bytes("127g"), None);
         assert_eq!(parse_dict_bytes("abc"), None);
         assert_eq!(parse_dict_bytes(""), None);
+    }
+
+    #[test]
+    fn unpacked_size_budget_checks_total_and_overflow() {
+        use super::{UnpackedLimitPhase, UnpackedSizeBudget};
+
+        let mut budget = UnpackedSizeBudget::new(Some(10));
+        budget
+            .charge(4, "a.bin", UnpackedLimitPhase::Extracting)
+            .unwrap();
+        budget
+            .charge(6, "b.bin", UnpackedLimitPhase::Verifying)
+            .unwrap();
+        assert_eq!(budget.total(), 10);
+
+        let err = budget
+            .charge(1, "c.bin", UnpackedLimitPhase::Extracting)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("exceeds limit while extracting c.bin")
+        );
+
+        let mut overflow = UnpackedSizeBudget::new(None);
+        overflow
+            .charge(u64::MAX, "a.bin", UnpackedLimitPhase::Verifying)
+            .unwrap();
+        let err = overflow
+            .charge(1, "b.bin", UnpackedLimitPhase::Verifying)
+            .unwrap_err();
+        assert!(err.to_string().contains("overflow while verifying archive"));
     }
 }
 
