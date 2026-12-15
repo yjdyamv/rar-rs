@@ -58,6 +58,22 @@ impl ReadLimits {
         Ok(())
     }
 
+    /// Maximum packed bytes accepted when a payload is aggregated in memory.
+    pub(crate) fn max_packed_bytes(limits: &ReadLimits) -> u64 {
+        limits
+            .max_unpacked_bytes
+            .map(|limit| limit.saturating_add(1 << 20))
+            .unwrap_or(8 * 1024 * 1024 * 1024)
+    }
+
+    /// Maximum packed bytes accepted by the truly streaming STORE path.
+    pub(crate) fn max_stream_packed_bytes(limits: &ReadLimits) -> u64 {
+        limits
+            .max_unpacked_bytes
+            .map(|limit| limit.saturating_add(1 << 20))
+            .unwrap_or(u64::MAX)
+    }
+
     /// Apply the shared read-limit builders to `self`.
     pub(crate) fn set_max_unpacked_bytes(&mut self, limit: Option<u64>) {
         self.max_unpacked_bytes = limit;
@@ -224,11 +240,6 @@ impl ReadOptions {
     /// Whether `other` carries the same read policy as `self`.
     pub fn same_policy_as(&self, other: &Self) -> bool {
         self == other
-    }
-
-    /// Project into the internal extraction-options shape for decode paths.
-    pub(crate) fn into_extract_options(self) -> ExtractOptions {
-        ExtractOptions::from_read_options(self)
     }
 }
 

@@ -400,7 +400,11 @@ impl RarArchive {
                 && s == idx
             {
                 chain_state = Some(super::solid::SolidChainState::start(
-                    crate::format::rar5::extract::decode::member_dict_window(self, idx)?,
+                    crate::format::rar5::extract::decode::member_dict_window(
+                        self,
+                        idx,
+                        &crate::options::DecodeSpec::default(),
+                    )?,
                 )?);
                 in_chain = true;
                 chain_end = e;

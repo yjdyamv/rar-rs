@@ -36,9 +36,13 @@ fn reset_solid_decoder(cx: &mut dyn Engine, chain_start: usize) {
 
 /// Decode all files in the solid chain up through `target_idx`,
 /// returning the data for `target_idx`.
-pub(crate) fn decode_solid_through(cx: &mut dyn Engine, target_idx: usize) -> RarResult<Vec<u8>> {
+pub(crate) fn decode_solid_through(
+    cx: &mut dyn Engine,
+    target_idx: usize,
+    spec: &crate::options::DecodeSpec,
+) -> RarResult<Vec<u8>> {
     let mut target_data = Vec::new();
-    decode_solid_through_to(cx, target_idx, &mut target_data)?;
+    decode_solid_through_to(cx, target_idx, &mut target_data, spec)?;
     Ok(target_data)
 }
 
@@ -66,6 +70,7 @@ pub(crate) fn decode_solid_through_to(
     cx: &mut dyn Engine,
     target_idx: usize,
     writer: &mut dyn Write,
+    spec: &crate::options::DecodeSpec,
 ) -> RarResult<u64> {
     let chain_start = find_solid_chain_start(cx, target_idx);
 
@@ -79,7 +84,8 @@ pub(crate) fn decode_solid_through_to(
         reset_solid_decoder(cx, chain_start);
     }
 
-    let chain_window = crate::format::rar5::extract::decode::member_dict_window(cx, chain_start)?;
+    let chain_window =
+        crate::format::rar5::extract::decode::member_dict_window(cx, chain_start, spec)?;
     if cx.read_ctx().solid_state.is_none() {
         cx.read_ctx_mut().solid_state = Some(DecoderState::new(chain_window));
     }
@@ -99,7 +105,8 @@ pub(crate) fn decode_solid_through_to(
         // and codec state forward instead of rejecting the archive.
         // `-mdx` still bounds the declared size via `member_dict_window`.
         if entry.header.comp_method != COMP_METHOD_STORE {
-            let member_window = crate::format::rar5::extract::decode::member_dict_window(cx, i)?;
+            let member_window =
+                crate::format::rar5::extract::decode::member_dict_window(cx, i, spec)?;
             let state = cx.read_ctx_mut().solid_state.as_mut().unwrap();
             if member_window > state.window_capacity() {
                 state.grow_window(member_window);
@@ -115,6 +122,7 @@ pub(crate) fn decode_solid_through_to(
             cx,
             i,
             sink,
+            spec,
             Some(&mut state),
         ) {
             Ok(written) => written,

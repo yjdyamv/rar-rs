@@ -1031,8 +1031,10 @@ fn official_ntfs_stream_fixtures_decode() {
         return;
     };
 
+    let spec = crate::options::DecodeSpec::default();
     let mut plain = RarArchive::open(plain_arc.path()).unwrap();
-    let streams = crate::format::rar5::extract::decode::read_member_streams(&mut plain, 0).unwrap();
+    let streams =
+        crate::format::rar5::extract::decode::read_member_streams(&mut plain, 0, &spec).unwrap();
     // `-os` asks the tool for an NTFS alternate data stream, which the
     // filesystem has to provide: on wine or a plain Linux mount 7-23 writes an
     // archive with no stream at all, so there is no fixture to assert on.
@@ -1044,19 +1046,19 @@ fn official_ntfs_stream_fixtures_decode() {
 
     let mut enc = RarArchive::open_with_password(enc_arc.path(), "pw").unwrap();
     assert_eq!(
-        crate::format::rar5::extract::decode::read_member_streams(&mut enc, 0).unwrap(),
+        crate::format::rar5::extract::decode::read_member_streams(&mut enc, 0, &spec).unwrap(),
         expected
     );
 
     // Locked archives still list; the password is demanded at stream read.
     let mut locked = RarArchive::open(enc_arc.path()).unwrap();
     assert!(matches!(
-        crate::format::rar5::extract::decode::read_member_streams(&mut locked, 0),
+        crate::format::rar5::extract::decode::read_member_streams(&mut locked, 0, &spec),
         Err(RarError::Encrypted(_))
     ));
     let mut wrong = RarArchive::open_with_password(enc_arc.path(), "nope").unwrap();
     assert!(matches!(
-        crate::format::rar5::extract::decode::read_member_streams(&mut wrong, 0),
+        crate::format::rar5::extract::decode::read_member_streams(&mut wrong, 0, &spec),
         Err(RarError::WrongPassword)
     ));
 }

@@ -211,12 +211,12 @@ pub(crate) fn read_streams_with<R: crate::format::rar5::payload::ChunkReader + ?
 pub(crate) fn read_member_streams(
     cx: &mut dyn Engine,
     idx: usize,
+    spec: &crate::options::DecodeSpec,
 ) -> RarResult<Vec<(String, Vec<u8>)>> {
     // Gather everything owned first: the reader below borrows the engine
     // mutably, so the options and the record list must not come from it.
     let (records, limit, max_dict_size, max_kdf_strength, password) = {
         let p = cx.parts();
-        let options = &p.read_ctx().extract_options;
         let records: Vec<crate::engine::StreamRecord> = p
             .read_ctx()
             .streams
@@ -226,9 +226,9 @@ pub(crate) fn read_member_streams(
             .collect();
         (
             records,
-            options.metadata_limit(),
-            options.limits.max_dict_size,
-            options.limits.max_kdf_strength,
+            spec.metadata_limit(),
+            spec.limits.max_dict_size,
+            spec.limits.max_kdf_strength,
             p.password.map(str::to_owned),
         )
     };
@@ -255,13 +255,17 @@ pub(crate) fn read_member_streams(
 ///
 /// The returned payload is decrypted (when applicable) together with
 /// the derived keys needed for integrity verification.
-pub(crate) fn read_packed_data(cx: &mut dyn Engine, idx: usize) -> RarResult<DecryptedPayload> {
-    let max_packed = crate::format::shared::extract::max_packed_bytes(cx);
+pub(crate) fn read_packed_data(
+    cx: &mut dyn Engine,
+    idx: usize,
+    spec: &crate::options::DecodeSpec,
+) -> RarResult<DecryptedPayload> {
+    let max_packed = spec.max_packed_bytes();
     let p = cx.parts();
-    let max_kdf_strength = p.read_ctx().extract_options.limits.max_kdf_strength;
+    let max_kdf_strength = spec.limits.max_kdf_strength;
     // `-kb` keeps the readable prefix of a member cut short by a truncated
     // volume; every other caller still treats a short payload as fatal.
-    let allow_truncated = p.read_ctx().extract_options.keep_broken;
+    let allow_truncated = spec.allow_truncated;
     let entry = &p.entries[idx];
     let hdr = &entry.header;
     let mut reader = crate::format::rar5::payload::StreamReader {
@@ -296,13 +300,17 @@ pub(crate) fn read_packed_data(cx: &mut dyn Engine, idx: usize) -> RarResult<Dec
 /// encrypted. The parallel extraction path verifies empty members the
 /// same way; returning early without this check would let a crafted
 /// zero-size header bypass integrity verification.
-fn verify_empty_member(cx: &mut dyn Engine, idx: usize) -> RarResult<()> {
+fn verify_empty_member(
+    cx: &mut dyn Engine,
+    idx: usize,
+    spec: &crate::options::DecodeSpec,
+) -> RarResult<()> {
     let crc = crc32fast::hash(&[]);
     let blake = cx.entries()[idx]
         .header
         .hash_value
         .map(|_| crate::format::rar5::blake2sp::hash(&[]));
-    let payload = read_packed_data(cx, idx)?;
+    let payload = read_packed_data(cx, idx, spec)?;
     crate::format::rar5::extract::verify::verify_integrity(
         cx,
         idx,
@@ -317,15 +325,19 @@ fn verify_empty_member(cx: &mut dyn Engine, idx: usize) -> RarResult<()> {
 /// extraction dictionary cap (`-mdx`), and the empty case. Returns whether
 /// there is nothing to decode — a directory, or an empty member whose hash was
 /// just checked over zero bytes.
-fn prepare_member(cx: &mut dyn Engine, idx: usize) -> RarResult<bool> {
-    crate::format::shared::extract::members::validate_entry_limits(cx, idx)?;
-    let _ = member_dict_window(cx, idx)?; // enforces the -mdx cap
+fn prepare_member(
+    cx: &mut dyn Engine,
+    idx: usize,
+    spec: &crate::options::DecodeSpec,
+) -> RarResult<bool> {
+    crate::format::shared::extract::members::validate_entry_limits(cx, idx, spec)?;
+    let _ = member_dict_window(cx, idx, spec)?; // enforces the -mdx cap
     let header = &cx.entries()[idx].header;
     if header.packed_size != 0 || header.unpacked_size != 0 {
         return Ok(false);
     }
     if !cx.entries()[idx].is_dir() {
-        verify_empty_member(cx, idx)?;
+        verify_empty_member(cx, idx, spec)?;
     }
     Ok(true)
 }
@@ -368,14 +380,15 @@ fn verify_decoded(
 pub(crate) fn decode_file_at(
     cx: &mut dyn Engine,
     idx: usize,
+    spec: &crate::options::DecodeSpec,
     state: Option<&mut DecoderState>,
 ) -> RarResult<Vec<u8>> {
     // Empty files and directories are verified here and never reach the codec.
-    if prepare_member(cx, idx)? {
+    if prepare_member(cx, idx, spec)? {
         return Ok(Vec::new());
     }
 
-    let payload = read_packed_data(cx, idx)?;
+    let payload = read_packed_data(cx, idx, spec)?;
     let mut raw_data = Vec::new();
     let decoded = crate::format::rar5::payload::decode_member(
         &cx.entries()[idx].header,
@@ -400,9 +413,13 @@ pub(crate) fn decode_file_at(
 /// (possibly non-power-of-two). The sliding window rounds up to a
 /// power of two. Enforces the extraction dictionary cap
 /// (`ExtractOptions::max_dict_size`, WinRAR's `-mdx`).
-pub(crate) fn member_dict_window(cx: &dyn Engine, idx: usize) -> RarResult<usize> {
+pub(crate) fn member_dict_window(
+    cx: &dyn Engine,
+    idx: usize,
+    spec: &crate::options::DecodeSpec,
+) -> RarResult<usize> {
     let hdr = &cx.entries()[idx].header;
-    let bytes = capped_dict_bytes(hdr, cx.read_ctx().extract_options.limits.max_dict_size)?;
+    let bytes = capped_dict_bytes(hdr, spec.limits.max_dict_size)?;
     let bytes = usize::try_from(bytes)
         .map_err(|_| RarError::format("dictionary size overflows host address space"))?;
     bytes
@@ -416,13 +433,14 @@ pub(crate) fn decode_file_to(
     cx: &mut dyn Engine,
     idx: usize,
     writer: &mut dyn Write,
+    spec: &crate::options::DecodeSpec,
     state: Option<&mut DecoderState>,
 ) -> RarResult<u64> {
-    if prepare_member(cx, idx)? {
+    if prepare_member(cx, idx, spec)? {
         return Ok(0);
     }
 
-    let payload = read_packed_data(cx, idx)?;
+    let payload = read_packed_data(cx, idx, spec)?;
     let want_blake = cx.entries()[idx].header.hash_value.is_some();
     let mut sink = IntegritySink::new(writer, want_blake);
 
@@ -524,9 +542,10 @@ mod tests {
     fn stream_dictionary_cap_is_enforced() {
         let bytes = archive_with_stream(COMP_METHOD_NORMAL, 0x0F, &[0xFF; 4], 4);
         let (_dir, mut archive) = open_archive(&bytes);
-        archive.read_ctx_mut().extract_options.limits.max_dict_size = Some(128 * 1024);
-        let err =
-            crate::format::rar5::extract::decode::read_member_streams(&mut archive, 0).unwrap_err();
+        let mut spec = crate::options::DecodeSpec::default();
+        spec.limits.max_dict_size = Some(128 * 1024);
+        let err = crate::format::rar5::extract::decode::read_member_streams(&mut archive, 0, &spec)
+            .unwrap_err();
         assert!(
             matches!(err, RarError::LimitExceeded { .. }),
             "unexpected: {err:?}"
@@ -541,7 +560,12 @@ mod tests {
         let bytes = archive_with_stream(COMP_METHOD_STORE, 0x0F, payload, payload.len() as u64);
         let (_dir, mut archive) = open_archive(&bytes);
         assert_eq!(
-            crate::format::rar5::extract::decode::read_member_streams(&mut archive, 0).unwrap(),
+            crate::format::rar5::extract::decode::read_member_streams(
+                &mut archive,
+                0,
+                &crate::options::DecodeSpec::default()
+            )
+            .unwrap(),
             vec![(":ads".to_string(), payload.to_vec())]
         );
     }

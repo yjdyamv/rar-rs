@@ -14,7 +14,9 @@ use super::metadata::ArchiveInfo;
 use super::open_options::{OpenOptions, RecoveryRecord, SalvageOptions};
 use super::{ExtractionReport, RarArchive};
 use crate::error::{RarError, RarResult};
-use crate::options::{ExtractOptions, ReadOptions, UnpackedLimitPhase, UnpackedSizeBudget};
+use crate::options::{
+    DecodeSpec, ExtractOptions, ReadOptions, UnpackedLimitPhase, UnpackedSizeBudget,
+};
 
 /// One member that failed archive verification.
 #[derive(Debug)]
@@ -101,7 +103,8 @@ fn verify_parallel(
     if indices.len() != ids.len() {
         return Ok(None);
     }
-    let Some(results) = reader.archive.verify_members_parallel(&indices, options)? else {
+    let spec = DecodeSpec::from_read_options(options);
+    let Some(results) = reader.archive.verify_members_parallel(&indices, &spec)? else {
         return Ok(None);
     };
     for (idx, result) in results {
@@ -422,11 +425,11 @@ impl ArchiveReader {
     pub fn read_entry_with(&mut self, id: EntryId, options: ReadOptions) -> RarResult<Vec<u8>> {
         options.validate()?;
         let cancel = options.cancel_token();
+        let spec = DecodeSpec::from_read_options(&options);
         self.with_run_cancel_flag(cancel, move |reader| {
-            let extract_options = options.into_extract_options();
             reader
                 .resolve_id(id)
-                .and_then(|index| reader.archive.read_entry_at(index, extract_options))
+                .and_then(|index| reader.archive.read_entry_at(index, &spec))
         })
     }
 
@@ -444,13 +447,11 @@ impl ArchiveReader {
     ) -> RarResult<u64> {
         options.validate()?;
         let cancel = options.cancel_token();
+        let spec = DecodeSpec::from_read_options(&options);
         self.with_run_cancel_flag(cancel, move |reader| {
-            let extract_options = options.into_extract_options();
-            reader.resolve_id(id).and_then(|index| {
-                reader
-                    .archive
-                    .copy_entry_to_index(index, writer, extract_options)
-            })
+            reader
+                .resolve_id(id)
+                .and_then(|index| reader.archive.copy_entry_to_index(index, writer, &spec))
         })
     }
 
@@ -475,12 +476,9 @@ impl ArchiveReader {
         options.validate()?;
         let cancel = options.cancel_token();
         self.with_run_cancel_flag(cancel, move |reader| {
-            reader.resolve_id(id).and_then(|index| {
-                let mut report = ExtractionReport::default();
-                reader
-                    .archive
-                    .extract_entry_at(index, destination, options, &mut report)
-            })
+            reader
+                .resolve_id(id)
+                .and_then(|index| reader.archive.extract_entry_at(index, destination, options))
         })
     }
 
@@ -698,19 +696,12 @@ impl ArchiveReader {
         destination: impl AsRef<Path>,
         options: ExtractOptions,
     ) -> RarResult<ExtractionReport> {
-        let mut budget = UnpackedSizeBudget::new(options.limits.max_total_unpacked_bytes);
-        for &id in ids {
-            let entry = self.entry(id)?;
-            budget.charge(
-                entry.unpacked_size(),
-                entry.name(),
-                UnpackedLimitPhase::Extracting,
-            )?;
-        }
-
         let destination = destination.as_ref();
         std::fs::create_dir_all(destination)
             .map_err(|e| RarError::io_context_with("create directory", destination, e))?;
+        // Complete a quick-open catalog before resolving identities so the
+        // selected indices stay stable for the whole run.
+        self.archive.ensure_extraction_catalog()?;
         let indexes: Vec<usize> = ids
             .iter()
             .map(|&id| self.resolve_id(id))
@@ -722,34 +713,7 @@ impl ArchiveReader {
         {
             return self.archive.extract_all(destination, options);
         }
-
-        let progress = self
-            .archive
-            .start_extraction_progress(options.hooks.progress.clone(), budget.total());
-        let mut report = ExtractionReport::default();
-        for &id in ids {
-            // Resolve freshly per member: the first extraction can rebuild a
-            // quick-open catalog, which may reorder the indexes.
-            let index = self.resolve_id(id)?;
-            let entry = self.archive.entries[index].clone();
-            let outcome =
-                self.archive
-                    .extract_entry_at(index, destination, options.clone(), &mut report);
-            // Keyed by the catalog index, not the position in `ids`:
-            // `ExtractionFailure::index` is documented as the member's
-            // archive-order position, and it is unique within the run too, so
-            // the progress baseline needs no separate identity.
-            self.archive.record_extraction_outcome(
-                index,
-                entry.name(),
-                entry.header.unpacked_size,
-                outcome,
-                &options,
-                &mut report,
-                progress.as_ref(),
-            )?;
-        }
-        Ok(report)
+        self.archive.extract_indices(&indexes, destination, options)
     }
 
     /// Extract members by name with safe default options.

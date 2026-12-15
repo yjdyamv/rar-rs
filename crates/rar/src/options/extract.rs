@@ -185,17 +185,6 @@ impl ExtractOptions {
         Self::default()
     }
 
-    /// Internal projection from [`ReadOptions`] for decode/verify paths.
-    pub(crate) fn from_read_options(options: ReadOptions) -> Self {
-        Self {
-            limits: options.limits,
-            threads: options.threads,
-            keep_broken: options.allow_truncated,
-            hooks: options.hooks,
-            ..Self::default()
-        }
-    }
-
     /// Default dictionary cap (`Some(4 GiB)`), like WinRAR, which refuses
     /// archives whose dictionary exceeds 4 GiB (RAR7) unless `-mdx<size>`
     /// raises the cap.
@@ -205,11 +194,6 @@ impl ExtractOptions {
     /// comments and alternate data streams, small enough that a forged size
     /// cannot drive an enormous allocation.
     pub const DEFAULT_MAX_METADATA_BYTES: u64 = MAX_METADATA_BYTES;
-
-    /// The effective service-payload ceiling; `None` means unbounded.
-    pub(crate) fn metadata_limit(&self) -> u64 {
-        self.limits.metadata_limit()
-    }
 
     /// Reject limits that cannot mean what the caller asked for: a zero cap
     /// silently rejects every member. (The per-member ≤ total cross-check lives

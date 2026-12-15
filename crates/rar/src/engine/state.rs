@@ -115,11 +115,9 @@ pub(crate) struct ReadState {
     /// Legacy-family decode state (solid decoder, numbering, RAR13 header).
     pub legacy: LegacyReadState,
     /// Session-level safety limits established at open time (the KDF ceiling
-    /// and default metadata budget); per-call extraction options are kept
+    /// and default metadata budget); per-call read/extract options are kept
     /// separate from these facts.
     pub read_limits: crate::options::ReadLimits,
-    /// Options for the current read/extract operation (set per call).
-    pub extract_options: crate::options::ExtractOptions,
     /// NTFS alternate data streams ("STM" service records) attached to
     /// members, in archive order.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -187,7 +185,6 @@ impl Default for ReadState {
             solid_decoded_through: -1,
             legacy: LegacyReadState::default(),
             read_limits: crate::options::ReadLimits::default(),
-            extract_options: crate::options::ExtractOptions::default(),
             streams: Vec::new(),
             quick_open_present: false,
             quick_open_catalog: false,

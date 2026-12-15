@@ -64,21 +64,6 @@ pub(crate) fn supports_parallel_extract(cx: &dyn Engine) -> bool {
     !cx.family().is_rar13()
 }
 
-/// Maximum packed bytes accepted when the payload must be aggregated in
-/// memory. Bounded by the configured unpacked limit plus a small overhead,
-/// or a hard 8 GiB allocation guard when output is otherwise unlimited.
-///
-/// Family-neutral: the legacy readers enforce the same budget, so it lives
-/// with the shared extraction policy rather than in the RAR5 decoder.
-pub(crate) fn max_packed_bytes(cx: &dyn Engine) -> u64 {
-    cx.read_ctx()
-        .extract_options
-        .limits
-        .max_unpacked_bytes
-        .map(|u| u.saturating_add(1 << 20))
-        .unwrap_or(8 * 1024 * 1024 * 1024)
-}
-
 /// Replace a quick-open catalog with the fully scanned one before
 /// extraction. A quick-open catalog carries no "STM" service records, and
 /// only RAR5 has one — the legacy families always scan, so this is a no-op
@@ -91,14 +76,18 @@ pub(crate) fn ensure_full_catalog(cx: &mut dyn Engine) -> RarResult<()> {
 }
 
 /// Decode member `idx` to memory, honoring the family's solid chains.
-pub(crate) fn decode_entry_at(cx: &mut dyn Engine, idx: usize) -> RarResult<Vec<u8>> {
+pub(crate) fn decode_entry_at(
+    cx: &mut dyn Engine,
+    idx: usize,
+    spec: &crate::options::DecodeSpec,
+) -> RarResult<Vec<u8>> {
     if cx.family().is_rar13_to40() {
-        return crate::format::rar4::extract::decode_rar4_at(cx, idx);
+        return crate::format::rar4::extract::decode_rar4_at(cx, idx, spec);
     }
     if crate::format::rar5::extract::solid::is_solid_chain_member(cx, idx) {
-        return crate::format::rar5::extract::solid::decode_solid_through(cx, idx);
+        return crate::format::rar5::extract::solid::decode_solid_through(cx, idx, spec);
     }
-    crate::format::rar5::extract::decode::decode_file_at(cx, idx, None)
+    crate::format::rar5::extract::decode::decode_file_at(cx, idx, spec, None)
 }
 
 /// Decode member `idx` streaming into `writer`, honoring the family's
@@ -107,14 +96,15 @@ pub(crate) fn decode_entry_to(
     cx: &mut dyn Engine,
     idx: usize,
     writer: &mut dyn std::io::Write,
+    spec: &crate::options::DecodeSpec,
 ) -> RarResult<u64> {
     if cx.family().is_rar13_to40() {
-        return crate::format::rar4::extract::decode_rar4_to(cx, idx, writer);
+        return crate::format::rar4::extract::decode_rar4_to(cx, idx, writer, spec);
     }
     if crate::format::rar5::extract::solid::is_solid_chain_member(cx, idx) {
-        return crate::format::rar5::extract::solid::decode_solid_through_to(cx, idx, writer);
+        return crate::format::rar5::extract::solid::decode_solid_through_to(cx, idx, writer, spec);
     }
-    crate::format::rar5::extract::decode::decode_file_to(cx, idx, writer, None)
+    crate::format::rar5::extract::decode::decode_file_to(cx, idx, writer, spec, None)
 }
 
 #[cfg(all(test, feature = "parallel"))]

@@ -249,7 +249,11 @@ impl RarArchive {
                     // position.
                     if *chain_head || chain.is_none() {
                         chain = Some(super::solid::SolidChainState::start(
-                            crate::format::rar5::extract::decode::member_dict_window(self, *idx)?,
+                            crate::format::rar5::extract::decode::member_dict_window(
+                                self,
+                                *idx,
+                                &crate::options::DecodeSpec::default(),
+                            )?,
                         )?);
                     }
                     let state = chain.as_mut().unwrap();
@@ -282,7 +286,9 @@ impl RarArchive {
                         if chain.is_none() {
                             chain = Some(super::solid::SolidChainState::start(
                                 crate::format::rar5::extract::decode::member_dict_window(
-                                    self, *idx,
+                                    self,
+                                    *idx,
+                                    &crate::options::DecodeSpec::default(),
                                 )?,
                             )?);
                         }

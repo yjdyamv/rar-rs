@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::engine::BatchEntry;
 use crate::error::RarResult;
-use crate::hooks::{CallbackSlot, ProgressFn, ProgressHandle};
+use crate::options::{DecodeSpec, ExtractPlan};
 
 use super::{ExtractionReport, RarArchive};
 
@@ -28,21 +28,26 @@ impl RarArchive {
     pub(crate) fn verify_members_parallel(
         &mut self,
         indices: &[usize],
-        opts: &crate::options::ReadOptions,
+        spec: &DecodeSpec,
     ) -> RarResult<Option<crate::format::shared::extract::members::VerifyBatch>> {
-        let projected = opts.clone().into_extract_options();
-        crate::format::shared::extract::members::verify_members_parallel(self, indices, &projected)
+        crate::format::shared::extract::members::verify_members_parallel(self, indices, spec)
     }
 }
 
 impl RarArchive {
+    /// Make sure a quick-open catalog is completed before resolving member
+    /// identities for extraction.
+    pub(crate) fn ensure_extraction_catalog(&mut self) -> RarResult<()> {
+        crate::format::shared::extract::ensure_full_catalog(self)
+    }
+
     /// Read an entry selected by its archive-order catalog index.
     pub(crate) fn read_entry_at(
         &mut self,
         target_idx: usize,
-        opts: crate::options::ExtractOptions,
+        spec: &DecodeSpec,
     ) -> RarResult<Vec<u8>> {
-        crate::format::shared::extract::read::read_entry_at(self, target_idx, opts)
+        crate::format::shared::extract::read::read_entry_at(self, target_idx, spec)
     }
 
     /// Stream an entry selected by its archive-order catalog index.
@@ -50,9 +55,9 @@ impl RarArchive {
         &mut self,
         target_idx: usize,
         writer: &mut dyn Write,
-        opts: crate::options::ExtractOptions,
+        spec: &DecodeSpec,
     ) -> RarResult<u64> {
-        crate::format::shared::extract::read::copy_entry_to_index(self, target_idx, writer, opts)
+        crate::format::shared::extract::read::copy_entry_to_index(self, target_idx, writer, spec)
     }
 
     /// Extract every member, returning what was written and what the
@@ -65,16 +70,26 @@ impl RarArchive {
         crate::format::shared::extract::members::extract_all(self, dest_dir, opts)
     }
 
-    /// Extract one member selected by its archive-order catalog index,
-    /// recording the member outcome in `report`.
+    /// Extract the listed archive-order indices under one extraction run.
+    pub(crate) fn extract_indices(
+        &mut self,
+        indices: &[usize],
+        dest_dir: impl AsRef<Path>,
+        opts: crate::options::ExtractOptions,
+    ) -> RarResult<ExtractionReport> {
+        let plan = ExtractPlan::new(&opts);
+        crate::format::shared::extract::members::extract_indices(self, indices, dest_dir, &plan)
+    }
+
+    /// Extract one member selected by its archive-order catalog index.
     pub(crate) fn extract_entry_at(
         &mut self,
         idx: usize,
         dest_dir: impl AsRef<Path>,
         opts: crate::options::ExtractOptions,
-        report: &mut ExtractionReport,
     ) -> RarResult<PathBuf> {
-        crate::format::shared::extract::members::extract_entry_at(self, idx, dest_dir, opts, report)
+        let plan = ExtractPlan::new(&opts);
+        crate::format::shared::extract::members::extract_entry_at(self, idx, dest_dir, &plan)
     }
 
     /// Whether the archive's headers are encrypted (`-hp`).
@@ -84,43 +99,6 @@ impl RarArchive {
     /// it is a pure in-memory lookup.
     pub(crate) fn headers_encrypted(&self) -> bool {
         crate::format::shared::extract::open::probe_header_encryption(self)
-    }
-
-    /// Start the progress tracker for a run that writes `total` uncompressed
-    /// bytes. The sink is borrowed, not consumed, so a reused `ExtractOptions`
-    /// keeps reporting (see
-    /// [`start_progress`](crate::format::shared::extract::members::start_progress)).
-    pub(crate) fn start_extraction_progress(
-        &self,
-        on_progress: CallbackSlot<ProgressFn>,
-        total: u64,
-    ) -> Option<ProgressHandle> {
-        crate::format::shared::extract::members::start_progress(on_progress, total)
-    }
-
-    /// Apply one member's outcome: advance progress, then honour
-    /// `ExtractOptions::error_policy`. Shared with the whole-archive loop so
-    /// `Collect` means the same thing on both extraction paths.
-    #[allow(clippy::too_many_arguments)] // one member's full descriptor plus the run's shared state
-    pub(crate) fn record_extraction_outcome(
-        &self,
-        member: usize,
-        name: &str,
-        size: u64,
-        outcome: RarResult<PathBuf>,
-        opts: &crate::options::ExtractOptions,
-        report: &mut ExtractionReport,
-        progress: Option<&ProgressHandle>,
-    ) -> RarResult<()> {
-        crate::format::shared::extract::members::record_member_outcome(
-            member,
-            name,
-            size,
-            outcome,
-            opts.error_policy,
-            report,
-            progress,
-        )
     }
 
     /// Run one single-member add and advance the progress slot afterwards.

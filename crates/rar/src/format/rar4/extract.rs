@@ -181,6 +181,7 @@ fn reset_rar4_solid_decoder(cx: &mut dyn Engine, chain_start: usize) {
 pub(crate) fn rar4_decode_solid_through(
     cx: &mut dyn Engine,
     target_idx: usize,
+    spec: &crate::options::DecodeSpec,
 ) -> RarResult<Vec<u8>> {
     let chain_start = rar4_find_chain_start(cx, target_idx);
 
@@ -207,7 +208,7 @@ pub(crate) fn rar4_decode_solid_through(
 
     let mut target = Vec::new();
     for i in start_from..=target_idx {
-        crate::format::shared::extract::members::validate_entry_limits(cx, i)?;
+        crate::format::shared::extract::members::validate_entry_limits(cx, i, spec)?;
         let entry = cx.entries()[i].clone();
         if entry.is_dir() {
             continue;
@@ -231,7 +232,7 @@ pub(crate) fn rar4_decode_solid_through(
         }
 
         let mut decoder = cx.read_ctx_mut().legacy.decoder.take();
-        let max_packed_bytes = crate::format::shared::extract::max_packed_bytes(cx);
+        let max_packed_bytes = spec.max_packed_bytes();
         let data = {
             let p = cx.parts();
             super::decode_member_bytes(
@@ -265,32 +266,25 @@ pub(crate) fn rar4_decode_solid_through(
 
 /// Decode a single RAR4 member in memory, verifying its CRC32. Solid
 /// chain members decode through their chain prefix (shared window).
-pub(crate) fn decode_rar4_at(cx: &mut dyn Engine, idx: usize) -> RarResult<Vec<u8>> {
-    crate::format::shared::extract::members::validate_entry_limits(cx, idx)?;
+pub(crate) fn decode_rar4_at(
+    cx: &mut dyn Engine,
+    idx: usize,
+    spec: &crate::options::DecodeSpec,
+) -> RarResult<Vec<u8>> {
+    crate::format::shared::extract::members::validate_entry_limits(cx, idx, spec)?;
     let hdr = cx.entries()[idx].header.clone();
     if is_rar4_solid_member(cx, idx) {
         let chain_start = rar4_find_chain_start(cx, idx);
-        let result = rar4_decode_solid_through(cx, idx)
+        let result = rar4_decode_solid_through(cx, idx, spec)
             .and_then(|out| rar4_verify_crc(&hdr, &out).map(|()| out));
         if result.is_err() {
             reset_rar4_solid_decoder(cx, chain_start);
         }
         return result;
     }
-    let out = rar4_decode_member(cx, idx)?;
+    let out = rar4_decode_member(cx, idx, spec)?;
     rar4_verify_crc(&hdr, &out)?;
     Ok(out)
-}
-
-/// Maximum packed bytes accepted by a truly streaming STORE path. With no
-/// unpacked limit there is no allocation-driven packed-size ceiling.
-fn max_stream_packed_bytes(cx: &dyn Engine) -> u64 {
-    cx.read_ctx()
-        .extract_options
-        .limits
-        .max_unpacked_bytes
-        .map(|u| u.saturating_add(1 << 20))
-        .unwrap_or(u64::MAX)
 }
 
 /// Decode a single RAR4 member, streaming output to `writer`, verifying
@@ -302,12 +296,13 @@ pub(crate) fn decode_rar4_to(
     cx: &mut dyn Engine,
     idx: usize,
     writer: &mut dyn Write,
+    spec: &crate::options::DecodeSpec,
 ) -> RarResult<u64> {
-    crate::format::shared::extract::members::validate_entry_limits(cx, idx)?;
+    crate::format::shared::extract::members::validate_entry_limits(cx, idx, spec)?;
     let hdr = cx.entries()[idx].header.clone();
     if is_rar4_solid_member(cx, idx) {
         let chain_start = rar4_find_chain_start(cx, idx);
-        let result = rar4_decode_solid_through(cx, idx).and_then(|out| {
+        let result = rar4_decode_solid_through(cx, idx, spec).and_then(|out| {
             rar4_verify_crc(&hdr, &out)?;
             writer.write_all(&out).map_err(RarError::Io)?;
             Ok(out.len() as u64)
@@ -318,8 +313,8 @@ pub(crate) fn decode_rar4_to(
         return result;
     }
     let entry = cx.entries()[idx].clone();
-    let max_alloc_packed_bytes = crate::format::shared::extract::max_packed_bytes(cx);
-    let max_stream_packed_bytes = max_stream_packed_bytes(cx);
+    let max_alloc_packed_bytes = spec.max_packed_bytes();
+    let max_stream_packed_bytes = spec.max_stream_packed_bytes();
     let (written, crc, rar13_checksum) = {
         let p = cx.parts();
         super::decode_member_bytes_to(
@@ -349,12 +344,16 @@ pub(crate) fn decode_rar4_to(
 /// Decode RAR4 member `idx`, routing solid-chain members through the
 /// persistent legacy decoder so their look-behind window covers the
 /// chain prefix.
-fn rar4_decode_member(cx: &mut dyn Engine, idx: usize) -> RarResult<Vec<u8>> {
+fn rar4_decode_member(
+    cx: &mut dyn Engine,
+    idx: usize,
+    spec: &crate::options::DecodeSpec,
+) -> RarResult<Vec<u8>> {
     if is_rar4_solid_member(cx, idx) {
-        return rar4_decode_solid_through(cx, idx);
+        return rar4_decode_solid_through(cx, idx, spec);
     }
     let entry = cx.entries()[idx].clone();
-    let max_packed_bytes = crate::format::shared::extract::max_packed_bytes(cx);
+    let max_packed_bytes = spec.max_packed_bytes();
     let p = cx.parts();
     super::decode_member_bytes(
         stream_mut(p.stream)?,

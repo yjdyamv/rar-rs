@@ -399,8 +399,12 @@ fn solid_sectioned_content_decode_regression() {
         a.close().unwrap();
     }
     let mut a = crate::archive::RarArchive::open(&path).unwrap();
-    crate::format::rar4::extract::rar4_decode_solid_through(&mut a, 1)
-        .expect("second solid member must decode");
+    crate::format::rar4::extract::rar4_decode_solid_through(
+        &mut a,
+        1,
+        &crate::options::DecodeSpec::default(),
+    )
+    .expect("second solid member must decode");
 }
 
 /// The solid repack re-emits every kept member through `add_rar4_data`;

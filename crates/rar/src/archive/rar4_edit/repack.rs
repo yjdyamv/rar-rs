@@ -249,6 +249,7 @@ pub(crate) fn repack_solid_archive(
                     crate::format::rar4::extract::rar4_decode_solid_through(
                         archive,
                         kept_member.index,
+                        &crate::options::DecodeSpec::default(),
                     )?
                 };
                 crate::format::rar4::write::member::add_rar4_data(
@@ -545,12 +546,16 @@ pub(crate) fn repack_multivolume_archive(
                 let data = if archive.entries[member.index].is_dir() {
                     Vec::new()
                 } else if solid {
-                    crate::format::rar4::extract::rar4_decode_solid_through(archive, member.index)?
+                    crate::format::rar4::extract::rar4_decode_solid_through(
+                        archive,
+                        member.index,
+                        &crate::options::DecodeSpec::default(),
+                    )?
                 } else {
                     crate::format::shared::extract::read::read_entry_at(
                         archive,
                         member.index,
-                        crate::options::ExtractOptions::default(),
+                        &crate::options::DecodeSpec::default(),
                     )?
                 };
                 crate::format::rar4::write::member::add_rar4_data(
@@ -611,7 +616,7 @@ pub(crate) fn repack_multivolume_archive(
                 crate::format::shared::extract::read::read_entry_at(
                     &mut staged,
                     index,
-                    crate::options::ExtractOptions::default(),
+                    &crate::options::DecodeSpec::default(),
                 )?;
             }
         }

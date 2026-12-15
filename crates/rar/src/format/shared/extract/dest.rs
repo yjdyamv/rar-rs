@@ -128,10 +128,13 @@ pub(crate) fn extract_member_streams(
     cx: &mut dyn Engine,
     idx: usize,
     dest_path: &Path,
+    spec: &crate::options::DecodeSpec,
 ) -> RarResult<()> {
     #[cfg(windows)]
     {
-        for (name, data) in crate::format::rar5::extract::decode::read_member_streams(cx, idx)? {
+        for (name, data) in
+            crate::format::rar5::extract::decode::read_member_streams(cx, idx, spec)?
+        {
             windows::write_stream(dest_path, &name, &data)?;
         }
     }
@@ -139,17 +142,21 @@ pub(crate) fn extract_member_streams(
     {
         // The STM path is Windows-only; keep every parameter consumed so the
         // Linux/wasm `-D warnings` builds stay clean.
-        let _ = (cx, idx, dest_path);
+        let _ = (cx, idx, dest_path, spec);
     }
     Ok(())
 }
 
 /// Copy the archive file's Mark of the Web (its `Zone.Identifier`
 /// stream) onto an extracted file (WinRAR's `-om`); Windows only.
-pub(crate) fn propagate_member_mark_of_the_web(cx: &dyn Engine, dest_path: &Path) {
+pub(crate) fn propagate_member_mark_of_the_web(
+    cx: &dyn Engine,
+    dest_path: &Path,
+    plan: &crate::options::ExtractPlan,
+) {
     #[cfg(windows)]
     {
-        let Some(options) = cx.read_ctx().extract_options.mark_web.as_ref() else {
+        let Some(options) = plan.mark_web.as_ref() else {
             return;
         };
         if let Some(extensions) = &options.extensions {
@@ -177,8 +184,8 @@ pub(crate) fn propagate_member_mark_of_the_web(cx: &dyn Engine, dest_path: &Path
     }
     #[cfg(not(windows))]
     {
-        // MOTW is a Windows concept; keep both parameters consumed.
-        let _ = (cx, dest_path);
+        // MOTW is a Windows concept; keep all parameters consumed.
+        let _ = (cx, dest_path, plan);
     }
 }
 
@@ -189,23 +196,23 @@ pub(crate) fn propagate_member_mark_of_the_web(cx: &dyn Engine, dest_path: &Path
 /// and is a no-op on Unix, where the change time cannot be set
 /// (matching WinRAR's behavior).
 pub(crate) fn apply_member_times(
-    cx: &dyn Engine,
     hdr: &crate::model::FileHeader,
     dest_path: &Path,
+    plan: &crate::options::ExtractPlan,
 ) {
     let mut times = std::fs::FileTimes::new();
     let mut any = false;
     // The shared entry-time helpers normalize legacy local civil seconds;
     // RAR5 regular members default to the Unix epoch when no time record
     // exists (like WinRAR); link redirects without one stay untouched.
-    if cx.read_ctx().extract_options.set_mtime
+    if plan.set_mtime
         && crate::format::shared::entry_ext::file_header_has_mtime(hdr)
         && let Some(mtime) = crate::format::shared::entry_ext::file_header_modified_time(hdr)
     {
         times = times.set_modified(mtime);
         any = true;
     }
-    if cx.read_ctx().extract_options.set_access_time
+    if plan.set_access_time
         && let Some(accessed) = crate::format::shared::entry_ext::file_header_accessed_time(hdr)
     {
         times = times.set_accessed(accessed);
@@ -218,7 +225,7 @@ pub(crate) fn apply_member_times(
             .and_then(|f| f.set_times(times));
     }
     #[cfg(windows)]
-    if cx.read_ctx().extract_options.set_creation_time
+    if plan.set_creation_time
         && let Some((secs, ns)) = hdr.ctime
     {
         let _ = windows::set_creation_time(dest_path, secs, ns);
@@ -236,13 +243,13 @@ pub(crate) fn apply_member_times(
 /// filesystem that cannot represent the attributes must not fail an
 /// otherwise complete extraction.
 pub(crate) fn apply_member_attributes(
-    cx: &dyn Engine,
     hdr: &crate::model::FileHeader,
     dest_path: &Path,
+    plan: &crate::options::ExtractPlan,
 ) {
     // `-ai`: leave the filesystem's own defaults instead of restoring the
     // archived attributes. The data and timestamps are unaffected.
-    if cx.read_ctx().extract_options.ignore_attributes {
+    if plan.ignore_attributes {
         return;
     }
     #[cfg(unix)]
@@ -426,10 +433,10 @@ fn set_reparse_point(path: &Path, buffer: &[u8]) -> std::io::Result<()> {
 /// before the existing destination is touched, so a refused link leaves an
 /// earlier file in place.
 pub(crate) fn extract_redirection(
-    cx: &dyn Engine,
     dest_dir: &Path,
     dest_path: &Path,
     redir: &RedirectSpec,
+    plan: &crate::options::ExtractPlan,
 ) -> RarResult<Option<PathBuf>> {
     // A link body is an attacker-controlled string, so it goes through the
     // safe-path policy just like member names do: a link whose target
@@ -447,7 +454,7 @@ pub(crate) fn extract_redirection(
     );
     #[cfg(windows)]
     let resolved_target = if is_symlink_target {
-        match resolved_link_target(cx, dest_dir, dest_path, &redir.target) {
+        match resolved_link_target(dest_dir, dest_path, &redir.target, plan) {
             Ok(resolved) => resolved,
             Err(RarError::Security(_)) => return Ok(None),
             Err(other) => return Err(other),
@@ -458,7 +465,7 @@ pub(crate) fn extract_redirection(
     #[cfg(unix)]
     {
         if is_symlink_target {
-            match check_link_target(cx, dest_dir, dest_path, &redir.target) {
+            match check_link_target(dest_dir, dest_path, &redir.target, plan) {
                 Ok(()) => {}
                 Err(RarError::Security(_)) => return Ok(None),
                 Err(other) => return Err(other),
@@ -526,9 +533,7 @@ pub(crate) fn extract_redirection(
             // The target names an archive member, so it lives in the same
             // namespace the other members were extracted to: apply the same
             // `-ap<prefix>` strip the member paths went through.
-            let target_name = cx
-                .read_ctx()
-                .extract_options
+            let target_name = plan
                 .strip_path_prefix
                 .as_deref()
                 .map(crate::format::shared::extract::members::strip_prefix_shape)
@@ -543,7 +548,12 @@ pub(crate) fn extract_redirection(
                     })
                 })
                 .unwrap_or_else(|| redir.target.clone());
-            let target_path = safe_dest_path(cx, dest_dir, &target_name)?;
+            let target_path = safe_dest_path_with(
+                dest_dir,
+                &target_name,
+                plan.safe_paths,
+                plan.allow_incompatible_names,
+            )?;
             if let Some(parent) = dest_path.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -570,13 +580,12 @@ pub(crate) fn extract_redirection(
 /// exist on disk yet.
 #[cfg(unix)]
 fn check_link_target(
-    cx: &dyn Engine,
     dest_dir: &Path,
     dest_path: &Path,
     target: &str,
+    plan: &crate::options::ExtractPlan,
 ) -> RarResult<()> {
-    if cx.read_ctx().extract_options.safe_paths && !cx.read_ctx().extract_options.allow_unsafe_links
-    {
+    if plan.safe_paths && !plan.allow_unsafe_links {
         resolve_redirect_target(&link_dir_of(dest_dir, dest_path), target)?;
     }
     Ok(())
@@ -587,13 +596,12 @@ fn check_link_target(
 /// in which case the target is deliberately unconstrained.
 #[cfg(windows)]
 fn resolved_link_target(
-    cx: &dyn Engine,
     dest_dir: &Path,
     dest_path: &Path,
     target: &str,
+    plan: &crate::options::ExtractPlan,
 ) -> RarResult<Option<PathBuf>> {
-    if !cx.read_ctx().extract_options.safe_paths || cx.read_ctx().extract_options.allow_unsafe_links
-    {
+    if !plan.safe_paths || plan.allow_unsafe_links {
         return Ok(None);
     }
     let mut resolved = dest_dir.to_path_buf();
@@ -603,37 +611,20 @@ fn resolved_link_target(
     Ok(Some(resolved))
 }
 
-/// Compute the destination path for an entry name, applying the safe
-/// path policy (sanitization + canonical containment check).
-pub(crate) fn safe_dest_path(cx: &dyn Engine, dest_dir: &Path, name: &str) -> RarResult<PathBuf> {
-    let options = &cx.read_ctx().extract_options;
-    safe_dest_path_with(
-        cx,
-        dest_dir,
-        name,
-        options.safe_paths,
-        options.allow_incompatible_names,
-    )
-}
-
-/// [`safe_dest_path`] with an explicit safe-path policy, for
-/// callers that resolve with options not installed in the read context
-/// (see `members::resolve_dest_path_with`).
+/// Compute a destination path with an explicit safe-path policy.
 pub(crate) fn safe_dest_path_with(
-    cx: &dyn Engine,
     dest_dir: &Path,
     name: &str,
     safe_paths: bool,
     allow_incompatible_names: bool,
 ) -> RarResult<PathBuf> {
-    safe_dest_path_with_correction(cx, dest_dir, name, safe_paths, allow_incompatible_names)
+    safe_dest_path_with_correction(dest_dir, name, safe_paths, allow_incompatible_names)
         .map(|(path, _)| path)
 }
 
 /// [`safe_dest_path_with`], also reporting whether a reserved device name was
 /// corrected (WinRAR's "attempting to correct the invalid ... name" warning).
 pub(crate) fn safe_dest_path_with_correction(
-    _cx: &dyn Engine,
     dest_dir: &Path,
     name: &str,
     safe_paths: bool,

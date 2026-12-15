@@ -46,7 +46,11 @@ impl SolidChainState {
     /// existing packed stream exceed the ring and the member decodes to
     /// wrong bytes.
     fn grow_to_member_dict(&mut self, archive: &RarArchive, idx: usize) -> RarResult<()> {
-        let window = crate::format::rar5::extract::decode::member_dict_window(archive, idx)?;
+        let window = crate::format::rar5::extract::decode::member_dict_window(
+            archive,
+            idx,
+            &crate::options::DecodeSpec::default(),
+        )?;
         if window > self.dec.window_capacity() {
             self.dec.grow_window(window);
         }
@@ -258,7 +262,7 @@ impl RarArchive {
             &hdr.name,
             self.password.as_deref(),
             crate::format::rar5::payload::PayloadLimits {
-                max_packed: crate::format::shared::extract::max_packed_bytes(self),
+                max_packed: crate::options::DecodeSpec::default().max_packed_bytes(),
                 max_kdf_strength: crate::crypto::MAX_KDF_COUNT_LOG,
                 allow_truncated: false,
             },
@@ -288,7 +292,11 @@ impl RarArchive {
                 "cannot replace a directory member in place",
             ));
         }
-        let window = crate::format::rar5::extract::decode::member_dict_window(self, idx)?;
+        let window = crate::format::rar5::extract::decode::member_dict_window(
+            self,
+            idx,
+            &crate::options::DecodeSpec::default(),
+        )?;
         let mut state = SolidChainState::start(window)?;
         state.emit_encoded(self, idx, &hdr.name, data, mtime, mtime_ns, true)
     }

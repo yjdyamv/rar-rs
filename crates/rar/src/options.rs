@@ -12,6 +12,7 @@ mod dictionary;
 mod extract;
 mod password;
 mod read;
+mod spec;
 mod write;
 
 pub use crate::hooks::CancelToken;
@@ -25,6 +26,7 @@ pub(crate) use extract::{UnpackedLimitPhase, UnpackedSizeBudget};
 pub use password::*;
 pub(crate) use read::ReadLimits;
 pub use read::ReadOptions;
+pub(crate) use spec::{DecodeSpec, ExtractPlan};
 pub(crate) use write::AppendSettings;
 pub(crate) use write::SolidReset;
 pub(crate) use write::{

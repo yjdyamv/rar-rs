@@ -17,7 +17,9 @@ use crate::engine::{EntryMetadata, MAX_DICT_SIZE_LOG};
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::{create_temp, replace_file};
 use crate::fs::safe_path::sanitize_archive_path_corrected;
-use crate::options::{UnpackedLimitPhase, UnpackedSizeBudget};
+use crate::options::{
+    DecodeSpec, ExtractErrorPolicy, ExtractPlan, UnpackedLimitPhase, UnpackedSizeBudget,
+};
 
 /// Destination resolution outcome for one member; the serial and parallel
 /// extraction paths share it so `-e`, `-o-` and `-or` behave identically.
@@ -48,8 +50,51 @@ pub(crate) enum Destination {
 
 /// Whether an outcome for `entry` belongs in an [`ExtractionReport`]:
 /// directories (their creation is silent) and `-ol-`-skipped links do not.
-fn reports_outcome(entry: &EntryMetadata, options: &crate::options::ExtractOptions) -> bool {
-    !is_directory_entry(entry) && !(options.skip_links && entry.is_redirect())
+fn reports_outcome(entry: &EntryMetadata, plan: &ExtractPlan) -> bool {
+    !is_directory_entry(entry) && !(plan.skip_links && entry.is_redirect())
+}
+
+/// Named result of one member for [`ExtractRun::finish_member`].
+///
+/// The variant decides the report bucket and whether the per-member progress
+/// counter advances, so callers never infer a write from comparing paths.
+pub(crate) enum MemberOutcome {
+    /// A file or link was produced at `path`.
+    Written {
+        path: PathBuf,
+        corrected: Option<String>,
+        create_corrected: Option<String>,
+    },
+    /// Existing destination left untouched (`-o-`, `-f`, `-u`).
+    Skipped(PathBuf),
+    /// An unsafe link target was refused.
+    Refused(PathBuf),
+    /// The destination name was occupied by a directory.
+    CreateRefused(PathBuf),
+    /// A directory member was created.
+    Directory(PathBuf),
+    /// A member intentionally omitted without a report entry (`-ol-`).
+    Ignored(PathBuf),
+    /// The member failed; `error_policy` decides abort vs collect.
+    Failed {
+        error: RarError,
+        corrected: Option<String>,
+        create_corrected: Option<String>,
+    },
+}
+
+impl MemberOutcome {
+    pub(crate) fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Written { path, .. }
+            | Self::Skipped(path)
+            | Self::Refused(path)
+            | Self::CreateRefused(path)
+            | Self::Directory(path)
+            | Self::Ignored(path) => Some(path),
+            Self::Failed { .. } => None,
+        }
+    }
 }
 
 /// Whether the member is a real directory, not a redirect that merely carries
@@ -458,10 +503,7 @@ impl ExtractionReport {
 /// the reuse of a cached member. Keeping the two rules together is what stops
 /// one path admitting a member another rejects — the parallel phases call this
 /// with the same `opts` the serial path validated with.
-fn check_member_limits(
-    hdr: &crate::model::FileHeader,
-    opts: &crate::options::ExtractOptions,
-) -> RarResult<()> {
+fn check_member_limits(hdr: &crate::model::FileHeader, spec: &DecodeSpec) -> RarResult<()> {
     if hdr.comp_dict_size > MAX_DICT_SIZE_LOG {
         return Err(RarError::limit_exceeded(
             MAX_DICT_SIZE_LOG as u64,
@@ -471,7 +513,7 @@ fn check_member_limits(
             ),
         ));
     }
-    if let Some(limit) = opts.limits.max_unpacked_bytes
+    if let Some(limit) = spec.limits.max_unpacked_bytes
         && hdr.unpacked_size > limit
     {
         return Err(RarError::limit_exceeded(
@@ -485,9 +527,13 @@ fn check_member_limits(
     Ok(())
 }
 
-/// Validate per-entry header limits against the current extract options.
-pub(crate) fn validate_entry_limits(cx: &dyn Engine, idx: usize) -> RarResult<()> {
-    check_member_limits(&cx.entries()[idx].header, &cx.read_ctx().extract_options)
+/// Validate per-entry header limits against the active decode policy.
+pub(crate) fn validate_entry_limits(
+    cx: &dyn Engine,
+    idx: usize,
+    spec: &DecodeSpec,
+) -> RarResult<()> {
+    check_member_limits(&cx.entries()[idx].header, spec)
 }
 
 /// Start the per-run progress tracker for `on_progress`, reporting against
@@ -520,52 +566,116 @@ pub(crate) fn start_progress(
     Some(handle)
 }
 
-/// The one place a multi-member extraction decides what a member's outcome
-/// means: advance progress for a member that landed, then apply
-/// `error_policy` — [`crate::ExtractErrorPolicy::Abort`] propagates the first
-/// failure, [`crate::ExtractErrorPolicy::Collect`] records it and lets the run
-/// continue.
-///
-/// Both extraction loops call this (the whole-archive one and the
-/// id-selected one behind [`crate::ArchiveReader::extract_ids_with`]), so
-/// `Collect` cannot mean "abort" on one of them. A cancellation is the
-/// caller's own request, never a per-member failure, so it always aborts.
-pub(crate) fn record_member_outcome(
-    member: usize,
-    name: &str,
-    size: u64,
-    outcome: RarResult<PathBuf>,
-    policy: crate::options::ExtractErrorPolicy,
-    report: &mut ExtractionReport,
-    progress: Option<&ProgressHandle>,
-) -> RarResult<()> {
-    match outcome {
-        Ok(path) => {
-            // Only a member that actually landed advances the display. A
-            // skip (`-o-`), a refused destination or a directory returns
-            // `Ok` without writing anything, and painting its line as
-            // `Extracting …  OK ` would claim bytes that never existed.
-            let landed = report
-                .written()
-                .last()
-                .is_some_and(|written| written == &path);
-            if landed && let Some(progress) = progress {
-                progress.report(member, size, size);
-            }
-            Ok(())
+/// Call-local extraction state: one plan, running budget, progress tracker and
+/// report shared by all members of a run.
+pub(crate) struct ExtractRun<'a> {
+    plan: &'a ExtractPlan,
+    budget: UnpackedSizeBudget,
+    progress: Option<ProgressHandle>,
+    report: ExtractionReport,
+}
+
+impl<'a> ExtractRun<'a> {
+    fn new(plan: &'a ExtractPlan, budget: UnpackedSizeBudget, total: u64) -> Self {
+        let progress = start_progress(plan.decode.hooks.progress.clone(), total);
+        Self {
+            plan,
+            budget,
+            progress,
+            report: ExtractionReport::default(),
         }
-        Err(error) if error.code() == crate::ErrorCode::Cancelled => Err(error),
-        Err(error) => match policy {
-            crate::options::ExtractErrorPolicy::Abort => Err(error),
-            crate::options::ExtractErrorPolicy::Collect => {
-                report.record_failure(ExtractionFailure {
-                    name: name.to_string(),
-                    index: member,
-                    error,
-                });
+    }
+
+    fn for_all(plan: &'a ExtractPlan, total: u64) -> Self {
+        let budget = UnpackedSizeBudget::new(plan.decode.limits.max_total_unpacked_bytes);
+        Self::new(plan, budget, total)
+    }
+
+    fn from_budget(plan: &'a ExtractPlan, budget: UnpackedSizeBudget) -> Self {
+        let total = budget.total();
+        Self::new(plan, budget, total)
+    }
+
+    pub(crate) fn into_report(self) -> ExtractionReport {
+        self.report
+    }
+
+    pub(crate) fn charge(
+        &mut self,
+        entry: &EntryMetadata,
+        phase: UnpackedLimitPhase,
+    ) -> RarResult<()> {
+        self.budget
+            .charge(entry.header.unpacked_size, entry.name(), phase)
+    }
+
+    /// The one place a member's outcome decides report bucket, progress and
+    /// error policy. Cancellation always aborts; `Collect` records a failing
+    /// member and lets the run continue.
+    pub(crate) fn finish_member(
+        &mut self,
+        index: usize,
+        entry: &EntryMetadata,
+        outcome: MemberOutcome,
+    ) -> RarResult<()> {
+        match outcome {
+            MemberOutcome::Written {
+                path,
+                corrected,
+                create_corrected,
+            } => {
+                self.record_corrections(corrected, create_corrected);
+                self.report.record_written(path);
+                if let Some(progress) = &self.progress {
+                    let size = entry.header.unpacked_size;
+                    progress.report(index, size, size);
+                }
                 Ok(())
             }
-        },
+            MemberOutcome::Skipped(path) => {
+                self.report.record_skipped(path);
+                Ok(())
+            }
+            MemberOutcome::Refused(path) => {
+                self.report.record_refused(path);
+                Ok(())
+            }
+            MemberOutcome::CreateRefused(path) => {
+                self.report.record_create_refused(path);
+                Ok(())
+            }
+            MemberOutcome::Directory(_) | MemberOutcome::Ignored(_) => Ok(()),
+            MemberOutcome::Failed {
+                error,
+                corrected,
+                create_corrected,
+            } => {
+                self.record_corrections(corrected, create_corrected);
+                if error.code() == crate::ErrorCode::Cancelled {
+                    return Err(error);
+                }
+                match self.plan.error_policy {
+                    ExtractErrorPolicy::Abort => Err(error),
+                    ExtractErrorPolicy::Collect => {
+                        self.report.record_failure(ExtractionFailure {
+                            name: entry.name().to_string(),
+                            index,
+                            error,
+                        });
+                        Ok(())
+                    }
+                }
+            }
+        }
+    }
+
+    fn record_corrections(&mut self, corrected: Option<String>, create_corrected: Option<String>) {
+        if let Some(name) = corrected {
+            self.report.record_corrected(name);
+        }
+        if let Some(name) = create_corrected {
+            self.report.record_create_corrected(name);
+        }
     }
 }
 
@@ -576,9 +686,10 @@ pub(crate) fn extract_all(
     dest_dir: impl AsRef<Path>,
     opts: crate::options::ExtractOptions,
 ) -> RarResult<ExtractionReport> {
+    let plan = ExtractPlan::new(&opts);
     let dest = dest_dir.as_ref();
     fs::create_dir_all(dest)?;
-    prepare_extraction(cx, &opts)?;
+    prepare_extraction(cx)?;
 
     // The progress total is the whole catalog's uncompressed size, known only
     // after the full catalog exists.
@@ -587,58 +698,72 @@ pub(crate) fn extract_all(
         .iter()
         .map(|entry| entry.header.unpacked_size)
         .fold(0u64, u64::saturating_add);
-    let progress = start_progress(opts.hooks.progress.clone(), total);
+    let mut run = ExtractRun::for_all(&plan, total);
 
-    if let Some(report) = extract_all_parallel(cx, dest, opts.clone())? {
-        return Ok(report);
+    if extract_all_parallel(cx, dest, &mut run)? {
+        return Ok(run.into_report());
     }
 
-    let mut budget = UnpackedSizeBudget::new(opts.limits.max_total_unpacked_bytes);
-    let mut report = ExtractionReport::default();
     let entries: Vec<_> = cx.entries().to_vec();
     for (index, entry) in entries.iter().enumerate() {
         cx.check_cancel()?;
+        run.charge(entry, UnpackedLimitPhase::Extracting)?;
+        let outcome = extract_entry(cx, index, entry, dest, &plan);
+        run.finish_member(index, entry, outcome)?;
+    }
+    // Under `Collect` the report is the outcome even when nothing landed:
+    // `failed_count()` and `is_empty()` let the caller decide whether an
+    // all-failed run is an error, instead of this layer guessing.
+    Ok(run.into_report())
+}
+
+/// Extract the listed archive-order indices while sharing one [`ExtractRun`].
+pub(crate) fn extract_indices(
+    cx: &mut dyn Engine,
+    indices: &[usize],
+    dest_dir: impl AsRef<Path>,
+    plan: &ExtractPlan,
+) -> RarResult<ExtractionReport> {
+    let dest = dest_dir.as_ref();
+    fs::create_dir_all(dest)?;
+    prepare_extraction(cx)?;
+    let mut budget = UnpackedSizeBudget::new(plan.decode.limits.max_total_unpacked_bytes);
+    for &idx in indices {
+        let entry = cx
+            .entries()
+            .get(idx)
+            .ok_or_else(|| RarError::invalid_state("entry index is outside the current catalog"))?;
         budget.charge(
             entry.header.unpacked_size,
             entry.name(),
             UnpackedLimitPhase::Extracting,
         )?;
-        let outcome = extract_entry(cx, index, entry, dest, &mut report);
-        record_member_outcome(
-            index,
-            entry.name(),
-            entry.header.unpacked_size,
-            outcome,
-            opts.error_policy,
-            &mut report,
-            progress.as_ref(),
-        )?;
     }
-    // Under `Collect` the report is the outcome even when nothing landed:
-    // `failed_count()` and `is_empty()` let the caller decide whether an
-    // all-failed run is an error, instead of this layer guessing.
-    Ok(report)
+    let mut run = ExtractRun::from_budget(plan, budget);
+    for &idx in indices {
+        cx.check_cancel()?;
+        let entry =
+            cx.entries().get(idx).cloned().ok_or_else(|| {
+                RarError::invalid_state("entry index is outside the current catalog")
+            })?;
+        let outcome = extract_entry(cx, idx, &entry, dest, plan);
+        run.finish_member(idx, &entry, outcome)?;
+    }
+    Ok(run.into_report())
 }
 
-/// Install the caller's options and make the catalog extractable from.
-///
-/// A quick-open catalog carries no "STM" service records, so it is replaced by
-/// the scanned catalog before extraction restores streams — and the options go
-/// in first, because the rescan reads them. Every extraction entry point starts
-/// with this pair in this order, so it lives in one function.
-fn prepare_extraction(cx: &mut dyn Engine, opts: &crate::options::ExtractOptions) -> RarResult<()> {
-    cx.read_ctx_mut().extract_options = opts.clone();
+/// Make the catalog extractable from by replacing a quick-open catalog with
+/// the fully scanned one (which also carries the STM service records).
+fn prepare_extraction(cx: &mut dyn Engine) -> RarResult<()> {
     crate::format::shared::extract::ensure_full_catalog(cx)
 }
 
-/// Extract an entry selected by its archive-order catalog index, recording the
-/// outcome in `report` (batch callers share one report for the whole run).
+/// Extract one entry by its archive-order catalog index and return the path.
 pub(crate) fn extract_entry_at(
     cx: &mut dyn Engine,
     idx: usize,
     dest_dir: impl AsRef<Path>,
-    opts: crate::options::ExtractOptions,
-    report: &mut ExtractionReport,
+    plan: &ExtractPlan,
 ) -> RarResult<PathBuf> {
     if idx >= cx.entries().len() {
         return Err(RarError::invalid_state(
@@ -653,7 +778,7 @@ pub(crate) fn extract_entry_at(
     let rebuilt = cx.read_ctx().quick_open_catalog;
     let dest = dest_dir.as_ref();
     fs::create_dir_all(dest)?;
-    prepare_extraction(cx, &opts)?;
+    prepare_extraction(cx)?;
     let idx = if rebuilt {
         data_offset
             .and_then(|offset| {
@@ -673,9 +798,15 @@ pub(crate) fn extract_entry_at(
             "entry index is outside the scanned catalog",
         ));
     }
-    validate_entry_limits(cx, idx)?;
     let entry = cx.entries()[idx].clone();
-    extract_entry(cx, idx, &entry, dest, report)
+    let outcome = extract_entry(cx, idx, &entry, dest, plan);
+    match outcome {
+        MemberOutcome::Failed { error, .. } => Err(error),
+        other => other
+            .path()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| RarError::invalid_state("extraction produced no destination")),
+    }
 }
 
 /// Resolve the destination path for one member, applying the shared
@@ -692,14 +823,7 @@ pub(crate) fn extract_entry_at(
 /// `Skip` means the destination exists and `skip_existing` is set, so
 /// the caller must leave it untouched. Both the serial ([`extract_entry`])
 /// and parallel (phase 3) paths call this, so they stay identical.
-fn resolve_dest_path(
-    cx: &dyn Engine,
-    entry: &EntryMetadata,
-    dest_dir: &Path,
-) -> RarResult<Destination> {
-    resolve_dest_path_with(cx, entry, dest_dir, &cx.read_ctx().extract_options)
-}
-
+///
 /// Normalize a `-ap<prefix>` value into a slash-separated prefix without
 /// trailing separators, so it can be compared against stored member names.
 pub(crate) fn strip_prefix_shape(prefix: &str) -> String {
@@ -741,13 +865,11 @@ fn correct_host_invalid_name(name: &str) -> Option<String> {
     )
 }
 
-/// [`resolve_dest_path`] with explicit options, for callers that
-/// resolve members outside the extraction loop.
+/// Resolve one member's destination under an explicit extraction plan.
 pub(crate) fn resolve_dest_path_with(
-    cx: &dyn Engine,
     entry: &EntryMetadata,
     dest_dir: &Path,
-    options: &crate::options::ExtractOptions,
+    options: &ExtractPlan,
 ) -> RarResult<Destination> {
     // `-ver` without a number extracts every version and keeps the version in
     // the file name (`name;N`), like WinRAR.
@@ -808,7 +930,6 @@ pub(crate) fn resolve_dest_path_with(
         (dest_dir.join(base), corrected)
     } else {
         crate::format::shared::extract::dest::safe_dest_path_with_correction(
-            cx,
             dest_dir,
             &member_name,
             options.safe_paths,
@@ -940,11 +1061,14 @@ fn next_free_name(path: &Path) -> PathBuf {
 /// directory created, a redirect written, a skipped/refused member) or there
 /// is a file destination left to write.
 enum MemberTarget {
-    /// Nothing left to write; the path is the produced one (or the skipped
-    /// destination).
-    Done(PathBuf),
-    /// A regular file destination to materialize.
-    File(PathBuf),
+    /// Nothing left to write; the outcome carries its report bucket.
+    Done(MemberOutcome),
+    /// A regular file destination to materialize, with any name corrections.
+    File {
+        path: PathBuf,
+        corrected: Option<String>,
+        create_corrected: Option<String>,
+    },
 }
 
 /// Resolve one member's destination and handle the cases that carry no file
@@ -952,44 +1076,42 @@ enum MemberTarget {
 /// policies. Shared by the serial ([`extract_entry`]) and parallel replay
 /// paths so the directory/redirect/`-ol-` policy cannot drift between them.
 fn resolve_member_target(
-    cx: &mut dyn Engine,
     entry: &EntryMetadata,
     dest_dir: &Path,
-    report: &mut ExtractionReport,
+    plan: &ExtractPlan,
 ) -> RarResult<MemberTarget> {
-    // One read of the policy: all four branches below must agree on whether a
-    // member reports its outcome, so the guard is computed once here instead of
-    // once per branch, where one could drift.
-    let reports = reports_outcome(entry, &cx.read_ctx().extract_options);
-    let dest_path = match resolve_dest_path(cx, entry, dest_dir)? {
-        Destination::Extract {
-            path,
-            corrected,
-            create_corrected,
-        } => {
-            if corrected && reports {
-                report.record_corrected(entry.name().to_string());
+    // One read of the policy: all branches below must agree on whether a
+    // member reports its outcome, so the guard is computed once here instead
+    // of once per branch, where one could drift.
+    let reports = reports_outcome(entry, plan);
+    let (dest_path, corrected, create_corrected) =
+        match resolve_dest_path_with(entry, dest_dir, plan)? {
+            Destination::Extract {
+                path,
+                corrected,
+                create_corrected,
+            } => {
+                let corrected = (reports && corrected).then(|| entry.name().to_string());
+                let create_corrected = if reports { create_corrected } else { None };
+                (path, corrected, create_corrected)
             }
-            if let Some(literal) = create_corrected
-                && reports
-            {
-                report.record_create_corrected(literal);
+            Destination::Skip(path) => {
+                let outcome = if reports {
+                    MemberOutcome::Skipped(path)
+                } else {
+                    MemberOutcome::Ignored(path)
+                };
+                return Ok(MemberTarget::Done(outcome));
             }
-            path
-        }
-        Destination::Skip(path) => {
-            if reports {
-                report.record_skipped(path.clone());
+            Destination::CreateRefused(path) => {
+                let outcome = if reports {
+                    MemberOutcome::CreateRefused(path)
+                } else {
+                    MemberOutcome::Ignored(path)
+                };
+                return Ok(MemberTarget::Done(outcome));
             }
-            return Ok(MemberTarget::Done(path));
-        }
-        Destination::CreateRefused(path) => {
-            if reports {
-                report.record_create_refused(path.clone());
-            }
-            return Ok(MemberTarget::Done(path));
-        }
-    };
+        };
 
     if is_directory_entry(entry) {
         materialize_directory(&dest_path)?;
@@ -998,32 +1120,30 @@ fn resolve_member_target(
         // directory.
         if dest_path.as_path() != dest_dir {
             crate::format::shared::extract::dest::apply_member_attributes(
-                cx,
                 &entry.header,
                 &dest_path,
+                plan,
             );
         }
-        return Ok(MemberTarget::Done(dest_path));
+        return Ok(MemberTarget::Done(MemberOutcome::Directory(dest_path)));
     }
 
     // RAR5 redirect records (symlinks, hardlinks, file copies): the entry
     // carries no data, only the target reference. `-ol-` skips them entirely.
     if let Some(redir) = crate::format::shared::entry_ext::redirect_of(entry) {
-        if cx.read_ctx().extract_options.skip_links {
-            return Ok(MemberTarget::Done(dest_path));
+        if plan.skip_links {
+            return Ok(MemberTarget::Done(MemberOutcome::Ignored(dest_path)));
         }
         return match crate::format::shared::extract::dest::extract_redirection(
-            cx, dest_dir, &dest_path, &redir,
+            dest_dir, &dest_path, &redir, plan,
         )? {
-            Some(path) => {
-                report.record_written(path.clone());
-                Ok(MemberTarget::Done(path))
-            }
+            Some(path) => Ok(MemberTarget::Done(MemberOutcome::Written {
+                path,
+                corrected,
+                create_corrected,
+            })),
             // Refused link target: skip just this member, like WinRAR.
-            None => {
-                report.record_refused(dest_path.clone());
-                Ok(MemberTarget::Done(dest_path))
-            }
+            None => Ok(MemberTarget::Done(MemberOutcome::Refused(dest_path))),
         };
     }
 
@@ -1035,12 +1155,16 @@ fn resolve_member_target(
         fs::create_dir_all(parent)
             .map_err(|error| RarError::create(&dest_path, error.to_string()))?;
     }
-    Ok(MemberTarget::File(dest_path))
+    Ok(MemberTarget::File {
+        path: dest_path,
+        corrected,
+        create_corrected,
+    })
 }
 
-/// Extract one entry, recording the outcome in `report`. File contents
-/// are decoded to a temporary file and renamed over the destination only
-/// after integrity checks pass, so a failure leaves no output behind —
+/// Extract one entry's payload to disk and report its named outcome. File
+/// contents are decoded to a temporary file and renamed over the destination
+/// only after integrity checks pass, so a failure leaves no output behind —
 /// unless `-kb` asked for the partial file
 /// ([`materialize_member_file`]).
 fn extract_entry(
@@ -1048,49 +1172,83 @@ fn extract_entry(
     idx: usize,
     entry: &EntryMetadata,
     dest_dir: &Path,
-    report: &mut ExtractionReport,
-) -> RarResult<PathBuf> {
-    validate_entry_limits(cx, idx)?;
+    plan: &ExtractPlan,
+) -> MemberOutcome {
+    if let Err(error) = validate_entry_limits(cx, idx, &plan.decode) {
+        return MemberOutcome::Failed {
+            error,
+            corrected: None,
+            create_corrected: None,
+        };
+    }
 
-    let dest_path = match resolve_member_target(cx, entry, dest_dir, report)? {
-        MemberTarget::Done(path) => return Ok(path),
-        MemberTarget::File(path) => path,
-    };
+    let (dest_path, corrected, create_corrected) =
+        match resolve_member_target(entry, dest_dir, plan) {
+            Ok(MemberTarget::Done(outcome)) => return outcome,
+            Ok(MemberTarget::File {
+                path,
+                corrected,
+                create_corrected,
+            }) => (path, corrected, create_corrected),
+            Err(error) => {
+                return MemberOutcome::Failed {
+                    error,
+                    corrected: None,
+                    create_corrected: None,
+                };
+            }
+        };
 
-    let keep_broken = cx.read_ctx().extract_options.keep_broken;
-    let bytes = cx.read_ctx().extract_options.hooks.member_progress.clone();
+    let keep_broken = plan.keep_broken();
+    let bytes = plan.decode.hooks.member_progress.clone();
     let member_total = entry.header.unpacked_size;
-    materialize_member_file(&dest_path, keep_broken, |file| {
+    let materialized = materialize_member_file(&dest_path, keep_broken, |file| {
         let mut counted = MemberByteCounter::new(file, bytes, idx, member_total);
-        crate::format::shared::extract::decode_entry_to(cx, idx, &mut counted).map(|_| ())
-    })?;
-
-    finish_member(cx, idx, entry, dest_path, report)
+        crate::format::shared::extract::decode_entry_to(cx, idx, &mut counted, &plan.decode)
+            .map(|_| ())
+    });
+    if let Err(error) = materialized {
+        return MemberOutcome::Failed {
+            error,
+            corrected,
+            create_corrected,
+        };
+    }
+    match post_process_member(cx, idx, entry, &dest_path, plan) {
+        Ok(()) => MemberOutcome::Written {
+            path: dest_path,
+            corrected,
+            create_corrected,
+        },
+        Err(error) => MemberOutcome::Failed {
+            error,
+            corrected,
+            create_corrected,
+        },
+    }
 }
 
 /// Post-write steps for one extracted file, shared by the serial and
-/// parallel paths: restore mtime and attributes, attach NTFS streams,
-/// carry the mark of the web over, and record the outcome. Returns the
-/// destination path.
-fn finish_member(
+/// parallel paths: restore mtime and attributes, attach NTFS streams, and
+/// carry the mark of the web over.
+fn post_process_member(
     cx: &mut dyn Engine,
     idx: usize,
     entry: &EntryMetadata,
-    dest_path: PathBuf,
-    report: &mut ExtractionReport,
-) -> RarResult<PathBuf> {
+    dest_path: &Path,
+    plan: &ExtractPlan,
+) -> RarResult<()> {
     // Restore mtime (best-effort), including the nanosecond fraction
     // from the FILE_TIME extra record when present.
     if crate::format::shared::entry_ext::file_header_has_mtime(&entry.header) {
-        crate::format::shared::extract::dest::apply_member_times(cx, &entry.header, &dest_path);
+        crate::format::shared::extract::dest::apply_member_times(&entry.header, dest_path, plan);
     }
     // Restore NTFS alternate data streams attached to this member
     // (no-op on non-Windows, like the reference extractor).
-    crate::format::shared::extract::dest::extract_member_streams(cx, idx, &dest_path)?;
-    crate::format::shared::extract::dest::propagate_member_mark_of_the_web(cx, &dest_path);
-    crate::format::shared::extract::dest::apply_member_attributes(cx, &entry.header, &dest_path);
-    report.record_written(dest_path.clone());
-    Ok(dest_path)
+    crate::format::shared::extract::dest::extract_member_streams(cx, idx, dest_path, &plan.decode)?;
+    crate::format::shared::extract::dest::propagate_member_mark_of_the_web(cx, dest_path, plan);
+    crate::format::shared::extract::dest::apply_member_attributes(&entry.header, dest_path, plan);
+    Ok(())
 }
 
 #[cfg(all(test, feature = "parallel"))]
@@ -1126,8 +1284,8 @@ use crate::parallel::extraction_pool;
 const PARALLEL_PEAK_BUDGET: u64 = 512 * 1024 * 1024;
 /// Worker count the pool would use if the budget allowed it.
 #[cfg(feature = "parallel")]
-fn parallel_workers(opts: &crate::options::ExtractOptions) -> usize {
-    extraction_pool(opts.threads.map(crate::options::ThreadCount::get))
+fn parallel_workers(spec: &DecodeSpec) -> usize {
+    extraction_pool(spec.threads.map(crate::options::ThreadCount::get))
         .current_num_threads()
         .max(1)
 }
@@ -1189,7 +1347,10 @@ fn parallel_solid_member(cx: &dyn Engine, idx: usize) -> bool {
     }
 }
 #[cfg(feature = "parallel")]
-fn legacy_parallel_context(cx: &mut dyn Engine) -> Option<LegacyParallelContext> {
+fn legacy_parallel_context(
+    cx: &mut dyn Engine,
+    spec: &DecodeSpec,
+) -> Option<LegacyParallelContext> {
     if cx.family().is_rar5_plus() {
         return None;
     }
@@ -1200,7 +1361,7 @@ fn legacy_parallel_context(cx: &mut dyn Engine) -> Option<LegacyParallelContext>
     Some(LegacyParallelContext {
         volume_paths,
         password,
-        max_packed_bytes: crate::format::shared::extract::max_packed_bytes(cx),
+        max_packed_bytes: spec.max_packed_bytes(),
     })
 }
 /// Decode one non-solid legacy member from its own volume handle: reads
@@ -1211,9 +1372,9 @@ fn decode_legacy_parallel(
     ctx: &LegacyParallelContext,
     hdr: &FileHeader,
     chunks: &[crate::model::DataChunk],
-    opts: &crate::options::ExtractOptions,
+    spec: &DecodeSpec,
 ) -> RarResult<Vec<u8>> {
-    check_member_limits(hdr, opts)?;
+    check_member_limits(hdr, spec)?;
     let mut file = File::open(&ctx.volume_paths[0])?;
     let data = crate::format::rar4::decode_member_bytes(
         &mut file,
@@ -1257,8 +1418,12 @@ struct ParallelInputs {
 /// indices; both build their inputs here, so the two passes read the same bytes
 /// through the same cursor in the same order.
 #[cfg(feature = "parallel")]
-fn read_parallel_inputs(cx: &mut dyn Engine, order: &[usize]) -> RarResult<ParallelInputs> {
-    let legacy_ctx = legacy_parallel_context(cx);
+fn read_parallel_inputs(
+    cx: &mut dyn Engine,
+    order: &[usize],
+    spec: &DecodeSpec,
+) -> RarResult<ParallelInputs> {
+    let legacy_ctx = legacy_parallel_context(cx, spec);
     let mut payloads = Vec::with_capacity(order.len());
     for &idx in order {
         cx.check_cancel()?;
@@ -1266,7 +1431,7 @@ fn read_parallel_inputs(cx: &mut dyn Engine, order: &[usize]) -> RarResult<Paral
             ParallelPayload::Legacy
         } else {
             ParallelPayload::Modern(crate::format::rar5::extract::decode::read_packed_data(
-                cx, idx,
+                cx, idx, spec,
             )?)
         };
         payloads.push((idx, payload));
@@ -1300,13 +1465,13 @@ fn decode_parallel_member(
     payload: &ParallelPayload,
     chunks: &[crate::model::DataChunk],
     legacy_ctx: Option<&LegacyParallelContext>,
-    opts: &crate::options::ExtractOptions,
+    spec: &DecodeSpec,
     data: &mut Vec<u8>,
 ) -> RarResult<()> {
-    check_member_limits(hdr, opts)?;
+    check_member_limits(hdr, spec)?;
     match payload {
         ParallelPayload::Modern(payload) => {
-            let _ = capped_dict_bytes(hdr, opts.limits.max_dict_size)?;
+            let _ = capped_dict_bytes(hdr, spec.limits.max_dict_size)?;
             if hdr.packed_size != 0 || hdr.unpacked_size != 0 {
                 crate::format::rar5::payload::decode_member(hdr, payload, None, data)?;
             }
@@ -1325,7 +1490,7 @@ fn decode_parallel_member(
         ParallelPayload::Legacy => {
             let ctx = legacy_ctx
                 .ok_or_else(|| RarError::invalid_state("legacy parallel context missing"))?;
-            *data = decode_legacy_parallel(ctx, hdr, chunks, opts)?;
+            *data = decode_legacy_parallel(ctx, hdr, chunks, spec)?;
             Ok(())
         }
     }
@@ -1362,19 +1527,17 @@ struct PoolPlan {
 #[cfg(feature = "parallel")]
 fn pool_plan<'a>(
     cx: &dyn Engine,
-    opts: &crate::options::ExtractOptions,
+    spec: &DecodeSpec,
+    overwrite_prompt: bool,
     count: usize,
     members: impl Iterator<Item = (usize, &'a crate::model::FileHeader)>,
 ) -> Option<PoolPlan> {
     if !crate::format::shared::extract::supports_parallel_extract(cx)
         || count < PARALLEL_MIN_MEMBERS
         || cx.progress_handle().is_some()
-        || opts.hooks.has_progress()
-        || opts.hooks.has_member_progress()
-        || matches!(
-            opts.existing_files,
-            crate::options::ExistingFilePolicy::Ask(_)
-        )
+        || spec.hooks.has_progress()
+        || spec.hooks.has_member_progress()
+        || overwrite_prompt
     {
         return None;
     }
@@ -1400,7 +1563,7 @@ fn pool_plan<'a>(
     let live = live_workers_for(
         packed_budget,
         &sizes,
-        parallel_workers(opts),
+        parallel_workers(spec),
         PARALLEL_PEAK_BUDGET,
     );
     (live >= 2).then_some(PoolPlan {
@@ -1413,45 +1576,49 @@ fn pool_plan<'a>(
 ///
 /// Eligible when [`pool_plan`] says so (member count, no solid chains, no
 /// progress callback, a bounded memory budget), and on this path only for an
-/// aborting error policy without `-kb` — see the gates below. RAR5 payloads are read and decrypted
-/// sequentially (one engine cursor); legacy workers open their own volume
-/// handle, so split and multi-volume members parallelize too. Decoded
-/// members are integrity-checked on Rayon workers and the writes are
+/// aborting error policy without `-kb` — see the gates below. RAR5 payloads are
+/// read and decrypted sequentially (one engine cursor); legacy workers open
+/// their own volume handle, so split and multi-volume members parallelize too.
+/// Decoded members are integrity-checked on Rayon workers and the writes are
 /// replayed in archive order, overlapping I/O with the decode of later
-/// members. Ineligible archives fall back to the sequential path
-/// unchanged.
+/// members. Ineligible archives fall back to the sequential path unchanged.
 #[cfg_attr(not(feature = "parallel"), allow(unused_variables, dead_code))]
 pub(crate) fn extract_all_parallel(
     cx: &mut dyn Engine,
     dest: &Path,
-    opts: crate::options::ExtractOptions,
-) -> RarResult<Option<ExtractionReport>> {
+    run: &mut ExtractRun<'_>,
+) -> RarResult<bool> {
     #[cfg(feature = "parallel")]
     let out = {
         use rayon::prelude::*;
+        let spec = &run.plan.decode;
         // Per-member outcomes need archive order and a decision per member: the
         // parallel path decodes every member up front, so `Abort` could not stop
         // at the first failure and `Collect` would report a failure the serial
         // ordering had already passed. Both go to the serial path.
-        if opts.error_policy != crate::options::ExtractErrorPolicy::Abort {
-            return Ok(None);
+        if run.plan.error_policy != ExtractErrorPolicy::Abort {
+            return Ok(false);
         }
         // `-kb` must install the bytes that did decode before the failure is
         // reported; the parallel path buffers whole members and would drop them.
-        if opts.keep_broken {
-            return Ok(None);
+        if run.plan.keep_broken() {
+            return Ok(false);
         }
         let entries = cx.entries();
-        let Some(plan) = pool_plan(
+        let Some(batch) = pool_plan(
             cx,
-            &opts,
+            spec,
+            matches!(
+                run.plan.existing_files,
+                crate::options::ExistingFilePolicy::Ask(_)
+            ),
             entries.len(),
             entries.iter().enumerate().map(|(i, e)| (i, &e.header)),
         ) else {
-            return Ok(None);
+            return Ok(false);
         };
-        let total_unpacked = plan.unpacked;
-        if let Some(limit) = opts.limits.max_total_unpacked_bytes
+        let total_unpacked = batch.unpacked;
+        if let Some(limit) = spec.limits.max_total_unpacked_bytes
             && total_unpacked > limit
         {
             return Err(RarError::limit_exceeded(
@@ -1467,7 +1634,7 @@ pub(crate) fn extract_all_parallel(
             payloads,
             headers,
             legacy_chunks,
-        } = read_parallel_inputs(cx, &order)?;
+        } = read_parallel_inputs(cx, &order, spec)?;
         /// One member decoded in phase 2: `error` carries the failure that
         /// interrupted the decode, with `data` holding the bytes produced so
         /// far so the replay can honor `-kb`.
@@ -1484,16 +1651,16 @@ pub(crate) fn extract_all_parallel(
         // then roughly the write time, not decode + write. Results arrive out
         // of order; `pending` re-orders them and holds at most a small window
         // because the workers block on the bounded channel.
-        let keep_broken = cx.read_ctx().extract_options.keep_broken;
+        let plan = run.plan;
+        let keep_broken = plan.keep_broken();
         let payload_count = payloads.len();
         let window = crate::parallel::pool_threads(4).max(1) * 2;
         let (tx, rx) = std::sync::mpsc::sync_channel::<DecodedMember>(window);
         let mut pending: std::collections::BTreeMap<usize, DecodedMember> =
             std::collections::BTreeMap::new();
         let mut next = 0usize;
-        let mut report = ExtractionReport::default();
         let replay = |cx: &mut dyn Engine,
-                      report: &mut ExtractionReport,
+                      run: &mut ExtractRun<'_>,
                       member: DecodedMember|
          -> RarResult<()> {
             let idx = member.idx;
@@ -1502,10 +1669,18 @@ pub(crate) fn extract_all_parallel(
             // keeps a whole-catalog snapshot for the same reason).
             let entry = cx.entries()[idx].clone();
             // The directory/redirect/skip prelude is shared with the serial path.
-            let dest_path = match resolve_member_target(cx, &entry, dest, report)? {
-                MemberTarget::Done(_) => return Ok(()),
-                MemberTarget::File(path) => path,
-            };
+            let (dest_path, corrected, create_corrected) =
+                match resolve_member_target(&entry, dest, plan)? {
+                    MemberTarget::Done(outcome) => {
+                        run.finish_member(idx, &entry, outcome)?;
+                        return Ok(());
+                    }
+                    MemberTarget::File {
+                        path,
+                        corrected,
+                        create_corrected,
+                    } => (path, corrected, create_corrected),
+                };
             if let Some(err) = member.error {
                 // Report the failure through the closure: that is what makes
                 // `materialize_member_file` apply the `-kb` policy to the
@@ -1515,17 +1690,51 @@ pub(crate) fn extract_all_parallel(
                     file.write_all(&member.data)?;
                     Err(err)
                 });
-                return match staged {
-                    Err(e) => Err(e),
+                let error = match staged {
+                    Err(error) => error,
                     // Unreachable: the closure above never reports success.
-                    Ok(()) => Err(RarError::invalid_state("failed member staged as complete")),
+                    Ok(()) => RarError::invalid_state("failed member staged as complete"),
                 };
+                run.finish_member(
+                    idx,
+                    &entry,
+                    MemberOutcome::Failed {
+                        error,
+                        corrected,
+                        create_corrected,
+                    },
+                )?;
+                return Ok(());
             }
-            materialize_member_file(&dest_path, keep_broken, |file| {
+            let written = materialize_member_file(&dest_path, keep_broken, |file| {
                 file.write_all(&member.data)?;
                 Ok(())
-            })?;
-            finish_member(cx, idx, &entry, dest_path, report)?;
+            });
+            if let Err(error) = written {
+                run.finish_member(
+                    idx,
+                    &entry,
+                    MemberOutcome::Failed {
+                        error,
+                        corrected,
+                        create_corrected,
+                    },
+                )?;
+                return Ok(());
+            }
+            let outcome = match post_process_member(cx, idx, &entry, &dest_path, plan) {
+                Ok(()) => MemberOutcome::Written {
+                    path: dest_path,
+                    corrected,
+                    create_corrected,
+                },
+                Err(error) => MemberOutcome::Failed {
+                    error,
+                    corrected,
+                    create_corrected,
+                },
+            };
+            run.finish_member(idx, &entry, outcome)?;
             Ok(())
         };
         let outcome: RarResult<()> = std::thread::scope(|scope| {
@@ -1548,7 +1757,7 @@ pub(crate) fn extract_all_parallel(
                             &payload,
                             chunks,
                             legacy_ctx.as_ref(),
-                            &opts,
+                            spec,
                             &mut data,
                         )
                         .err();
@@ -1561,7 +1770,7 @@ pub(crate) fn extract_all_parallel(
             for member in rx.iter() {
                 pending.insert(member.idx, member);
                 while let Some(member) = pending.remove(&next) {
-                    replay(cx, &mut report, member)?;
+                    replay(cx, run, member)?;
                     next += 1;
                 }
             }
@@ -1573,11 +1782,11 @@ pub(crate) fn extract_all_parallel(
                 "parallel extraction lost a member result",
             ));
         }
-        Ok(Some(report))
+        Ok(true)
     };
     #[cfg(not(feature = "parallel"))]
     // No parallel path exists in this build; the caller streams.
-    let out = Ok(None);
+    let out = Ok(false);
     out
 }
 
@@ -1598,7 +1807,7 @@ pub(crate) fn extract_all_parallel(
 pub(crate) fn verify_members_parallel(
     cx: &mut dyn Engine,
     indices: &[usize],
-    opts: &crate::options::ExtractOptions,
+    spec: &DecodeSpec,
 ) -> RarResult<Option<VerifyBatch>> {
     #[cfg(feature = "parallel")]
     let out = {
@@ -1607,17 +1816,18 @@ pub(crate) fn verify_members_parallel(
             return Ok(None);
         }
         let entries = cx.entries();
-        let Some(plan) = pool_plan(
+        let Some(batch) = pool_plan(
             cx,
-            opts,
+            spec,
+            false,
             indices.len(),
             indices.iter().map(|&idx| (idx, &entries[idx].header)),
         ) else {
             return Ok(None);
         };
-        let live = plan.live;
-        let total_unpacked = plan.unpacked;
-        if let Some(limit) = opts.limits.max_total_unpacked_bytes
+        let live = batch.live;
+        let total_unpacked = batch.unpacked;
+        if let Some(limit) = spec.limits.max_total_unpacked_bytes
             && total_unpacked > limit
         {
             return Err(RarError::limit_exceeded(
@@ -1632,7 +1842,7 @@ pub(crate) fn verify_members_parallel(
             payloads,
             headers,
             legacy_chunks,
-        } = read_parallel_inputs(cx, indices)?;
+        } = read_parallel_inputs(cx, indices, spec)?;
         // Phase 2: decode + integrity-check in parallel. Every worker owns its
         // header/payload and drops the decoded bytes as soon as the hashes are
         // computed.
@@ -1652,7 +1862,7 @@ pub(crate) fn verify_members_parallel(
                         &payload,
                         chunks,
                         legacy_ctx.as_ref(),
-                        opts,
+                        spec,
                         &mut data,
                     );
                     (idx, outcome)
