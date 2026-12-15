@@ -116,9 +116,9 @@ impl RarArchive {
                 ));
             }
         }
-        let renamed_count = renamed_count + version_map.len();
         if deleted_count == 0
             && renamed_count == 0
+            && version_map.is_empty()
             && replacements.is_empty()
             && force_rr.is_none()
             && comment.is_none()

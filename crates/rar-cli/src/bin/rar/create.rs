@@ -682,7 +682,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
             };
             let data = crate::charset::comment_input(data);
             writer
-                .set_archive_comment(Some(data))
+                .set_archive_comment(data)
                 .map_err(|e| CliError::from(e).context("comment"))?;
         }
         writer

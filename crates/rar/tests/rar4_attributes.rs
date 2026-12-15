@@ -285,7 +285,7 @@ fn the_comment_block_follows_the_writer_host() {
     let path = dir.path().join("comment.rar");
     let mut writer = create(&path);
     writer
-        .set_archive_comment(Some(b"hello comment\n".to_vec()))
+        .set_archive_comment(b"hello comment\n".to_vec())
         .unwrap();
     writer.add_bytes("a.txt", b"payload\n", store()).unwrap();
     writer.finish().unwrap();

@@ -31,7 +31,7 @@ second line
         let path = dir.path().join(format!("legacy-{version}.rar"));
         let mut writer =
             ArchiveWriter::create_with(&path, WriterOptions::new().compression(version)).unwrap();
-        writer.set_archive_comment(Some(text.to_vec())).unwrap();
+        writer.set_archive_comment(text.to_vec()).unwrap();
         writer
             .add_bytes(
                 "a.txt",
@@ -104,11 +104,11 @@ fn legacy_comment_edits_are_refused_with_a_reason() {
         ArchiveWriter::create_with(&path, WriterOptions::new().compression(ArchiveVersion::V20))
             .unwrap();
     writer
-        .set_archive_comment(Some(
+        .set_archive_comment(
             b"original
 "
             .to_vec(),
-        ))
+        )
         .unwrap();
     writer
         .add_bytes(

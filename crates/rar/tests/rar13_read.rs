@@ -260,7 +260,7 @@ fn rar14_archive_comment_decodes() {
     let path = target("comment.rar");
     let mut writer = rar_rs::ArchiveWriter::create_with(&path, v14()).unwrap();
     writer
-        .set_archive_comment(Some(b"This is the archive comment.\r\n".to_vec()))
+        .set_archive_comment(b"This is the archive comment.\r\n".to_vec())
         .unwrap();
     writer
         .add_bytes("HELLO.TXT", b"Hello, comment fixture.\r\n", store())

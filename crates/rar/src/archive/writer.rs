@@ -199,7 +199,17 @@ impl ArchiveWriter {
     /// the legacy RAR4 and RAR 1.3/1.4 create paths (their comment precedes
     /// the first member header); RAR5 comments are attached after creation
     /// through the editor role.
-    pub fn set_archive_comment(&mut self, comment: Option<Vec<u8>>) -> RarResult<()> {
+    pub fn set_archive_comment(&mut self, comment: impl Into<Vec<u8>>) -> RarResult<()> {
+        self.queue_archive_comment(Some(comment.into()))
+    }
+
+    /// Remove a previously queued archive comment. Uses the same create-only
+    /// restriction as [`Self::set_archive_comment`].
+    pub fn clear_archive_comment(&mut self) -> RarResult<()> {
+        self.queue_archive_comment(None)
+    }
+
+    fn queue_archive_comment(&mut self, comment: Option<Vec<u8>>) -> RarResult<()> {
         self.apply(|archive| {
             if !archive.is_rar13_to40() {
                 return Err(RarError::unsupported(

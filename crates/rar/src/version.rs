@@ -42,7 +42,7 @@
 /// naming covers both families uniformly: the legacy RAR 1.5–4.x unpack
 /// versions (`15`/`20`/`26`/`29`/`36`) and the RAR5 member codec versions
 /// (`50`/`70`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ArchiveVersion {
     /// RAR 1.3/1.4 member: the `RE~^` container with the Unpack15 codec
     /// (member `unp_ver` 2). Its own container family, distinct from the
@@ -226,6 +226,21 @@ impl std::fmt::Display for ArchiveVersion {
     }
 }
 
+impl std::str::FromStr for ArchiveVersion {
+    type Err = crate::RarError;
+
+    /// Parse the stable two-digit name (`v14` … `v70`), case-insensitively.
+    fn from_str(spec: &str) -> Result<Self, Self::Err> {
+        let normalized = spec.trim().to_ascii_lowercase();
+        ArchiveVersion::ALL
+            .into_iter()
+            .find(|version| version.as_str() == normalized)
+            .ok_or_else(|| {
+                crate::RarError::invalid_option(format!("unknown archive version: {spec}"))
+            })
+    }
+}
+
 /// The member codec a legacy `unp_ver` value selects, with the read-only
 /// alias values folded in: RAR 2.x declares `20`/`26` for one codec and RAR
 /// 3.x/4.x `29`/`36` for another. Every legacy dispatch point (decode,
@@ -286,7 +301,14 @@ mod tests {
             let name = version.as_str();
             assert_eq!(name.len(), 3, "{version} name should be like \"v15\"");
             assert_eq!(format!("{version}"), name);
+            assert_eq!(name.parse::<ArchiveVersion>().unwrap(), version);
+            assert_eq!(
+                name.to_ascii_uppercase().parse::<ArchiveVersion>().unwrap(),
+                version
+            );
         }
+        assert!("v99".parse::<ArchiveVersion>().is_err());
+        assert!("".parse::<ArchiveVersion>().is_err());
     }
 
     #[test]

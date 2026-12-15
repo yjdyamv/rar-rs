@@ -360,7 +360,8 @@ impl EditReport {
         self.renamed
     }
 
-    /// Whether the plan changed nothing.
+    /// Whether the plan deleted or renamed no members. Comment, recovery,
+    /// replacement and file-version operations do not affect this count.
     pub const fn is_empty(&self) -> bool {
         self.deleted == 0 && self.renamed == 0
     }

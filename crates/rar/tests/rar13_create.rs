@@ -141,7 +141,7 @@ fn rar13_create_archive_comment_is_stored_before_members() {
     let comment = b"archive comment\r\nsecond line\r\n".to_vec();
 
     let mut writer = ArchiveWriter::create_with(&path, writer_options()).unwrap();
-    writer.set_archive_comment(Some(comment.clone())).unwrap();
+    writer.set_archive_comment(comment.clone()).unwrap();
     writer.add_bytes("a.txt", b"payload", level(5)).unwrap();
     writer.finish().unwrap();
 
@@ -401,7 +401,7 @@ fn rar13_multivolume_comment_directories_and_empty_members() {
 
     let mut writer =
         ArchiveWriter::create_with(&path, writer_options().volume_size(4_000)).unwrap();
-    writer.set_archive_comment(Some(comment.clone())).unwrap();
+    writer.set_archive_comment(comment.clone()).unwrap();
     writer.add_bytes("first.txt", &data, level(5)).unwrap();
     writer.add_bytes("empty.bin", &[], level(5)).unwrap();
     let sub = dir.path().join("sub");
@@ -463,9 +463,7 @@ fn rar13_multivolume_rejects_a_memberless_first_volume() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mv.rar");
     let mut writer = ArchiveWriter::create_with(&path, writer_options().volume_size(130)).unwrap();
-    writer
-        .set_archive_comment(Some(pseudo_random(100)))
-        .unwrap();
+    writer.set_archive_comment(pseudo_random(100)).unwrap();
     let error = writer
         .add_bytes("member.bin", b"payload", level(0))
         .expect_err("the first member must fit in volume 1");
@@ -523,8 +521,6 @@ fn rar5_rejects_a_queued_archive_comment() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rar5.rar");
     let mut writer = ArchiveWriter::create_with(&path, WriterOptions::new()).unwrap();
-    let error = writer
-        .set_archive_comment(Some(b"nope".to_vec()))
-        .unwrap_err();
+    let error = writer.set_archive_comment(b"nope".to_vec()).unwrap_err();
     assert!(matches!(error, RarError::Unsupported(_)), "{error:?}");
 }

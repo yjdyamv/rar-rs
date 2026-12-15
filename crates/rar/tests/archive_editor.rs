@@ -755,6 +755,29 @@ fn combined_edit_plan_applies_all_ops_in_one_rewrite() {
 }
 
 #[test]
+fn version_marking_is_not_counted_as_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("version.rar");
+    build_fixture(&path, dir.path());
+
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let other = editor.unique_entry("other.txt").unwrap();
+    let report = editor
+        .apply(EditPlan::new().set_file_version(other, 2))
+        .unwrap();
+    assert_eq!((report.deleted(), report.renamed()), (0, 0));
+    assert!(report.is_empty(), "no member was deleted or renamed");
+
+    let reader = ArchiveReader::open(&path).unwrap();
+    let version = reader
+        .entries()
+        .find(|entry| entry.name() == "other.txt")
+        .expect("versioned member")
+        .file_version();
+    assert_eq!(version, Some(2));
+}
+
+#[test]
 fn plan_rejects_conflicts_and_solid_chain_renames_atomically() {
     let dir = tempfile::tempdir().unwrap();
 
