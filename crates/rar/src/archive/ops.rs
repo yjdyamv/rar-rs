@@ -32,9 +32,10 @@ impl RarArchive {
     pub(crate) fn verify_indices_parallel(
         &mut self,
         indices: &[usize],
-        opts: &crate::options::ExtractOptions,
+        opts: &crate::options::ReadOptions,
     ) -> RarResult<Option<crate::format::shared::extract::members::VerifyBatch>> {
-        crate::format::shared::extract::members::verify_indices_parallel(self, indices, opts)
+        let projected = opts.clone().into_extract_options();
+        crate::format::shared::extract::members::verify_indices_parallel(self, indices, &projected)
     }
 }
 
@@ -62,12 +63,12 @@ impl RarArchive {
 
     /// Extract every member, returning what was written and what the
     /// skip-existing policy left untouched.
-    pub(crate) fn extract_all_with_options(
+    pub(crate) fn extract_all_with(
         &mut self,
         dest_dir: impl AsRef<Path>,
         opts: crate::options::ExtractOptions,
     ) -> RarResult<ExtractionReport> {
-        crate::format::shared::extract::members::extract_all_with_options(self, dest_dir, opts)
+        crate::format::shared::extract::members::extract_all_with(self, dest_dir, opts)
     }
 
     /// Extract one member selected by its archive-order catalog index.
@@ -98,9 +99,9 @@ impl RarArchive {
 
     /// Whether the archive's headers are encrypted (`-hp`).
     ///
-    /// The catalog scan clears the cached flag after reading, so this falls
-    /// back to the format layer's per-family signal: RAR 1.5–4.x from the
-    /// recorded main-header flag, RAR5 by probing the leading `ENCR` block.
+    /// The catalog scan records this per family: RAR 1.5–4.x from the
+    /// main-header flag, RAR5 from the leading plaintext `ENCR` block. Reading
+    /// it is a pure in-memory lookup.
     pub(crate) fn headers_encrypted(&self) -> bool {
         crate::format::shared::extract::open::probe_header_encryption(self)
     }
@@ -223,20 +224,8 @@ impl RarArchive {
         crate::format::rar13::write::emit_rar13_main_header(self)
     }
 
-    /// Add a RAR5 redirect (symlink / hardlink / file copy) member.
-    pub(crate) fn add_redirect(
-        &mut self,
-        name: &str,
-        redir_type: u64,
-        target: &str,
-    ) -> RarResult<()> {
-        self.with_single_member_progress_slot(|archive| {
-            crate::format::rar5::write::add::add_redirect(archive, name, redir_type, target)
-        })
-    }
-
-    /// [`Self::add_redirect`] carrying the link's declared size and
-    /// modification time.
+    /// Add a RAR5 redirect (symlink / hardlink / file copy) member carrying
+    /// the link's declared size and modification time.
     pub(crate) fn add_redirect_with_time_and_size(
         &mut self,
         name: &str,

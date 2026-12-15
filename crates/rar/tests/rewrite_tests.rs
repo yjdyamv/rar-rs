@@ -51,7 +51,7 @@ fn delete_kept_members_preserve_exact_bytes() {
             let level = if name.ends_with(".bin") { 0 } else { 3 };
             let opts = rar_rs::EntryWriteOptions::new()
                 .compression_level(rar_rs::CompressionLevel::try_from(level).unwrap());
-            rar.add_bytes(name, data, opts).unwrap();
+            rar.add_bytes_with(name, data, opts).unwrap();
         }
         rar.finish().unwrap();
     }
@@ -104,11 +104,11 @@ fn delete_rebuilds_quick_open_record() {
                 .unwrap();
         let opts3 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3u8).unwrap());
-        rar.add_bytes("f1.txt", &compressible(1, 50_000), opts3)
+        rar.add_bytes_with("f1.txt", &compressible(1, 50_000), opts3)
             .unwrap();
-        rar.add_bytes("f2.txt", &compressible(2, 50_000), opts3)
+        rar.add_bytes_with("f2.txt", &compressible(2, 50_000), opts3)
             .unwrap();
-        rar.add_bytes("f3.txt", &compressible(3, 50_000), opts3)
+        rar.add_bytes_with("f3.txt", &compressible(3, 50_000), opts3)
             .unwrap();
         rar.finish().unwrap();
     }
@@ -140,9 +140,9 @@ fn delete_rebuilds_recovery_record() {
         .unwrap();
         let opts3 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3u8).unwrap());
-        rar.add_bytes("f1.txt", &compressible(1, 50_000), opts3)
+        rar.add_bytes_with("f1.txt", &compressible(1, 50_000), opts3)
             .unwrap();
-        rar.add_bytes("f2.txt", &compressible(2, 50_000), opts3)
+        rar.add_bytes_with("f2.txt", &compressible(2, 50_000), opts3)
             .unwrap();
         rar.finish().unwrap();
     }
@@ -234,7 +234,7 @@ fn delete_from_solid_archive_recompresses_chain() {
             let level = if name == "e.txt" { 0 } else { 3 };
             let opts = rar_rs::EntryWriteOptions::new()
                 .compression_level(rar_rs::CompressionLevel::try_from(level).unwrap());
-            rar.add_bytes(name, data, opts).unwrap();
+            rar.add_bytes_with(name, data, opts).unwrap();
         }
         rar.finish().unwrap();
     }
@@ -320,12 +320,12 @@ fn delete_across_two_solid_chains_recompresses_both() {
             .compression_level(rar_rs::CompressionLevel::try_from(3u8).unwrap());
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", &a, opts3).unwrap();
-        rar.add_bytes("b.bin", &b, opts3).unwrap();
-        rar.add_bytes("stored.bin", &stored, opts0).unwrap();
-        rar.add_bytes("d.bin", &d, opts3).unwrap();
-        rar.add_bytes("e.bin", &e, opts3).unwrap();
-        rar.add_bytes("f.bin", &f, opts3).unwrap();
+        rar.add_bytes_with("a.bin", &a, opts3).unwrap();
+        rar.add_bytes_with("b.bin", &b, opts3).unwrap();
+        rar.add_bytes_with("stored.bin", &stored, opts0).unwrap();
+        rar.add_bytes_with("d.bin", &d, opts3).unwrap();
+        rar.add_bytes_with("e.bin", &e, opts3).unwrap();
+        rar.add_bytes_with("f.bin", &f, opts3).unwrap();
         rar.finish().unwrap();
     }
     // Precondition: two chains split by the STORE member — [a,b] and [d,e,f].
@@ -385,15 +385,15 @@ fn redirect_members_are_replaced_on_reextract() {
         let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("dir/target.txt", b"target content", opts0)
+        rar.add_bytes_with("dir/target.txt", b"target content", opts0)
             .unwrap();
-        rar.add_redirect_member(RedirectMember::new(
+        rar.add_redirect(RedirectMember::new(
             "dir/lnk.txt",
             RedirectType::UnixSymlink,
             "target.txt",
         ))
         .unwrap();
-        rar.add_redirect_member(RedirectMember::new(
+        rar.add_redirect(RedirectMember::new(
             "dir/hard.txt",
             RedirectType::Hardlink,
             "dir/target.txt",
@@ -442,8 +442,8 @@ fn rar4_wrong_password_on_a_stored_member_is_wrong_password() {
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
         let opts3 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3u8).unwrap());
-        rar.add_bytes("stored.bin", &stored, opts0).unwrap();
-        rar.add_bytes("packed.bin", &packed, opts3).unwrap();
+        rar.add_bytes_with("stored.bin", &stored, opts0).unwrap();
+        rar.add_bytes_with("packed.bin", &packed, opts3).unwrap();
         rar.finish().unwrap();
     }
 
@@ -482,9 +482,9 @@ fn delete_from_encrypted_archives_roundtrips() {
                 .unwrap();
         let opts3 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3u8).unwrap());
-        rar.add_bytes("f1.txt", &payload, opts3).unwrap();
-        rar.add_bytes("f2.txt", &payload, opts3).unwrap();
-        rar.add_bytes("f3.txt", &payload, opts3).unwrap();
+        rar.add_bytes_with("f1.txt", &payload, opts3).unwrap();
+        rar.add_bytes_with("f2.txt", &payload, opts3).unwrap();
+        rar.add_bytes_with("f3.txt", &payload, opts3).unwrap();
         rar.finish().unwrap();
     }
     let mut ed = ArchiveEditor::open_with_password(&path, "s3cret").unwrap();
@@ -522,8 +522,8 @@ fn delete_from_encrypted_archives_roundtrips() {
         .unwrap();
         let opts3 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3u8).unwrap());
-        rar.add_bytes("g1.txt", &payload, opts3).unwrap();
-        rar.add_bytes("g2.txt", &payload, opts3).unwrap();
+        rar.add_bytes_with("g1.txt", &payload, opts3).unwrap();
+        rar.add_bytes_with("g2.txt", &payload, opts3).unwrap();
         rar.finish().unwrap();
     }
     let mut ed = ArchiveEditor::open_with_password(&path2, "s3cret").unwrap();
@@ -554,8 +554,8 @@ fn delete_all_members_erases_archive() {
         let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("f1.txt", b"one", opts0).unwrap();
-        rar.add_bytes("f2.txt", b"two", opts0).unwrap();
+        rar.add_bytes_with("f1.txt", b"one", opts0).unwrap();
+        rar.add_bytes_with("f2.txt", b"two", opts0).unwrap();
         rar.finish().unwrap();
     }
     let mut ed = ArchiveEditor::open(&path).unwrap();
@@ -576,7 +576,7 @@ fn delete_rejects_missing_members_and_multivolume() {
         let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("f1.txt", b"one", opts0).unwrap();
+        rar.add_bytes_with("f1.txt", b"one", opts0).unwrap();
         rar.finish().unwrap();
     }
     let ed = ArchiveEditor::open(&path).unwrap();
@@ -604,9 +604,9 @@ fn delete_rejects_missing_members_and_multivolume() {
                 .unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", &payload_a, opts0).unwrap();
-        rar.add_bytes("b.bin", &payload_b, opts0).unwrap();
-        rar.add_bytes("c.bin", &payload_a, opts0).unwrap();
+        rar.add_bytes_with("a.bin", &payload_a, opts0).unwrap();
+        rar.add_bytes_with("b.bin", &payload_b, opts0).unwrap();
+        rar.add_bytes_with("c.bin", &payload_a, opts0).unwrap();
         rar.finish().unwrap();
     }
     let volumes = rar_rs::discover_volumes(&vol);
@@ -653,7 +653,7 @@ fn delete_rejects_locked_archive() {
         let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("f1.txt", b"one", opts0).unwrap();
+        rar.add_bytes_with("f1.txt", b"one", opts0).unwrap();
         rar.finish().unwrap();
     }
     // Hand-patch the ARCHIVE_FLAG_LOCKED (0x10) bit into the main header's
@@ -710,7 +710,7 @@ fn append_preserves_existing_members_and_rebuilds_records() {
         .unwrap();
         let opts3 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3u8).unwrap());
-        rar.add_bytes("a.bin", &a, opts3).unwrap();
+        rar.add_bytes_with("a.bin", &a, opts3).unwrap();
         rar.finish().unwrap();
     }
     let before = std::fs::read(&path).unwrap();
@@ -721,8 +721,8 @@ fn append_preserves_existing_members_and_rebuilds_records() {
             .compression_level(rar_rs::CompressionLevel::try_from(3u8).unwrap());
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("b.bin", &b, opts3).unwrap();
-        rar.add_bytes("c.bin", &c, opts0).unwrap();
+        rar.add_bytes_with("b.bin", &b, opts3).unwrap();
+        rar.add_bytes_with("c.bin", &c, opts0).unwrap();
         rar.finish().unwrap();
     }
 
@@ -765,7 +765,7 @@ fn append_rejects_locked_archive() {
         let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", b"x", opts0).unwrap();
+        rar.add_bytes_with("a.bin", b"x", opts0).unwrap();
         rar.finish().unwrap();
     }
     {
@@ -805,7 +805,7 @@ fn add_recovery_record_to_existing_archive() {
         let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
         let opts3 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3u8).unwrap());
-        rar.add_bytes("f1.bin", &payload, opts3).unwrap();
+        rar.add_bytes_with("f1.bin", &payload, opts3).unwrap();
         rar.finish().unwrap();
     }
     let before = std::fs::read(&path).unwrap();
@@ -877,9 +877,9 @@ fn delete_multivolume_rebuilds_recovery_volumes() {
         .unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", &payload_a, opts0).unwrap();
-        rar.add_bytes("b.bin", &payload_b, opts0).unwrap();
-        rar.add_bytes("c.bin", &payload_a, opts0).unwrap();
+        rar.add_bytes_with("a.bin", &payload_a, opts0).unwrap();
+        rar.add_bytes_with("b.bin", &payload_b, opts0).unwrap();
+        rar.add_bytes_with("c.bin", &payload_a, opts0).unwrap();
         rar.finish().unwrap();
     }
     let rev = dir.path().join("mv-rev.part1.rev");
@@ -965,8 +965,8 @@ fn rename_preserves_payloads_and_rebuilds_records() {
         .unwrap();
         let opts3 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3u8).unwrap());
-        rar.add_bytes("a.bin", &a, opts3).unwrap();
-        rar.add_bytes("b.bin", &b, opts3).unwrap();
+        rar.add_bytes_with("a.bin", &a, opts3).unwrap();
+        rar.add_bytes_with("b.bin", &b, opts3).unwrap();
         rar.finish().unwrap();
     }
     let before = std::fs::read(&path).unwrap();
@@ -1046,10 +1046,11 @@ fn rename_directory_renames_descendants() {
     let path = dir.path().join("rn-dir.rar");
     {
         let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
-        rar.add_directory(dir.path(), "old").unwrap();
+        rar.add_directory_as(dir.path(), "old").unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("old/sub/f.txt", b"hello", opts0).unwrap();
+        rar.add_bytes_with("old/sub/f.txt", b"hello", opts0)
+            .unwrap();
         rar.finish().unwrap();
     }
     let mut ed = ArchiveEditor::open(&path).unwrap();
@@ -1090,7 +1091,7 @@ fn rename_multivolume_keeps_content() {
         .unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("big.bin", &payload, opts0).unwrap();
+        rar.add_bytes_with("big.bin", &payload, opts0).unwrap();
         rar.finish().unwrap();
     }
     let volumes = rar_rs::discover_volumes(&path);
@@ -1124,7 +1125,7 @@ fn rename_rejects_missing_and_locked() {
         let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", b"x", opts0).unwrap();
+        rar.add_bytes_with("a.bin", b"x", opts0).unwrap();
         rar.finish().unwrap();
     }
     let ed = ArchiveEditor::open(&path).unwrap();
@@ -1159,7 +1160,7 @@ fn repair_archive_restores_damaged_members() {
         .unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", &payload, opts0).unwrap();
+        rar.add_bytes_with("a.bin", &payload, opts0).unwrap();
         rar.finish().unwrap();
     }
     let good = std::fs::read(&path).unwrap();
@@ -1169,11 +1170,11 @@ fn repair_archive_restores_damaged_members() {
     for pos in [300usize, 310, 320] {
         damaged[pos] ^= 0xA5;
     }
-    let repaired = rar_rs::repair_archive(&damaged).unwrap();
+    let repaired = rar_rs::repair_archive_bytes(&damaged).unwrap();
     assert_eq!(repaired, good, "repair must restore the original bytes");
 
     // An undamaged archive is returned unchanged.
-    assert_eq!(rar_rs::repair_archive(&good).unwrap(), good);
+    assert_eq!(rar_rs::repair_archive_bytes(&good).unwrap(), good);
 
     // An archive without a recovery record fails cleanly.
     let plain = dir.path().join("plain.rar");
@@ -1181,11 +1182,11 @@ fn repair_archive_restores_damaged_members() {
         let mut rar = ArchiveWriter::create_with(&plain, rar_rs::WriterOptions::default()).unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", b"x", opts0).unwrap();
+        rar.add_bytes_with("a.bin", b"x", opts0).unwrap();
         rar.finish().unwrap();
     }
     let bytes = std::fs::read(&plain).unwrap();
-    assert!(rar_rs::repair_archive(&bytes).is_err());
+    assert!(rar_rs::repair_archive_bytes(&bytes).is_err());
 }
 
 #[test]
@@ -1204,8 +1205,8 @@ fn rebuild_missing_volumes_from_rev_files() {
         .unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", &payload_a, opts0).unwrap();
-        rar.add_bytes("b.bin", &payload_b, opts0).unwrap();
+        rar.add_bytes_with("a.bin", &payload_a, opts0).unwrap();
+        rar.add_bytes_with("b.bin", &payload_b, opts0).unwrap();
         rar.finish().unwrap();
     }
     let volumes = rar_rs::discover_volumes(&path);
@@ -1251,7 +1252,7 @@ fn comment_set_get_roundtrip() {
         let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", b"x", opts0).unwrap();
+        rar.add_bytes_with("a.bin", b"x", opts0).unwrap();
         rar.finish().unwrap();
     }
     {
@@ -1311,8 +1312,8 @@ fn sfx_archives_open_read_and_modify_with_stub_preserved() {
             .compression_level(rar_rs::CompressionLevel::try_from(3u8).unwrap());
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", &payload, opts3).unwrap();
-        rar.add_bytes("c.bin", &payload2, opts0).unwrap();
+        rar.add_bytes_with("a.bin", &payload, opts3).unwrap();
+        rar.add_bytes_with("c.bin", &payload2, opts0).unwrap();
         rar.finish().unwrap();
     }
     let plain = std::fs::read(&path).unwrap();
@@ -1388,7 +1389,7 @@ fn sfx_multivolume_archive_reads_members_across_volumes() {
         .unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("big.bin", &payload, opts0).unwrap();
+        rar.add_bytes_with("big.bin", &payload, opts0).unwrap();
         rar.finish().unwrap();
     }
     let volumes = rar_rs::discover_volumes(&base);
@@ -1411,17 +1412,17 @@ fn symlink_and_hardlink_redirects_extract() {
         let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("dir/target.txt", b"target content", opts0)
+        rar.add_bytes_with("dir/target.txt", b"target content", opts0)
             .unwrap();
         // Symlink entries: no data, redirect extra record only.
-        rar.add_redirect_member(RedirectMember::new(
+        rar.add_redirect(RedirectMember::new(
             "dir/lnk.txt",
             RedirectType::UnixSymlink,
             "target.txt",
         ))
         .unwrap();
         // Hardlink entry referencing the data member.
-        rar.add_redirect_member(RedirectMember::new(
+        rar.add_redirect(RedirectMember::new(
             "dir/hard.txt",
             RedirectType::Hardlink,
             "dir/target.txt",
@@ -1485,9 +1486,9 @@ fn symlink_targets_escaping_the_destination_are_skipped() {
                 ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
             let opts0 = rar_rs::EntryWriteOptions::new()
                 .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-            rar.add_bytes("dir/target.txt", b"target content", opts0)
+            rar.add_bytes_with("dir/target.txt", b"target content", opts0)
                 .unwrap();
-            rar.add_redirect_member(RedirectMember::new(
+            rar.add_redirect(RedirectMember::new(
                 "dir/lnk",
                 RedirectType::UnixSymlink,
                 target,
@@ -1531,9 +1532,9 @@ fn contained_symlink_targets_extract() {
         let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("dir/target.txt", b"target content", opts0)
+        rar.add_bytes_with("dir/target.txt", b"target content", opts0)
             .unwrap();
-        rar.add_redirect_member(RedirectMember::new(
+        rar.add_redirect(RedirectMember::new(
             "dir/nested/up",
             RedirectType::UnixSymlink,
             "../target.txt",
@@ -1542,7 +1543,7 @@ fn contained_symlink_targets_extract() {
         // POSIX resolves `..` through the preceding component, so `nested`
         // must exist for the link to be readable; Windows folds the path
         // lexically. The other link already creates `dir/nested`.
-        rar.add_redirect_member(RedirectMember::new(
+        rar.add_redirect(RedirectMember::new(
             "dir/sideways",
             RedirectType::UnixSymlink,
             "nested/../target.txt",
@@ -1574,7 +1575,7 @@ fn unsafe_symlink_targets_are_allowed_when_safe_paths_are_off() {
     let path = dir.path().join("trusted.rar");
     {
         let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
-        rar.add_redirect_member(RedirectMember::new(
+        rar.add_redirect(RedirectMember::new(
             "lnk",
             RedirectType::UnixSymlink,
             "/etc/passwd",
@@ -1586,13 +1587,8 @@ fn unsafe_symlink_targets_are_allowed_when_safe_paths_are_off() {
     let out = dir.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let mut rar = ArchiveReader::open(&path).unwrap();
-    rar.extract_all_with_options(&out, {
-        rar_rs::ExtractOptions {
-            safe_paths: false,
-            ..Default::default()
-        }
-    })
-    .unwrap();
+    rar.extract_all_with(&out, { rar_rs::ExtractOptions::new().safe_paths(false) })
+        .unwrap();
     assert_eq!(
         std::fs::read_link(out.join("lnk")).unwrap(),
         std::path::Path::new("/etc/passwd")
@@ -1612,9 +1608,9 @@ fn rar4_rejects_redirect_members() {
     .unwrap();
     let opts0 = rar_rs::EntryWriteOptions::new()
         .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-    rar.add_bytes("target.txt", b"x", opts0).unwrap();
+    rar.add_bytes_with("target.txt", b"x", opts0).unwrap();
     let err = rar
-        .add_redirect_member(RedirectMember::new(
+        .add_redirect(RedirectMember::new(
             "lnk.txt",
             RedirectType::FileCopy,
             "target.txt",
@@ -1667,7 +1663,7 @@ fn old_format_writers_roundtrip_at_every_level() {
                 let opts = rar_rs::EntryWriteOptions::new()
                     .compression_level(rar_rs::CompressionLevel::try_from(level).unwrap());
                 for (name, data) in &payloads {
-                    rar.add_bytes(name, data, opts)
+                    rar.add_bytes_with(name, data, opts)
                         .unwrap_or_else(|e| panic!("add {version} m{level} {name}: {e}"));
                 }
                 rar.finish().unwrap();
@@ -1725,7 +1721,7 @@ fn old_format_solid_roundtrip_at_every_level() {
                 let opts = rar_rs::EntryWriteOptions::new()
                     .compression_level(rar_rs::CompressionLevel::try_from(level).unwrap());
                 for (name, data) in &payloads {
-                    rar.add_bytes(name, data, opts)
+                    rar.add_bytes_with(name, data, opts)
                         .unwrap_or_else(|e| panic!("add solid {version} m{level} {name}: {e}"));
                 }
                 rar.finish().unwrap();
@@ -1792,7 +1788,7 @@ fn old_format_solid_password_roundtrip() {
             let opts = rar_rs::EntryWriteOptions::new()
                 .compression_level(rar_rs::CompressionLevel::try_from(3u8).unwrap());
             for (name, data) in &payloads {
-                rar.add_bytes(name, data, opts)
+                rar.add_bytes_with(name, data, opts)
                     .unwrap_or_else(|e| panic!("add {version} solid+password {name}: {e}"));
             }
             rar.finish().unwrap();
@@ -1833,8 +1829,8 @@ fn old_format_password_roundtrip_at_every_level() {
                         .unwrap_or_else(|e| panic!("create {version} {suffix} m{level}: {e}"));
                     let level = rar_rs::CompressionLevel::try_from(level).unwrap();
                     let eo = rar_rs::EntryWriteOptions::new().compression_level(level);
-                    rar.add_bytes("a.bin", &payload, eo).unwrap();
-                    rar.add_bytes("b.bin", &payload[..payload.len() / 2], eo)
+                    rar.add_bytes_with("a.bin", &payload, eo).unwrap();
+                    rar.add_bytes_with("b.bin", &payload[..payload.len() / 2], eo)
                         .unwrap();
                     rar.finish().unwrap();
                 }
@@ -1914,7 +1910,7 @@ fn old_format_hp_wrong_password_is_wrong_password() {
                     .encrypt_headers(true),
             )
             .unwrap_or_else(|e| panic!("create {version} tiny -hp: {e}"));
-            rar.add_bytes("a.txt", b"hello", rar_rs::EntryWriteOptions::new())
+            rar.add_bytes_with("a.txt", b"hello", rar_rs::EntryWriteOptions::new())
                 .unwrap();
             rar.finish().unwrap();
         }
@@ -1947,7 +1943,7 @@ fn zero_padded_volume_sets_discover_and_rebuild() {
         .unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", &payload, opts0).unwrap();
+        rar.add_bytes_with("a.bin", &payload, opts0).unwrap();
         rar.finish().unwrap();
     }
     let parent = dir.path();
@@ -1995,11 +1991,11 @@ fn zero_padded_volume_sets_discover_and_rebuild() {
     );
 }
 
-/// Streaming path repair (`repair_archive_path`) must agree with the
+/// Streaming path repair (`repair_archive`) must agree with the
 /// in-memory repair byte-for-byte and stream without materializing the
 /// whole archive.
 #[test]
-fn repair_archive_path_streams_and_matches_in_memory() {
+fn repair_archive_streams_and_matches_in_memory() {
     let dir = make_temp_dir();
     let path = dir.path().join("rep-path.rar");
     // Large member so the recovery record sits at the end and damage
@@ -2013,7 +2009,7 @@ fn repair_archive_path_streams_and_matches_in_memory() {
         .unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", &payload, opts0).unwrap();
+        rar.add_bytes_with("a.bin", &payload, opts0).unwrap();
         rar.finish().unwrap();
     }
     let good = std::fs::read(&path).unwrap();
@@ -2026,8 +2022,8 @@ fn repair_archive_path_streams_and_matches_in_memory() {
     std::fs::write(&path, &damaged).unwrap();
 
     let out = dir.path().join("fixed.rar");
-    let repaired = rar_rs::repair_archive_path(&path, &out).unwrap();
-    assert!(repaired, "damage must be reported as repaired");
+    let report = rar_rs::repair_archive(&path, &out).unwrap();
+    assert!(report.is_repaired(), "damage must be reported as repaired");
     assert_eq!(
         std::fs::read(&out).unwrap(),
         good,
@@ -2038,8 +2034,8 @@ fn repair_archive_path_streams_and_matches_in_memory() {
     // reported as not repaired.
     let out2 = dir.path().join("fixed2.rar");
     std::fs::write(&path, &good).unwrap();
-    let repaired = rar_rs::repair_archive_path(&path, &out2).unwrap();
-    assert!(!repaired, "intact archive must report no repair");
+    let report = rar_rs::repair_archive(&path, &out2).unwrap();
+    assert!(report.is_intact(), "intact archive must report no repair");
     assert!(
         !out2.exists(),
         "intact repair must not write an output file"
@@ -2058,19 +2054,22 @@ fn repair_archive_path_streams_and_matches_in_memory() {
         let mut rar = ArchiveWriter::create_with(&plain, rar_rs::WriterOptions::default()).unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", b"x", opts0).unwrap();
+        rar.add_bytes_with("a.bin", b"x", opts0).unwrap();
         rar.finish().unwrap();
     }
     let out3 = dir.path().join("fixed3.rar");
-    assert!(rar_rs::repair_archive_path(&plain, &out3).is_err());
+    assert!(matches!(
+        rar_rs::repair_archive(&plain, &out3),
+        Err(rar_rs::RarError::NoRecoveryRecord(_))
+    ));
     assert!(!out3.exists());
 }
 
-/// `repair_archive_path_with` reports non-decreasing progress reaching
-/// `(total, total)` and honours the cancellation flag (no partial output
+/// `repair_archive_with` reports non-decreasing progress reaching
+/// `(total, total)` and honours the cancellation token (no partial output
 /// left behind).
 #[test]
-fn repair_archive_path_with_reports_progress_and_cancels() {
+fn repair_archive_with_reports_progress_and_cancels() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let dir = make_temp_dir();
@@ -2084,7 +2083,7 @@ fn repair_archive_path_with_reports_progress_and_cancels() {
         .unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", &payload, opts0).unwrap();
+        rar.add_bytes_with("a.bin", &payload, opts0).unwrap();
         rar.finish().unwrap();
     }
     let good = std::fs::read(&path).unwrap();
@@ -2095,24 +2094,25 @@ fn repair_archive_path_with_reports_progress_and_cancels() {
 
     // Progress: monotonic, reaches the file size exactly once.
     let out = dir.path().join("fixed-prog.rar");
-    let mut reports: Vec<(u64, u64)> = Vec::new();
-    let repaired = rar_rs::repair_archive_path_with(
+    let reports = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(u64, u64)>::new()));
+    let reports_cb = reports.clone();
+    let report = rar_rs::repair_archive_with(
         &path,
         &out,
-        None,
-        Some(&mut |done, total| {
-            reports.push((done, total));
+        rar_rs::RecoveryOptions::new().with_progress(move |done, total| {
+            reports_cb.lock().unwrap().push((done, total));
         }),
     )
     .unwrap();
-    assert!(repaired);
+    assert!(report.is_repaired());
     assert_eq!(std::fs::read(&out).unwrap(), good);
+    let reports = reports.lock().unwrap();
     assert!(!reports.is_empty());
     let total = reports[0].1;
     assert_eq!(total, good.len() as u64 * 2, "scan+copy total");
     let mut last = 0u64;
     let mut reached_end = false;
-    for (done, t) in &reports {
+    for (done, t) in reports.iter() {
         assert_eq!(*t, total);
         assert!(*done >= last, "progress must be non-decreasing");
         last = *done;
@@ -2121,29 +2121,37 @@ fn repair_archive_path_with_reports_progress_and_cancels() {
         }
     }
     assert!(reached_end, "progress must reach the total");
+    drop(reports);
 
     // Cancellation: flagged before the call -> Cancelled, no output file.
-    let cancel = AtomicBool::new(true);
+    let cancel = std::sync::Arc::new(AtomicBool::new(true));
     let out2 = dir.path().join("fixed-cancel.rar");
-    let err = rar_rs::repair_archive_path_with(&path, &out2, Some(&cancel), None).unwrap_err();
+    let err = rar_rs::repair_archive_with(
+        &path,
+        &out2,
+        rar_rs::RecoveryOptions::new().with_cancel(cancel),
+    )
+    .unwrap_err();
     assert!(matches!(err, rar_rs::RarError::Cancelled));
     assert!(!out2.exists(), "cancelled repair must not leave output");
 
     // Cancellation set mid-run: a flag armed after the first progress
     // report aborts the streaming scan/copy and still leaves nothing.
-    let cancel = AtomicBool::new(false);
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let cancel_cb = cancel.clone();
     let out3 = dir.path().join("fixed-cancel2.rar");
     let mut seen_progress = false;
-    let err = rar_rs::repair_archive_path_with(
+    let err = rar_rs::repair_archive_with(
         &path,
         &out3,
-        Some(&cancel),
-        Some(&mut |done, _| {
-            if done > 0 && !seen_progress {
-                seen_progress = true;
-                cancel.store(true, Ordering::Relaxed);
-            }
-        }),
+        rar_rs::RecoveryOptions::new()
+            .with_cancel(cancel)
+            .with_progress(move |done, _| {
+                if done > 0 && !seen_progress {
+                    seen_progress = true;
+                    cancel_cb.store(true, Ordering::Relaxed);
+                }
+            }),
     )
     .unwrap_err();
     assert!(matches!(err, rar_rs::RarError::Cancelled));
@@ -2169,36 +2177,44 @@ fn rebuild_missing_volumes_with_reports_progress_and_cancels() {
         .unwrap();
         let opts0 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("a.bin", &payload, opts0).unwrap();
+        rar.add_bytes_with("a.bin", &payload, opts0).unwrap();
         rar.finish().unwrap();
     }
     let volumes = rar_rs::discover_volumes(&path);
     let victim = volumes[1].clone();
     std::fs::remove_file(&victim).unwrap();
 
-    let mut reports: Vec<(u64, u64)> = Vec::new();
+    let reports = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(u64, u64)>::new()));
+    let reports_cb = reports.clone();
     let rebuilt = rar_rs::rebuild_missing_volumes_with(
         &volumes[0],
-        None,
-        Some(&mut |done, total| reports.push((done, total))),
+        rar_rs::RecoveryOptions::new().with_progress(move |done, total| {
+            reports_cb.lock().unwrap().push((done, total));
+        }),
     )
     .unwrap();
     assert!(rebuilt.contains(&victim));
+    let reports = reports.lock().unwrap();
     assert!(!reports.is_empty());
     let total = reports[0].1;
     assert!(total > 0);
     let mut last = 0u64;
-    for (done, t) in &reports {
+    for (done, t) in reports.iter() {
         assert_eq!(*t, total);
         assert!(*done >= last, "progress must be non-decreasing");
         last = *done;
     }
     assert_eq!(last, total, "progress must reach the total");
+    drop(reports);
     std::fs::remove_file(&victim).unwrap();
 
     // Cancelled up front -> Cancelled, no volume written.
-    let cancel = AtomicBool::new(true);
-    let err = rar_rs::rebuild_missing_volumes_with(&volumes[0], Some(&cancel), None).unwrap_err();
+    let cancel = std::sync::Arc::new(AtomicBool::new(true));
+    let err = rar_rs::rebuild_missing_volumes_with(
+        &volumes[0],
+        rar_rs::RecoveryOptions::new().with_cancel(cancel),
+    )
+    .unwrap_err();
     assert!(matches!(err, rar_rs::RarError::Cancelled));
     assert!(!victim.exists(), "cancelled rebuild must not write volumes");
 }
@@ -2215,7 +2231,8 @@ fn delete_with_progress_reports_monotonic_progress() {
             .compression_level(rar_rs::CompressionLevel::try_from(3u8).unwrap());
         for i in 0..4u8 {
             let data: Vec<u8> = (0..60_000u32).map(|k| (k % 251) as u8).collect();
-            rar.add_bytes(&format!("m{i}.bin"), &data, opts3).unwrap();
+            rar.add_bytes_with(&format!("m{i}.bin"), &data, opts3)
+                .unwrap();
         }
         rar.finish().unwrap();
     }
@@ -2226,15 +2243,19 @@ fn delete_with_progress_reports_monotonic_progress() {
         .iter()
         .map(|n| ed.unique_entry(n).unwrap())
         .collect();
-    let n = ed
-        .delete_entries_with_progress(
-            &ids,
-            Some(Box::new(move |done, total| {
+    let mut plan = rar_rs::EditPlan::new();
+    for &id in &ids {
+        plan = plan.delete(id);
+    }
+    let report = ed
+        .apply_with(
+            plan,
+            rar_rs::EditOptions::new().with_progress(move |done, total| {
                 cb_reports.lock().unwrap().push((done, total));
-            })),
+            }),
         )
         .unwrap();
-    assert_eq!(n, 2);
+    assert_eq!(report.deleted(), 2);
     let kept: Vec<String> = ed.entries().map(|e| e.name().to_string()).collect();
     assert_eq!(kept, ["m0.bin", "m3.bin"]);
     drop(ed);
@@ -2278,20 +2299,20 @@ fn repair_without_a_recovery_record_reports_it_clearly() {
         let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
         let opts = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3u8).unwrap());
-        rar.add_bytes("a.bin", b"plain member", opts).unwrap();
+        rar.add_bytes_with("a.bin", b"plain member", opts).unwrap();
         rar.finish().unwrap();
     }
 
     let out = dir.path().join("fixed.rar");
-    let err = rar_rs::repair_archive_path(&path, &out).unwrap_err();
+    let err = rar_rs::repair_archive(&path, &out).unwrap_err();
     match err {
-        rar_rs::RarError::Unsupported(message) => {
+        rar_rs::RarError::NoRecoveryRecord(message) => {
             assert!(
                 message.contains("no recovery record"),
                 "the message must name the missing record, got: {message}"
             );
         }
-        other => panic!("expected Unsupported (no record), got: {other:?}"),
+        other => panic!("expected NoRecoveryRecord, got: {other:?}"),
     }
     assert!(
         !out.exists(),
@@ -2301,9 +2322,9 @@ fn repair_without_a_recovery_record_reports_it_clearly() {
     // The in-memory entry point maps the same way, so a library caller sees
     // one category for "nothing to repair with".
     let bytes = std::fs::read(&path).unwrap();
-    let err = rar_rs::repair_archive(&bytes).unwrap_err();
+    let err = rar_rs::repair_archive_bytes(&bytes).unwrap_err();
     assert!(
-        matches!(err, rar_rs::RarError::Unsupported(_)),
-        "in-memory repair must map to Unsupported too, got: {err:?}"
+        matches!(err, rar_rs::RarError::NoRecoveryRecord(_)),
+        "in-memory repair must map to NoRecoveryRecord too, got: {err:?}"
     );
 }

@@ -346,6 +346,7 @@ fn filtered_member_at_solid_offset_decodes_member_relative() {
             dict_size_bytes: None,
             variant: ArchiveVersion::V50,
             state: Some(&mut state),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -359,6 +360,7 @@ fn filtered_member_at_solid_offset_decodes_member_relative() {
             dict_size_bytes: None,
             variant: ArchiveVersion::V50,
             state: Some(&mut state),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -398,6 +400,7 @@ fn member_larger_than_shared_window_decodes() {
             dict_size_bytes: None,
             variant: ArchiveVersion::V50,
             state: Some(&mut state),
+            ..Default::default()
         },
     )
     .unwrap();

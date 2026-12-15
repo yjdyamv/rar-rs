@@ -73,14 +73,14 @@ fn official_unrar_validates_old_format_writers() {
             .unwrap_or_else(|e| panic!("create {version}: {e}"));
             let opts = rar_rs::EntryWriteOptions::new()
                 .compression_level(rar_rs::CompressionLevel::try_from(5u8).unwrap());
-            rar.add_bytes(
+            rar.add_bytes_with(
                 "text.txt",
                 &b"legacy writer unrar interop ".repeat(4000),
                 opts,
             )
             .unwrap();
             let bin: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
-            rar.add_bytes("bin.dat", &bin, opts).unwrap();
+            rar.add_bytes_with("bin.dat", &bin, opts).unwrap();
             rar.finish().unwrap();
         }
         let status = std::process::Command::new(&unrar)
@@ -131,8 +131,8 @@ fn official_unrar_validates_solid_legacy_filter_chain() {
         .unwrap_or_else(|e| panic!("create solid RAR4 + -mcx: {e}"));
         let opts =
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap());
-        rar.add_bytes("first.exe", &x86, opts).unwrap();
-        rar.add_bytes("second.exe", &x86, opts).unwrap();
+        rar.add_bytes_with("first.exe", &x86, opts).unwrap();
+        rar.add_bytes_with("second.exe", &x86, opts).unwrap();
         rar.finish().unwrap();
     }
     let status = std::process::Command::new(&unrar)
@@ -174,7 +174,7 @@ fn official_unrar_validates_streamed_legacy_large_members() {
             .unwrap_or_else(|e| panic!("create {tag}: {e}"));
         let opts =
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(5u8).unwrap());
-        rar.add_path(&src, opts).unwrap();
+        rar.add_path_with(&src, opts).unwrap();
         rar.finish().unwrap();
 
         let mut command = std::process::Command::new(&unrar);
@@ -217,13 +217,13 @@ fn official_unrar_validates_streamed_rar13_large_member() {
         rar_rs::WriterOptions::default().compression(rar_rs::ArchiveVersion::V14),
     )
     .unwrap();
-    writer.add_path(&src, opts).unwrap();
+    writer.add_path_with(&src, opts).unwrap();
     writer.finish().unwrap();
     let packed = {
         let archive = ArchiveReader::open(&probe).unwrap();
         let entries: Vec<_> = archive.entries().collect();
         assert_ne!(entries[0].method(), 0, "the large member must compress");
-        entries[0].compressed_size()
+        entries[0].packed_size()
     };
     let volume_size = (packed / 3).clamp(64 * 1024, 4 * 1024 * 1024);
 
@@ -236,7 +236,7 @@ fn official_unrar_validates_streamed_rar13_large_member() {
             .volume_size(volume_size),
     )
     .unwrap();
-    writer.add_path(&src, opts).unwrap();
+    writer.add_path_with(&src, opts).unwrap();
     let report = writer.finish().unwrap();
     assert!(
         report.volume_paths().len() > 1,
@@ -296,7 +296,7 @@ fn official_unrar_validates_header_encrypted_volumes_with_wide_headers() {
     )
     .unwrap();
     writer
-        .add_path(
+        .add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
         )
@@ -359,7 +359,7 @@ fn official_unrar_validates_quick_open_volumes() {
     )
     .unwrap();
     writer
-        .add_path(
+        .add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
         )
@@ -438,7 +438,7 @@ fn official_unrar_validates_solid_ppmd_chain() {
     .unwrap_or_else(|e| panic!("create solid PPMd chain: {e}"));
     let opts = EntryWriteOptions::new().compression_level(CompressionLevel::try_from(5u8).unwrap());
     for (name, content) in &members {
-        rar.add_bytes(name, content, opts).unwrap();
+        rar.add_bytes_with(name, content, opts).unwrap();
     }
     rar.finish().unwrap();
 
@@ -524,7 +524,7 @@ fn official_unrar_validates_our_feature_archives() {
         {
             let mut rar = rar_rs::ArchiveWriter::create_with(&path, opts).unwrap();
             for (n, data) in &entries {
-                rar.add_bytes(
+                rar.add_bytes_with(
                     n,
                     data,
                     EntryWriteOptions::new()
@@ -559,7 +559,7 @@ fn official_unrar_validates_our_feature_archives() {
                 rar_rs::WriterOptions::default().recovery_percent(10),
             )
             .unwrap();
-            ar.add_bytes(
+            ar.add_bytes_with(
                 "payload.bin",
                 &payload,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
@@ -637,7 +637,7 @@ fn official_unrar_validates_our_feature_archives() {
                     .recovery_volume_count(2),
             )
             .unwrap();
-            ar.add_bytes(
+            ar.add_bytes_with(
                 "big.bin",
                 &vol_payload,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
@@ -704,7 +704,7 @@ fn official_unrar_validates_above_hundred_percent_recovery() {
             rar_rs::WriterOptions::default().recovery_percent(150),
         )
         .unwrap();
-        ar.add_bytes("payload.bin", &payload, EntryWriteOptions::new())
+        ar.add_bytes_with("payload.bin", &payload, EntryWriteOptions::new())
             .unwrap();
         ar.finish().unwrap();
     }
@@ -771,7 +771,11 @@ fn official_unrar_validates_above_hundred_percent_recovery() {
     }
     std::fs::write(&official, &obytes).unwrap();
     let repaired = dir.path().join("repaired-official.rar");
-    rar_rs::repair_archive_path(&official, &repaired).unwrap();
+    assert!(
+        rar_rs::repair_archive(&official, &repaired)
+            .unwrap()
+            .is_repaired()
+    );
     let mut reader = rar_rs::ArchiveReader::open(&repaired).unwrap();
     let id = reader.unique_entry("payload.bin").unwrap();
     assert_eq!(reader.read_entry(id).unwrap(), payload);
@@ -875,19 +879,19 @@ fn official_unrar_validates_deleted_archives() {
         let path = dir.path().join(format!("del-{name}.rar"));
         {
             let mut rar = rar_rs::ArchiveWriter::create_with(&path, opts).unwrap();
-            rar.add_bytes(
+            rar.add_bytes_with(
                 "a.bin",
                 &a,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
             )
             .unwrap();
-            rar.add_bytes(
+            rar.add_bytes_with(
                 "b.bin",
                 &b,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
             )
             .unwrap();
-            rar.add_bytes(
+            rar.add_bytes_with(
                 "c.bin",
                 &c,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
@@ -955,7 +959,7 @@ fn official_unrar_validates_deleted_archives() {
             let level =
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(1).unwrap());
             for (index, payload) in payloads.iter().enumerate() {
-                rar.add_bytes(&format!("m{index}.bin"), payload, level)
+                rar.add_bytes_with(&format!("m{index}.bin"), payload, level)
                     .unwrap();
             }
             rar.finish().unwrap();
@@ -991,19 +995,19 @@ fn official_unrar_validates_deleted_archives() {
             let mut rar =
                 rar_rs::ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default())
                     .unwrap();
-            rar.add_bytes(
+            rar.add_bytes_with(
                 "a.bin",
                 &a,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
             )
             .unwrap();
-            rar.add_bytes(
+            rar.add_bytes_with(
                 "b.bin",
                 &b,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
             )
             .unwrap();
-            rar.add_bytes(
+            rar.add_bytes_with(
                 "c.bin",
                 &c,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
@@ -1061,7 +1065,7 @@ fn official_tools_validate_modified_archives() {
     assert!(status.success());
     {
         let mut rar = rar_rs::ArchiveWriter::append(&path).unwrap();
-        rar.add_path(
+        rar.add_path_with(
             src.join("b.bin"),
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
         )
@@ -1156,12 +1160,12 @@ fn official_rename_cross_validation() {
     {
         let mut rar =
             rar_rs::ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
-        rar.add_path(
+        rar.add_path_with(
             src.join("a.bin"),
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             src.join("b.bin"),
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
         )
@@ -1255,7 +1259,7 @@ fn official_repair_and_rebuild_cross_validation() {
     for pos in [500usize, 520, 540] {
         damaged[pos] ^= 0xA5;
     }
-    let repaired = rar_rs::repair_archive(&damaged).unwrap();
+    let repaired = rar_rs::repair_archive_bytes(&damaged).unwrap();
     assert_eq!(repaired, good, "byte-identical repair of rar archive");
     std::fs::write(dir.path().join("repaired.rar"), &repaired).unwrap();
     let status = std::process::Command::new(&unrar)
@@ -1382,7 +1386,7 @@ fn official_sfx_cross_validation() {
     {
         let mut ar =
             rar_rs::ArchiveWriter::create_with(&ours, rar_rs::WriterOptions::default()).unwrap();
-        ar.add_bytes(
+        ar.add_bytes_with(
             "b.bin",
             &payload,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
@@ -1432,7 +1436,7 @@ fn official_redirection_cross_validation() {
     let out = dir.path().join("out");
     {
         let mut rar = rar_rs::ArchiveReader::open(&path).unwrap();
-        rar.extract_all_with_options(&out, rar_rs::ExtractOptions::default())
+        rar.extract_all_with(&out, rar_rs::ExtractOptions::default())
             .unwrap();
     }
     let link = std::fs::read_link(out.join("src/lnk.txt")).unwrap();
@@ -1443,13 +1447,13 @@ fn official_redirection_cross_validation() {
     {
         let mut ar =
             rar_rs::ArchiveWriter::create_with(&ours, rar_rs::WriterOptions::default()).unwrap();
-        ar.add_bytes(
+        ar.add_bytes_with(
             "target.txt",
             b"target content",
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
         )
         .unwrap();
-        ar.add_redirect_member(RedirectMember::new(
+        ar.add_redirect(RedirectMember::new(
             "lnk.txt",
             RedirectType::UnixSymlink,
             "target.txt",
@@ -1524,7 +1528,7 @@ fn official_time_and_owner_cross_validation() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .subsec_nanos();
-    assert_eq!(entry.mtime_ns(), Some(disk_ns));
+    assert_eq!(entry.raw_mtime_ns(), Some(disk_ns));
     // `-ow` (save owner/group) is a POSIX option: the Unix rar stores an
     // owner record (assert Some), while the Windows rar ignores it (assert
     // None so the platform mismatch is visible, not silently skipped).
@@ -1542,7 +1546,7 @@ fn official_time_and_owner_cross_validation() {
     {
         let mut ar =
             rar_rs::ArchiveWriter::create_with(&ours, rar_rs::WriterOptions::default()).unwrap();
-        ar.add_path(
+        ar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
         )
@@ -1582,13 +1586,13 @@ fn official_unrar_validates_rar4_header_edits() {
         )
         .unwrap();
         archive
-            .add_path(
+            .add_path_with(
                 &a_path,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
             )
             .unwrap();
         archive
-            .add_path_as(
+            .add_path_as_with(
                 &b_path,
                 "b.txt",
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
@@ -1621,9 +1625,9 @@ fn official_unrar_validates_rar4_header_edits() {
     std::fs::write(&damaged_path, &damaged).unwrap();
     let fixed_path = dir.path().join("fixed.rar");
     assert!(
-        rar_rs::repair_legacy_archive_path(&damaged_path, &fixed_path)
+        rar_rs::repair_archive(&damaged_path, &fixed_path)
             .unwrap()
-            .repaired
+            .is_repaired()
     );
     assert_eq!(std::fs::read(&fixed_path).unwrap(), with_rr);
     let status = std::process::Command::new(&unrar)
@@ -1675,13 +1679,13 @@ fn official_unrar_validates_rar4_renames() {
         )
         .unwrap();
         archive
-            .add_path(
+            .add_path_with(
                 &f1,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
             )
             .unwrap();
         archive
-            .add_path(
+            .add_path_with(
                 &f2,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
             )
@@ -1775,14 +1779,14 @@ fn official_unrar_validates_rar4_add_bytes() {
         )
         .unwrap();
         archive
-            .add_bytes(
+            .add_bytes_with(
                 "文-件名-ünï.bin",
                 &unicode_payload,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
             )
             .unwrap();
         archive
-            .add_bytes(
+            .add_bytes_with(
                 "plain.bin",
                 &ascii_payload,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
@@ -1829,7 +1833,7 @@ fn official_tools_validate_rar4_comments() {
         )
         .unwrap();
         archive
-            .add_path(
+            .add_path_with(
                 &file,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
             )
@@ -1874,7 +1878,7 @@ fn official_tools_validate_rar4_comments() {
         )
         .unwrap();
         archive
-            .add_path(
+            .add_path_with(
                 &file,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
             )
@@ -1920,13 +1924,13 @@ fn official_unrar_validates_rar4_deletes() {
         )
         .unwrap();
         archive
-            .add_path(
+            .add_path_with(
                 &f1,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
             )
             .unwrap();
         archive
-            .add_path(
+            .add_path_with(
                 &f2,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
             )
@@ -2012,7 +2016,7 @@ fn official_unrar_validates_rar4_appends() {
         )
         .unwrap();
         archive
-            .add_bytes(
+            .add_bytes_with(
                 "first.bin",
                 &first,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
@@ -2029,7 +2033,7 @@ fn official_unrar_validates_rar4_appends() {
     {
         let mut archive = rar_rs::ArchiveWriter::append(&path).unwrap();
         archive
-            .add_bytes(
+            .add_bytes_with(
                 "second.bin",
                 &second,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
@@ -2057,11 +2061,7 @@ fn official_unrar_validates_rar4_appends() {
     let dmg = dir.path().join("dmg.rar");
     std::fs::write(&dmg, &damaged).unwrap();
     let fixed = dir.path().join("fixed.rar");
-    assert!(
-        rar_rs::repair_legacy_archive_path(&dmg, &fixed)
-            .unwrap()
-            .repaired
-    );
+    assert!(rar_rs::repair_archive(&dmg, &fixed).unwrap().is_repaired());
     assert_eq!(std::fs::read(&fixed).unwrap(), bytes);
 }
 
@@ -2086,7 +2086,7 @@ fn official_unrar_validates_header_encrypted_lock() {
         )
         .unwrap();
         writer
-            .add_bytes("a.txt", &payload, EntryWriteOptions::default())
+            .add_bytes_with("a.txt", &payload, EntryWriteOptions::default())
             .unwrap();
         writer.finish().unwrap();
     }
@@ -2139,21 +2139,21 @@ fn official_unrar_validates_rar4_solid_repack() {
         )
         .unwrap();
         archive
-            .add_bytes(
+            .add_bytes_with(
                 "a.txt",
                 &p1,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
             )
             .unwrap();
         archive
-            .add_bytes(
+            .add_bytes_with(
                 "b.txt",
                 &p2,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
             )
             .unwrap();
         archive
-            .add_bytes(
+            .add_bytes_with(
                 "c.txt",
                 &p3,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
@@ -2203,7 +2203,7 @@ fn official_unrar_validates_rar4_solid_append() {
         )
         .unwrap();
         archive
-            .add_bytes(
+            .add_bytes_with(
                 "a.txt",
                 &p1,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
@@ -2214,7 +2214,7 @@ fn official_unrar_validates_rar4_solid_append() {
     {
         let mut archive = rar_rs::ArchiveWriter::append(&path).unwrap();
         archive
-            .add_bytes(
+            .add_bytes_with(
                 "b.txt",
                 &p2,
                 EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
@@ -2257,10 +2257,10 @@ fn official_unrar_validates_rar4_hp_directory_headers() {
         )
         .unwrap();
         archive
-            .add_bytes("sub/", &[], EntryWriteOptions::default())
+            .add_bytes_with("sub/", &[], EntryWriteOptions::default())
             .unwrap();
         archive
-            .add_bytes("sub/a.txt", &payload, EntryWriteOptions::default())
+            .add_bytes_with("sub/a.txt", &payload, EntryWriteOptions::default())
             .unwrap();
         archive.finish().unwrap();
     }
@@ -2331,10 +2331,10 @@ fn official_unrar_validates_rar4_multivolume_recovery_change() {
         )
         .unwrap();
         writer
-            .add_bytes("a.bin", &p1, EntryWriteOptions::default())
+            .add_bytes_with("a.bin", &p1, EntryWriteOptions::default())
             .unwrap();
         writer
-            .add_bytes("b.bin", &noise(120_000, 0x88), EntryWriteOptions::default())
+            .add_bytes_with("b.bin", &noise(120_000, 0x88), EntryWriteOptions::default())
             .unwrap();
         writer.finish().unwrap();
     }
@@ -2400,10 +2400,10 @@ fn official_unrar_validates_rar4_multivolume_append() {
         )
         .unwrap();
         writer
-            .add_bytes("a.bin", &p1, EntryWriteOptions::default())
+            .add_bytes_with("a.bin", &p1, EntryWriteOptions::default())
             .unwrap();
         writer
-            .add_bytes("b.bin", &p2, EntryWriteOptions::default())
+            .add_bytes_with("b.bin", &p2, EntryWriteOptions::default())
             .unwrap();
         writer.finish().unwrap();
     }
@@ -2412,7 +2412,7 @@ fn official_unrar_validates_rar4_multivolume_append() {
     {
         let mut writer = rar_rs::ArchiveWriter::append(&volumes[0]).unwrap();
         writer
-            .add_bytes("c.bin", &p3, EntryWriteOptions::default())
+            .add_bytes_with("c.bin", &p3, EntryWriteOptions::default())
             .unwrap();
         writer.finish().unwrap();
     }
@@ -2479,13 +2479,13 @@ fn official_unrar_validates_rar4_multivolume_delete() {
         )
         .unwrap();
         writer
-            .add_bytes("a.bin", &p1, EntryWriteOptions::default())
+            .add_bytes_with("a.bin", &p1, EntryWriteOptions::default())
             .unwrap();
         writer
-            .add_bytes("b.bin", &noise(120_000, 0x22), EntryWriteOptions::default())
+            .add_bytes_with("b.bin", &noise(120_000, 0x22), EntryWriteOptions::default())
             .unwrap();
         writer
-            .add_bytes("c.bin", &p3, EntryWriteOptions::default())
+            .add_bytes_with("c.bin", &p3, EntryWriteOptions::default())
             .unwrap();
         writer.finish().unwrap();
     }
@@ -2578,7 +2578,7 @@ fn official_unrar_validates_rar5_multivolume_append() {
     {
         let mut writer = rar_rs::ArchiveWriter::append(&volumes[0]).unwrap();
         writer
-            .add_bytes("c.bin", &p3, EntryWriteOptions::default())
+            .add_bytes_with("c.bin", &p3, EntryWriteOptions::default())
             .unwrap();
         writer.finish().unwrap();
     }
@@ -2648,7 +2648,7 @@ fn official_unrar_validates_rar5_solid_filters() {
         let source = dir.path().join(format!("source{index}.bin"));
         std::fs::write(&source, data).unwrap();
         writer
-            .add_path(
+            .add_path_with(
                 &source,
                 rar_rs::EntryWriteOptions::new()
                     .compression_level(rar_rs::CompressionLevel::NORMAL),
@@ -2727,7 +2727,7 @@ fn official_unrar_validates_rar5_multi_window_large_member() {
         )
         .unwrap();
         writer
-            .add_path(&source, rar_rs::EntryWriteOptions::new())
+            .add_path_with(&source, rar_rs::EntryWriteOptions::new())
             .unwrap();
         writer.finish().unwrap();
     }

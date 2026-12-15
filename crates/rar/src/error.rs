@@ -46,6 +46,11 @@ pub enum ErrorCode {
     /// A destination file could not be created: a directory is in the way, or
     /// the host refused the name (WinRAR's exit 9).
     Create,
+    /// The archive (or its recovery record) does not carry the required
+    /// recovery information.
+    NoRecoveryRecord,
+    /// The volume set is incomplete: a member continues into a missing part.
+    MissingVolume,
     /// Underlying I/O failure.
     Io,
 }
@@ -70,6 +75,8 @@ impl ErrorCode {
             Self::Cancelled => "cancelled",
             Self::WrongPassword => "wrong_password",
             Self::Create => "create",
+            Self::NoRecoveryRecord => "no_recovery_record",
+            Self::MissingVolume => "missing_volume",
             Self::Io => "io",
         }
     }
@@ -143,14 +150,23 @@ pub enum RarError {
     StaleEntryId,
     /// The archive is locked (read-only).
     ArchiveLocked,
-    /// The operation was cancelled through the caller's cancellation flag
-    /// (see [`crate::ArchiveWriter::set_cancel_flag`]).
+    /// The operation was cancelled through the caller's [`CancelToken`](crate::CancelToken).
     Cancelled,
     /// An encrypted archive was opened with the wrong password.
     WrongPassword,
     /// A destination file could not be created (a directory is in the way,
     /// or the host refused the name). Carries the ready-to-print message.
     Create(String),
+    /// The archive has no usable recovery record to repair with.
+    NoRecoveryRecord(String),
+    /// The volume set is missing a part needed for `member`. Carries the
+    /// structured member name and the ready-to-print message.
+    MissingVolume {
+        /// The member whose data needs the missing volume.
+        member: String,
+        /// Ready-to-print description.
+        message: String,
+    },
     /// Underlying I/O error.
     Io(io::Error),
     /// A failure annotated with the file or member it happened on.
@@ -210,6 +226,19 @@ impl RarError {
     /// set-ID owner, ...).
     pub fn security(message: impl Into<String>) -> Self {
         Self::Security(message.into())
+    }
+
+    /// The archive has no usable recovery record to repair with.
+    pub fn no_recovery_record(message: impl Into<String>) -> Self {
+        Self::NoRecoveryRecord(message.into())
+    }
+
+    /// A member's data continues into a volume that is not present.
+    pub fn missing_volume(member: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::MissingVolume {
+            member: member.into(),
+            message: message.into(),
+        }
     }
 
     /// A stored CRC32 does not match the decoded bytes.
@@ -305,6 +334,8 @@ impl RarError {
             Self::Cancelled => ErrorCode::Cancelled,
             Self::WrongPassword => ErrorCode::WrongPassword,
             Self::Create(_) => ErrorCode::Create,
+            Self::NoRecoveryRecord(_) => ErrorCode::NoRecoveryRecord,
+            Self::MissingVolume { .. } => ErrorCode::MissingVolume,
             Self::Io(_) => ErrorCode::Io,
             Self::Context { source, .. } => source.code(),
         }
@@ -350,6 +381,8 @@ impl fmt::Display for RarError {
             RarError::Cancelled => write!(f, "operation cancelled"),
             RarError::WrongPassword => write!(f, "encrypted: wrong password"),
             RarError::Create(msg) => write!(f, "{msg}"),
+            RarError::NoRecoveryRecord(msg) => write!(f, "{msg}"),
+            RarError::MissingVolume { message, .. } => write!(f, "{message}"),
             RarError::Io(e) => write!(f, "I/O error: {e}"),
             RarError::Context { context, source } => write!(f, "{context}: {source}"),
         }
@@ -366,33 +399,18 @@ fn hex32(bytes: &[u8; 32]) -> String {
     out
 }
 
-/// The member whose data needs a volume that is not there, when `message` is a
-/// missing-volume failure.
-///
-/// A volume set with a missing part is not damage to recover from: the block
-/// walk stops at the gap, so a tolerant rescan publishes the members that fit
-/// in the volumes that are present as if that were the whole archive. The
-/// producers' wording is the contract read here — the RAR5 catalog walk
-/// (`… member '<name>' continues past the last volume` / `'<name>' starts
-/// before the first volume`) and the RAR4 split merger (`RAR4: split member
-/// <name> is missing its final volume`); a caller uses it to refuse instead of
-/// retrying with a salvage scan. Context prefixes (`open: `) are tolerated
-/// because the message may already carry one.
-#[must_use]
-pub fn missing_volume_member(message: &str) -> Option<&str> {
-    if let Some((_, rest)) = message.split_once("member '")
-        && let Some((member, tail)) = rest.split_once('\'')
-        && (tail.starts_with(" continues past the last volume")
-            || tail.starts_with(" starts before the first volume"))
-    {
-        return Some(member);
-    }
-    let (_, rest) = message.split_once("split member ")?;
-    rest.split_once(" is missing its final volume")
-        .map(|(member, _)| member)
-}
-
 impl RarError {
+    /// The member whose data needs a volume that is not there, looking through
+    /// [`RarError::Context`] annotations.
+    #[must_use]
+    pub fn missing_volume_member(&self) -> Option<&str> {
+        match self {
+            Self::MissingVolume { member, .. } => Some(member),
+            Self::Context { source, .. } => source.missing_volume_member(),
+            _ => None,
+        }
+    }
+
     /// The underlying [`io::Error`], looking through [`RarError::Context`]
     /// annotations.
     ///

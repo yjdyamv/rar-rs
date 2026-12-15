@@ -87,7 +87,7 @@ pub fn decode_standalone_to_writer(
 }
 
 /// Decode RAR5/RAR7 compressed data (standalone, no solid state).
-pub fn decode_standalone(
+pub(crate) fn decode_standalone(
     data: &[u8],
     unpacked_size: u64,
     dict_size_log: u8,

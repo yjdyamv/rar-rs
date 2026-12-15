@@ -30,7 +30,7 @@ pub(crate) fn open_read(cx: &mut dyn Engine) -> RarResult<()> {
 fn open_catalog(cx: &mut dyn Engine, depth: CatalogDepth) -> RarResult<()> {
     open_common(cx)?;
     match (cx.family(), depth) {
-        (ArchiveFamily::Rar13, _) => {
+        (ArchiveFamily::Rar13To14, _) => {
             crate::format::rar13::extract::open_read_rar13(cx)?;
             cx.read_ctx_mut().catalog_complete = true;
         }
@@ -38,10 +38,10 @@ fn open_catalog(cx: &mut dyn Engine, depth: CatalogDepth) -> RarResult<()> {
             crate::format::rar4::extract::open_read_rar4(cx)?;
             cx.read_ctx_mut().catalog_complete = true;
         }
-        (ArchiveFamily::Rar50Plus, CatalogDepth::Full) => {
+        (ArchiveFamily::Rar5Plus, CatalogDepth::Full) => {
             crate::format::rar5::extract::open::open_read_rar5(cx)?;
         }
-        (ArchiveFamily::Rar50Plus, CatalogDepth::Quick) => {
+        (ArchiveFamily::Rar5Plus, CatalogDepth::Quick) => {
             crate::format::rar5::extract::open::open_read_quick_rar5(cx)?;
         }
     }
@@ -56,11 +56,9 @@ fn open_catalog(cx: &mut dyn Engine, depth: CatalogDepth) -> RarResult<()> {
 pub(crate) fn open_read_salvage(cx: &mut dyn Engine) -> RarResult<()> {
     open_common(cx)?;
     match cx.family() {
-        ArchiveFamily::Rar50Plus => {
-            crate::format::rar5::extract::open::rebuild_catalog_salvage(cx)?
-        }
+        ArchiveFamily::Rar5Plus => crate::format::rar5::extract::open::rebuild_catalog_salvage(cx)?,
         ArchiveFamily::Rar15To40 => crate::format::rar4::extract::open_read_rar4_salvage(cx)?,
-        ArchiveFamily::Rar13 => {
+        ArchiveFamily::Rar13To14 => {
             return Err(RarError::unsupported(
                 "salvage scan is not supported for RAR 1.3/1.4 archives",
             ));
@@ -88,7 +86,7 @@ pub(crate) fn open_read_quick(cx: &mut dyn Engine) -> RarResult<()> {
 /// need it: the cached header is what the caller asked for.
 pub(crate) fn open_read_complete(cx: &mut dyn Engine) -> RarResult<()> {
     open_read_quick(cx)?;
-    if cx.family() == ArchiveFamily::Rar50Plus {
+    if cx.family() == ArchiveFamily::Rar5Plus {
         crate::format::rar5::extract::open::ensure_complete_catalog(cx)?;
     }
     Ok(())
@@ -111,17 +109,7 @@ pub(crate) fn probe_header_encryption(cx: &dyn Engine) -> bool {
     if cx.is_rar15_to40() {
         return cx.read_ctx().legacy.header_encrypted;
     }
-    let Ok(mut file) = File::open(cx.path()) else {
-        return false;
-    };
-    let start = cx.sfx_offset() + RAR5_SIGNATURE.len() as u64;
-    if file.seek(SeekFrom::Start(start)).is_err() {
-        return false;
-    }
-    matches!(
-        crate::format::rar5::headers::read_block(&mut file, None),
-        Ok(Some(meta)) if meta.block_type == crate::format::rar5::BLOCK_TYPE_ENCRYPT_HEADER
-    )
+    cx.read_ctx().header_encrypted
 }
 
 /// Discover the volume set, open the primary stream and verify the
@@ -148,14 +136,14 @@ fn verify_signature(cx: &mut dyn Engine) -> RarResult<()> {
         buf.truncate(n);
         buf
     };
-    let (family, sfx_offset) = crate::detect::find_archive_start(&buf, SFX_SCAN_LIMIT)
+    let start = crate::detect::find_archive_start(&buf, SFX_SCAN_LIMIT)
         .ok_or_else(|| RarError::format("not a RAR archive (signature not found)"))?;
-    cx.set_sfx_offset(sfx_offset as u64);
-    cx.set_family(family);
-    let sig_len = match family {
-        ArchiveFamily::Rar50Plus => RAR5_SIGNATURE.len() as u64,
+    cx.set_sfx_offset(start.offset as u64);
+    cx.set_family(start.family);
+    let sig_len = match start.family {
+        ArchiveFamily::Rar5Plus => RAR5_SIGNATURE.len() as u64,
         ArchiveFamily::Rar15To40 => crate::detect::RAR4_SIGNATURE.len() as u64,
-        ArchiveFamily::Rar13 => crate::detect::RAR13_SIGNATURE.len() as u64,
+        ArchiveFamily::Rar13To14 => crate::detect::RAR13_SIGNATURE.len() as u64,
     };
     let start = cx.sfx_offset() + sig_len;
     cx.stream_mut()?.seek(SeekFrom::Start(start))?;

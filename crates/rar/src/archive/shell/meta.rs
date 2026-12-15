@@ -47,11 +47,12 @@ impl RarArchive {
     /// Header-encrypted archives are read with the password already set on
     /// this handle (the main header sits behind the encryption block). RAR
     /// 1.3–4 archives have no such record and return `Ok(None)`.
-    pub fn archive_metadata(&mut self) -> RarResult<Option<super::ArchiveMetadata>> {
+    pub fn archive_origin(&mut self) -> RarResult<Option<super::ArchiveOrigin>> {
         if self.is_rar13_to40() {
             return Ok(None);
         }
-        let mut reader = File::open(&self.path).map_err(RarError::Io)?;
+        let mut reader =
+            File::open(&self.path).map_err(|e| RarError::io_context_with("open", &self.path, e))?;
         let main = crate::format::rar5::extract::open::read_main_header(self, &mut reader)?;
         let Some((secs, ns)) = main.parsed.original_time else {
             return Ok(None);
@@ -60,7 +61,7 @@ impl RarArchive {
         let Some(time) = crate::format::shared::entry_ext::unix_time(secs, ns) else {
             return Ok(None);
         };
-        Ok((!name.is_empty()).then_some(super::ArchiveMetadata { name, time }))
+        Ok((!name.is_empty()).then_some(super::ArchiveOrigin { name, time }))
     }
 
     /// Inline recovery-record strength of the opened archive, for the
@@ -80,8 +81,12 @@ impl RarArchive {
                 .protect
                 .map(|protect| RecoveryRecord::Sectors(protect.rec_sectors)));
         }
-        let mut reader = File::open(&self.path).map_err(RarError::Io)?;
-        let file_len = reader.metadata().map_err(RarError::Io)?.len();
+        let mut reader =
+            File::open(&self.path).map_err(|e| RarError::io_context_with("open", &self.path, e))?;
+        let file_len = reader
+            .metadata()
+            .map_err(|e| RarError::io_context_with("read metadata", &self.path, e))?
+            .len();
         crate::format::rar5::extract::open::read_main_header(self, &mut reader)?;
         let mut blocks = BlockCursor::new(
             file_len,

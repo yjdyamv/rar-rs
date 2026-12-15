@@ -18,15 +18,17 @@ pub const RAR4_SIGNATURE: &[u8; 7] = b"Rar!\x1a\x07\x00";
 /// the scanner only trusts it when no RAR4/RAR5 signature exists nearby.
 pub const RAR13_SIGNATURE: &[u8; 4] = b"RE~^";
 
-/// Which container family a detected signature belongs to.
+pub use crate::version::ArchiveFamily;
+
+/// Where an archive starts and which container family it belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArchiveFamily {
-    /// The RAR 1.3/1.4 container (`RE~^`).
-    Rar13,
-    /// The RAR 1.5–4.x container (7-byte `Rar!\x1a\x07\x00`).
-    Rar15To40,
-    /// The RAR5/RAR7 container (8-byte `Rar!\x1a\x07\x01\x00`).
-    Rar50Plus,
+#[non_exhaustive]
+pub struct ArchiveStart {
+    /// The container family.
+    pub family: ArchiveFamily,
+    /// Byte offset of the archive signature inside the input (end of the SFX
+    /// stub, or `0` for a plain archive).
+    pub offset: usize,
 }
 
 /// Locate the archive start (plain or after an SFX stub).
@@ -40,7 +42,7 @@ pub enum ArchiveFamily {
 /// This is the single owner of "which archive, and where": the readers open
 /// through it, and callers that only need the family (for example to pick a
 /// repair path) call it rather than re-scanning for the magic bytes.
-pub fn find_archive_start(input: &[u8], max_scan: usize) -> Option<(ArchiveFamily, usize)> {
+pub fn find_archive_start(input: &[u8], max_scan: usize) -> Option<ArchiveStart> {
     if let Some(found) = first_plausible_strong(input, max_scan) {
         return Some(found);
     }
@@ -55,29 +57,32 @@ pub fn find_archive_start(input: &[u8], max_scan: usize) -> Option<(ArchiveFamil
         .min(max_scan.saturating_add(RAR5_SIGNATURE.len()));
     find_bytes(input, RAR13_SIGNATURE, limit)
         .filter(|offset| *offset <= max_scan)
-        .map(|offset| (ArchiveFamily::Rar13, offset))
+        .map(|offset| ArchiveStart {
+            family: ArchiveFamily::Rar13To14,
+            offset,
+        })
 }
 
 /// Earliest strong signature in the scan window, regardless of what follows.
-fn earliest_strong(input: &[u8], max_scan: usize) -> Option<(ArchiveFamily, usize)> {
+fn earliest_strong(input: &[u8], max_scan: usize) -> Option<ArchiveStart> {
     let limit = input
         .len()
         .min(max_scan.saturating_add(RAR5_SIGNATURE.len()));
     [
-        (ArchiveFamily::Rar50Plus, &RAR5_SIGNATURE[..]),
+        (ArchiveFamily::Rar5Plus, &RAR5_SIGNATURE[..]),
         (ArchiveFamily::Rar15To40, &RAR4_SIGNATURE[..]),
     ]
     .into_iter()
     .filter_map(|(family, signature)| {
         find_bytes(input, signature, limit)
             .filter(|offset| *offset <= max_scan)
-            .map(|offset| (family, offset))
+            .map(|offset| ArchiveStart { family, offset })
     })
-    .min_by_key(|(_, offset)| *offset)
+    .min_by_key(|start| start.offset)
 }
 
 /// Earliest strong signature whose following bytes begin a valid main header.
-fn first_plausible_strong(input: &[u8], max_scan: usize) -> Option<(ArchiveFamily, usize)> {
+fn first_plausible_strong(input: &[u8], max_scan: usize) -> Option<ArchiveStart> {
     let limit = input
         .len()
         .min(max_scan.saturating_add(RAR5_SIGNATURE.len()));
@@ -85,7 +90,7 @@ fn first_plausible_strong(input: &[u8], max_scan: usize) -> Option<(ArchiveFamil
     let mut offset = 0;
     while offset <= max_scan && offset + RAR4_SIGNATURE.len() <= window.len() {
         let family = if window[offset..].starts_with(RAR5_SIGNATURE) {
-            Some(ArchiveFamily::Rar50Plus)
+            Some(ArchiveFamily::Rar5Plus)
         } else if window[offset..].starts_with(RAR4_SIGNATURE) {
             Some(ArchiveFamily::Rar15To40)
         } else {
@@ -94,7 +99,7 @@ fn first_plausible_strong(input: &[u8], max_scan: usize) -> Option<(ArchiveFamil
         if let Some(family) = family
             && plausible_archive_start(input, family, offset)
         {
-            return Some((family, offset));
+            return Some(ArchiveStart { family, offset });
         }
         offset += 1;
     }
@@ -106,9 +111,9 @@ fn first_plausible_strong(input: &[u8], max_scan: usize) -> Option<(ArchiveFamil
 /// header (`HEAD_TYPE 0x73`) whose declared size fits.
 fn plausible_archive_start(input: &[u8], family: ArchiveFamily, offset: usize) -> bool {
     match family {
-        ArchiveFamily::Rar50Plus => rar5_main_header_starts(input, offset),
+        ArchiveFamily::Rar5Plus => rar5_main_header_starts(input, offset),
         ArchiveFamily::Rar15To40 => rar4_main_header_starts(input, offset),
-        ArchiveFamily::Rar13 => true,
+        ArchiveFamily::Rar13To14 => true,
     }
 }
 
@@ -223,7 +228,7 @@ pub const SFX_SCAN_LIMIT: usize = 8 * 1024 * 1024;
 /// `rar s-` can strip a RAR 1.5-4.x SFX as well as a RAR5 one (the `RE~^`
 /// signature is too weak to scan for here).
 pub fn sfx_offset_of(input: &[u8]) -> Option<usize> {
-    first_plausible_strong(input, input.len()).map(|(_, offset)| offset)
+    first_plausible_strong(input, input.len()).map(|start| start.offset)
 }
 
 /// Find the first occurrence of `needle` within the first `limit` bytes of
@@ -240,7 +245,7 @@ pub(crate) fn find_bytes(haystack: &[u8], needle: &[u8], limit: usize) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::{ArchiveFamily, RAR13_SIGNATURE, find_archive_start};
+    use super::{ArchiveFamily, ArchiveStart, RAR13_SIGNATURE, find_archive_start};
 
     /// A minimal valid RAR4 main header (13 bytes): `HEAD_CRC(2) HEAD_TYPE(1)
     /// HEAD_FLAGS(2) HEAD_SIZE(2) …`, with a correct 16-bit HEAD_CRC so the
@@ -272,15 +277,15 @@ mod tests {
     #[test]
     fn finds_a_bare_rar13_signature() {
         let found = find_archive_start(b"RE~^payload", 128).unwrap();
-        assert_eq!(found.0, ArchiveFamily::Rar13);
-        assert_eq!(found.1, 0);
+        assert_eq!(found.family, ArchiveFamily::Rar13To14);
+        assert_eq!(found.offset, 0);
     }
 
     #[test]
     fn finds_sfx_prefixed_rar13_archive() {
         let found = find_archive_start(b"stub bytes RE~^payload", 128).unwrap();
-        assert_eq!(found.0, ArchiveFamily::Rar13);
-        assert_eq!(found.1, 11);
+        assert_eq!(found.family, ArchiveFamily::Rar13To14);
+        assert_eq!(found.offset, 11);
     }
 
     #[test]
@@ -289,8 +294,8 @@ mod tests {
         input.extend_from_slice(super::RAR4_SIGNATURE);
         input.extend_from_slice(&rar4_main_header());
         let found = find_archive_start(&input, 128).unwrap();
-        assert_eq!(found.0, ArchiveFamily::Rar15To40);
-        assert_eq!(found.1, 16);
+        assert_eq!(found.family, ArchiveFamily::Rar15To40);
+        assert_eq!(found.offset, 16);
     }
 
     /// A stub that embeds the signature bytes — our own `rar-sfx` links this
@@ -305,8 +310,8 @@ mod tests {
         input.extend_from_slice(super::RAR5_SIGNATURE);
         input.extend_from_slice(&rar5_main_header());
         let found = find_archive_start(&input, 128).unwrap();
-        assert_eq!(found.0, ArchiveFamily::Rar50Plus);
-        assert_eq!(found.1, real);
+        assert_eq!(found.family, ArchiveFamily::Rar5Plus);
+        assert_eq!(found.offset, real);
     }
 
     /// The RAR4 counterpart of the check above: an embedded signature whose
@@ -327,8 +332,8 @@ mod tests {
         input.extend_from_slice(super::RAR4_SIGNATURE);
         input.extend_from_slice(&rar4_main_header());
         let found = find_archive_start(&input, 128).unwrap();
-        assert_eq!(found.0, ArchiveFamily::Rar15To40);
-        assert_eq!(found.1, real);
+        assert_eq!(found.family, ArchiveFamily::Rar15To40);
+        assert_eq!(found.offset, real);
     }
 
     /// A stub's rodata holds both strong signatures (the crate's constants sit
@@ -344,7 +349,13 @@ mod tests {
         input.extend_from_slice(super::RAR4_SIGNATURE);
         input.extend_from_slice(&rar4_main_header());
         let found = find_archive_start(&input, 128).unwrap();
-        assert_eq!(found, (ArchiveFamily::Rar15To40, real));
+        assert_eq!(
+            found,
+            ArchiveStart {
+                family: ArchiveFamily::Rar15To40,
+                offset: real
+            }
+        );
     }
 
     /// `MHD_COMMENT` widens `HEAD_SIZE` to span the embedded comment, but the
@@ -379,8 +390,8 @@ mod tests {
         let input = b"stub bytes RE~^payload";
         assert_eq!(find_archive_start(input, 10), None);
         let found = find_archive_start(input, 11).unwrap();
-        assert_eq!(found.0, ArchiveFamily::Rar13);
-        assert_eq!(found.1, RAR13_SIGNATURE.len() + 7);
+        assert_eq!(found.family, ArchiveFamily::Rar13To14);
+        assert_eq!(found.offset, RAR13_SIGNATURE.len() + 7);
     }
 
     #[test]

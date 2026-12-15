@@ -24,7 +24,7 @@ use support::{corpus, generate};
 fn snapshots(archive: &ArchiveReader) -> Vec<(String, u64, Option<u32>)> {
     archive
         .entries()
-        .map(|e| (e.name().to_string(), e.size(), e.crc32()))
+        .map(|e| (e.name().to_string(), e.unpacked_size(), e.crc32()))
         .collect()
 }
 
@@ -141,11 +141,14 @@ fn rar4_store_header_fields() {
     assert_eq!(entry.method(), 0, "STORE normalizes to method 0");
     assert_eq!(entry.method_name(), "Store");
     assert_eq!(
-        entry.compressed_size(),
-        entry.size(),
+        entry.packed_size(),
+        entry.unpacked_size(),
         "stored: packed == unpacked"
     );
-    assert_eq!(entry.size(), generate::payload("hello.txt").len() as u64);
+    assert_eq!(
+        entry.unpacked_size(),
+        generate::payload("hello.txt").len() as u64
+    );
     // A stored member declares the minimum version the store method needs,
     // not the container's: `-ma4 -m0` still writes `unp_ver` 20.
     assert_eq!(entry.version(), ArchiveVersion::V20);
@@ -205,7 +208,7 @@ fn rar4_incompressible_members_store() {
         .find(|e| e.name() == "random.bin")
         .unwrap();
     assert!(
-        random.compressed_size() >= random.size(),
+        random.packed_size() >= random.unpacked_size(),
         "an incompressible member cannot pack smaller"
     );
     assert_all_members_match_payload(&made);
@@ -302,7 +305,7 @@ fn rar4_standard_vm_filters_decode() {
     let archive = ArchiveReader::open(made.path()).expect("open");
     for entry in archive.entries() {
         assert!(
-            entry.compressed_size() < entry.size(),
+            entry.packed_size() < entry.unpacked_size(),
             "{}: filter should not expand",
             entry.name()
         );

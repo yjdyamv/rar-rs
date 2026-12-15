@@ -297,7 +297,7 @@ fn format_does_not_depend_on_the_archive_engine() {
 /// `recovery` and `wire` sit *below* the archive engine too: recovery reuses
 /// the RAR4 envelope reader over `format`, and the public `wire` surface
 /// re-exports format types. Neither may name `archive`, so that
-/// `archive::reconstruct_archive_path` (which needs both) stays the only place
+/// `archive::reconstruct_archive` (which needs both) stays the only place
 /// that composes them.
 #[test]
 fn recovery_and_wire_do_not_depend_on_the_archive_engine() {

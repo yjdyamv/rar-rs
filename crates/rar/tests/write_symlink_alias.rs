@@ -58,7 +58,7 @@ fn symlink_to_a_sibling_directory_keeps_both_subtrees() {
 fn assert_both_subtrees_archived(root: &Path) {
     let out = root.parent().unwrap().join("out.rar");
     let mut writer = ArchiveWriter::create_with(&out, WriterOptions::default()).unwrap();
-    writer.add_path(root, stored()).unwrap();
+    writer.add_path_with(root, stored()).unwrap();
     writer.finish().unwrap();
 
     let mut reader = ArchiveReader::open(&out).unwrap();

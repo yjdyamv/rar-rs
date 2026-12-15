@@ -478,16 +478,7 @@ pub(super) fn ensure_rar5_volume_space(
 /// The entry carries no data; `redir_type` is 1 (Unix symlink),
 /// 2 (Windows symlink), 3 (Windows junction), 4 (hardlink) or
 /// 5 (file copy) and `target` is the referenced member name.
-pub(crate) fn add_redirect(
-    cx: &mut dyn Engine,
-    name: &str,
-    redir_type: u64,
-    target: &str,
-) -> RarResult<()> {
-    add_redirect_with_time(cx, name, redir_type, target, 0, 0, None)
-}
-
-/// Like [`add_redirect`], carrying the link's modification time
+/// Add a redirect member carrying the link's modification time
 /// (WinRAR stores it like a regular member's, including the FILE_TIME
 /// extra record) and the declared size (a hard-link member's target size;
 /// 0 for symlinks/junctions, which WinRAR reports with size 0).

@@ -75,7 +75,7 @@ mod streamed_x86_regions {
                 WriterOptions::default().thread_count(rar_rs::ThreadCount::from(2usize)),
             )
             .unwrap();
-            ar.add_path(
+            ar.add_path_with(
                 &src,
                 EntryWriteOptions::new()
                     .compression_level(CompressionLevel::try_from(1u8).unwrap()),
@@ -88,7 +88,7 @@ mod streamed_x86_regions {
             let reader = ArchiveReader::open(&arc).unwrap();
             let entry = reader.entries().next().unwrap();
             assert!(!entry.comp_solid(), "a filtered member must be standalone");
-            let (offset, packed) = (entry.data_offset(), entry.compressed_size());
+            let (offset, packed) = (entry.data_offset(), entry.packed_size());
             assert!(packed > 0);
             let mut f = std::fs::File::open(&arc).unwrap();
             f.seek(SeekFrom::Start(offset)).unwrap();
@@ -96,7 +96,7 @@ mod streamed_x86_regions {
             f.read_exact(&mut buf).unwrap();
             let analysis = rar_rs::internal::analyze_stream(
                 &buf,
-                entry.size(),
+                entry.unpacked_size(),
                 entry.comp_dict_size(),
                 rar_rs::ArchiveVersion::v50_or_v70(entry.comp_version() == 1),
             )
@@ -130,7 +130,7 @@ mod streamed_x86_regions {
         std::fs::create_dir_all(&out).unwrap();
         {
             let mut rar = ArchiveReader::open(&arc).unwrap();
-            rar.extract_all_with_options(&out, rar_rs::ExtractOptions::default())
+            rar.extract_all_with(&out, rar_rs::ExtractOptions::default())
                 .unwrap();
         }
         assert_eq!(std::fs::read(out.join("multi.bin")).unwrap(), data);
@@ -175,9 +175,9 @@ mod solid_dict_growth {
         .expect("create solid archive");
         let opts =
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap());
-        rar.add_bytes("small.bin", small, opts)
+        rar.add_bytes_with("small.bin", small, opts)
             .expect("add small member");
-        rar.add_bytes("large.bin", large, opts)
+        rar.add_bytes_with("large.bin", large, opts)
             .expect("add large member");
         rar.finish().expect("close solid archive");
     }
@@ -373,10 +373,10 @@ mod solid_dict_growth {
             .unwrap();
             let opts = EntryWriteOptions::new()
                 .compression_level(CompressionLevel::try_from(3u8).unwrap());
-            rar.add_bytes("a.txt", &a, opts).unwrap();
-            rar.add_bytes("a2.txt", &a2, opts).unwrap();
-            rar.add_bytes("b.bin", &b, opts).unwrap();
-            rar.add_bytes("b2.bin", &b2, opts).unwrap();
+            rar.add_bytes_with("a.txt", &a, opts).unwrap();
+            rar.add_bytes_with("a2.txt", &a2, opts).unwrap();
+            rar.add_bytes_with("b.bin", &b, opts).unwrap();
+            rar.add_bytes_with("b2.bin", &b2, opts).unwrap();
             rar.finish().unwrap();
         }
         let mut reader = ArchiveReader::open(&path).unwrap();
@@ -461,8 +461,8 @@ mod v70_small_scale {
                 .unwrap();
                 let opts = rar_rs::EntryWriteOptions::new()
                     .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
-                rar.add_bytes("a.bin", &a, opts).unwrap();
-                rar.add_bytes("b.bin", &b, opts).unwrap();
+                rar.add_bytes_with("a.bin", &a, opts).unwrap();
+                rar.add_bytes_with("b.bin", &b, opts).unwrap();
                 rar.finish().unwrap();
             }
             let mut rar = ArchiveReader::open(&arc).unwrap();
@@ -491,7 +491,7 @@ mod v70_small_scale {
             .unwrap();
             let opts = rar_rs::EntryWriteOptions::new()
                 .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
-            rar.add_bytes("a.bin", b"plain v50", opts).unwrap();
+            rar.add_bytes_with("a.bin", b"plain v50", opts).unwrap();
             rar.finish().unwrap();
         }
         let mut rar = ArchiveReader::open(&arc).unwrap();
@@ -526,7 +526,7 @@ mod v70_small_scale {
             .unwrap();
             let opts = rar_rs::EntryWriteOptions::new()
                 .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
-            rar.add_bytes("a.bin", &a, opts).unwrap();
+            rar.add_bytes_with("a.bin", &a, opts).unwrap();
             rar.finish().unwrap();
         }
         let mut rar = ArchiveReader::open(&arc).unwrap();
@@ -552,7 +552,7 @@ mod v70_small_scale {
             .unwrap();
             let opts = rar_rs::EntryWriteOptions::new()
                 .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
-            rar.add_bytes("a.bin", &a, opts).unwrap();
+            rar.add_bytes_with("a.bin", &a, opts).unwrap();
             rar.finish().unwrap();
         }
         let mut rar = ArchiveReader::open(&arc).unwrap();
@@ -584,9 +584,9 @@ mod v70_small_scale {
             .unwrap();
             let opts = rar_rs::EntryWriteOptions::new()
                 .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
-            rar.add_bytes("a.bin", &a, opts).unwrap();
-            rar.add_bytes("b.bin", &b, opts).unwrap();
-            rar.add_bytes("c.bin", &c, opts).unwrap();
+            rar.add_bytes_with("a.bin", &a, opts).unwrap();
+            rar.add_bytes_with("b.bin", &b, opts).unwrap();
+            rar.add_bytes_with("c.bin", &c, opts).unwrap();
             rar.finish().unwrap();
         }
         let mut rar = ArchiveReader::open(&arc).unwrap();
@@ -635,7 +635,7 @@ mod v70_small_scale {
             .unwrap();
             let opts = rar_rs::EntryWriteOptions::new()
                 .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
-            rar.add_bytes("a.bin", &a, opts).unwrap();
+            rar.add_bytes_with("a.bin", &a, opts).unwrap();
             rar.finish().unwrap();
         }
         let volumes = rar_rs::discover_volumes(&arc);
@@ -666,7 +666,7 @@ mod v70_small_scale {
             .unwrap();
             let opts = rar_rs::EntryWriteOptions::new()
                 .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
-            rar.add_bytes("a.bin", &a, opts).unwrap();
+            rar.add_bytes_with("a.bin", &a, opts).unwrap();
             rar.finish().unwrap();
         }
         let mut rar =
@@ -728,8 +728,8 @@ mod multivolume_edit_encrypted {
                 WriterOptions::new().volume_size(60_000).password("secret"),
             )
             .unwrap();
-            writer.add_bytes("a.bin", &a, stored()).unwrap();
-            writer.add_bytes("b.bin", &b, stored()).unwrap();
+            writer.add_bytes_with("a.bin", &a, stored()).unwrap();
+            writer.add_bytes_with("b.bin", &b, stored()).unwrap();
             writer.finish().unwrap();
         }
         let before = rar_rs::discover_volumes(&path);
@@ -762,7 +762,7 @@ mod multivolume_edit_encrypted {
             let mut writer =
                 ArchiveWriter::create_with(&path, WriterOptions::new().volume_size(50 * 1024))
                     .unwrap();
-            writer.add_bytes("a.bin", &payload, stored()).unwrap();
+            writer.add_bytes_with("a.bin", &payload, stored()).unwrap();
             writer.finish().unwrap();
         }
         let before = rar_rs::discover_volumes(&path);
@@ -808,7 +808,7 @@ mod multivolume_edit_encrypted {
             for index in 0..12 {
                 let member = patterned(28_000, 251 + index);
                 writer
-                    .add_bytes(&format!("m{index:02}.bin"), &member, stored())
+                    .add_bytes_with(&format!("m{index:02}.bin"), &member, stored())
                     .unwrap();
             }
             writer.finish().unwrap();
@@ -863,7 +863,7 @@ mod rar50_recovery_external {
     #[allow(unused_imports)] // the merged modules share the parent's support import
     use super::*;
 
-    use rar_rs::{ArchiveReader, repair_archive};
+    use rar_rs::{ArchiveReader, repair_archive_bytes};
 
     #[test]
     fn winrar_rar5_recovery_record_parses_and_decodes() {
@@ -923,7 +923,7 @@ mod rar50_recovery_external {
 
         // Our repair engine must reconstruct the WinRAR-produced parity and return
         // the original bytes unchanged.
-        let repaired = repair_archive(&damaged).expect("repair WinRAR recovery record");
+        let repaired = repair_archive_bytes(&damaged).expect("repair WinRAR recovery record");
         assert_eq!(
             repaired, raw,
             "repair must restore the original WinRAR-produced bytes"

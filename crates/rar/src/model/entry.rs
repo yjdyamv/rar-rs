@@ -21,8 +21,8 @@ pub struct FileHeader {
     /// RAR4 the legacy 32-bit attribute word.
     pub attributes: u64,
     /// Raw modification time: Unix seconds for RAR5, DOS local wall-clock
-    /// seconds for RAR 1.5–4.x (see [`ArchiveEntry::mtime`](crate::ArchiveEntry::mtime)
-    /// and [`ArchiveEntry::modified_time`](crate::ArchiveEntry::modified_time)).
+    /// seconds for RAR 1.5–4.x (see [`EntryMetadata::raw_mtime`](crate::EntryMetadata::raw_mtime)
+    /// and [`EntryMetadata::modified_time`](crate::EntryMetadata::modified_time)).
     pub mtime: u32,
     /// Member checksum. CRC-32 for RAR4/RAR5 members, except RAR 1.3/1.4
     /// members (`format_version == 3`) where it holds the 16-bit rolling

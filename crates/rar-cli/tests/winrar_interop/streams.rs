@@ -32,7 +32,7 @@ fn os_streams_interop_with_winrar() {
     {
         let mut rar =
             ArchiveWriter::create_with(&ours, WriterOptions::default().save_streams(true)).unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
@@ -68,7 +68,7 @@ fn os_streams_interop_with_winrar() {
         let out_dir = dir.path().join("ours_os");
         std::fs::create_dir_all(&out_dir).unwrap();
         let mut ar = ArchiveReader::open(&theirs).unwrap();
-        ar.extract_all_with_options(&out_dir, ExtractOptions::default())
+        ar.extract_all_with(&out_dir, ExtractOptions::default())
             .unwrap();
         let restored = std::fs::read(format!(
             "{}{}",
@@ -167,7 +167,7 @@ fn os_streams_password_interop_with_winrar() {
             WriterOptions::default().password("pw").save_streams(true),
         )
         .unwrap();
-        rar.add_path(&src, EntryWriteOptions::new()).unwrap();
+        rar.add_path_with(&src, EntryWriteOptions::new()).unwrap();
         rar.finish().unwrap();
     }
     if let Some(unrar) = unrar_bin() {
@@ -196,7 +196,7 @@ fn os_streams_password_interop_with_winrar() {
         let out_dir = dir.path().join("ours_os_p_out");
         std::fs::create_dir_all(&out_dir).unwrap();
         let mut ar = ArchiveReader::open_with(&theirs, OpenOptions::new().password("pw")).unwrap();
-        ar.extract_all_with_options(&out_dir, ExtractOptions::default())
+        ar.extract_all_with(&out_dir, ExtractOptions::default())
             .unwrap();
         assert_eq!(
             std::fs::read(format!(
@@ -279,7 +279,7 @@ fn os_stream_data_is_compressed() {
             ArchiveWriter::create_with(&archive, WriterOptions::default().save_streams(true))
                 .unwrap();
         // Store the file itself (level 0) so only the stream can shrink.
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0u8).unwrap()),
         )

@@ -21,7 +21,7 @@ fn our_padded_volume_sets_validate_with_winrar() {
     {
         let mut rar =
             ArchiveWriter::create_with(&arc, WriterOptions::default().volume_size(50_000)).unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0u8).unwrap()),
         )
@@ -193,7 +193,7 @@ fn our_middle_volumes_expose_nanosecond_times_to_unrar() {
         let mut rar =
             ArchiveWriter::create_with(&arc, WriterOptions::default().volume_size(64 * 1024))
                 .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0u8).unwrap()),
         )

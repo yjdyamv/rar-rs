@@ -392,18 +392,19 @@ pass a real SFX archive created that way."
             }
         },
         Command::Extract => {
-            let mut options = ExtractOptions::default();
-            match args.overwrite {
-                Overwrite::All => {}
-                Overwrite::Skip => options.skip_existing = true,
-                Overwrite::Rename => options.auto_rename = true,
-                Overwrite::Ask => options.prompt_overwrite = true,
-            }
-            if args.overwrite == Overwrite::Ask {
-                reader.set_overwrite_prompt(Some(overwrite_prompt()));
-            }
+            let options = match args.overwrite {
+                Overwrite::All => ExtractOptions::new(),
+                Overwrite::Skip => {
+                    ExtractOptions::new().existing_files(rar_rs::ExistingFilePolicy::Skip)
+                }
+                Overwrite::Rename => {
+                    ExtractOptions::new().existing_files(rar_rs::ExistingFilePolicy::Rename)
+                }
+                Overwrite::Ask => ExtractOptions::new()
+                    .existing_files(rar_rs::ExistingFilePolicy::Ask(overwrite_prompt())),
+            };
             loop {
-                match reader.extract_all_with_options(&args.destination, options.clone()) {
+                match reader.extract_all_with(&args.destination, options.clone()) {
                     Ok(_) => break 0,
                     Err(error) if needs_password(error.code(), args.no_password) => {
                         if resolve_password(&error, &first, &mut password).is_none() {
@@ -413,9 +414,6 @@ pass a real SFX archive created that way."
                             Some(reader) => reader,
                             None => return aborted(),
                         };
-                        if args.overwrite == Overwrite::Ask {
-                            reader.set_overwrite_prompt(Some(overwrite_prompt()));
-                        }
                     }
                     // Answering `Q` (or closing stdin) at the overwrite prompt
                     // aborts, like the official module.
@@ -537,8 +535,8 @@ fn list(reader: &ArchiveReader) {
     let mut total = 0u64;
     let mut count = 0usize;
     for entry in reader.entries() {
-        println!("{:>12}  {}", entry.size(), entry.name());
-        total += entry.size();
+        println!("{:>12}  {}", entry.unpacked_size(), entry.name());
+        total += entry.unpacked_size();
         count += 1;
     }
     println!("{:>12}  {} file(s)", total, count);

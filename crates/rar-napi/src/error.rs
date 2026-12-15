@@ -29,7 +29,7 @@ pub(crate) const CODE_MARKER: &str = "[rar-rs:";
 /// Test-only: its job is to keep the mapping covered when a category is added,
 /// and to mirror the `RarErrorCode` union the JS entry point publishes.
 #[cfg(test)]
-pub(crate) const STABLE_CODES: [&str; 18] = [
+pub(crate) const STABLE_CODES: [&str; 20] = [
   "format",
   "invalid_state",
   "invalid_option",
@@ -46,6 +46,8 @@ pub(crate) const STABLE_CODES: [&str; 18] = [
   "cancelled",
   "wrong_password",
   "create",
+  "no_recovery_record",
+  "missing_volume",
   "io",
   "internal",
 ];
@@ -87,6 +89,8 @@ fn status_for(code: rar_rs::ErrorCode) -> Status {
     | ErrorCode::ArchiveLocked
     | ErrorCode::WrongPassword
     | ErrorCode::Create
+    | ErrorCode::NoRecoveryRecord
+    | ErrorCode::MissingVolume
     | ErrorCode::Io => Status::GenericFailure,
     ErrorCode::Cancelled => Status::Cancelled,
     // `ErrorCode` is `#[non_exhaustive]`: a future category falls back to a
@@ -165,6 +169,16 @@ mod tests {
       (
         E::create(std::path::Path::new("out/a.bin"), "dir in the way"),
         "create",
+        Status::GenericFailure,
+      ),
+      (
+        E::no_recovery_record("no recovery record"),
+        "no_recovery_record",
+        Status::GenericFailure,
+      ),
+      (
+        E::missing_volume("part2", "cannot find volume part2"),
+        "missing_volume",
         Status::GenericFailure,
       ),
       (

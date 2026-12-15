@@ -54,7 +54,7 @@ fn blake2_multivolume_volumes_stay_within_budget() {
             .expect("create archive");
             let opts = EntryWriteOptions::new()
                 .compression_level(CompressionLevel::try_from(0u8).unwrap());
-            rar.add_bytes("payload.bin", &data, opts)
+            rar.add_bytes_with("payload.bin", &data, opts)
                 .expect("add member");
             rar.finish().expect("close archive");
         }
@@ -82,7 +82,7 @@ fn encrypted_blake2_multivolume_volumes_stay_within_budget() {
             .expect("create archive");
             let opts = EntryWriteOptions::new()
                 .compression_level(CompressionLevel::try_from(0u8).unwrap());
-            rar.add_bytes("payload.bin", &data, opts)
+            rar.add_bytes_with("payload.bin", &data, opts)
                 .expect("add member");
             rar.finish().expect("close archive");
         }

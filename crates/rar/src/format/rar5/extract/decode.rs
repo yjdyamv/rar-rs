@@ -227,8 +227,8 @@ pub(crate) fn read_member_streams(
         (
             records,
             options.metadata_limit(),
-            options.max_dict_size,
-            options.max_kdf_strength,
+            options.limits.max_dict_size,
+            options.limits.max_kdf_strength,
             p.password.map(str::to_owned),
         )
     };
@@ -258,7 +258,7 @@ pub(crate) fn read_member_streams(
 pub(crate) fn read_packed_data(cx: &mut dyn Engine, idx: usize) -> RarResult<DecryptedPayload> {
     let max_packed = crate::format::shared::extract::max_packed_bytes(cx);
     let p = cx.parts();
-    let max_kdf_strength = p.read_ctx().extract_options.max_kdf_strength;
+    let max_kdf_strength = p.read_ctx().extract_options.limits.max_kdf_strength;
     // `-kb` keeps the readable prefix of a member cut short by a truncated
     // volume; every other caller still treats a short payload as fatal.
     let allow_truncated = p.read_ctx().extract_options.keep_broken;
@@ -402,7 +402,7 @@ pub(crate) fn decode_file_at(
 /// (`ExtractOptions::max_dict_size`, WinRAR's `-mdx`).
 pub(crate) fn member_dict_window(cx: &dyn Engine, idx: usize) -> RarResult<usize> {
     let hdr = &cx.entries()[idx].header;
-    let bytes = capped_dict_bytes(hdr, cx.read_ctx().extract_options.max_dict_size)?;
+    let bytes = capped_dict_bytes(hdr, cx.read_ctx().extract_options.limits.max_dict_size)?;
     let bytes = usize::try_from(bytes)
         .map_err(|_| RarError::format("dictionary size overflows host address space"))?;
     bytes
@@ -524,7 +524,7 @@ mod tests {
     fn stream_dictionary_cap_is_enforced() {
         let bytes = archive_with_stream(COMP_METHOD_NORMAL, 0x0F, &[0xFF; 4], 4);
         let (_dir, mut archive) = open_archive(&bytes);
-        archive.read_ctx_mut().extract_options.max_dict_size = Some(128 * 1024);
+        archive.read_ctx_mut().extract_options.limits.max_dict_size = Some(128 * 1024);
         let err =
             crate::format::rar5::extract::decode::read_member_streams(&mut archive, 0).unwrap_err();
         assert!(

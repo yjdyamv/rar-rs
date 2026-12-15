@@ -28,10 +28,7 @@ pub(crate) fn open_editor_or(
     password: Option<&str>,
     missing_code: i32,
 ) -> CliResult<rar_rs::ArchiveEditor> {
-    let mut editor = try_open_editor(path.as_ref(), password)
-        .map_err(|error| map_open_error(error, missing_code))?;
-    editor.set_cancel_flag(crate::ops::time_limit_flag());
-    Ok(editor)
+    try_open_editor(path.as_ref(), password).map_err(|error| map_open_error(error, missing_code))
 }
 
 /// Map a raw open failure onto the CLI's exit codes: a missing archive exits
@@ -48,8 +45,7 @@ fn map_open_error(error: rar_rs::RarError, missing_code: i32) -> CliError {
     // A set with a missing part cannot be edited: the whole set is repacked,
     // so the gap is not damage to work around. `d` answers 6 (Program
     // aborted) and `ch`/`cw`/`c`/`rn` 10, matching official 6.23/7.23.
-    let message = error.to_string();
-    if crate::ops::missing_volume_member(&message).is_some() {
+    if error.missing_volume_member().is_some() {
         return crate::ops::cannot_modify_volume();
     }
     CliError::from(error).context("open")
@@ -62,10 +58,14 @@ fn try_open_editor(
     path: &std::path::Path,
     password: Option<&str>,
 ) -> Result<rar_rs::ArchiveEditor, rar_rs::RarError> {
-    match password {
-        Some(pw) if !pw.is_empty() => rar_rs::ArchiveEditor::open_with_password(path, pw),
-        _ => rar_rs::ArchiveEditor::open(path),
+    let mut options = rar_rs::OpenOptions::new();
+    if let Some(pw) = password.filter(|pw| !pw.is_empty()) {
+        options = options.password(pw);
     }
+    if let Some(token) = crate::ops::time_limit_token() {
+        options = options.with_cancel(token);
+    }
+    rar_rs::ArchiveEditor::open_with(path, options)
 }
 
 /// Insert an inline recovery record into one volume, choosing the family and
@@ -214,13 +214,12 @@ pub(crate) fn refresh_archive_metadata(
     }
     let mut editor = open_editor(path, password)?;
     let had = editor
-        .archive_metadata()
+        .archive_origin()
         .map_err(|e| CliError::from(e).context("archive metadata"))?
         .is_some();
     if !keep && !had {
         return Ok(());
     }
-    editor.save_archive_metadata(keep);
     let Some((id, name)) = editor
         .entries()
         .next()
@@ -228,8 +227,12 @@ pub(crate) fn refresh_archive_metadata(
     else {
         return Ok(());
     };
+    let mut plan = rar_rs::EditPlan::new().rename(id, name);
+    if keep || editor.is_rar50_plus() {
+        plan = plan.set_archive_origin(keep);
+    }
     editor
-        .apply(rar_rs::EditPlan::new().rename(id, name))
+        .apply(plan)
         .map_err(|e| CliError::from(e).context("archive metadata"))?;
     Ok(())
 }
@@ -593,12 +596,16 @@ pub(crate) fn cmd_move(
             .save_owner(misc.owner)
             .save_streams(misc.save_streams)
             .ignore_attributes(misc.ignore_attr)
-            .save_archive_metadata(misc.saves_archive_metadata())
+            .save_archive_origin(misc.saves_archive_metadata())
             .filters(match args.mc_params.as_deref() {
                 Some(spec) => crate::args::parse_mc_params(spec),
                 None => Default::default(),
             })
-            .time_precision_seconds(ts.precision_seconds);
+            .time_precision(if ts.precision_seconds {
+                rar_rs::TimePrecision::Seconds
+            } else {
+                rar_rs::TimePrecision::Nanoseconds
+            });
         if let Some(pw) = password {
             writer_opts = writer_opts.password(pw.clone());
         }
@@ -631,7 +638,7 @@ pub(crate) fn cmd_move(
     for file in files {
         let name = arg_to_name(file);
         writer
-            .add_path_as(file, &name, options)
+            .add_path_as_with(file, &name, options)
             .map_err(|e| CliError::from(e).context(format!("add {file}")))?;
         moved += 1;
     }
@@ -743,13 +750,8 @@ pub(crate) fn cmd_change(
         && args.recovery_sectors.is_none()
         && !misc.restores_archive_metadata();
     let mut editor = match try_open_editor(archive_path, args.password.password.as_deref()) {
-        Ok(mut editor) => {
-            editor.set_cancel_flag(crate::ops::time_limit_flag());
-            editor
-        }
-        Err(error)
-            if comment_only && crate::ops::missing_volume_member(&error.to_string()).is_some() =>
-        {
+        Ok(editor) => editor,
+        Err(error) if comment_only && error.missing_volume_member().is_some() => {
             info!("Processing archive {}", args.archive);
             let comment = crate::charset::comment_input(read_comment_switch(misc)?);
             match args.password.password.as_deref() {
@@ -765,9 +767,7 @@ pub(crate) fn cmd_change(
             info!("Done");
             return Ok(());
         }
-        Err(error)
-            if recovery_only && crate::ops::missing_volume_member(&error.to_string()).is_some() =>
-        {
+        Err(error) if recovery_only && error.missing_volume_member().is_some() => {
             info!("Processing archive {}", args.archive);
             let percent = args.recovery_percent.unwrap_or(0);
             let inserted = insert_volume_recovery_record(
@@ -791,7 +791,7 @@ pub(crate) fn cmd_change(
         // `-amr` restores the saved name/time and ignores every other
         // archive modification switch (Rar.txt, `-am[s,r]`).
         let saved = editor
-            .archive_metadata()
+            .archive_origin()
             .map_err(|e| CliError::from(e).context("ch"))?;
         drop(editor);
         let Some(metadata) = saved else {
@@ -844,7 +844,6 @@ pub(crate) fn cmd_change(
             .map_err(|e| format!("set archive creation time: {e}"))?;
         return Ok(());
     }
-    editor.save_archive_metadata(misc.saves_archive_metadata());
     let rar5 = editor.is_rar50_plus();
     // `-tl` uses the newest member time. RAR 1.5–4.x stores DOS local civil
     // time, which the catalog keeps as civil seconds; RAR5 already stores a
@@ -853,13 +852,15 @@ pub(crate) fn cmd_change(
         .entries()
         .map(|entry| {
             let secs = if rar5 {
-                u64::from(entry.mtime())
+                u64::from(entry.raw_mtime())
             } else {
-                u64::from(rar_rs::internal::time::local_civil_to_epoch(entry.mtime()))
+                u64::from(rar_rs::internal::time::local_civil_to_epoch(
+                    entry.raw_mtime(),
+                ))
             };
             UNIX_EPOCH
                 + Duration::from_secs(secs)
-                + Duration::from_nanos(u64::from(entry.mtime_ns().unwrap_or(0)))
+                + Duration::from_nanos(u64::from(entry.raw_mtime_ns().unwrap_or(0)))
         })
         .max();
 
@@ -955,6 +956,15 @@ pub(crate) fn cmd_change(
             .map(|entry| (entry.id(), entry.name().to_string()))
         {
             plan = plan.rename(id, name);
+        }
+    }
+    let save_origin = misc.saves_archive_metadata();
+    if save_origin || !plan.is_empty() {
+        // RAR4 has no origin record: asking to write it is refused explicitly
+        // instead of silently ignored, while a no-op `ch` without `-ams` still
+        // copies bytes and preserves whatever is there.
+        if rar5 || save_origin {
+            plan = plan.set_archive_origin(save_origin);
         }
     }
     let report = if plan.is_empty() {

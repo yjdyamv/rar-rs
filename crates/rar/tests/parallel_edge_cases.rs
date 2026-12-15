@@ -82,7 +82,7 @@ mod parallel_store_bound {
         let mut writer = ArchiveWriter::create(path).unwrap();
         for i in 0..MEMBERS {
             writer
-                .add_bytes(&format!("member{i}.bin"), &payload, store_opts())
+                .add_bytes_with(&format!("member{i}.bin"), &payload, store_opts())
                 .unwrap();
         }
         writer.finish().unwrap();
@@ -104,7 +104,7 @@ mod parallel_store_bound {
         let mut reader = ArchiveReader::open(&archive).unwrap();
         let id = reader.unique_entry("member2.bin").unwrap();
         let serial_err = reader
-            .extract_entry_with_options(id, &serial_out, ExtractOptions::default())
+            .extract_entry_with(id, &serial_out, ExtractOptions::default())
             .unwrap_err();
         assert!(
             matches!(serial_err, RarError::Format(_)),
@@ -116,7 +116,7 @@ mod parallel_store_bound {
         let parallel_out = dir.path().join("parallel");
         let mut reader = ArchiveReader::open(&archive).unwrap();
         let parallel_err = reader
-            .extract_all_with_options(&parallel_out, ExtractOptions::default())
+            .extract_all_with(&parallel_out, ExtractOptions::default())
             .unwrap_err();
         assert!(
             matches!(parallel_err, RarError::Format(_)),
@@ -155,7 +155,7 @@ mod parallel_store_bound {
             let mut writer = ArchiveWriter::create(&archive).unwrap();
             for i in 0..MEMBERS {
                 writer
-                    .add_bytes(&format!("member{i}.bin"), &payload, store_opts())
+                    .add_bytes_with(&format!("member{i}.bin"), &payload, store_opts())
                     .unwrap();
             }
             writer.finish().unwrap();
@@ -169,7 +169,7 @@ mod parallel_store_bound {
         let mut reader = ArchiveReader::open(&archive).unwrap();
         let id = reader.unique_entry("member2.bin").unwrap();
         let serial_err = reader
-            .extract_entry_with_options(id, &serial_out, ExtractOptions::default())
+            .extract_entry_with(id, &serial_out, ExtractOptions::default())
             .unwrap_err();
         assert!(
             matches!(serial_err, RarError::Format(_)),
@@ -179,7 +179,7 @@ mod parallel_store_bound {
         let parallel_out = dir.path().join("parallel");
         let mut reader = ArchiveReader::open(&archive).unwrap();
         let parallel_err = reader
-            .extract_all_with_options(&parallel_out, ExtractOptions::default())
+            .extract_all_with(&parallel_out, ExtractOptions::default())
             .unwrap_err();
         assert!(
             matches!(parallel_err, RarError::Format(_)),
@@ -231,7 +231,7 @@ mod parallel_extract_options {
         let mut writer = ArchiveWriter::create(path).unwrap();
         for i in 0..MEMBERS {
             writer
-                .add_bytes(&member_name(i), &payload, opts(0))
+                .add_bytes_with(&member_name(i), &payload, opts(0))
                 .unwrap();
         }
         writer.finish().unwrap();
@@ -239,10 +239,7 @@ mod parallel_extract_options {
     }
 
     fn flat_options() -> ExtractOptions {
-        ExtractOptions {
-            flat_paths: true,
-            ..Default::default()
-        }
+        ExtractOptions::new().path_layout(rar_rs::PathLayout::Flat)
     }
 
     #[test]
@@ -254,7 +251,7 @@ mod parallel_extract_options {
         let parallel_out = dir.path().join("parallel");
         let mut reader = ArchiveReader::open(&archive).unwrap();
         let report = reader
-            .extract_all_with_options(&parallel_out, flat_options())
+            .extract_all_with(&parallel_out, flat_options())
             .unwrap();
         assert_eq!(report.written_count(), MEMBERS);
         assert_eq!(report.skipped_count(), 0);
@@ -264,7 +261,7 @@ mod parallel_extract_options {
         for i in 0..MEMBERS {
             let id = reader.unique_entry(&member_name(i)).unwrap();
             reader
-                .extract_entry_with_options(id, &serial_out, flat_options())
+                .extract_entry_with(id, &serial_out, flat_options())
                 .unwrap();
         }
 
@@ -297,7 +294,7 @@ mod parallel_extract_options {
             let mut writer = ArchiveWriter::create(&archive).unwrap();
             for i in 0..MEMBERS {
                 writer
-                    .add_bytes(&member_name(i), &payload, opts(3))
+                    .add_bytes_with(&member_name(i), &payload, opts(3))
                     .unwrap();
             }
             writer.finish().unwrap();
@@ -317,7 +314,7 @@ mod parallel_extract_options {
         let parallel_out = dir.path().join("parallel");
         let mut reader = ArchiveReader::open(&archive).unwrap();
         reader
-            .extract_all_with_options(&parallel_out, ExtractOptions::default())
+            .extract_all_with(&parallel_out, ExtractOptions::default())
             .unwrap();
 
         let serial_out = dir.path().join("serial");
@@ -325,7 +322,7 @@ mod parallel_extract_options {
         for i in 0..MEMBERS {
             let id = reader.unique_entry(&member_name(i)).unwrap();
             reader
-                .extract_entry_with_options(id, &serial_out, ExtractOptions::default())
+                .extract_entry_with(id, &serial_out, ExtractOptions::default())
                 .unwrap();
         }
 
@@ -354,13 +351,11 @@ mod parallel_extract_options {
             std::fs::write(serial_out.join(member_name(i)), &sentinel).unwrap();
         }
 
-        let options = ExtractOptions {
-            skip_existing: true,
-            ..Default::default()
-        };
+        let options =
+            rar_rs::ExtractOptions::new().existing_files(rar_rs::ExistingFilePolicy::Skip);
         let mut reader = ArchiveReader::open(&archive).unwrap();
         let report = reader
-            .extract_all_with_options(&parallel_out, options.clone())
+            .extract_all_with(&parallel_out, options.clone())
             .unwrap();
         assert_eq!(report.written_count(), 0);
         assert_eq!(report.skipped_count(), MEMBERS);
@@ -374,7 +369,7 @@ mod parallel_extract_options {
         for i in 0..MEMBERS {
             let id = reader.unique_entry(&member_name(i)).unwrap();
             reader
-                .extract_entry_with_options(id, &serial_out, options.clone())
+                .extract_entry_with(id, &serial_out, options.clone())
                 .unwrap();
         }
 
@@ -409,13 +404,11 @@ mod parallel_extract_options {
             std::fs::write(serial_out.join(member_name(i)), &sentinel).unwrap();
         }
 
-        let options = ExtractOptions {
-            auto_rename: true,
-            ..Default::default()
-        };
+        let options =
+            rar_rs::ExtractOptions::new().existing_files(rar_rs::ExistingFilePolicy::Rename);
         let mut reader = ArchiveReader::open(&archive).unwrap();
         reader
-            .extract_all_with_options(&parallel_out, options.clone())
+            .extract_all_with(&parallel_out, options.clone())
             .unwrap();
 
         let mut reader = ArchiveReader::open(&archive).unwrap();
@@ -424,7 +417,7 @@ mod parallel_extract_options {
             let id = reader.unique_entry(&member_name(i)).unwrap();
             serial_paths.push(
                 reader
-                    .extract_entry_with_options(id, &serial_out, options.clone())
+                    .extract_entry_with(id, &serial_out, options.clone())
                     .unwrap(),
             );
         }
@@ -477,16 +470,13 @@ mod parallel_extract_options {
         std::fs::write(&archive, &bytes).unwrap();
 
         for keep_broken in [false, true] {
-            let options = ExtractOptions {
-                keep_broken,
-                ..Default::default()
-            };
+            let options = ExtractOptions::new().keep_broken(keep_broken);
             let parallel_out = dir.path().join(format!("par-{keep_broken}"));
             let serial_out = dir.path().join(format!("ser-{keep_broken}"));
 
             let mut reader = ArchiveReader::open(&archive).unwrap();
             let err = reader
-                .extract_all_with_options(&parallel_out, options.clone())
+                .extract_all_with(&parallel_out, options.clone())
                 .unwrap_err();
             assert!(matches!(err, rar_rs::RarError::Crc { .. }), "{err}");
 
@@ -494,12 +484,12 @@ mod parallel_extract_options {
             for i in 0..MEMBERS - 1 {
                 let id = reader.unique_entry(&member_name(i)).unwrap();
                 reader
-                    .extract_entry_with_options(id, &serial_out, options.clone())
+                    .extract_entry_with(id, &serial_out, options.clone())
                     .unwrap();
             }
             let id = reader.unique_entry(&victim_name).unwrap();
             let err = reader
-                .extract_entry_with_options(id, &serial_out, options.clone())
+                .extract_entry_with(id, &serial_out, options.clone())
                 .unwrap_err();
             assert!(matches!(err, rar_rs::RarError::Crc { .. }), "{err}");
 
@@ -537,7 +527,7 @@ mod parallel_verify {
     #[allow(unused_imports)]
     use super::*;
 
-    use rar_rs::{ArchiveReader, ArchiveWriter, EntryWriteOptions, ExtractOptions};
+    use rar_rs::{ArchiveReader, ArchiveWriter, EntryWriteOptions, ReadOptions};
 
     const MEMBERS: usize = 5;
     // 4 MiB each: 20 MiB total crosses the parallel gate while staying far
@@ -565,7 +555,7 @@ mod parallel_verify {
         for (i, payload) in payloads.iter().enumerate() {
             let name = format!("m{i}.bin");
             writer
-                .add_bytes(&name, payload, EntryWriteOptions::default())
+                .add_bytes_with(&name, payload, EntryWriteOptions::default())
                 .expect("add member");
         }
         writer.finish().expect("finish archive");
@@ -579,9 +569,7 @@ mod parallel_verify {
         build(&path);
 
         let mut reader = ArchiveReader::open(&path).expect("open");
-        let report = reader
-            .verify_with_options(ExtractOptions::default())
-            .expect("verify");
+        let report = reader.verify_with(ReadOptions::default()).expect("verify");
         assert_eq!(report.checked(), MEMBERS);
         assert!(report.is_ok(), "{report:?}");
         assert_eq!(report.passed(), MEMBERS);
@@ -603,9 +591,7 @@ mod parallel_verify {
         std::fs::write(&path, &bytes).expect("write");
 
         let mut reader = ArchiveReader::open(&path).expect("open");
-        let report = reader
-            .verify_with_options(ExtractOptions::default())
-            .expect("verify");
+        let report = reader.verify_with(ReadOptions::default()).expect("verify");
         assert_eq!(report.checked(), MEMBERS);
         assert_eq!(report.failed(), 1, "{report:?}");
         assert_eq!(report.passed(), MEMBERS - 1);
@@ -622,7 +608,10 @@ mod parallel_legacy {
     #[allow(unused_imports)]
     use super::*;
 
-    use rar_rs::{ArchiveReader, ArchiveVersion, ArchiveWriter, EntryWriteOptions, ExtractOptions};
+    use rar_rs::{
+        ArchiveReader, ArchiveVersion, ArchiveWriter, EntryWriteOptions, ExtractOptions,
+        ReadOptions,
+    };
 
     const MEMBERS: usize = 5;
     const MEMBER_BYTES: usize = 4 * 1024 * 1024;
@@ -651,7 +640,7 @@ mod parallel_legacy {
         for (i, payload) in payloads.iter().enumerate() {
             let name = format!("v{i}.bin");
             writer
-                .add_bytes(&name, payload, EntryWriteOptions::default())
+                .add_bytes_with(&name, payload, EntryWriteOptions::default())
                 .expect("add member");
         }
         writer.finish().expect("finish archive");
@@ -665,9 +654,7 @@ mod parallel_legacy {
         build(&path, None);
 
         let mut reader = ArchiveReader::open(&path).expect("open");
-        let report = reader
-            .verify_with_options(ExtractOptions::default())
-            .expect("verify");
+        let report = reader.verify_with(ReadOptions::default()).expect("verify");
         assert_eq!(report.checked(), MEMBERS);
         assert!(report.is_ok(), "{report:?}");
         assert_eq!(report.passed(), MEMBERS);
@@ -685,16 +672,14 @@ mod parallel_legacy {
 
         let volume = rar_rs::discover_volumes(&path).remove(0);
         let mut reader = ArchiveReader::open(&volume).expect("open set");
-        let report = reader
-            .verify_with_options(ExtractOptions::default())
-            .expect("verify");
+        let report = reader.verify_with(ReadOptions::default()).expect("verify");
         assert_eq!(report.checked(), MEMBERS);
         assert!(report.is_ok(), "{report:?}");
 
         let mut reader = ArchiveReader::open(&volume).expect("reopen set");
         let out = dir.path().join("out");
         let report = reader
-            .extract_all_with_options(&out, ExtractOptions::default())
+            .extract_all_with(&out, ExtractOptions::default())
             .expect("extract");
         assert_eq!(report.written_count(), MEMBERS);
         for (i, payload) in payloads.iter().enumerate() {

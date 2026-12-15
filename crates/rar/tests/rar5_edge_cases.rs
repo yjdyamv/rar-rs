@@ -39,7 +39,7 @@ mod rar5_erase_volume_errors {
         for index in 0..3 {
             let data = patterned(28_000, 251 + index);
             writer
-                .add_bytes(&format!("m{index}.bin"), &data, stored())
+                .add_bytes_with(&format!("m{index}.bin"), &data, stored())
                 .unwrap();
         }
         writer.finish().unwrap();
@@ -185,8 +185,8 @@ mod rev5_rev_entry {
             .unwrap();
             let opts0 = rar_rs::EntryWriteOptions::new()
                 .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-            rar.add_bytes("a.bin", &payload_a, opts0).unwrap();
-            rar.add_bytes("b.bin", &payload_b, opts0).unwrap();
+            rar.add_bytes_with("a.bin", &payload_a, opts0).unwrap();
+            rar.add_bytes_with("b.bin", &payload_b, opts0).unwrap();
             rar.finish().unwrap();
         }
         let volumes = rar_rs::discover_volumes(&path);
@@ -286,7 +286,7 @@ mod quick_open_streams {
                     .volume_size(64 * 1024),
             )
             .expect("create");
-            rar.add_path_as(&src, "owner.bin", EntryWriteOptions::new())
+            rar.add_path_as_with(&src, "owner.bin", EntryWriteOptions::new())
                 .expect("add");
             rar.finish().expect("close");
         }
@@ -301,7 +301,7 @@ mod quick_open_streams {
         let out = dir.path().join("out");
         let mut reader = ArchiveReader::open(&archive).expect("open");
         reader
-            .extract_all_with_options(&out, ExtractOptions::default())
+            .extract_all_with(&out, ExtractOptions::default())
             .expect("extract multi-volume");
         assert_eq!(std::fs::read(out.join("owner.bin")).unwrap(), payload);
         assert_eq!(
@@ -330,7 +330,7 @@ mod quick_open_streams {
                 WriterOptions::default().quick_open(true).save_streams(true),
             )
             .expect("create");
-            rar.add_path_as(&src, "owner.bin", EntryWriteOptions::new())
+            rar.add_path_as_with(&src, "owner.bin", EntryWriteOptions::new())
                 .expect("add");
             rar.finish().expect("close");
         }
@@ -339,7 +339,7 @@ mod quick_open_streams {
         let full_out = dir.path().join("out_full");
         {
             let mut full = ArchiveReader::open(&archive).expect("open");
-            full.extract_all_with_options(&full_out, ExtractOptions::default())
+            full.extract_all_with(&full_out, ExtractOptions::default())
                 .expect("extract full scan");
         }
         assert_eq!(
@@ -363,7 +363,7 @@ mod quick_open_streams {
             .expect("open quick");
             assert_eq!(quick.entries().count(), 1);
             quick
-                .extract_all_with_options(&quick_out, ExtractOptions::default())
+                .extract_all_with(&quick_out, ExtractOptions::default())
                 .expect("extract quick-open");
         }
         assert_eq!(
@@ -409,9 +409,9 @@ mod quick_open_streams {
             .expect("create");
             let stored =
                 || EntryWriteOptions::new().compression_level(rar_rs::CompressionLevel::STORE);
-            rar.add_path_as(&src, "owner.bin", stored())
+            rar.add_path_as_with(&src, "owner.bin", stored())
                 .expect("add owner");
-            rar.add_path_as(&plain, "plain.bin", stored())
+            rar.add_path_as_with(&plain, "plain.bin", stored())
                 .expect("add plain");
             rar.finish().expect("close");
         }
@@ -432,7 +432,7 @@ mod quick_open_streams {
             .collect();
         assert_eq!(names, ["owner.bin"], "plain.bin is gone");
         reader
-            .extract_all_with_options(&out, ExtractOptions::default())
+            .extract_all_with(&out, ExtractOptions::default())
             .expect("extract");
         assert_eq!(std::fs::read(out.join("owner.bin")).unwrap(), payload);
         assert_eq!(
@@ -471,9 +471,9 @@ mod quick_open_streams {
             .expect("create");
             let stored =
                 || EntryWriteOptions::new().compression_level(rar_rs::CompressionLevel::STORE);
-            rar.add_path_as(&src, "owner.bin", stored())
+            rar.add_path_as_with(&src, "owner.bin", stored())
                 .expect("add owner");
-            rar.add_path_as(&plain, "plain.bin", stored())
+            rar.add_path_as_with(&plain, "plain.bin", stored())
                 .expect("add plain");
             rar.finish().expect("close");
         }
@@ -490,7 +490,7 @@ mod quick_open_streams {
         let mut reader = ArchiveReader::open_with(&archive, OpenOptions::new().password("pw"))
             .expect("reopen with password");
         reader
-            .extract_all_with_options(&out, ExtractOptions::default())
+            .extract_all_with(&out, ExtractOptions::default())
             .expect("extract");
         assert_eq!(std::fs::read(out.join("owner.bin")).unwrap(), payload);
         assert_eq!(
@@ -612,7 +612,7 @@ mod empty_member_integrity {
         let path = dir.path().join("valid-empty.rar");
         {
             let mut writer = ArchiveWriter::create(&path).unwrap();
-            writer.add_bytes("empty.bin", b"", opts(0)).unwrap();
+            writer.add_bytes_with("empty.bin", b"", opts(0)).unwrap();
             writer.finish().unwrap();
         }
 
@@ -640,7 +640,7 @@ mod empty_member_integrity {
         let path = dir.path().join("bad-crc.rar");
         {
             let mut writer = ArchiveWriter::create(&path).unwrap();
-            writer.add_bytes("empty.bin", b"", opts(0)).unwrap();
+            writer.add_bytes_with("empty.bin", b"", opts(0)).unwrap();
             writer.finish().unwrap();
         }
 
@@ -688,10 +688,10 @@ mod empty_member_integrity {
             let mut writer = ArchiveWriter::create(&path).unwrap();
             for i in 0..4 {
                 writer
-                    .add_bytes(&format!("big{i}.bin"), &vec![0x5A; BIG], opts(0))
+                    .add_bytes_with(&format!("big{i}.bin"), &vec![0x5A; BIG], opts(0))
                     .unwrap();
             }
-            writer.add_bytes("empty.bin", b"", opts(0)).unwrap();
+            writer.add_bytes_with("empty.bin", b"", opts(0)).unwrap();
             writer.finish().unwrap();
         }
 
@@ -702,7 +702,7 @@ mod empty_member_integrity {
         let out = dir.path().join("out");
         let mut reader = ArchiveReader::open(&path).unwrap();
         let err = reader
-            .extract_all_with_options(&out, rar_rs::ExtractOptions::default())
+            .extract_all_with(&out, rar_rs::ExtractOptions::default())
             .unwrap_err();
         assert!(matches!(err, RarError::Crc { .. }), "parallel: {err}");
         assert!(
@@ -722,7 +722,7 @@ mod empty_member_integrity {
         {
             let mut writer =
                 ArchiveWriter::create_with(&path, WriterOptions::default().blake2(true)).unwrap();
-            writer.add_bytes("empty.bin", b"", opts(0)).unwrap();
+            writer.add_bytes_with("empty.bin", b"", opts(0)).unwrap();
             writer.finish().unwrap();
         }
 
@@ -803,7 +803,9 @@ mod extract_attributes {
 
             let archive = dir.path().join("mode.rar");
             let mut writer = ArchiveWriter::create(&archive).unwrap();
-            writer.add_path(&src, EntryWriteOptions::new()).unwrap();
+            writer
+                .add_path_with(&src, EntryWriteOptions::new())
+                .unwrap();
             writer.finish().unwrap();
 
             let out = dir.path().join("out");
@@ -826,7 +828,7 @@ mod extract_attributes {
 
             let archive = dir.path().join("dirmode.rar");
             let mut writer = ArchiveWriter::create(&archive).unwrap();
-            writer.add_directory(&src, "sub").unwrap();
+            writer.add_directory_as(&src, "sub").unwrap();
             writer.finish().unwrap();
 
             let out = dir.path().join("out");
@@ -856,7 +858,9 @@ mod extract_attributes {
 
             let archive = dir.path().join("setid.rar");
             let mut writer = ArchiveWriter::create(&archive).unwrap();
-            writer.add_path(&src, EntryWriteOptions::new()).unwrap();
+            writer
+                .add_path_with(&src, EntryWriteOptions::new())
+                .unwrap();
             writer.finish().unwrap();
 
             let out = dir.path().join("out");
@@ -892,7 +896,7 @@ mod extract_attributes {
 
             let archive = dir.path().join("dirsetgid.rar");
             let mut writer = ArchiveWriter::create(&archive).unwrap();
-            writer.add_directory(&src, "shared").unwrap();
+            writer.add_directory_as(&src, "shared").unwrap();
             writer.finish().unwrap();
 
             let out = dir.path().join("out");
@@ -921,7 +925,7 @@ mod extract_attributes {
 
             let archive = dir.path().join("dirsticky.rar");
             let mut writer = ArchiveWriter::create(&archive).unwrap();
-            writer.add_directory(&src, "scratch").unwrap();
+            writer.add_directory_as(&src, "scratch").unwrap();
             writer.finish().unwrap();
 
             let out = dir.path().join("out");
@@ -1013,7 +1017,7 @@ mod extract_attributes {
             {
                 let mut writer = ArchiveWriter::create(&archive).unwrap();
                 writer
-                    .add_bytes("readonly.bin", b"content", EntryWriteOptions::new())
+                    .add_bytes_with("readonly.bin", b"content", EntryWriteOptions::new())
                     .unwrap();
                 writer.finish().unwrap();
             }
@@ -1071,7 +1075,9 @@ mod extract_attributes {
             let archive = dir.path().join("indexed.rar");
             {
                 let mut writer = ArchiveWriter::create(&archive).unwrap();
-                writer.add_path(&src, EntryWriteOptions::new()).unwrap();
+                writer
+                    .add_path_with(&src, EntryWriteOptions::new())
+                    .unwrap();
                 writer.finish().unwrap();
             }
 
@@ -1105,7 +1111,7 @@ mod extract_type_mismatch {
     fn archive_with(archive: &std::path::Path) {
         let mut writer = ArchiveWriter::create(archive).unwrap();
         writer
-            .add_bytes("f.txt", b"payload", EntryWriteOptions::new())
+            .add_bytes_with("f.txt", b"payload", EntryWriteOptions::new())
             .unwrap();
         writer.finish().unwrap();
     }
@@ -1175,7 +1181,7 @@ mod extract_type_mismatch {
         let archive = dir.path().join("archive.rar");
         let mut writer = ArchiveWriter::create(&archive).unwrap();
         writer
-            .add_bytes("sub/inner.txt", b"payload", EntryWriteOptions::new())
+            .add_bytes_with("sub/inner.txt", b"payload", EntryWriteOptions::new())
             .unwrap();
         writer.finish().unwrap();
 
@@ -1231,7 +1237,7 @@ mod extract_type_mismatch {
         std::fs::create_dir_all(src.join("empty")).unwrap();
         {
             let mut writer = ArchiveWriter::create(&archive).unwrap();
-            writer.add_directory(src.join("empty"), "empty").unwrap();
+            writer.add_directory_as(src.join("empty"), "empty").unwrap();
             writer.finish().unwrap();
         }
 
@@ -1326,7 +1332,7 @@ mod rar5_solid_filters {
             let source = dir.join(format!("source{index}.bin"));
             std::fs::write(&source, data).unwrap();
             writer
-                .add_path(
+                .add_path_with(
                     &source,
                     EntryWriteOptions::new().compression_level(CompressionLevel::NORMAL),
                 )

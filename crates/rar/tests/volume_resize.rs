@@ -46,7 +46,7 @@ fn rar5_single_file_becomes_a_set() {
     {
         let mut writer = ArchiveWriter::create(&path).unwrap();
         writer
-            .add_bytes("a.bin", &noise(120_000, 1), store())
+            .add_bytes_with("a.bin", &noise(120_000, 1), store())
             .unwrap();
         writer.finish().unwrap();
     }
@@ -55,7 +55,7 @@ fn rar5_single_file_becomes_a_set() {
     let options = AppendOptions::new().volume_size(40 * 1024);
     let mut writer = ArchiveWriter::append_with(&path, options).unwrap();
     writer
-        .add_bytes("b.bin", &noise(80_000, 2), store())
+        .add_bytes_with("b.bin", &noise(80_000, 2), store())
         .unwrap();
     writer.finish().unwrap();
 
@@ -72,7 +72,7 @@ fn rar5_set_is_resized() {
         let options = WriterOptions::new().volume_size(50 * 1024);
         let mut writer = ArchiveWriter::create_with(&created, options).unwrap();
         writer
-            .add_bytes("a.bin", &noise(120_000, 3), store())
+            .add_bytes_with("a.bin", &noise(120_000, 3), store())
             .unwrap();
         writer.finish().unwrap();
     }
@@ -82,7 +82,7 @@ fn rar5_set_is_resized() {
     let options = AppendOptions::new().volume_size(100 * 1024);
     let mut writer = ArchiveWriter::append_with(&first, options).unwrap();
     writer
-        .add_bytes("b.bin", &noise(80_000, 4), store())
+        .add_bytes_with("b.bin", &noise(80_000, 4), store())
         .unwrap();
     writer.finish().unwrap();
 
@@ -101,7 +101,7 @@ fn rar4_single_file_becomes_a_set_with_new_numbering() {
         let options = WriterOptions::new().compression(ArchiveVersion::V29);
         let mut writer = ArchiveWriter::create_with(&path, options).unwrap();
         writer
-            .add_bytes("a.bin", &noise(120_000, 5), store())
+            .add_bytes_with("a.bin", &noise(120_000, 5), store())
             .unwrap();
         writer.finish().unwrap();
     }
@@ -109,7 +109,7 @@ fn rar4_single_file_becomes_a_set_with_new_numbering() {
     let options = AppendOptions::new().volume_size(40 * 1024);
     let mut writer = ArchiveWriter::append_with(&path, options).unwrap();
     writer
-        .add_bytes("b.bin", &noise(80_000, 6), store())
+        .add_bytes_with("b.bin", &noise(80_000, 6), store())
         .unwrap();
     writer.finish().unwrap();
 
@@ -135,7 +135,7 @@ fn rar4_set_is_resized() {
             .volume_size(50 * 1024);
         let mut writer = ArchiveWriter::create_with(&created, options).unwrap();
         writer
-            .add_bytes("a.bin", &noise(120_000, 7), store())
+            .add_bytes_with("a.bin", &noise(120_000, 7), store())
             .unwrap();
         writer.finish().unwrap();
     }
@@ -145,7 +145,7 @@ fn rar4_set_is_resized() {
     let options = AppendOptions::new().volume_size(100 * 1024);
     let mut writer = ArchiveWriter::append_with(&first, options).unwrap();
     writer
-        .add_bytes("b.bin", &noise(80_000, 8), store())
+        .add_bytes_with("b.bin", &noise(80_000, 8), store())
         .unwrap();
     writer.finish().unwrap();
 

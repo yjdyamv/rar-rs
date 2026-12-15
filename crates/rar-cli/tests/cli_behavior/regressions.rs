@@ -508,13 +508,13 @@ fn cli_host_invalid_member_names_are_corrected_and_exit_9() {
     {
         let mut writer = rar_rs::ArchiveWriter::create(&archive).unwrap();
         writer
-            .add_bytes("*.txt", b"star", rar_rs::EntryWriteOptions::new())
+            .add_bytes_with("*.txt", b"star", rar_rs::EntryWriteOptions::new())
             .unwrap();
         writer
-            .add_bytes("f?.rar", b"fq", rar_rs::EntryWriteOptions::new())
+            .add_bytes_with("f?.rar", b"fq", rar_rs::EntryWriteOptions::new())
             .unwrap();
         writer
-            .add_bytes("plain.txt", b"plain", rar_rs::EntryWriteOptions::new())
+            .add_bytes_with("plain.txt", b"plain", rar_rs::EntryWriteOptions::new())
             .unwrap();
         writer.finish().unwrap();
     }

@@ -51,7 +51,9 @@ fn recovery_volumes_are_committed_with_the_data_volumes() {
             .recovery_volume_count(2),
     )
     .unwrap();
-    writer.add_bytes("big.bin", &payload, stored()).unwrap();
+    writer
+        .add_bytes_with("big.bin", &payload, stored())
+        .unwrap();
     // While the set is staged only temporary files exist: no final data
     // volume and no `.rev` sibling of the set.
     assert!(
@@ -124,7 +126,7 @@ fn failed_recovery_build_leaves_the_previous_set_intact() {
         )
         .unwrap();
         writer
-            .add_bytes("first.bin", &first_payload, stored())
+            .add_bytes_with("first.bin", &first_payload, stored())
             .unwrap();
         writer.finish().unwrap().into_volume_paths()
     };
@@ -156,7 +158,7 @@ fn failed_recovery_build_leaves_the_previous_set_intact() {
     )
     .unwrap();
     writer
-        .add_bytes("second.bin", &second_payload, stored())
+        .add_bytes_with("second.bin", &second_payload, stored())
         .unwrap();
     let staged: Vec<std::path::PathBuf> = std::fs::read_dir(dir.path())
         .unwrap()
@@ -209,7 +211,9 @@ fn failed_commit_sweeps_staged_recovery_volumes() {
             .recovery_volume_count(2),
     )
     .unwrap();
-    writer.add_bytes("big.bin", &payload, stored()).unwrap();
+    writer
+        .add_bytes_with("big.bin", &payload, stored())
+        .unwrap();
     std::fs::create_dir(dir.path().join(".journalfail.commit.j.tmp")).unwrap();
 
     assert!(writer.finish().is_err(), "the commit must fail");
@@ -248,7 +252,9 @@ fn padded_set_installs_padded_recovery_names() {
             .recovery_volume_count(2),
     )
     .unwrap();
-    writer.add_bytes("big.bin", &payload, stored()).unwrap();
+    writer
+        .add_bytes_with("big.bin", &payload, stored())
+        .unwrap();
     let report = writer.finish().unwrap();
     let volumes = report.volume_paths();
     assert!(volumes.len() >= 10, "expected a padded set: {volumes:?}");
@@ -290,7 +296,9 @@ fn rar4_recovery_volumes_are_staged_and_usable() {
                 .recovery_volume_count(1),
         )
         .unwrap();
-        writer.add_bytes("big.bin", &payload, stored()).unwrap();
+        writer
+            .add_bytes_with("big.bin", &payload, stored())
+            .unwrap();
         writer.finish().unwrap();
     }
 

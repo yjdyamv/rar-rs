@@ -433,7 +433,7 @@ pub(crate) fn streamed_compressed_case(opts: WriterOptions, password: Option<&st
     let arc = dir.path().join(name);
     {
         let mut rar = ArchiveWriter::create_with(&arc, opts).unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(level).unwrap()),
         )

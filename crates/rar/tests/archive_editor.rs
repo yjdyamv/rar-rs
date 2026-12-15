@@ -26,19 +26,19 @@ fn level(level: u8) -> EntryWriteOptions {
 fn build_fixture(path: &std::path::Path, dir: &std::path::Path) {
     let mut archive = ArchiveWriter::create(path).expect("create fixture");
     archive
-        .add_bytes("same.txt", b"first", stored())
+        .add_bytes_with("same.txt", b"first", stored())
         .expect("add dup 1");
     archive
-        .add_bytes("same.txt", b"second", stored())
+        .add_bytes_with("same.txt", b"second", stored())
         .expect("add dup 2");
     archive
-        .add_bytes("other.txt", b"other", stored())
+        .add_bytes_with("other.txt", b"other", stored())
         .expect("add other");
-    archive.add_directory(dir, "d").expect("add dir member");
+    archive.add_directory_as(dir, "d").expect("add dir member");
     let leaf = dir.join("leaf.txt");
     std::fs::write(&leaf, b"leaf payload").unwrap();
     archive
-        .add_path_as(&leaf, "d/x.txt", stored())
+        .add_path_as_with(&leaf, "d/x.txt", stored())
         .expect("add child");
     archive.finish().expect("close fixture");
 }
@@ -80,7 +80,7 @@ fn editor_catalog_is_duplicate_safe_and_edits_independently() {
     ));
     let duplicates: Vec<_> = editor
         .entries_named("same.txt")
-        .map(|entry| (entry.id(), entry.metadata().size()))
+        .map(|entry| (entry.id(), entry.metadata().unpacked_size()))
         .collect();
     assert_eq!(duplicates.len(), 2);
 
@@ -253,7 +253,9 @@ fn deleting_every_member_erases_the_archive_like_rar_d() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("erase.rar");
     let mut archive = ArchiveWriter::create(&path).unwrap();
-    archive.add_bytes("only.txt", b"only", stored()).unwrap();
+    archive
+        .add_bytes_with("only.txt", b"only", stored())
+        .unwrap();
     archive.finish().unwrap();
 
     let mut editor = ArchiveEditor::open(&path).unwrap();
@@ -283,7 +285,7 @@ fn solid_chain_delete_roundtrips_and_refreshes_catalog() {
         .unwrap();
         for (index, payload) in payloads.iter().enumerate() {
             archive
-                .add_bytes(&format!("m{index}.bin"), payload, level(1))
+                .add_bytes_with(&format!("m{index}.bin"), payload, level(1))
                 .unwrap();
         }
         archive.finish().unwrap();
@@ -328,7 +330,7 @@ fn solid_delete_preserves_member_metadata_and_plain_payloads() {
         .unwrap();
         for (index, source) in sources.iter().enumerate() {
             archive
-                .add_path_as(source, &format!("m{index}.bin"), level(1))
+                .add_path_as_with(source, &format!("m{index}.bin"), level(1))
                 .unwrap();
         }
         archive.finish().unwrap();
@@ -341,10 +343,10 @@ fn solid_delete_preserves_member_metadata_and_plain_payloads() {
             .find(|entry| entry.name() == "m0.bin")
             .map(|entry| {
                 (
-                    entry.ctime(),
-                    entry.atime(),
-                    entry.mtime_ns(),
-                    entry.mtime(),
+                    entry.raw_ctime(),
+                    entry.raw_atime(),
+                    entry.raw_mtime_ns(),
+                    entry.raw_mtime(),
                     entry.owner().map(str::to_owned),
                 )
             })
@@ -363,10 +365,10 @@ fn solid_delete_preserves_member_metadata_and_plain_payloads() {
         .find(|entry| entry.name() == "m0.bin")
         .map(|entry| {
             (
-                entry.ctime(),
-                entry.atime(),
-                entry.mtime_ns(),
-                entry.mtime(),
+                entry.raw_ctime(),
+                entry.raw_atime(),
+                entry.raw_mtime_ns(),
+                entry.raw_mtime(),
                 entry.owner().map(str::to_owned),
             )
         })
@@ -417,7 +419,7 @@ fn solid_multivolume_delete_recompresses_the_chain() {
         .unwrap();
         for (index, payload) in payloads.iter().enumerate() {
             archive
-                .add_bytes(&format!("m{index}.bin"), payload, level(1))
+                .add_bytes_with(&format!("m{index}.bin"), payload, level(1))
                 .unwrap();
         }
         archive.finish().unwrap();
@@ -467,7 +469,7 @@ fn rar5_set(
     let mut archive = ArchiveWriter::create_with(base, options).unwrap();
     for (name, payload) in members {
         archive
-            .add_bytes(name, payload, EntryWriteOptions::new())
+            .add_bytes_with(name, payload, EntryWriteOptions::new())
             .unwrap();
     }
     archive.finish().unwrap();
@@ -509,7 +511,7 @@ fn rar5_multivolume_append_repacks_the_set() {
     {
         let mut archive = ArchiveWriter::append(&first).unwrap();
         archive
-            .add_bytes("added.txt", &added, EntryWriteOptions::new())
+            .add_bytes_with("added.txt", &added, EntryWriteOptions::new())
             .unwrap();
         archive.finish().unwrap();
     }
@@ -543,7 +545,7 @@ fn rar5_multivolume_append_keeps_recovery_records() {
     )
     .unwrap();
     archive
-        .add_bytes("m0.bin", &rar5_noise(11, 40_000), EntryWriteOptions::new())
+        .add_bytes_with("m0.bin", &rar5_noise(11, 40_000), EntryWriteOptions::new())
         .unwrap();
     archive.finish().unwrap();
     let first = rar_rs::discover_volumes(&base)[0].clone();
@@ -551,7 +553,7 @@ fn rar5_multivolume_append_keeps_recovery_records() {
     {
         let mut archive = ArchiveWriter::append(&first).unwrap();
         archive
-            .add_bytes("added.txt", b"added", EntryWriteOptions::new())
+            .add_bytes_with("added.txt", b"added", EntryWriteOptions::new())
             .unwrap();
         archive.finish().unwrap();
     }
@@ -590,7 +592,7 @@ fn rar5_multivolume_append_rescales_recovery_volumes() {
     {
         let mut archive = ArchiveWriter::append(&first).unwrap();
         archive
-            .add_bytes(
+            .add_bytes_with(
                 "added.bin",
                 &rar5_noise(22, 50_000),
                 EntryWriteOptions::new(),
@@ -626,7 +628,7 @@ fn rar5_multivolume_append_keeps_header_encryption() {
             ArchiveWriter::append_with(&first, rar_rs::AppendOptions::new().password("pw"))
                 .unwrap();
         archive
-            .add_bytes("added.txt", b"secret", EntryWriteOptions::new())
+            .add_bytes_with("added.txt", b"secret", EntryWriteOptions::new())
             .unwrap();
         archive.finish().unwrap();
     }
@@ -663,7 +665,7 @@ fn rar5_multivolume_append_of_a_solid_set_works() {
     {
         let mut archive = ArchiveWriter::append(&first).unwrap();
         archive
-            .add_bytes("added.txt", &payload, EntryWriteOptions::new())
+            .add_bytes_with("added.txt", &payload, EntryWriteOptions::new())
             .unwrap();
         archive.finish().unwrap();
     }
@@ -701,7 +703,9 @@ fn edition_never_mixes_ids_between_archives() {
     build_fixture(&a, dir.path());
     {
         let mut archive = ArchiveWriter::create(&b).unwrap();
-        archive.add_bytes("same.txt", b"from b", stored()).unwrap();
+        archive
+            .add_bytes_with("same.txt", b"from b", stored())
+            .unwrap();
         archive.finish().unwrap();
     }
     let editor_a = ArchiveEditor::open(&a).unwrap();
@@ -809,7 +813,7 @@ fn plan_rejects_conflicts_and_solid_chain_renames_atomically() {
         .unwrap();
         for (index, byte) in (0u8..4).enumerate() {
             archive
-                .add_bytes(
+                .add_bytes_with(
                     &format!("m{index}.bin"),
                     &vec![b'a' + byte; 40 * 1024],
                     level(1),
@@ -846,10 +850,10 @@ fn multivolume_plan_is_atomic_and_failures_leave_all_volumes_intact() {
     let mut archive =
         ArchiveWriter::create_with(&base, WriterOptions::new().volume_size(48 * 1024)).unwrap();
     archive
-        .add_bytes("a.bin", &vec![7u8; 220 * 1024], stored())
+        .add_bytes_with("a.bin", &vec![7u8; 220 * 1024], stored())
         .unwrap();
     archive
-        .add_bytes("b.bin", &vec![9u8; 70 * 1024], stored())
+        .add_bytes_with("b.bin", &vec![9u8; 70 * 1024], stored())
         .unwrap();
     archive.finish().unwrap();
 
@@ -1004,7 +1008,7 @@ fn comment_and_recovery_ops_on_multivolume_archives() {
     let mut archive =
         ArchiveWriter::create_with(&base, WriterOptions::new().volume_size(32 * 1024)).unwrap();
     archive
-        .add_bytes("a.bin", &vec![5u8; 120 * 1024], stored())
+        .add_bytes_with("a.bin", &vec![5u8; 120 * 1024], stored())
         .unwrap();
     archive.finish().unwrap();
     let mut parts: Vec<_> = std::fs::read_dir(dir.path())
@@ -1075,8 +1079,10 @@ fn build_rar4(path: &std::path::Path, dir: &std::path::Path) {
     let mut archive =
         ArchiveWriter::create_with(path, WriterOptions::new().compression(ArchiveVersion::V29))
             .unwrap();
-    archive.add_path(&a_path, stored()).unwrap();
-    archive.add_path_as(&b_path, "b.txt", stored()).unwrap();
+    archive.add_path_with(&a_path, stored()).unwrap();
+    archive
+        .add_path_as_with(&b_path, "b.txt", stored())
+        .unwrap();
     archive.finish().unwrap();
 }
 
@@ -1109,8 +1115,8 @@ fn rar4_recovery_record_adds_replaces_and_survives_repair() {
     // Sanity: an archive without a recovery record cannot be repaired.
     let no_rr_fixed = dir.path().join("no-rr-fixed.rar");
     assert!(matches!(
-        rar_rs::repair_legacy_archive_path(&path, &no_rr_fixed),
-        Err(RarError::Unsupported(_))
+        rar_rs::repair_archive(&path, &no_rr_fixed),
+        Err(RarError::NoRecoveryRecord(_))
     ));
 
     let mut editor = ArchiveEditor::open(&path).unwrap();
@@ -1144,9 +1150,9 @@ fn rar4_recovery_record_adds_replaces_and_survives_repair() {
     std::fs::write(&damaged_path, &damaged).unwrap();
     let fixed_path = dir.path().join("fixed.rar");
     assert!(
-        rar_rs::repair_legacy_archive_path(&damaged_path, &fixed_path)
+        rar_rs::repair_archive(&damaged_path, &fixed_path)
             .unwrap()
-            .repaired,
+            .is_repaired(),
         "damage found and rebuilt"
     );
     assert_eq!(
@@ -1158,7 +1164,7 @@ fn rar4_recovery_record_adds_replaces_and_survives_repair() {
     // An intact archive reports nothing to repair.
     let intact_fixed = dir.path().join("intact-fixed.rar");
     assert!(
-        rar_rs::repair_legacy_archive_path(&path, &intact_fixed)
+        rar_rs::repair_archive(&path, &intact_fixed)
             .unwrap()
             .is_intact()
     );
@@ -1176,9 +1182,9 @@ fn rar4_recovery_record_adds_replaces_and_survives_repair() {
     std::fs::write(&damaged_path, &damaged).unwrap();
     let fixed_path = dir.path().join("fixed2.rar");
     assert!(
-        rar_rs::repair_legacy_archive_path(&damaged_path, &fixed_path)
+        rar_rs::repair_archive(&damaged_path, &fixed_path)
             .unwrap()
-            .repaired
+            .is_repaired()
     );
     assert_eq!(std::fs::read(&fixed_path).unwrap(), replaced);
 }
@@ -1265,9 +1271,9 @@ fn rar4_delete_removes_members_and_keeps_the_rest() {
             WriterOptions::new().compression(ArchiveVersion::V29),
         )
         .unwrap();
-        archive.add_path(&file, stored()).unwrap();
+        archive.add_path_with(&file, stored()).unwrap();
         archive
-            .add_bytes("other.txt", &payload_b, stored())
+            .add_bytes_with("other.txt", &payload_b, stored())
             .unwrap();
         archive.finish().unwrap();
     }
@@ -1311,8 +1317,8 @@ fn rar4_rename_rewrites_headers_and_keeps_data() {
             WriterOptions::new().compression(ArchiveVersion::V29),
         )
         .unwrap();
-        archive.add_path(&ascii_file, stored()).unwrap();
-        archive.add_path(&unicode_file, stored()).unwrap();
+        archive.add_path_with(&ascii_file, stored()).unwrap();
+        archive.add_path_with(&unicode_file, stored()).unwrap();
         archive.finish().unwrap();
     }
 
@@ -1357,9 +1363,9 @@ fn rar4_rename_rewrites_headers_and_keeps_data() {
     std::fs::write(&damaged_path, &damaged).unwrap();
     let fixed_path = dir.path().join("fixed.rar");
     assert!(
-        rar_rs::repair_legacy_archive_path(&damaged_path, &fixed_path)
+        rar_rs::repair_archive(&damaged_path, &fixed_path)
             .unwrap()
-            .repaired
+            .is_repaired()
     );
     assert_eq!(std::fs::read(&fixed_path).unwrap(), bytes);
 
@@ -1386,7 +1392,7 @@ fn rar4_case_conversion_renames_every_member() {
             WriterOptions::new().compression(ArchiveVersion::V29),
         )
         .unwrap();
-        archive.add_path(&file, stored()).unwrap();
+        archive.add_path_with(&file, stored()).unwrap();
         archive.finish().unwrap();
     }
     let mut editor = ArchiveEditor::open(&path).unwrap();
@@ -1424,10 +1430,10 @@ fn rar4_writer_add_bytes_handles_unicode_and_ascii_names() {
         )
         .unwrap();
         archive
-            .add_bytes("文-件名-ünï.bin", &unicode_payload, stored())
+            .add_bytes_with("文-件名-ünï.bin", &unicode_payload, stored())
             .unwrap();
         archive
-            .add_bytes("plain.bin", &ascii_payload, level(3))
+            .add_bytes_with("plain.bin", &ascii_payload, level(3))
             .unwrap();
         archive.finish().unwrap();
     }
@@ -1508,7 +1514,7 @@ fn rar4_append_adds_members_and_keeps_comment() {
     {
         let mut archive = ArchiveWriter::append(&path).unwrap();
         archive
-            .add_bytes("new.bin", &payload_new, stored())
+            .add_bytes_with("new.bin", &payload_new, stored())
             .unwrap();
         archive.finish().unwrap();
     }
@@ -1541,9 +1547,9 @@ fn rar4_solid_delete_repacks_and_keeps_data() {
                 .solid_mode(SolidMode::Continuous),
         )
         .unwrap();
-        archive.add_bytes("a.txt", &p1, level(3)).unwrap();
-        archive.add_bytes("b.txt", &p2, level(3)).unwrap();
-        archive.add_bytes("c.txt", &p3, level(3)).unwrap();
+        archive.add_bytes_with("a.txt", &p1, level(3)).unwrap();
+        archive.add_bytes_with("b.txt", &p2, level(3)).unwrap();
+        archive.add_bytes_with("c.txt", &p3, level(3)).unwrap();
         archive.finish().unwrap();
     }
     let mut editor = ArchiveEditor::open(&path).unwrap();
@@ -1577,8 +1583,8 @@ fn rar4_solid_legacy_members_repack_on_delete_and_append() {
                     .solid_mode(SolidMode::Continuous),
             )
             .unwrap();
-            archive.add_bytes("a.txt", &p1, level(3)).unwrap();
-            archive.add_bytes("b.txt", &p2, level(3)).unwrap();
+            archive.add_bytes_with("a.txt", &p1, level(3)).unwrap();
+            archive.add_bytes_with("b.txt", &p2, level(3)).unwrap();
             archive.finish().unwrap();
         }
 
@@ -1599,7 +1605,7 @@ fn rar4_solid_legacy_members_repack_on_delete_and_append() {
         // Appending to the same solid archive defers to a close-time repack,
         // which keeps the generation and the existing payload.
         let mut append = ArchiveWriter::append(&path).unwrap();
-        append.add_bytes("c.txt", &p2, level(3)).unwrap();
+        append.add_bytes_with("c.txt", &p2, level(3)).unwrap();
         append.finish().unwrap();
 
         let mut reader = ArchiveReader::open(&path).unwrap();
@@ -1621,9 +1627,9 @@ fn editor_replaces_a_member_in_place() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("replace.rar");
     let mut writer = ArchiveWriter::create(&path).unwrap();
-    writer.add_bytes("a.txt", b"aaaa", stored()).unwrap();
-    writer.add_bytes("b.txt", b"bbbb", stored()).unwrap();
-    writer.add_bytes("c.txt", b"cccc", stored()).unwrap();
+    writer.add_bytes_with("a.txt", b"aaaa", stored()).unwrap();
+    writer.add_bytes_with("b.txt", b"bbbb", stored()).unwrap();
+    writer.add_bytes_with("c.txt", b"cccc", stored()).unwrap();
     writer.finish().unwrap();
     let before = names(&path);
 
@@ -1631,7 +1637,7 @@ fn editor_replaces_a_member_in_place() {
     let id = editor.unique_entry("b.txt").unwrap();
     assert!(editor.member_is_replaceable(id).unwrap());
     editor
-        .apply(EditPlan::new().replace(id, b"BBBBBBBB".to_vec(), 1_700_000_000, 0))
+        .apply(EditPlan::new().replace_raw(id, b"BBBBBBBB".to_vec(), 1_700_000_000, 0))
         .unwrap();
     drop(editor);
 
@@ -1647,7 +1653,7 @@ fn editor_replaces_a_member_in_place() {
         .entries()
         .find(|entry| entry.name() == "b.txt")
         .unwrap()
-        .mtime();
+        .raw_mtime();
     assert_eq!(mtime, 1_700_000_000, "the new mtime is stamped");
 }
 
@@ -1665,13 +1671,13 @@ fn editor_replaces_a_solid_member_in_place() {
         )
         .unwrap();
         archive
-            .add_bytes("m0.bin", &vec![b'a'; 48 * 1024], level(1))
+            .add_bytes_with("m0.bin", &vec![b'a'; 48 * 1024], level(1))
             .unwrap();
         archive
-            .add_bytes("m1.bin", &vec![b'b'; 48 * 1024], level(1))
+            .add_bytes_with("m1.bin", &vec![b'b'; 48 * 1024], level(1))
             .unwrap();
         archive
-            .add_bytes("m2.bin", &vec![b'c'; 48 * 1024], level(1))
+            .add_bytes_with("m2.bin", &vec![b'c'; 48 * 1024], level(1))
             .unwrap();
         archive.finish().unwrap();
     }
@@ -1682,7 +1688,7 @@ fn editor_replaces_a_solid_member_in_place() {
     assert!(editor.member_is_replaceable(id).unwrap());
     let new = vec![b'Z'; 40 * 1024];
     editor
-        .apply(EditPlan::new().replace(id, new.clone(), 1_700_000_000, 0))
+        .apply(EditPlan::new().replace_raw(id, new.clone(), 1_700_000_000, 0))
         .unwrap();
     drop(editor);
 

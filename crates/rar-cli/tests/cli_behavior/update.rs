@@ -724,19 +724,19 @@ fn cli_member_selection_uses_exact_paths_or_masks() {
     {
         let mut rar =
             rar_rs::ArchiveWriter::create_with(&archive, rar_rs::WriterOptions::default()).unwrap();
-        rar.add_bytes(
+        rar.add_bytes_with(
             "a",
             b"A",
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
         )
         .unwrap();
-        rar.add_bytes(
+        rar.add_bytes_with(
             "dir/base.txt",
             b"BASE",
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
         )
         .unwrap();
-        rar.add_bytes(
+        rar.add_bytes_with(
             "full/path.txt",
             b"FULL",
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),

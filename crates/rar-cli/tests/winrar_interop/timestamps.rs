@@ -1,10 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use rar_rs::{
-    ArchiveReader, ArchiveWriter, CompressionLevel, EntryWriteOptions, ExtractOptions,
-    WriterOptions,
-};
+use rar_rs::{ArchiveReader, ArchiveWriter, CompressionLevel, EntryWriteOptions, WriterOptions};
 
 use crate::support::{created_time, rar_bin, run, temp_dir, unrar_bin};
 
@@ -26,7 +23,7 @@ fn ts_file_times_interop_with_winrar() {
             WriterOptions::default().save_ctime(true).save_atime(true),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
@@ -35,8 +32,14 @@ fn ts_file_times_interop_with_winrar() {
     }
     let ar = ArchiveReader::open(&ours).unwrap();
     let entry = ar.entry(ar.unique_entry("ts.bin").unwrap()).unwrap();
-    assert!(entry.ctime().is_some(), "our -ts archive must store ctime");
-    assert!(entry.atime().is_some(), "our -ts archive must store atime");
+    assert!(
+        entry.raw_ctime().is_some(),
+        "our -ts archive must store ctime"
+    );
+    assert!(
+        entry.raw_atime().is_some(),
+        "our -ts archive must store atime"
+    );
     if let Some(unrar) = unrar_bin() {
         let win = dir.path().join("win_ours_ts");
         std::fs::create_dir_all(&win).unwrap();
@@ -70,18 +73,16 @@ fn ts_file_times_interop_with_winrar() {
         let name = ar.entries().next().unwrap().name().to_string();
         let entry = ar.entry(ar.unique_entry(&name).unwrap()).unwrap();
         assert!(
-            entry.ctime().is_some() && entry.atime().is_some(),
+            entry.raw_ctime().is_some() && entry.raw_atime().is_some(),
             "WinRAR -ts archive must carry ctime and atime"
         );
         let out_dir = dir.path().join("ours_from_winrar_ts");
         std::fs::create_dir_all(&out_dir).unwrap();
         let mut ar = ArchiveReader::open(&theirs).unwrap();
-        ar.extract_all_with_options(&out_dir, {
-            ExtractOptions {
-                set_creation_time: true,
-                set_access_time: true,
-                ..Default::default()
-            }
+        ar.extract_all_with(&out_dir, {
+            rar_rs::ExtractOptions::new()
+                .set_creation_time(true)
+                .set_access_time(true)
         })
         .unwrap();
         let extracted = out_dir.join(Path::new(&name).file_name().unwrap());
@@ -120,7 +121,7 @@ fn freshen_update_extraction_parity_with_unrar() {
     {
         let mut writer = ArchiveWriter::create(&archive).unwrap();
         writer
-            .add_path(
+            .add_path_with(
                 &src,
                 EntryWriteOptions::new()
                     .compression_level(CompressionLevel::try_from(3u8).unwrap()),

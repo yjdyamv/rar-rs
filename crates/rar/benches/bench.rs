@@ -43,7 +43,7 @@ fn bench(name: &str, data: &[u8]) {
         let result = (|| -> rar_rs::RarResult<()> {
             let mut writer =
                 rar_rs::ArchiveWriter::create_with(&out, rar_rs::WriterOptions::default())?;
-            writer.add_bytes(
+            writer.add_bytes_with(
                 "data.bin",
                 data,
                 rar_rs::EntryWriteOptions::new()
@@ -132,7 +132,7 @@ fn bench_many(name: &str, data: &[u8], member_count: usize) {
                 .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap())
         };
         for (i, member) in members.iter().enumerate() {
-            ar.add_bytes(&names[i], member, opts()).unwrap();
+            ar.add_bytes_with(&names[i], member, opts()).unwrap();
         }
         ar.finish().unwrap();
     }
@@ -188,7 +188,7 @@ fn bench_batch(name: &str, data: &[u8]) {
             let mut ar =
                 rar_rs::ArchiveWriter::create_with(&seq, rar_rs::WriterOptions::default())?;
             for (i, member) in members.iter().enumerate() {
-                ar.add_bytes(
+                ar.add_bytes_with(
                     &format!("m{i}.bin"),
                     member,
                     rar_rs::EntryWriteOptions::new()
@@ -276,7 +276,7 @@ fn bench_extract(name: &str, data: &[u8]) {
     let t0 = std::time::Instant::now();
     {
         let mut ar = rar_rs::ArchiveReader::open(&archive_path).unwrap();
-        ar.extract_all_with_options(&seq_out, rar_rs::ExtractOptions::default())
+        ar.extract_all_with(&seq_out, rar_rs::ExtractOptions::default())
             .unwrap();
     }
     let seq_elapsed = t0.elapsed();
@@ -285,7 +285,7 @@ fn bench_extract(name: &str, data: &[u8]) {
     let t1 = std::time::Instant::now();
     {
         let mut ar = rar_rs::ArchiveReader::open(&archive_path).unwrap();
-        ar.extract_all_with_options(&par_out, rar_rs::ExtractOptions::default())
+        ar.extract_all_with(&par_out, rar_rs::ExtractOptions::default())
             .unwrap();
     }
     let par_elapsed = t1.elapsed();

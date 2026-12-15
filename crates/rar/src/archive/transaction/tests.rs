@@ -73,10 +73,8 @@ fn comment_size_cap_follows_the_extract_options() {
     std::fs::write(&path, archive_with_comment(2, b"hi")).unwrap();
 
     let mut archive = RarArchive::open(&path).unwrap();
-    archive.read_ctx_mut().extract_options = crate::options::ExtractOptions {
-        max_metadata_bytes: Some(1),
-        ..Default::default()
-    };
+    archive.read_ctx_mut().extract_options =
+        crate::options::ExtractOptions::new().max_metadata_bytes(Some(1));
     assert!(
         matches!(
             archive.get_comment().unwrap_err(),
@@ -86,10 +84,8 @@ fn comment_size_cap_follows_the_extract_options() {
     );
 
     let mut archive = RarArchive::open(&path).unwrap();
-    archive.read_ctx_mut().extract_options = crate::options::ExtractOptions {
-        max_metadata_bytes: None,
-        ..Default::default()
-    };
+    archive.read_ctx_mut().extract_options =
+        crate::options::ExtractOptions::new().max_metadata_bytes(None);
     assert_eq!(archive.get_comment().unwrap().as_deref(), Some(&b"hi"[..]));
 }
 
@@ -154,10 +150,10 @@ fn multivolume_delete_preserves_the_archive_comment() {
         let mut writer =
             ArchiveWriter::create_with(&base, WriterOptions::new().volume_size(32 * 1024)).unwrap();
         writer
-            .add_bytes("a.bin", &vec![7u8; 100 * 1024], stored())
+            .add_bytes_with("a.bin", &vec![7u8; 100 * 1024], stored())
             .unwrap();
         writer
-            .add_bytes("b.bin", &vec![8u8; 16 * 1024], stored())
+            .add_bytes_with("b.bin", &vec![8u8; 16 * 1024], stored())
             .unwrap();
         writer.finish().unwrap();
     }
@@ -197,14 +193,14 @@ fn editing_a_lone_volume_of_a_set_is_refused() {
         let mut writer =
             ArchiveWriter::create_with(&base, WriterOptions::new().volume_size(32 * 1024)).unwrap();
         writer
-            .add_bytes(
+            .add_bytes_with(
                 "a.bin",
                 &vec![7u8; 100 * 1024],
                 EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
             )
             .unwrap();
         writer
-            .add_bytes(
+            .add_bytes_with(
                 "b.bin",
                 &vec![9u8; 4 * 1024],
                 EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
@@ -312,10 +308,10 @@ fn multivolume_comment_change_rewrites_the_set() {
         )
         .unwrap();
         writer
-            .add_bytes("a.bin", &vec![7u8; 100 * 1024], stored())
+            .add_bytes_with("a.bin", &vec![7u8; 100 * 1024], stored())
             .unwrap();
         writer
-            .add_bytes("b.bin", &vec![8u8; 16 * 1024], stored())
+            .add_bytes_with("b.bin", &vec![8u8; 16 * 1024], stored())
             .unwrap();
         writer.finish().unwrap();
     }

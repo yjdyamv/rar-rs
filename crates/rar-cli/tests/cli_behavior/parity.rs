@@ -42,7 +42,7 @@ fn cli_ch_converts_member_case_like_winrar() {
     {
         let mut rar =
             rar_rs::ArchiveWriter::create_with(&archive, rar_rs::WriterOptions::default()).unwrap();
-        rar.add_path(
+        rar.add_path_with(
             dir.path().join("MiXeD.TXT"),
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).unwrap()),
         )
@@ -69,7 +69,7 @@ fn cli_print_writes_member_to_stdout() {
     {
         let mut rar =
             rar_rs::ArchiveWriter::create_with(&archive, rar_rs::WriterOptions::default()).unwrap();
-        rar.add_bytes(
+        rar.add_bytes_with(
             "a.txt",
             b"hello p",
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
@@ -128,13 +128,13 @@ fn cli_print_preserves_duplicate_members_and_reports_no_match() {
     let mut rar =
         rar_rs::ArchiveWriter::create_with(&exact_archive, rar_rs::WriterOptions::default())
             .unwrap();
-    rar.add_bytes(
+    rar.add_bytes_with(
         "same.bin",
         b"exact",
         EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
     )
     .unwrap();
-    rar.add_bytes(
+    rar.add_bytes_with(
         "dir/same.bin",
         b"basename only",
         EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
@@ -215,7 +215,7 @@ fn cli_overwrite_never_skips_existing_files() {
     {
         let mut rar =
             rar_rs::ArchiveWriter::create_with(&archive, rar_rs::WriterOptions::default()).unwrap();
-        rar.add_bytes(
+        rar.add_bytes_with(
             "f.txt",
             b"new",
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
@@ -252,7 +252,7 @@ fn cli_comment_file_sets_comment() {
     {
         let mut rar =
             rar_rs::ArchiveWriter::create_with(&archive, rar_rs::WriterOptions::default()).unwrap();
-        rar.add_bytes(
+        rar.add_bytes_with(
             "f.txt",
             b"x",
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
@@ -284,13 +284,13 @@ fn unrar_list_variants_bare_and_technical() {
     {
         let mut rar =
             rar_rs::ArchiveWriter::create_with(&archive, rar_rs::WriterOptions::default()).unwrap();
-        rar.add_bytes(
+        rar.add_bytes_with(
             "a.txt",
             b"aaa",
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
         )
         .unwrap();
-        rar.add_bytes(
+        rar.add_bytes_with(
             "b.bin",
             b"bbbb",
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),

@@ -42,8 +42,8 @@ pub use modern::lzss_huff;
 // Everything else in that module is `pub(crate)` plumbing; the parallel entry
 // points are handed out through [`crate::internal`] only.
 pub use lzss_huff::{
-    DEFAULT_CHUNK_SIZE, EncodeOptions, MAX_FILTER_BLOCK_LENGTH, decode, decode_standalone, encode,
-    encode_chunked, method_name,
+    DEFAULT_CHUNK_SIZE, DecodeOptions, DecoderState, EncodeOptions, MAX_FILTER_BLOCK_LENGTH,
+    decode, encode, encode_chunked, method_name,
 };
 // Short paths this crate's own code and tests use; not part of the surface.
-pub(crate) use lzss_huff::{DecodeOptions, decode_to_writer, mt_min_len};
+pub(crate) use lzss_huff::{decode_standalone, decode_to_writer, mt_min_len};

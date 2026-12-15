@@ -4,9 +4,7 @@
 mod entry;
 mod options;
 
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::path::{Path, PathBuf};
 
 use super::{BatchEntry, RarArchive};
 use crate::error::{RarError, RarResult};
@@ -20,6 +18,7 @@ pub use options::{AppendOptions, CompressionLevel, SolidMode, ThreadCount, Write
 /// can commit output to final paths.
 pub struct ArchiveWriter {
     archive: Option<RarArchive>,
+    path: PathBuf,
 }
 
 impl std::fmt::Debug for ArchiveWriter {
@@ -48,12 +47,14 @@ impl ArchiveWriter {
 
     /// Validate options and begin creating an archive.
     pub fn create_with(path: impl AsRef<Path>, mut options: WriterOptions) -> RarResult<Self> {
+        let path = path.as_ref().to_path_buf();
         let hooks = options.hooks.take();
         let legacy = options.into_legacy()?;
-        let mut archive = RarArchive::create_with_options(path, legacy)?;
+        let mut archive = RarArchive::create_with_options(&path, legacy)?;
         hooks.install(&mut archive);
         Ok(Self {
             archive: Some(archive),
+            path,
         })
     }
 
@@ -71,17 +72,9 @@ impl ArchiveWriter {
     /// volumes). [`AppendOptions::volume_size`] reshapes the archive into a set
     /// of the requested size.
     pub fn append_with(path: impl AsRef<Path>, mut options: AppendOptions) -> RarResult<Self> {
+        let path = path.as_ref().to_path_buf();
         let hooks = options.hooks.take();
-        let mut archive = RarArchive::open_append_options(
-            path,
-            options.password.as_deref().unwrap_or(""),
-            options.volume_size,
-            options.save_archive_metadata,
-            options.save_ctime,
-            options.save_atime,
-            options.save_mtime,
-            options.time_precision_seconds,
-        )?;
+        let mut archive = RarArchive::open_append_options(&path, options.to_settings())?;
         let configure = (|| {
             if let Some(size) = options.dictionary_size {
                 archive.set_dictionary(
@@ -101,30 +94,57 @@ impl ArchiveWriter {
         hooks.install(&mut archive);
         Ok(Self {
             archive: Some(archive),
+            path,
         })
     }
 
-    /// Add a filesystem path, recursively traversing directories.
-    pub fn add_path(
+    /// Path this writer was created or opened at.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Add a filesystem path with default entry options, recursively
+    /// traversing directories.
+    pub fn add_path(&mut self, path: impl AsRef<Path>) -> RarResult<()> {
+        self.add_path_with(path, EntryWriteOptions::default())
+    }
+
+    /// Add a filesystem path with explicit entry options, recursively
+    /// traversing directories.
+    pub fn add_path_with(
         &mut self,
         path: impl AsRef<Path>,
         options: EntryWriteOptions,
     ) -> RarResult<()> {
-        self.apply(|archive| archive.add(path, options.level().get()))
+        let path = path.as_ref();
+        let result = self.apply(|archive| archive.add(path, options.level().get()));
+        add_path_io_context(result, "read", path)
     }
 
-    /// Add a filesystem path under a custom archive name.
-    pub fn add_path_as(
+    /// Add a filesystem path under a custom archive name with default options.
+    pub fn add_path_as(&mut self, path: impl AsRef<Path>, name: &str) -> RarResult<()> {
+        self.add_path_as_with(path, name, EntryWriteOptions::default())
+    }
+
+    /// Add a filesystem path under a custom archive name with explicit options.
+    pub fn add_path_as_with(
         &mut self,
         path: impl AsRef<Path>,
         name: &str,
         options: EntryWriteOptions,
     ) -> RarResult<()> {
-        self.apply(|archive| archive.add_as(path, name, options.level().get()))
+        let path = path.as_ref();
+        let result = self.apply(|archive| archive.add_as(path, name, options.level().get()));
+        add_path_io_context(result, "read", path)
     }
 
-    /// Add in-memory bytes under an archive member name.
-    pub fn add_bytes(
+    /// Add in-memory bytes under an archive member name with default options.
+    pub fn add_bytes(&mut self, name: &str, data: &[u8]) -> RarResult<()> {
+        self.add_bytes_with(name, data, EntryWriteOptions::default())
+    }
+
+    /// Add in-memory bytes under an archive member name with explicit options.
+    pub fn add_bytes_with(
         &mut self,
         name: &str,
         data: &[u8],
@@ -133,33 +153,30 @@ impl ArchiveWriter {
         self.apply(|archive| archive.add_bytes(name, data, options.level().get()))
     }
 
-    /// Add a directory header without recursively adding its children.
-    pub fn add_directory(&mut self, path: impl AsRef<Path>, name: &str) -> RarResult<()> {
-        self.apply(|archive| archive.add_directory_only(path, name))
-    }
-
     /// Add a directory header using the path's basename as its archive name,
     /// without recursively adding its children.
-    pub fn add_directory_path(&mut self, path: impl AsRef<Path>) -> RarResult<()> {
+    pub fn add_directory(&mut self, path: impl AsRef<Path>) -> RarResult<()> {
         let path = path.as_ref();
         let name = path
             .file_name()
             .ok_or_else(|| RarError::invalid_option("directory path has no file name"))?
             .to_string_lossy()
             .into_owned();
-        self.apply(|archive| archive.add_directory_only(path, &name))
+        let result = self.apply(|archive| archive.add_directory_only(path, &name));
+        add_path_io_context(result, "read metadata", path)
     }
 
-    /// Add a link/copy redirect member by raw wire type code. Prefer
-    /// [`Self::add_redirect_member`], which names the kind.
-    #[deprecated(note = "use `add_redirect_member(RedirectMember::new(...))`")]
-    pub fn add_redirect(&mut self, name: &str, redir_type: u64, target: &str) -> RarResult<()> {
-        self.apply(|archive| archive.add_redirect(name, redir_type, target))
+    /// Add a directory header under an explicit archive name, without
+    /// recursively adding its children.
+    pub fn add_directory_as(&mut self, path: impl AsRef<Path>, name: &str) -> RarResult<()> {
+        let path = path.as_ref();
+        let result = self.apply(|archive| archive.add_directory_only(path, name));
+        add_path_io_context(result, "read metadata", path)
     }
 
     /// Add a link/copy redirect member using a named [`crate::RedirectType`] and
     /// optional metadata.
-    pub fn add_redirect_member(&mut self, member: RedirectMember<'_>) -> RarResult<()> {
+    pub fn add_redirect(&mut self, member: RedirectMember<'_>) -> RarResult<()> {
         self.apply(|archive| {
             archive.add_redirect_with_time_and_size(
                 member.name,
@@ -172,45 +189,14 @@ impl ArchiveWriter {
         })
     }
 
-    /// Add a redirect member carrying the link's modification time. Prefer
-    /// [`Self::add_redirect_member`].
-    #[deprecated(note = "use `add_redirect_member(RedirectMember::new(...).with_mtime(...))`")]
-    pub fn add_redirect_with_time(
-        &mut self,
-        name: &str,
-        redir_type: u64,
-        target: &str,
-        mtime: u32,
-        mtime_ns: Option<u32>,
-    ) -> RarResult<()> {
-        self.apply(|archive| {
-            archive.add_redirect_with_time_and_size(name, redir_type, target, 0, mtime, mtime_ns)
-        })
-    }
-
-    /// [`Self::add_redirect_with_time`] with an explicit declared size.
-    /// Prefer [`Self::add_redirect_member`].
-    #[deprecated(
-        note = "use `add_redirect_member(RedirectMember::new(...).with_size(...).with_mtime(...))`"
-    )]
-    pub fn add_redirect_with_time_and_size(
-        &mut self,
-        name: &str,
-        redir_type: u64,
-        target: &str,
-        size: u64,
-        mtime: u32,
-        mtime_ns: Option<u32>,
-    ) -> RarResult<()> {
-        self.apply(|archive| {
-            archive.add_redirect_with_time_and_size(name, redir_type, target, size, mtime, mtime_ns)
-        })
-    }
-
     /// Queue the archive comment written ahead of every member. Supported by
     /// the legacy RAR4 and RAR 1.3/1.4 create paths (their comment precedes
-    /// the first member header); RAR5 comments are attached after creation
-    /// through the editor role.
+    /// the first member header); RAR5 returns [`RarError::Unsupported`] —
+    /// finish the archive and attach the comment with
+    /// [`ArchiveEditor::apply`](crate::ArchiveEditor::apply) and
+    /// [`EditPlan::set_comment`](crate::EditPlan::set_comment), or use
+    /// [`set_volume_comment`](crate::set_volume_comment) on an existing
+    /// volume. The restriction is explicit rather than a half-effective queue.
     pub fn set_archive_comment(&mut self, comment: impl Into<Vec<u8>>) -> RarResult<()> {
         self.queue_archive_comment(Some(comment.into()))
     }
@@ -225,8 +211,8 @@ impl ArchiveWriter {
         self.apply(|archive| {
             if !archive.is_rar13_to40() {
                 return Err(RarError::unsupported(
-                    "archive comments must be queued before creation for RAR4/RAR 1.3/1.4; \
-                     use the editor for RAR5",
+                    "RAR5 archive comments are attached after creation through \
+                     ArchiveEditor / EditPlan::set_comment (or set_volume_comment)",
                 ));
             }
             archive.set_rar4_writer_comment(comment);
@@ -261,43 +247,6 @@ impl ArchiveWriter {
             })
             .collect();
         self.apply(|archive| archive.add_batch(&legacy))
-    }
-
-    /// Install or clear a caller-owned cancellation flag.
-    pub fn set_cancel_flag(&mut self, flag: Option<Arc<AtomicBool>>) -> RarResult<()> {
-        self.with_archive(|archive| archive.set_cancel_flag(flag))
-    }
-
-    /// Install or clear the write-progress callback.
-    pub fn set_progress_callback(
-        &mut self,
-        callback: Option<Box<dyn FnMut(u64, u64) + Send>>,
-    ) -> RarResult<()> {
-        self.with_archive(|archive| archive.set_progress_callback(callback))
-    }
-
-    /// Install the `-vp` hook: called with the 1-based number of the next
-    /// volume right before a multi-volume write starts it.
-    pub fn set_volume_start_callback(
-        &mut self,
-        callback: Option<Box<dyn FnMut(u64) -> bool + Send>>,
-    ) -> RarResult<()> {
-        self.with_archive(|archive| archive.set_volume_start_callback(callback))
-    }
-
-    /// Override the progress callback's total input-byte denominator.
-    pub fn set_progress_total(&mut self, total: u64) -> RarResult<()> {
-        self.with_archive(|archive| archive.set_progress_total(total))
-    }
-
-    /// Install or clear the per-member write-progress callback:
-    /// `(batch_index, done, total)`. Fires out of order for parallel
-    /// compression and for zero-byte members.
-    pub fn set_member_progress_callback(
-        &mut self,
-        callback: Option<crate::WriteMemberProgressCallback>,
-    ) -> RarResult<()> {
-        self.with_archive(|archive| archive.set_member_progress_callback(callback))
     }
 
     /// Finalize the transaction and commit the staged output to its final
@@ -341,14 +290,15 @@ impl ArchiveWriter {
         Ok(())
     }
 
-    fn with_archive(&mut self, operation: impl FnOnce(&mut RarArchive)) -> RarResult<()> {
-        let archive = self.archive.as_mut().ok_or_else(Self::poisoned_error)?;
-        operation(archive);
-        Ok(())
-    }
-
     fn poisoned_error() -> RarError {
         RarError::invalid_state("archive writer transaction has been aborted")
+    }
+}
+
+fn add_path_io_context(result: RarResult<()>, operation: &str, path: &Path) -> RarResult<()> {
+    match result {
+        Err(RarError::Io(io)) => Err(RarError::io_context_with(operation, path, io)),
+        other => other,
     }
 }
 

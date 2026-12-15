@@ -43,7 +43,7 @@ fn create_set_with(dir: &Path, name: &str, volume_size: u64, old: bool) -> Vec<P
     )
     .unwrap();
     writer
-        .add_bytes(
+        .add_bytes_with(
             "big.bin",
             &payload(),
             EntryWriteOptions::new().compression_level(CompressionLevel::STORE),

@@ -1,4 +1,4 @@
-//! Cancellation flag tests: writer/editor `set_cancel_flag` and reader
+//! Cancellation token tests: options-installed tokens, writer/editor/reader
 //! `ExtractOptions::with_cancel` must abort create/extract at the next
 //! per-member or per-chunk check point with `RarError::Cancelled`.
 
@@ -23,9 +23,12 @@ fn create_aborts_immediately_when_flag_already_set() {
     let path = dir.path().join("cancel.rar");
     let flag = Arc::new(AtomicBool::new(true));
 
-    let mut rar = rar_rs::ArchiveWriter::create(&path).expect("create");
-    let _ = rar.set_cancel_flag(Some(flag.clone()));
-    let res = rar.add_bytes(
+    let mut rar = rar_rs::ArchiveWriter::create_with(
+        &path,
+        rar_rs::WriterOptions::new().with_cancel(flag.clone()),
+    )
+    .expect("create");
+    let res = rar.add_bytes_with(
         "a.bin",
         &payload(),
         rar_rs::EntryWriteOptions::new()
@@ -46,7 +49,7 @@ fn extract_aborts_immediately_when_flag_already_set() {
     let path = dir.path().join("cancel.rar");
     {
         let mut rar = rar_rs::ArchiveWriter::create(&path).expect("create");
-        rar.add_bytes(
+        rar.add_bytes_with(
             "a.bin",
             &payload(),
             rar_rs::EntryWriteOptions::new()
@@ -57,7 +60,7 @@ fn extract_aborts_immediately_when_flag_already_set() {
     }
     let flag = Arc::new(AtomicBool::new(true));
     let mut rar = rar_rs::ArchiveReader::open(&path).expect("open");
-    let res = rar.extract_all_with_options(
+    let res = rar.extract_all_with(
         dir.path().join("out"),
         rar_rs::ExtractOptions::default().with_cancel(flag),
     );
@@ -76,15 +79,16 @@ fn batch_aborts_midway_when_flag_flips_during_first_member() {
     let flag_for_cb = flag.clone();
     let member: Vec<u8> = payload();
 
-    let mut rar = rar_rs::ArchiveWriter::create(&path).expect("create");
-    let _ = rar.set_cancel_flag(Some(flag.clone()));
-    // Flip the flag on the first progress event (fired when the first
-    // member's encoding starts): the next member's check point must abort.
-    let _ = rar.set_progress_callback(Some(Box::new(move |done, total| {
-        if done > 0 && total > 0 {
-            flag_for_cb.store(true, Ordering::Relaxed);
-        }
-    })));
+    let options = rar_rs::WriterOptions::new()
+        .with_cancel(flag.clone())
+        // Flip the flag on the first progress event (fired when the first
+        // member's encoding starts): the next member's check point must abort.
+        .with_progress(move |done, total| {
+            if done > 0 && total > 0 {
+                flag_for_cb.store(true, Ordering::Relaxed);
+            }
+        });
+    let mut rar = rar_rs::ArchiveWriter::create_with(&path, options).expect("create");
 
     let opts = rar_rs::EntryWriteOptions::new()
         .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
@@ -117,9 +121,12 @@ fn batch_aborts_midway_when_flag_flips_during_first_member() {
 fn unset_flag_allows_completion() {
     let dir = temp_dir();
     let path = dir.path().join("cancel.rar");
-    let mut rar = rar_rs::ArchiveWriter::create(&path).expect("create");
-    let _ = rar.set_cancel_flag(Some(Arc::new(AtomicBool::new(false))));
-    rar.add_bytes(
+    let mut rar = rar_rs::ArchiveWriter::create_with(
+        &path,
+        rar_rs::WriterOptions::new().with_cancel(Arc::new(AtomicBool::new(false))),
+    )
+    .expect("create");
+    rar.add_bytes_with(
         "a.bin",
         &payload(),
         rar_rs::EntryWriteOptions::new()
@@ -129,7 +136,7 @@ fn unset_flag_allows_completion() {
     rar.finish().expect("close");
 
     let mut rar = rar_rs::ArchiveReader::open(&path).expect("open");
-    rar.extract_all_with_options(
+    rar.extract_all_with(
         dir.path().join("out"),
         rar_rs::ExtractOptions::default().with_cancel(Arc::new(AtomicBool::new(false))),
     )
@@ -155,8 +162,8 @@ fn multivolume_edit_aborts_when_flag_already_set() {
         .expect("create");
         let opts =
             rar_rs::EntryWriteOptions::new().compression_level(rar_rs::CompressionLevel::STORE);
-        rar.add_bytes("a.bin", &member, opts).expect("add a");
-        rar.add_bytes("b.bin", &member, opts).expect("add b");
+        rar.add_bytes_with("a.bin", &member, opts).expect("add a");
+        rar.add_bytes_with("b.bin", &member, opts).expect("add b");
         rar.finish().expect("close");
     }
     let volumes = rar_rs::discover_volumes(&base);
@@ -166,9 +173,13 @@ fn multivolume_edit_aborts_when_flag_already_set() {
         .map(|path| std::fs::read(path).expect("read volume"))
         .collect();
 
-    let flag = Arc::new(AtomicBool::new(true));
-    let mut editor = rar_rs::ArchiveEditor::open(&volumes[0]).expect("open editor");
-    editor.set_cancel_flag(Some(flag));
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut editor = rar_rs::ArchiveEditor::open_with(
+        &volumes[0],
+        rar_rs::OpenOptions::new().with_cancel(flag.clone()),
+    )
+    .expect("open editor");
+    flag.store(true, Ordering::Relaxed);
     let id = editor.unique_entry("a.bin").expect("entry");
     let res = editor.delete_entries(&[id]);
     assert!(
@@ -202,17 +213,21 @@ fn multivolume_edit_recovers_state_after_an_abort() {
         .expect("create");
         let opts =
             rar_rs::EntryWriteOptions::new().compression_level(rar_rs::CompressionLevel::STORE);
-        rar.add_bytes("a.bin", &member, opts).expect("add a");
-        rar.add_bytes("b.bin", &member, opts).expect("add b");
+        rar.add_bytes_with("a.bin", &member, opts).expect("add a");
+        rar.add_bytes_with("b.bin", &member, opts).expect("add b");
         rar.finish().expect("close");
     }
     let volumes = rar_rs::discover_volumes(&base);
     assert!(volumes.len() > 1, "precondition: multi-volume set");
 
-    let flag = Arc::new(AtomicBool::new(true));
-    let mut editor = rar_rs::ArchiveEditor::open(&volumes[0]).expect("open editor");
-    editor.set_cancel_flag(Some(flag.clone()));
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut editor = rar_rs::ArchiveEditor::open_with(
+        &volumes[0],
+        rar_rs::OpenOptions::new().with_cancel(flag.clone()),
+    )
+    .expect("open editor");
     let id = editor.unique_entry("a.bin").expect("entry");
+    flag.store(true, Ordering::Relaxed);
     assert!(
         matches!(editor.delete_entries(&[id]), Err(RarError::Cancelled)),
         "the armed flag must abort the rewrite"
@@ -261,7 +276,7 @@ fn create_with_options_reports_aggregate_progress() {
     });
 
     let mut rar = rar_rs::ArchiveWriter::create_with(&path, options).expect("create");
-    rar.add_bytes(
+    rar.add_bytes_with(
         "a.bin",
         &data,
         rar_rs::EntryWriteOptions::new()
@@ -282,7 +297,7 @@ fn create_with_options_arms_cancel() {
     let options = rar_rs::WriterOptions::default().with_cancel(Arc::new(AtomicBool::new(true)));
 
     let mut rar = rar_rs::ArchiveWriter::create_with(&path, options).expect("create");
-    let res = rar.add_bytes(
+    let res = rar.add_bytes_with(
         "a.bin",
         &payload(),
         rar_rs::EntryWriteOptions::new()
@@ -305,14 +320,14 @@ fn append_with_options_arms_cancel() {
     let path = dir.path().join("opts-append-cancel.rar");
     {
         let mut rar = rar_rs::ArchiveWriter::create(&path).expect("create");
-        rar.add_bytes("a.bin", b"kept", rar_rs::EntryWriteOptions::default())
+        rar.add_bytes_with("a.bin", b"kept", rar_rs::EntryWriteOptions::default())
             .expect("seed member");
         rar.finish().expect("finish");
     }
 
     let options = rar_rs::AppendOptions::default().with_cancel(Arc::new(AtomicBool::new(true)));
     let mut rar = rar_rs::ArchiveWriter::append_with(&path, options).expect("append");
-    let res = rar.add_bytes(
+    let res = rar.add_bytes_with(
         "b.bin",
         &payload(),
         rar_rs::EntryWriteOptions::new()
@@ -399,7 +414,7 @@ fn create_with_options_overrides_progress_total() {
         .with_progress_total(4_096);
 
     let mut rar = rar_rs::ArchiveWriter::create_with(&path, options).expect("create");
-    rar.add_bytes(
+    rar.add_bytes_with(
         "a.bin",
         b"1234567890",
         rar_rs::EntryWriteOptions::new()
@@ -430,7 +445,7 @@ fn create_with_options_volume_prompt_cancels_the_set() {
 
     let mut rar = rar_rs::ArchiveWriter::create_with(&path, options).expect("create");
     let res = rar
-        .add_bytes(
+        .add_bytes_with(
             "big.bin",
             &vec![0x5Au8; 64 * 1024],
             rar_rs::EntryWriteOptions::new()
@@ -451,7 +466,7 @@ fn append_with_options_reports_progress_and_member_progress() {
     let path = dir.path().join("opts-append-progress.rar");
     {
         let mut rar = rar_rs::ArchiveWriter::create(&path).expect("create");
-        rar.add_bytes("seed.bin", b"kept", rar_rs::EntryWriteOptions::default())
+        rar.add_bytes_with("seed.bin", b"kept", rar_rs::EntryWriteOptions::default())
             .expect("seed member");
         rar.finish().expect("finish");
     }

@@ -96,13 +96,13 @@ pub(crate) fn make_tree(dir: &std::path::Path) {
 pub(crate) fn create_duplicate_archive(path: &Path) {
     let mut rar =
         rar_rs::ArchiveWriter::create_with(path, rar_rs::WriterOptions::default()).unwrap();
-    rar.add_bytes(
+    rar.add_bytes_with(
         "same.bin",
         b"first payload",
         EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
     )
     .unwrap();
-    rar.add_bytes(
+    rar.add_bytes_with(
         "same.bin",
         b"second payload",
         EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),

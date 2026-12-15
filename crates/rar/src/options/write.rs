@@ -1,5 +1,50 @@
 use super::*;
 
+/// Precision used when storing member timestamps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TimePrecision {
+    /// Store the full available timestamp resolution (default).
+    #[default]
+    Nanoseconds,
+    /// Truncate timestamps to whole seconds (`-ts...1`).
+    Seconds,
+}
+
+/// A per-archive compression thread count (`0` means automatic).
+///
+/// There is no fixed upper cap: the worker pool clamps to the host's
+/// available parallelism.
+///
+/// Only consulted when the `parallel` feature is enabled; without it
+/// compression stays sequential regardless of this value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ThreadCount(usize);
+
+impl ThreadCount {
+    /// Select automatic worker-pool sizing.
+    pub const AUTOMATIC: Self = Self(0);
+
+    /// Return the configured thread count (`0` means automatic).
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
+impl From<usize> for ThreadCount {
+    fn from(value: usize) -> Self {
+        // No upper cap: the worker pool clamps to the host's available
+        // parallelism (see `parallel::build_pool`), so a count above the core
+        // count is harmless rather than invalid.
+        Self(value)
+    }
+}
+
+impl From<ThreadCount> for usize {
+    fn from(count: ThreadCount) -> Self {
+        count.get()
+    }
+}
+
 /// How the solid compression chain is split (WinRAR `-s` modifiers).
 ///
 /// A solid archive packs several consecutive members as one continuous LZ
@@ -401,6 +446,66 @@ pub(crate) fn validate_combinations(rules: CombinationRules<'_>) -> RarResult<()
         ));
     }
     Ok(())
+}
+
+/// Internal metadata-policy projection shared by
+/// [`WriterOptions`](crate::WriterOptions) and
+/// [`AppendOptions`](crate::AppendOptions). One owner of the defaults and
+/// policy fields keeps create and append from drifting apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WriteMetadataSettings {
+    pub save_ctime: bool,
+    pub save_atime: bool,
+    pub save_mtime: bool,
+    pub time_precision: TimePrecision,
+    pub save_owner: bool,
+    pub save_streams: bool,
+    pub ignore_attributes: bool,
+    pub blake2: bool,
+    pub filters: FilterOptions,
+    pub save_archive_metadata: bool,
+    pub archive_metadata_time: Option<std::time::SystemTime>,
+    pub archive_metadata_base: Option<String>,
+}
+
+impl Default for WriteMetadataSettings {
+    fn default() -> Self {
+        Self {
+            save_ctime: false,
+            save_atime: false,
+            save_mtime: true,
+            time_precision: TimePrecision::Nanoseconds,
+            save_owner: false,
+            save_streams: false,
+            ignore_attributes: false,
+            blake2: false,
+            filters: FilterOptions::default(),
+            save_archive_metadata: false,
+            archive_metadata_time: None,
+            archive_metadata_base: None,
+        }
+    }
+}
+
+/// Internal projection of `AppendOptions` into the write state, shared so new
+/// member metadata options are applied by the same path create and append use.
+#[derive(Default)]
+pub(crate) struct AppendSettings {
+    pub password: Option<Password>,
+    pub volume_size: Option<u64>,
+    pub dictionary_size: Option<DictionarySize>,
+    pub save_archive_metadata: bool,
+    pub archive_metadata_time: Option<std::time::SystemTime>,
+    pub archive_metadata_base: Option<String>,
+    pub save_ctime: bool,
+    pub save_atime: bool,
+    pub save_mtime: bool,
+    pub time_precision_seconds: bool,
+    pub save_owner: bool,
+    pub save_streams: bool,
+    pub ignore_attributes: bool,
+    pub blake2: bool,
+    pub filters: FilterOptions,
 }
 
 impl Default for CreateOptions {

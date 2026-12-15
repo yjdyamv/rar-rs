@@ -287,6 +287,7 @@ pub(crate) fn decode_rar4_at(cx: &mut dyn Engine, idx: usize) -> RarResult<Vec<u
 fn max_stream_packed_bytes(cx: &dyn Engine) -> u64 {
     cx.read_ctx()
         .extract_options
+        .limits
         .max_unpacked_bytes
         .map(|u| u.saturating_add(1 << 20))
         .unwrap_or(u64::MAX)

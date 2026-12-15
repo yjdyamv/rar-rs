@@ -95,12 +95,12 @@ fn winrar_validates_streamed_solid_archive() {
                 .quick_open(true),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &a,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &b,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
@@ -151,7 +151,7 @@ fn streamed_volumes_are_byte_exact() {
             let mut rar = ArchiveWriter::create_with(&arc, opts).unwrap();
             // STORE: the compressible pattern would fit one volume; stored
             // raw it actually fills the volumes.
-            rar.add_path(
+            rar.add_path_with(
                 &src,
                 EntryWriteOptions::new()
                     .compression_level(CompressionLevel::try_from(0u8).unwrap()),

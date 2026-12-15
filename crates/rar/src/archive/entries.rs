@@ -1,4 +1,4 @@
-//! Entry catalog views: [`EntryId`], [`EntryRef`], [`Entries`], [`EntryMatches`]
+//! Entry catalog views: [`EntryId`], [`Entry`], [`Entries`], [`EntryMatches`]
 //! and the catalog-token allocator. Split out of `reader.rs` so the facade and
 //! the iteration types stay readable on their own.
 
@@ -6,7 +6,7 @@ use std::fmt;
 use std::iter::FusedIterator;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::ArchiveEntry;
+use super::EntryMetadata;
 use crate::error::{RarError, RarResult};
 
 static NEXT_CATALOG_TOKEN: AtomicU64 = AtomicU64::new(1);
@@ -47,7 +47,7 @@ impl fmt::Debug for EntryId {
 impl EntryId {
     /// Mint an ID for `entry` at `index` in the catalog identified by
     /// `catalog_token`.
-    pub(crate) fn mint(catalog_token: u64, index: usize, entry: &ArchiveEntry) -> Self {
+    pub(crate) fn mint(catalog_token: u64, index: usize, entry: &EntryMetadata) -> Self {
         EntryId {
             catalog_token,
             index,
@@ -63,11 +63,11 @@ impl EntryId {
     ///
     /// This is the one identity convention every facade (reader, editor)
     /// applies, so stale/valid semantics cannot differ between them.
-    pub(crate) fn resolve(self, entries: &[ArchiveEntry], catalog_token: u64) -> RarResult<usize> {
+    pub(crate) fn resolve(self, entries: &[EntryMetadata], catalog_token: u64) -> RarResult<usize> {
         if self.catalog_token != catalog_token {
             return Err(RarError::StaleEntryId);
         }
-        let matches_member = |entry: &ArchiveEntry| {
+        let matches_member = |entry: &EntryMetadata| {
             entry.chunks.first().map(|chunk| chunk.data_offset) == self.data_offset
         };
         if let Some(entry) = entries.get(self.index)
@@ -84,14 +84,14 @@ impl EntryId {
 
 /// An archive entry paired with its reader-scoped [`EntryId`].
 #[derive(Clone, Copy)]
-pub struct EntryRef<'a> {
+pub struct Entry<'a> {
     pub(crate) id: EntryId,
-    pub(crate) entry: &'a ArchiveEntry,
+    pub(crate) entry: &'a EntryMetadata,
 }
 
-impl<'a> EntryRef<'a> {
-    pub(crate) fn new(id: EntryId, entry: &'a ArchiveEntry) -> Self {
-        EntryRef { id, entry }
+impl<'a> Entry<'a> {
+    pub(crate) fn new(id: EntryId, entry: &'a EntryMetadata) -> Self {
+        Entry { id, entry }
     }
 
     /// Return the reader-scoped identity of this entry.
@@ -99,23 +99,23 @@ impl<'a> EntryRef<'a> {
         self.id
     }
 
-    /// Return the entry metadata exposed by the legacy [`ArchiveEntry`] API.
-    pub fn metadata(self) -> &'a ArchiveEntry {
+    /// Return the owned-metadata view behind this catalog entry.
+    pub fn metadata(self) -> &'a EntryMetadata {
         self.entry
     }
 }
 
-impl fmt::Debug for EntryRef<'_> {
+impl fmt::Debug for Entry<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EntryRef")
+        f.debug_struct("Entry")
             .field("id", &self.id)
             .field("entry", self.entry)
             .finish()
     }
 }
 
-impl std::ops::Deref for EntryRef<'_> {
-    type Target = ArchiveEntry;
+impl std::ops::Deref for Entry<'_> {
+    type Target = EntryMetadata;
 
     fn deref(&self) -> &Self::Target {
         self.entry
@@ -125,11 +125,11 @@ impl std::ops::Deref for EntryRef<'_> {
 /// Iterator over every member in archive order.
 pub struct Entries<'a> {
     catalog_token: u64,
-    entries: std::iter::Enumerate<std::slice::Iter<'a, ArchiveEntry>>,
+    entries: std::iter::Enumerate<std::slice::Iter<'a, EntryMetadata>>,
 }
 
 impl<'a> Entries<'a> {
-    pub(crate) fn new(catalog_token: u64, entries: &'a [ArchiveEntry]) -> Self {
+    pub(crate) fn new(catalog_token: u64, entries: &'a [EntryMetadata]) -> Self {
         Entries {
             catalog_token,
             entries: entries.iter().enumerate(),
@@ -138,10 +138,10 @@ impl<'a> Entries<'a> {
 }
 
 impl<'a> Iterator for Entries<'a> {
-    type Item = EntryRef<'a>;
+    type Item = Entry<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.entries.next().map(|(index, entry)| EntryRef {
+        self.entries.next().map(|(index, entry)| Entry {
             id: EntryId::mint(self.catalog_token, index, entry),
             entry,
         })
@@ -154,7 +154,7 @@ impl<'a> Iterator for Entries<'a> {
 
 impl DoubleEndedIterator for Entries<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
-        self.entries.next_back().map(|(index, entry)| EntryRef {
+        self.entries.next_back().map(|(index, entry)| Entry {
             id: EntryId::mint(self.catalog_token, index, entry),
             entry,
         })
@@ -171,14 +171,14 @@ impl FusedIterator for Entries<'_> {}
 pub struct EntryMatches<'reader, 'query> {
     catalog_token: u64,
     name: &'query str,
-    entries: std::iter::Enumerate<std::slice::Iter<'reader, ArchiveEntry>>,
+    entries: std::iter::Enumerate<std::slice::Iter<'reader, EntryMetadata>>,
 }
 
 impl<'reader, 'query> EntryMatches<'reader, 'query> {
     pub(crate) fn new(
         catalog_token: u64,
         name: &'query str,
-        entries: &'reader [ArchiveEntry],
+        entries: &'reader [EntryMetadata],
     ) -> Self {
         EntryMatches {
             catalog_token,
@@ -189,13 +189,13 @@ impl<'reader, 'query> EntryMatches<'reader, 'query> {
 }
 
 impl EntryMatches<'_, '_> {
-    /// The one member with this name: a missing name is
+    /// Return the one member with this name: a missing name is
     /// [`RarError::MemberNotFound`], duplicates are
     /// [`RarError::AmbiguousMember`] with the number of matches.
     ///
-    /// Both archive facades (`RarReader`, `RarEditor`) resolve a name through
-    /// this, so they cannot disagree about which entry a name refers to.
-    pub(crate) fn unique(mut self) -> RarResult<EntryId> {
+    /// Both archive facades resolve a name through this, so they cannot
+    /// disagree about which entry a name refers to.
+    pub fn unique(mut self) -> RarResult<EntryId> {
         let name = self.name;
         let Some(first) = self.next() else {
             return Err(RarError::member_not_found(name.to_string()));
@@ -209,11 +209,11 @@ impl EntryMatches<'_, '_> {
 }
 
 impl<'reader> Iterator for EntryMatches<'reader, '_> {
-    type Item = EntryRef<'reader>;
+    type Item = Entry<'reader>;
 
     fn next(&mut self) -> Option<Self::Item> {
         self.entries.find_map(|(index, entry)| {
-            (entry.name() == self.name).then_some(EntryRef {
+            (entry.name() == self.name).then_some(Entry {
                 id: EntryId::mint(self.catalog_token, index, entry),
                 entry,
             })
@@ -229,7 +229,7 @@ impl DoubleEndedIterator for EntryMatches<'_, '_> {
     fn next_back(&mut self) -> Option<Self::Item> {
         self.entries
             .rfind(|(_, entry)| entry.name() == self.name)
-            .map(|(index, entry)| EntryRef {
+            .map(|(index, entry)| Entry {
                 id: EntryId::mint(self.catalog_token, index, entry),
                 entry,
             })

@@ -379,10 +379,11 @@ fn cli_extraction_clamps_unsafe_member_names() {
         let mut rar = rar_rs::ArchiveWriter::create(&archive).unwrap();
         let stored =
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap());
-        rar.add_bytes("good.txt", b"ok", stored).unwrap();
+        rar.add_bytes_with("good.txt", b"ok", stored).unwrap();
         let escaping =
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap());
-        rar.add_bytes("../escape.txt", b"nope", escaping).unwrap();
+        rar.add_bytes_with("../escape.txt", b"nope", escaping)
+            .unwrap();
         rar.finish().unwrap();
     }
 

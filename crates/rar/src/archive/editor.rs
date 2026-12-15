@@ -18,12 +18,95 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
+use std::time::SystemTime;
 
+use super::ArchiveEntry;
 use super::RarArchive;
-use super::entries::{Entries, EntryId, EntryMatches, EntryRef};
+use super::entries::{Entries, Entry, EntryId, EntryMatches};
+use super::metadata::{ArchiveHealth, ArchiveInfo};
 use super::open_options::{OpenOptions, ScanStrategy};
 use crate::error::{RarError, RarResult};
+use crate::options::CancelToken;
+
+type EditProgressSlot = Arc<Mutex<Option<Box<dyn FnMut(u64, u64) + Send>>>>;
+
+/// Options for [`ArchiveEditor::apply_with`].
+///
+/// The default [`ArchiveEditor::apply`] path uses these defaults: no extra
+/// per-run cancellation (an [`OpenOptions::with_cancel`] token installed at
+/// open time still applies), no progress callback and no archive-origin
+/// update.
+#[derive(Clone, Default)]
+pub struct EditOptions {
+    pub(crate) cancel: Option<CancelToken>,
+    pub(crate) progress: Option<EditProgressSlot>,
+    pub(crate) archive_origin: Option<(bool, Option<SystemTime>)>,
+}
+
+impl EditOptions {
+    /// Create options with no per-run overrides.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Cancel this edit when `cancel` is signalled. Without this override an
+    /// [`OpenOptions::with_cancel`] token installed on the editor stays in
+    /// effect.
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: impl Into<CancelToken>) -> Self {
+        self.cancel = Some(cancel.into());
+        self
+    }
+
+    /// Install a rewrite progress callback: `(done, total)` over the payload
+    /// work of the transaction.
+    #[must_use]
+    pub fn with_progress(mut self, progress: impl FnMut(u64, u64) + Send + 'static) -> Self {
+        self.progress = Some(Arc::new(Mutex::new(Some(Box::new(progress)))));
+        self
+    }
+
+    /// Save the archive's original name and creation time (`-ams`) on this
+    /// rewrite, or drop the existing record when `enabled` is false.
+    #[must_use]
+    pub fn archive_origin(mut self, enabled: bool) -> Self {
+        self.archive_origin = Some((enabled, None));
+        self
+    }
+
+    /// Like [`Self::archive_origin`], storing an explicit creation time.
+    #[must_use]
+    pub fn archive_origin_with_time(mut self, enabled: bool, time: SystemTime) -> Self {
+        self.archive_origin = Some((enabled, Some(time)));
+        self
+    }
+}
+
+impl std::fmt::Debug for EditOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EditOptions")
+            .field("archive_origin", &self.archive_origin)
+            .field("cancel", &self.cancel.is_some())
+            .field("progress", &self.progress.is_some())
+            .finish()
+    }
+}
+
+impl EditOptions {
+    /// Whether `other` carries the same edit policy as `self`.
+    pub fn same_policy_as(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl PartialEq for EditOptions {
+    fn eq(&self, other: &Self) -> bool {
+        self.archive_origin == other.archive_origin
+    }
+}
+
+impl Eq for EditOptions {}
 
 /// Mutable archive role with duplicate-safe entry identities.
 ///
@@ -34,9 +117,6 @@ use crate::error::{RarError, RarResult};
 /// [`RarError::StaleEntryId`] afterwards.
 pub struct ArchiveEditor {
     archive: RarArchive,
-    /// Metadata write requested by [`ArchiveEditor::save_archive_metadata`],
-    /// applied once the rewrite path has a write context.
-    pending_metadata: Option<(bool, Option<std::time::SystemTime>)>,
 }
 
 impl std::fmt::Debug for ArchiveEditor {
@@ -60,7 +140,7 @@ impl ArchiveEditor {
     /// a quick-open scan is rejected up front instead of letting a rewrite
     /// drop members it never saw. Use [`ScanStrategy::Full`] (the default).
     pub fn open_with(path: impl AsRef<Path>, options: OpenOptions) -> RarResult<Self> {
-        let (password, scan_strategy, max_kdf_strength) = options.into_parts();
+        let (password, scan_strategy, max_kdf_strength, cancel) = options.into_parts();
         if scan_strategy != ScanStrategy::Full {
             return Err(RarError::invalid_option(
                 "editing requires a full catalog scan",
@@ -71,11 +151,9 @@ impl ArchiveEditor {
             password.as_deref(),
             scan_strategy,
             max_kdf_strength.unwrap_or(crate::MAX_KDF_STRENGTH),
+            cancel,
         )?;
-        Ok(Self {
-            archive,
-            pending_metadata: None,
-        })
+        Ok(Self { archive })
     }
 
     /// Open an archive for editing with a password (needed for header-
@@ -115,9 +193,36 @@ impl ArchiveEditor {
     ///
     /// Returns [`RarError::StaleEntryId`] when the ID came from another
     /// reader/editor, or was issued before the last successful edit.
-    pub fn entry(&self, id: EntryId) -> RarResult<EntryRef<'_>> {
+    pub fn entry(&self, id: EntryId) -> RarResult<Entry<'_>> {
         let index = self.resolve_id(id)?;
-        Ok(EntryRef::new(id, &self.archive.entries[index]))
+        Ok(Entry::new(id, &self.archive.entries[index]))
+    }
+
+    /// Cheap scan snapshot of this archive; reading it performs no I/O.
+    pub fn info(&self) -> ArchiveInfo {
+        let ctx = self.archive.read_ctx();
+        ArchiveInfo {
+            family: self.archive.family,
+            version: self.archive.container_version(),
+            solid: self.archive.archive_solid
+                || self
+                    .archive
+                    .entries
+                    .iter()
+                    .any(|entry| entry.header.comp_solid),
+            volume_set: ctx.volume_set,
+            new_numbering: ctx.legacy.new_numbering,
+            headers_encrypted: self.archive.headers_encrypted(),
+            quick_open: ctx.quick_open_present,
+            health: ArchiveHealth {
+                salvage_damaged: ctx.salvage_damaged,
+                catalog_truncated: ctx.catalog_truncated,
+                main_header_damaged: ctx.main_header_damaged,
+                end_header_damaged: ctx.end_header_damaged,
+                any_member_damaged: self.archive.entries.iter().any(ArchiveEntry::damaged),
+                truncated_service: ctx.truncated_service.clone(),
+            },
+        }
     }
 
     /// Iterate over every member with the exact stored `name`.
@@ -152,34 +257,9 @@ impl ArchiveEditor {
         self.archive.is_rar50_plus()
     }
 
-    /// Deprecated alias for [`Self::is_rar50_plus`].
-    #[deprecated(note = "use `is_rar50_plus()` for the RAR5/RAR7 container")]
-    pub fn is_rar5(&self) -> bool {
-        self.is_rar50_plus()
-    }
-
-    /// Save the archive's original name and creation time on the next rewrite
-    /// (`-ams`), or drop the existing record (`enabled == false`). Ignored by
-    /// the RAR 1.3–4 editors, which have no record for it.
-    pub fn save_archive_metadata(&mut self, enabled: bool) {
-        self.set_pending_archive_metadata(enabled, None);
-    }
-
-    /// Like [`Self::save_archive_metadata`], storing an explicit creation time
-    /// instead of the current time.
-    pub fn save_archive_metadata_with_time(&mut self, enabled: bool, time: std::time::SystemTime) {
-        self.set_pending_archive_metadata(enabled, Some(time));
-    }
-
-    fn set_pending_archive_metadata(&mut self, enabled: bool, time: Option<std::time::SystemTime>) {
-        if self.is_rar50_plus() {
-            self.pending_metadata = Some((enabled, time));
-        }
-    }
-
     /// Original archive name and creation time saved by `-ams`.
-    pub fn archive_metadata(&mut self) -> RarResult<Option<super::ArchiveMetadata>> {
-        self.archive.archive_metadata()
+    pub fn archive_origin(&mut self) -> RarResult<Option<super::ArchiveOrigin>> {
+        self.archive.archive_origin()
     }
 }
 
@@ -256,6 +336,15 @@ pub enum EditOp {
         /// Number of 512-byte parity sectors.
         count: u32,
     },
+    /// Save the archive's original name and creation time (`-ams`) in the
+    /// main header, or drop the existing record when `enabled` is false.
+    /// Supported for RAR5 archives; RAR 1.5–4.x rejects it explicitly.
+    SetArchiveOrigin {
+        /// Whether to write the record (`false` strips any existing one).
+        enabled: bool,
+        /// Explicit creation time; `None` uses the current time.
+        time: Option<SystemTime>,
+    },
 }
 
 /// A sequence of structural edits applied to an [`ArchiveEditor`] in one
@@ -305,11 +394,22 @@ impl EditPlan {
 
     /// Queue an in-place content replacement of the member identified by
     /// `id` (like WinRAR's `u`/`f`): the member keeps its slot and name, its
-    /// header is rebuilt from the new `data`, the `mtime`/`mtime_ns` stamp,
-    /// and a fresh CRC. RAR5 single-volume only; a solid-chain member is
-    /// repacked with its chain (see [`ArchiveEditor::member_is_replaceable`]).
+    /// header is rebuilt from the new `data`, the `mtime` stamp, and a fresh
+    /// CRC. RAR5 single-volume only; a solid-chain member is repacked with its
+    /// chain (see [`ArchiveEditor::member_is_replaceable`]).
+    ///
+    /// `mtime` is a [`SystemTime`], the common case; use
+    /// [`Self::replace_raw`] when raw RAR timestamp fields are already at hand.
     #[must_use]
-    pub fn replace(
+    pub fn replace(self, id: EntryId, data: impl Into<Vec<u8>>, mtime: SystemTime) -> Self {
+        let (secs, subsec_nanos) = super::system_time_to_unix_parts(mtime);
+        self.replace_raw(id, data, secs, u64::from(subsec_nanos))
+    }
+
+    /// Queue an in-place content replacement with raw Unix seconds and
+    /// nanoseconds (the exact fields stored in the RAR5 header).
+    #[must_use]
+    pub fn replace_raw(
         mut self,
         id: EntryId,
         data: impl Into<Vec<u8>>,
@@ -323,21 +423,6 @@ impl EditPlan {
             mtime_ns,
         });
         self
-    }
-
-    /// Queue an in-place content replacement whose modification time comes
-    /// from a [`std::time::SystemTime`] (converted to Unix seconds and
-    /// nanoseconds; pre-epoch instants clamp to the epoch and seconds beyond
-    /// the 32-bit RAR field clamp to `u32::MAX`).
-    #[must_use]
-    pub fn replace_with_time(
-        self,
-        id: EntryId,
-        data: impl Into<Vec<u8>>,
-        mtime: std::time::SystemTime,
-    ) -> Self {
-        let (secs, subsec_nanos) = super::system_time_to_unix_parts(mtime);
-        self.replace(id, data, secs, u64::from(subsec_nanos))
     }
 
     /// Queue an archive-comment replacement; empty bytes remove the
@@ -379,6 +464,27 @@ impl EditPlan {
         self
     }
 
+    /// Queue an archive-origin (`-ams`) update: save the archive's original
+    /// name and creation time, or remove the record when `enabled` is false.
+    #[must_use]
+    pub fn set_archive_origin(mut self, enabled: bool) -> Self {
+        self.ops.push(EditOp::SetArchiveOrigin {
+            enabled,
+            time: None,
+        });
+        self
+    }
+
+    /// Like [`Self::set_archive_origin`], storing an explicit creation time.
+    #[must_use]
+    pub fn set_archive_origin_with_time(mut self, enabled: bool, time: SystemTime) -> Self {
+        self.ops.push(EditOp::SetArchiveOrigin {
+            enabled,
+            time: Some(time),
+        });
+        self
+    }
+
     /// Number of queued operations.
     pub fn len(&self) -> usize {
         self.ops.len()
@@ -397,6 +503,7 @@ impl EditPlan {
 
 /// Outcome of one applied [`EditPlan`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EditReport {
     deleted: usize,
     renamed: usize,
@@ -419,6 +526,17 @@ impl EditReport {
     pub const fn is_empty(&self) -> bool {
         self.deleted == 0 && self.renamed == 0
     }
+
+    /// Total members affected by delete/rename operations in this report.
+    pub const fn count(&self) -> usize {
+        self.deleted + self.renamed
+    }
+
+    /// Whether the apply completed with no failure (an `EditReport` is only
+    /// returned on a successful rewrite).
+    pub const fn is_ok(&self) -> bool {
+        true
+    }
 }
 
 impl ArchiveEditor {
@@ -438,8 +556,63 @@ impl ArchiveEditor {
     /// whole-archive repack), renames, archive/member comments and recovery
     /// changes.
     pub fn apply(&mut self, plan: EditPlan) -> RarResult<EditReport> {
+        self.apply_with(plan, EditOptions::default())
+    }
+
+    /// Apply an [`EditPlan`] with explicit cancellation, progress and
+    /// archive-origin options.
+    ///
+    /// If `options` carries an archive-origin update, it is appended to the
+    /// plan as [`EditOp::SetArchiveOrigin`]; a plan already containing that
+    /// operation is rejected as ambiguous (`InvalidOption`).
+    pub fn apply_with(
+        &mut self,
+        mut plan: EditPlan,
+        options: EditOptions,
+    ) -> RarResult<EditReport> {
+        if options.archive_origin.is_some()
+            && plan
+                .ops
+                .iter()
+                .any(|op| matches!(op, EditOp::SetArchiveOrigin { .. }))
+        {
+            return Err(RarError::invalid_option(
+                "archive origin was requested both on the edit plan and in EditOptions",
+            ));
+        } else if let Some((enabled, time)) = options.archive_origin {
+            plan.ops.push(EditOp::SetArchiveOrigin { enabled, time });
+        }
+
+        let previous_cancel = options.cancel.as_ref().map(|token| {
+            let previous = self.archive.cancel.clone();
+            self.archive.cancel = Some(token.clone().into_arc());
+            previous
+        });
+        let previous_progress = self.archive.progress.take();
+        let previous_progress_member = self.archive.progress_member;
+        if let Some(slot) = options.progress {
+            self.archive.progress_member = 0;
+            self.archive.progress = Some(Arc::new(Mutex::new(
+                crate::write_progress::ProgressTracker::new(Some(Box::new(move |done, total| {
+                    let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Some(callback) = guard.as_mut() {
+                        callback(done, total);
+                    }
+                }))),
+            )));
+        }
+        let result = self.apply_inner(&plan);
+        self.archive.progress = previous_progress;
+        self.archive.progress_member = previous_progress_member;
+        if let Some(previous) = previous_cancel {
+            self.archive.cancel = previous;
+        }
+        result
+    }
+
+    fn apply_inner(&mut self, plan: &EditPlan) -> RarResult<EditReport> {
         if self.archive.is_rar15_to40() {
-            return self.apply_rar4(&plan);
+            return self.apply_rar4(plan);
         }
         if self.archive.is_rar13() {
             // RAR 1.3/1.4 has no editor: the fixed-width headers are not
@@ -455,6 +628,7 @@ impl ArchiveEditor {
         let mut versions = Vec::with_capacity(plan.ops.len());
         let mut comment: Option<Vec<u8>> = None;
         let mut force_rr: Option<u8> = None;
+        let mut archive_origin: Option<(bool, Option<SystemTime>)> = None;
         let mut replacements: std::collections::HashMap<usize, super::transaction::Replacement> =
             std::collections::HashMap::new();
         for op in &plan.ops {
@@ -520,9 +694,17 @@ impl ArchiveEditor {
                         "an exact recovery-sector count is a legacy RAR4 option; a RAR5 recovery record is sized by percent",
                     ));
                 }
+                EditOp::SetArchiveOrigin { enabled, time } => {
+                    if archive_origin.is_some() {
+                        return Err(RarError::invalid_option(
+                            "an edit plan can carry only one archive-origin change",
+                        ));
+                    }
+                    archive_origin = Some((*enabled, *time));
+                }
             }
         }
-        if let Some((enabled, time)) = self.pending_metadata.take() {
+        if let Some((enabled, time)) = archive_origin {
             self.archive.ensure_write_ctx();
             let meta = &mut self.archive.write_ctx_mut().meta;
             meta.save_archive_metadata = enabled;
@@ -617,6 +799,11 @@ impl ArchiveEditor {
                     }
                     force_sectors = Some(*count);
                 }
+                EditOp::SetArchiveOrigin { .. } => {
+                    return Err(RarError::unsupported(
+                        "archive-origin metadata (-ams) is only supported for RAR5 archives",
+                    ));
+                }
             }
         }
         if deletes.is_empty()
@@ -691,34 +878,6 @@ impl ArchiveEditor {
             plan = plan.rename(*id, new_name.clone());
         }
         Ok(self.apply(plan)?.renamed)
-    }
-
-    /// Delete the members identified by `ids`, reporting rewrite progress
-    /// through `progress` (`(done, total)`, monotonic, covering the whole
-    /// rewrite and reaching `total` on success).
-    pub fn delete_entries_with_progress(
-        &mut self,
-        ids: &[EntryId],
-        progress: Option<Box<dyn FnMut(u64, u64) + Send>>,
-    ) -> RarResult<usize> {
-        let saved = self.archive.progress.take();
-        self.archive.progress_member = 0;
-        if let Some(cb) = progress {
-            // The total is left unset: the rewrite loop reports the exact
-            // work byte count (kept payloads + recompressed input), which
-            // the tracker adopts as its denominator.
-            let tracker = crate::write_progress::ProgressTracker::new(Some(cb));
-            self.archive.progress = Some(std::sync::Arc::new(std::sync::Mutex::new(tracker)));
-        }
-        let result = self.delete_entries(ids);
-        self.archive.progress = saved;
-        result
-    }
-
-    /// Install or clear a caller-owned cooperative cancellation flag
-    /// (checked between rewrite chunks and members).
-    pub fn set_cancel_flag(&mut self, flag: Option<Arc<AtomicBool>>) {
-        self.archive.set_cancel_flag(flag);
     }
 
     /// Lock the archive (like `rar k`): sets the `LOCKED` flag in the main

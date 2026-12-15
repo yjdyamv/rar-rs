@@ -93,25 +93,27 @@ pub(crate) fn cmd_comment_write(args: &CommentWriteArgs) -> CliResult<()> {
     if let Some(pw) = &args.password.password {
         options = options.password(pw);
     }
+    if let Some(token) = crate::ops::time_limit_token() {
+        options = options.with_cancel(token);
+    }
     let mut rar = match rar_rs::ArchiveReader::open_with(&args.archive, options) {
         Ok(rar) => rar,
         // A set with a missing part still carries its comment in the volumes
         // that are present, and WinRAR prints it (`cw` never decodes a
         // member); fall back to the tolerant scan for that case.
-        Err(error) if crate::ops::missing_volume_member(&error.to_string()).is_some() => {
-            let salvaged = match args.password.password.as_deref() {
-                Some(password) => {
-                    rar_rs::ArchiveReader::open_salvage_with_password(&args.archive, password)
-                }
-                None => rar_rs::ArchiveReader::open_salvage(&args.archive),
-            };
-            salvaged.map_err(crate::error::open_error)?
+        Err(error) if error.missing_volume_member().is_some() => {
+            let mut salvage = rar_rs::SalvageOptions::new();
+            if let Some(password) = args.password.password.as_deref() {
+                salvage = salvage.password(password);
+            }
+            if let Some(token) = crate::ops::time_limit_token() {
+                salvage = salvage.with_cancel(token);
+            }
+            rar_rs::ArchiveReader::open_salvage_with(&args.archive, salvage)
+                .map_err(crate::error::open_error)?
         }
         Err(error) => return Err(crate::error::open_error(error)),
     };
-    // `cw` is one short command; the time limit applies to the whole run.
-    #[allow(deprecated)]
-    rar.set_cancel_flag(crate::ops::time_limit_flag());
     let Some(comment) = rar.comment().map_err(|e| CliError::from(e).context("cw"))? else {
         info!("Comment is not present");
         return Ok(());

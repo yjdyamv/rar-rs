@@ -35,7 +35,7 @@ impl RarArchive {
 
     /// Whether the container is the RAR 1.3/1.4 family.
     pub(crate) fn is_rar13(&self) -> bool {
-        self.family == ArchiveFamily::Rar13
+        self.family == ArchiveFamily::Rar13To14
     }
 
     /// Whether the container is any legacy family (RAR 1.3–4.x).
@@ -45,7 +45,7 @@ impl RarArchive {
 
     /// Whether the container is the modern RAR5/RAR7 family (`Rar50Plus`).
     pub(crate) fn is_rar50_plus(&self) -> bool {
-        self.family == ArchiveFamily::Rar50Plus
+        self.family == ArchiveFamily::Rar5Plus
     }
 
     /// Verify the password against a parsed archive-encryption (header
@@ -62,7 +62,7 @@ impl RarArchive {
         // record, so the strength ceiling has to be enforced here: `2^24`
         // chained HMAC-SHA256 passes are several seconds of CPU per attempt,
         // and this record is plaintext even in an otherwise opaque archive.
-        let cap = self.read_ctx().extract_options.max_kdf_strength;
+        let cap = self.read_ctx().extract_options.limits.max_kdf_strength;
         if params.strength > cap {
             return Err(RarError::limit_exceeded(
                 u64::from(cap),

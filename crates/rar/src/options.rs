@@ -10,11 +10,14 @@ use crate::crypto::{ENCR_PBKDF2_ITER_LOG, MAX_KDF_COUNT_LOG};
 use crate::error::{RarError, RarResult};
 use crate::version::ArchiveVersion;
 
+mod cancel;
 mod dictionary;
 mod extract;
 mod password;
+mod read;
 mod write;
 
+pub use cancel::CancelToken;
 #[cfg(test)]
 pub(crate) use dictionary::DEFAULT_RAR7_DICTIONARY_BYTES;
 pub use dictionary::{DictionarySize, parse_dict_bytes, parse_dict_size, parse_dict_size_rar4};
@@ -22,12 +25,18 @@ pub(crate) use dictionary::{MAX_METADATA_BYTES, MAX_RAR7_DICTIONARY_BYTES, MIN_D
 pub use extract::*;
 pub(crate) use extract::{UnpackedLimitPhase, UnpackedSizeBudget};
 pub use password::*;
+pub use read::ReadOptions;
+pub(crate) use read::{
+    ExtractionCallback, ExtractionMemberBytes, ExtractionProgress, ProgressHooks, ReadLimits,
+};
+pub(crate) use write::AppendSettings;
 pub(crate) use write::SolidReset;
+pub(crate) use write::WriteMetadataSettings;
 pub(crate) use write::{
     CombinationRules, CreateOptions, require_writable_version, validate_combinations,
     validate_dictionary, validate_locator_estimate, validate_solid_reset,
 };
-pub use write::{FilterMode, FilterOptions};
+pub use write::{FilterMode, FilterOptions, ThreadCount, TimePrecision};
 
 #[cfg(test)]
 mod tests {
@@ -35,14 +44,12 @@ mod tests {
 
     #[test]
     fn extract_options_validate_accepts_huge_caps() {
-        let opts = super::ExtractOptions {
-            max_unpacked_bytes: Some(u64::MAX),
-            max_total_unpacked_bytes: Some(u64::MAX),
-            max_dict_size: Some(u64::MAX),
-            max_metadata_bytes: Some(u64::MAX),
-            threads: Some(usize::MAX),
-            ..super::ExtractOptions::default()
-        };
+        let opts = super::ExtractOptions::new()
+            .max_unpacked_bytes(Some(u64::MAX))
+            .max_total_unpacked_bytes(Some(u64::MAX))
+            .max_dict_size(Some(u64::MAX))
+            .max_metadata_bytes(Some(u64::MAX))
+            .thread_count(super::ThreadCount::from(usize::MAX));
         assert!(opts.validate().is_ok());
     }
 
@@ -51,22 +58,10 @@ mod tests {
         let base = super::ExtractOptions::default();
         assert!(base.validate().is_ok());
         for zero in [
-            super::ExtractOptions {
-                max_unpacked_bytes: Some(0),
-                ..base.clone()
-            },
-            super::ExtractOptions {
-                max_total_unpacked_bytes: Some(0),
-                ..base.clone()
-            },
-            super::ExtractOptions {
-                max_dict_size: Some(0),
-                ..base.clone()
-            },
-            super::ExtractOptions {
-                max_metadata_bytes: Some(0),
-                ..base.clone()
-            },
+            base.clone().max_unpacked_bytes(Some(0)),
+            base.clone().max_total_unpacked_bytes(Some(0)),
+            base.clone().max_dict_size(Some(0)),
+            base.clone().max_metadata_bytes(Some(0)),
         ] {
             assert!(zero.validate().is_err());
         }
@@ -169,13 +164,7 @@ mod tests {
             .with_cancel(Arc::new(AtomicBool::new(false)));
         assert_eq!(base, hooked);
         assert!(base.same_policy_as(&hooked));
-        assert_ne!(
-            base,
-            super::ExtractOptions {
-                keep_broken: true,
-                ..base.clone()
-            }
-        );
+        assert_ne!(base, base.clone().keep_broken(true));
     }
 
     #[test]

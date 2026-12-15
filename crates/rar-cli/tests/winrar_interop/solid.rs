@@ -38,12 +38,12 @@ fn solid_multivolume_interops_with_winrar() {
                 .volume_size(2 * 1024 * 1024),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &small,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
@@ -163,12 +163,12 @@ fn solid_chain_with_filtered_boundary_interops() {
             WriterOptions::default().solid_mode(SolidMode::Continuous),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &code,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(5u8).unwrap()),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &text,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(5u8).unwrap()),
         )
@@ -259,12 +259,12 @@ fn solid_reset_volume_interops_with_winrar() {
                 .volume_size(2 * 1024 * 1024),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &small,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
@@ -333,17 +333,17 @@ fn solid_reset_extension_interops_with_winrar() {
                 .volume_size(1024 * 1024),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &a,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &b,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &c,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )

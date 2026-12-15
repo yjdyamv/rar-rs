@@ -73,6 +73,7 @@ pub(crate) fn supports_parallel_extract(cx: &dyn Engine) -> bool {
 pub(crate) fn max_packed_bytes(cx: &dyn Engine) -> u64 {
     cx.read_ctx()
         .extract_options
+        .limits
         .max_unpacked_bytes
         .map(|u| u.saturating_add(1 << 20))
         .unwrap_or(8 * 1024 * 1024 * 1024)

@@ -133,7 +133,7 @@ fn our_rv_then_winrar_rc_rebuilds_byte_identical() {
         let mut rar =
             ArchiveWriter::create_with(&set, WriterOptions::default().volume_size(200_000))
                 .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0u8).unwrap()),
         )
@@ -312,7 +312,7 @@ fn recovery_record_with_encryption_interops() {
                 .recovery_percent(10),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
@@ -380,10 +380,9 @@ fn rar4_recovery_record_interops_with_winrar() {
     let damaged_path = dir.path().join("our_rr4_damaged.rar");
     std::fs::write(&damaged_path, &damaged).unwrap();
     let fixed_path = dir.path().join("our_rr4_fixed.rar");
-    let repaired =
-        rar_rs::repair_legacy_archive_path(&damaged_path, &fixed_path).expect("our repair");
+    let repaired = rar_rs::repair_archive(&damaged_path, &fixed_path).expect("our repair");
     assert!(
-        repaired.repaired,
+        repaired.is_repaired(),
         "our repair must find and fix the damage: {repaired:?}"
     );
     assert_eq!(
@@ -440,10 +439,9 @@ fn rar4_recovery_record_interops_with_winrar() {
         let wdamaged_path = dir.path().join("win_rr4_damaged.rar");
         std::fs::write(&wdamaged_path, &wdamaged).unwrap();
         let wfixed_path = dir.path().join("win_rr4_fixed.rar");
-        let repaired =
-            rar_rs::repair_legacy_archive_path(&wdamaged_path, &wfixed_path).expect("our repair");
+        let repaired = rar_rs::repair_archive(&wdamaged_path, &wfixed_path).expect("our repair");
         assert!(
-            repaired.repaired,
+            repaired.is_repaired(),
             "our repair must fix the WinRAR RAR4 RR archive: {repaired:?}"
         );
         let mut ar = ArchiveReader::open(&wfixed_path).unwrap();

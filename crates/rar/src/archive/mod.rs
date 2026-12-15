@@ -40,22 +40,21 @@ pub(crate) use crate::engine::{
     ArchiveStream, DecryptedPayload, Mode, PendingCommit, StreamRecord, cancel_requested,
 };
 
+pub(crate) use crate::engine::ArchiveEntry;
 pub(crate) use crate::engine::BatchEntry;
 pub use crate::engine::discover_volumes;
-pub use crate::engine::{ArchiveEntry, StreamInfo};
+pub use crate::engine::{Checksum, EntryKind, EntryMetadata, RawTimes, StreamInfo};
 pub use crate::format::shared::extract::{ExtractionFailure, ExtractionReport};
 pub(crate) use crate::fs::volume::{
     volume_base_of, volume_path, volume_path_padded, volume_path_rar4,
 };
 pub use crate::model::{Redirect, RedirectType};
-pub use editor::{ArchiveEditor, EditOp, EditPlan, EditReport};
-pub use entries::{Entries, EntryId, EntryMatches, EntryRef};
-pub use metadata::ArchiveMetadata;
+pub use editor::{ArchiveEditor, EditOp, EditOptions, EditPlan, EditReport};
+pub use entries::{Entries, Entry, EntryId, EntryMatches};
+pub use metadata::{ArchiveHealth, ArchiveInfo, ArchiveOrigin};
 pub use open_options::{OpenOptions, RecoveryRecord, SalvageOptions, ScanStrategy};
 pub use reader::{ArchiveReader, VerificationFailure, VerificationReport};
-pub use reconstruct::{
-    ReconstructReport, reconstruct_archive_path, reconstruct_archive_path_with_password,
-};
+pub use reconstruct::{ReconstructReport, reconstruct_archive, reconstruct_archive_with};
 pub use volume_comment::{set_volume_comment, set_volume_comment_with_password};
 pub use writer::{
     AppendOptions, ArchiveWriter, CompressionLevel, EntryWriteOptions, RedirectMember, SolidMode,

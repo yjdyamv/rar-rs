@@ -84,10 +84,10 @@ fn build_rar5_quick_open(dir: &Path) -> PathBuf {
     let mut writer =
         ArchiveWriter::create_with(&path, WriterOptions::new().quick_open(true)).unwrap();
     writer
-        .add_bytes(STORED_NAME, &stored_payload(), store())
+        .add_bytes_with(STORED_NAME, &stored_payload(), store())
         .unwrap();
     writer
-        .add_bytes(PACKED_NAME, &packed_payload(), normal())
+        .add_bytes_with(PACKED_NAME, &packed_payload(), normal())
         .unwrap();
     writer.finish().unwrap();
     path
@@ -120,10 +120,10 @@ fn build_rar5_hp(dir: &Path) -> PathBuf {
     )
     .unwrap();
     writer
-        .add_bytes(STORED_NAME, &stored_payload(), store())
+        .add_bytes_with(STORED_NAME, &stored_payload(), store())
         .unwrap();
     writer
-        .add_bytes(PACKED_NAME, &packed_payload(), normal())
+        .add_bytes_with(PACKED_NAME, &packed_payload(), normal())
         .unwrap();
     writer.finish().unwrap();
     path
@@ -139,10 +139,10 @@ fn build_rar4(dir: &Path) -> PathBuf {
         ArchiveWriter::create_with(&path, WriterOptions::new().compression(ArchiveVersion::V29))
             .unwrap();
     writer
-        .add_bytes(STORED_NAME, &stored_payload(), store())
+        .add_bytes_with(STORED_NAME, &stored_payload(), store())
         .unwrap();
     writer
-        .add_bytes(PACKED_NAME, &packed_payload(), normal())
+        .add_bytes_with(PACKED_NAME, &packed_payload(), normal())
         .unwrap();
     writer.finish().unwrap();
     path
@@ -160,10 +160,10 @@ fn build_rar4_solid(dir: &Path) -> PathBuf {
     )
     .unwrap();
     writer
-        .add_bytes(STORED_NAME, &stored_payload(), normal())
+        .add_bytes_with(STORED_NAME, &stored_payload(), normal())
         .unwrap();
     writer
-        .add_bytes(PACKED_NAME, &packed_payload(), normal())
+        .add_bytes_with(PACKED_NAME, &packed_payload(), normal())
         .unwrap();
     writer.finish().unwrap();
     path
@@ -175,10 +175,10 @@ fn build_rar5_multivolume(dir: &Path) -> PathBuf {
     let mut writer =
         ArchiveWriter::create_with(&path, WriterOptions::new().volume_size(1024)).unwrap();
     writer
-        .add_bytes(STORED_NAME, &stored_payload(), store())
+        .add_bytes_with(STORED_NAME, &stored_payload(), store())
         .unwrap();
     writer
-        .add_bytes(PACKED_NAME, &packed_payload(), store())
+        .add_bytes_with(PACKED_NAME, &packed_payload(), store())
         .unwrap();
     writer.finish().unwrap();
     path
@@ -194,10 +194,10 @@ fn build_rar5_set_with_rev(path: &Path) {
     )
     .unwrap();
     writer
-        .add_bytes(STORED_NAME, &stored_payload(), store())
+        .add_bytes_with(STORED_NAME, &stored_payload(), store())
         .unwrap();
     writer
-        .add_bytes(PACKED_NAME, &packed_payload(), store())
+        .add_bytes_with(PACKED_NAME, &packed_payload(), store())
         .unwrap();
     writer.finish().unwrap();
 }
@@ -238,12 +238,10 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 /// message the caller's `catch_unwind` turns into a labelled failure.
 fn check_safe(path: &Path, out: &Path, original: &[(String, Vec<u8>)]) {
     let _ = std::fs::remove_dir_all(out);
-    let opts = ExtractOptions {
-        safe_paths: true,
-        max_unpacked_bytes: Some(8 * 1024 * 1024),
-        max_total_unpacked_bytes: Some(16 * 1024 * 1024),
-        ..Default::default()
-    };
+    let opts = rar_rs::ExtractOptions::new()
+        .safe_paths(true)
+        .max_unpacked_bytes(Some(8 * 1024 * 1024))
+        .max_total_unpacked_bytes(Some(16 * 1024 * 1024));
 
     let Ok(mut reader) = ArchiveReader::open(path) else {
         return; // refusing a damaged archive outright is safe
@@ -270,7 +268,7 @@ fn check_safe(path: &Path, out: &Path, original: &[(String, Vec<u8>)]) {
         }
     }
 
-    let _ = reader.extract_all_with_options(out, opts);
+    let _ = reader.extract_all_with(out, opts);
 
     if out.is_dir() {
         for entry in std::fs::read_dir(out).unwrap() {
@@ -315,7 +313,7 @@ fn valid_archives_read_and_extract() {
         }
         let out = dir.path().join(format!("baseline-{label}"));
         reader
-            .extract_all_with_options(&out, ExtractOptions::default())
+            .extract_all_with(&out, ExtractOptions::default())
             .unwrap_or_else(|e| panic!("{label} extract: {e}"));
         for (name, bytes) in &original {
             assert_eq!(&std::fs::read(out.join(name)).unwrap(), bytes, "{label}");
@@ -603,7 +601,7 @@ fn check_append(dir: &Path, name: &str, base: &[u8], original: &[(String, Vec<u8
     std::fs::write(&copy, base).unwrap();
     let result = (|| -> rar_rs::RarResult<()> {
         let mut writer = ArchiveWriter::append_with(&copy, AppendOptions::new())?;
-        writer.add_bytes("appended.bin", b"appended member payload", store())?;
+        writer.add_bytes_with("appended.bin", b"appended member payload", store())?;
         writer.finish()?;
         Ok(())
     })();
@@ -669,22 +667,22 @@ fn check_operations(
 
     // 修复: the in-memory repair, the streaming repair, the no-record
     // rebuild, and (legacy only) the PROTECT_HEAD repair.
-    if let Ok(repaired) = rar_rs::repair_archive(&base) {
+    if let Ok(repaired) = rar_rs::repair_archive_bytes(&base) {
         let out = dir.join(format!("{name}-rr.rar"));
         std::fs::write(&out, &repaired).unwrap();
         verify_known_members(&out, original);
     }
     let repaired = dir.join(format!("{name}-repaired.rar"));
-    if rar_rs::repair_archive_path(path, &repaired).is_ok() {
+    if rar_rs::repair_archive(path, &repaired).is_ok_and(|report| report.is_repaired()) {
         verify_known_members(&repaired, original);
     }
     let rebuilt = dir.join(format!("{name}-rebuilt.rar"));
-    if rar_rs::reconstruct_archive_path(path, &rebuilt).is_ok() {
+    if rar_rs::reconstruct_archive(path, &rebuilt).is_ok() {
         verify_known_members(&rebuilt, original);
     }
     if legacy {
         let fixed = dir.join(format!("{name}-fixed.rar"));
-        if rar_rs::repair_legacy_archive_path(path, &fixed).is_ok() {
+        if rar_rs::repair_archive(path, &fixed).is_ok_and(|report| report.is_repaired()) {
             verify_known_members(&fixed, original);
         }
     }
@@ -908,14 +906,12 @@ fn keep_broken_extraction_writes_partial_but_no_staging() {
     std::fs::write(&path, &bytes).unwrap();
 
     let out = dir.path().join("out-keep");
-    let opts = ExtractOptions {
-        keep_broken: true,
-        safe_paths: true,
-        max_unpacked_bytes: Some(8 * 1024 * 1024),
-        ..Default::default()
-    };
+    let opts = rar_rs::ExtractOptions::new()
+        .keep_broken(true)
+        .safe_paths(true)
+        .max_unpacked_bytes(Some(8 * 1024 * 1024));
     let mut reader = ArchiveReader::open(&path).unwrap();
-    let _ = reader.extract_all_with_options(&out, opts);
+    let _ = reader.extract_all_with(&out, opts);
 
     if !out.is_dir() {
         return;

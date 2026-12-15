@@ -51,7 +51,7 @@ fn add_skips_a_junction_directory_loop() {
 fn add_and_assert_real_members(root: &std::path::Path) {
     let out = root.parent().unwrap().join("out.rar");
     let mut writer = ArchiveWriter::create_with(&out, WriterOptions::default()).unwrap();
-    writer.add_path(root, stored()).unwrap();
+    writer.add_path_with(root, stored()).unwrap();
     writer.finish().unwrap();
 
     let mut reader = ArchiveReader::open(&out).unwrap();

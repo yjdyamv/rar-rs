@@ -56,7 +56,7 @@ fn solid_e8_filters_use_member_relative_offsets() {
     let archive = ArchiveReader::open(made.path()).unwrap();
     let entries: Vec<(String, u64)> = archive
         .entries()
-        .map(|entry| (entry.name().to_string(), entry.size()))
+        .map(|entry| (entry.name().to_string(), entry.unpacked_size()))
         .collect();
     assert_eq!(
         entries,

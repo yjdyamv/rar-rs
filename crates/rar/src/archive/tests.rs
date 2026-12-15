@@ -1890,7 +1890,7 @@ fn writer_filter_policy_controls_member_filters() {
             ramp,
             "{name} must round-trip"
         );
-        archive.entries[0].compressed_size()
+        archive.entries[0].packed_size()
     };
 
     let auto = create("auto.rar", FilterOptions::default());
@@ -1997,8 +1997,8 @@ fn writer_solid_chain_applies_member_filters_and_stays_solid() {
             "{name}: second member must round-trip"
         );
         (
-            archive.entries[0].compressed_size(),
-            archive.entries[1].compressed_size(),
+            archive.entries[0].packed_size(),
+            archive.entries[1].packed_size(),
             archive.entries[1].comp_solid(),
         )
     };

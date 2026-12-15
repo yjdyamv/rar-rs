@@ -85,10 +85,54 @@ impl<'a> WriteEntry<'a> {
     pub fn directory(path: &'a Path) -> Self {
         Self::Directory { path, name: None }
     }
+
+    /// In-memory bytes with explicit entry options.
+    pub fn bytes_with(name: &'a str, data: &'a [u8], options: EntryWriteOptions) -> Self {
+        Self::Bytes {
+            name,
+            data,
+            options,
+        }
+    }
+
+    /// A filesystem path with explicit entry options and no name override.
+    pub fn path_with(path: &'a Path, options: EntryWriteOptions) -> Self {
+        Self::Path {
+            path,
+            name: None,
+            options,
+        }
+    }
+
+    /// A filesystem path under an explicit archive name with default options.
+    pub fn path_as(path: &'a Path, name: &'a str) -> Self {
+        Self::Path {
+            path,
+            name: Some(name),
+            options: EntryWriteOptions::new(),
+        }
+    }
+
+    /// A filesystem path under an explicit archive name with explicit options.
+    pub fn path_as_with(path: &'a Path, name: &'a str, options: EntryWriteOptions) -> Self {
+        Self::Path {
+            path,
+            name: Some(name),
+            options,
+        }
+    }
+
+    /// A directory header under an explicit archive name.
+    pub fn directory_as(path: &'a Path, name: &'a str) -> Self {
+        Self::Directory {
+            path,
+            name: Some(name),
+        }
+    }
 }
 
 /// A link/copy redirect member to add with
-/// [`ArchiveWriter::add_redirect_member`](crate::ArchiveWriter::add_redirect_member).
+/// [`ArchiveWriter::add_redirect`](crate::ArchiveWriter::add_redirect).
 ///
 /// The builder methods keep the optional metadata (declared size, mtime)
 /// self-describing instead of relying on positional `u64`/`u32` arguments.
@@ -146,6 +190,7 @@ impl<'a> RedirectMember<'a> {
 
 /// Paths produced by a successfully committed writer transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WriteReport {
     pub(crate) volume_paths: Vec<PathBuf>,
 }
@@ -159,6 +204,22 @@ impl WriteReport {
     /// Consume the report and return every final data-volume path.
     pub fn into_volume_paths(self) -> Vec<PathBuf> {
         self.volume_paths
+    }
+
+    /// Number of committed data volumes.
+    pub fn count(&self) -> usize {
+        self.volume_paths.len()
+    }
+
+    /// Whether the report names no volumes.
+    pub fn is_empty(&self) -> bool {
+        self.volume_paths.is_empty()
+    }
+
+    /// Whether the archive was committed successfully (a completed report
+    /// always names at least one volume).
+    pub fn is_ok(&self) -> bool {
+        !self.volume_paths.is_empty()
     }
 
     /// Return the primary archive path (the first data volume).

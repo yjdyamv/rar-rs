@@ -886,7 +886,7 @@ mod tests {
             repair_inline_recovery_prefix(&[0x5a], &chunk),
             Err(Error::BadRecoveryChunk)
         );
-        assert!(crate::recovery::repair_archive(&chunk).is_err());
+        assert!(crate::recovery::repair_archive_bytes(&chunk).is_err());
     }
 
     /// The relocation block walk is only a heuristic: a prefix whose block

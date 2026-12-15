@@ -49,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut writer =
             ArchiveWriter::create_with(&path, WriterOptions::new().solid_mode(mode.1))?;
         for p in &paths {
-            writer.add_path(p, EntryWriteOptions::new())?;
+            writer.add_path_with(p, EntryWriteOptions::new())?;
         }
         writer.finish()?;
         println!(
@@ -62,7 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "   {} packed={} solid={} method={}",
                 entry.name(),
-                entry.compressed_size(),
+                entry.packed_size(),
                 entry.comp_solid(),
                 entry.method_name()
             );

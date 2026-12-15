@@ -4,7 +4,7 @@
 
 use rar_rs::{
     ArchiveVersion, ArchiveWriter, CompressionLevel, EntryWriteOptions, WriterOptions,
-    repair_legacy_archive_path,
+    repair_archive,
 };
 
 fn main() -> rar_rs::RarResult<()> {
@@ -22,7 +22,7 @@ fn main() -> rar_rs::RarResult<()> {
         .recovery_percent(15);
     let payload: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
     let mut writer = ArchiveWriter::create_with(&archive, options)?;
-    writer.add_bytes(
+    writer.add_bytes_with(
         "report.txt",
         &payload,
         EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
@@ -37,11 +37,11 @@ fn main() -> rar_rs::RarResult<()> {
     std::fs::write(&damaged, &bytes)?;
 
     let repaired = dir.join("repaired.rar");
-    let report = repair_legacy_archive_path(&damaged, &repaired)?;
+    let report = repair_archive(&damaged, &repaired)?;
     println!(
         "repaired: {}, damaged sectors: {}",
-        report.repaired,
-        report.sectors.len()
+        report.is_repaired(),
+        report.damaged_sectors.len()
     );
     println!("output: {}", repaired.display());
     Ok(())

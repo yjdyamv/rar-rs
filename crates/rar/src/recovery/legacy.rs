@@ -349,7 +349,7 @@ fn scan_protect_stream<R: std::io::Read + std::io::Seek>(
 /// anchored at the archive signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct LegacyDamagedSector {
+pub struct DamagedSector {
     /// Sector index.
     pub index: u32,
     /// Byte offset of the sector's first byte in the archive.
@@ -364,22 +364,26 @@ pub struct LegacyDamagedSector {
 /// archive was written. WinRAR reports one line per entry
 /// (`Sector N (offsets ...) damaged - data recovered|cannot recover data`).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct LegacyRepair {
+pub(crate) struct LegacyRepair {
     /// Damaged sectors in index order, empty when the archive was intact.
-    pub sectors: Vec<LegacyDamagedSector>,
+    pub sectors: Vec<DamagedSector>,
     /// Whether the rebuilt archive was written to the destination.
     pub repaired: bool,
 }
 
+/// The bytes a sector's tag covers: a complete sector as stored, or — for the
+/// record's own final sector, whose tail is where the record block itself sits
+/// — the protected prefix zero-padded to 512. WinRAR tags and parity-cover
+/// that sector the same way (verified against 6.23 output).
+#[cfg(test)]
 impl LegacyRepair {
     /// Whether the archive was already intact (nothing to fix).
-    pub fn is_intact(&self) -> bool {
+    pub(crate) fn is_intact(&self) -> bool {
         self.sectors.is_empty()
     }
 
     /// The damaged sectors parity could not rebuild.
-    pub fn unrecovered(&self) -> Vec<LegacyDamagedSector> {
+    pub(crate) fn unrecovered(&self) -> Vec<DamagedSector> {
         self.sectors
             .iter()
             .copied()
@@ -388,10 +392,6 @@ impl LegacyRepair {
     }
 }
 
-/// The bytes a sector's tag covers: a complete sector as stored, or — for the
-/// record's own final sector, whose tail is where the record block itself sits
-/// — the protected prefix zero-padded to 512. WinRAR tags and parity-cover
-/// that sector the same way (verified against 6.23 output).
 fn protected_sector_image(bytes: &[u8], start: usize, prefix_end: usize) -> [u8; 512] {
     let mut image = [0u8; 512];
     // `start` can sit one sector short of `usize::MAX` (a crafted grid), so the
@@ -515,7 +515,7 @@ pub(crate) fn repair_protect_head(
                     }
                 }
             }
-            sectors.push(LegacyDamagedSector {
+            sectors.push(DamagedSector {
                 index: u32::try_from(missing).unwrap_or(u32::MAX),
                 offset,
                 recovered,
@@ -531,58 +531,90 @@ pub(crate) fn repair_protect_head(
 
 /// Repair the legacy archive at `src` into `dst` when it carries a
 /// PROTECT_HEAD recovery record: `dst` is written only when parity rebuilt a
-/// sector. The report names every damaged sector, so a caller can tell an
-/// intact archive from damage the record cannot reach. An error means the
-/// archive has no usable recovery record.
-pub fn repair_legacy_archive_path(
+/// sector.
+pub(crate) fn repair_legacy_archive_path_with_control(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+    password: Option<&str>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    mut progress: Option<&mut dyn FnMut(u64, u64)>,
+) -> RarResult<LegacyRepair> {
+    let check_cancel = || -> RarResult<()> {
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            Err(RarError::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
+    check_cancel()?;
+    let bytes = std::fs::read(src).map_err(|e| RarError::io_context_with("read", src, e))?;
+    check_cancel()?;
+    let scan = scan_protect_tolerant(&bytes, password.map(str::as_bytes))?;
+    let Some(protect) = scan.protect else {
+        return Err(RarError::no_recovery_record(
+            "archive has no legacy PROTECT_HEAD recovery record",
+        ));
+    };
+    let (report, rebuilt) = repair_protect_head(&bytes, scan.sfx_offset, &protect)?;
+    check_cancel()?;
+    let mut report_progress = |done: u64, total: u64| {
+        if let Some(progress) = progress.as_mut() {
+            (**progress)(done, total);
+        }
+    };
+    let Some(rebuilt) = rebuilt else {
+        report_progress(0, 2);
+        report_progress(2, 2);
+        return Ok(report);
+    };
+    let total = bytes.len() as u64 + rebuilt.len() as u64;
+    report_progress(0, total);
+    // Keep the write atomic: stage next to the destination, then rename.
+    use std::io::Write;
+    let (mut staged, mut file) =
+        crate::fs::atomic::StagedFile::create(dst).map_err(|e| annotate_staged_io(dst, e))?;
+    file.write_all(&rebuilt)
+        .map_err(|e| RarError::io_context_with("write", dst, e))?;
+    check_cancel()?;
+    drop(file);
+    staged.commit()?;
+    report_progress(total, total);
+    Ok(report)
+}
+
+fn annotate_staged_io(path: &std::path::Path, error: RarError) -> RarError {
+    if error.io_error().is_some() {
+        RarError::context(format!("create {}", path.display()), error)
+    } else {
+        error
+    }
+}
+
+/// Crate-internal wrapper used by unit tests: repair a legacy archive with no
+/// password or cancellation.
+#[cfg(test)]
+pub(crate) fn repair_legacy_archive_path(
     src: impl AsRef<std::path::Path>,
     dst: impl AsRef<std::path::Path>,
 ) -> RarResult<LegacyRepair> {
-    repair_legacy_archive_path_impl(src.as_ref(), dst.as_ref(), None)
+    repair_legacy_archive_path_with_control(src.as_ref(), dst.as_ref(), None, None, None)
 }
 
-/// [`repair_legacy_archive_path`] for a `-hp` header-encrypted archive: the
-/// recovery record's own header is encrypted like every other block, so
-/// locating it needs the archive password (the protected data — including
-/// the record's tag table and parity — is never encrypted).
-///
-/// An empty password is treated as no password.
-pub fn repair_legacy_archive_path_with_password(
+/// Crate-internal wrapper used by unit tests: repair a `-hp` legacy archive.
+#[cfg(test)]
+pub(crate) fn repair_legacy_archive_path_with_password(
     src: impl AsRef<std::path::Path>,
     dst: impl AsRef<std::path::Path>,
     password: impl Into<crate::Password>,
 ) -> RarResult<LegacyRepair> {
     let password = password.into();
-    repair_legacy_archive_path_impl(
+    repair_legacy_archive_path_with_control(
         src.as_ref(),
         dst.as_ref(),
         (!password.is_empty()).then_some(password.expose()),
+        None,
+        None,
     )
-}
-
-fn repair_legacy_archive_path_impl(
-    src: &std::path::Path,
-    dst: &std::path::Path,
-    password: Option<&str>,
-) -> RarResult<LegacyRepair> {
-    let bytes = std::fs::read(src).map_err(RarError::Io)?;
-    let scan = scan_protect_tolerant(&bytes, password.map(str::as_bytes))?;
-    let Some(protect) = scan.protect else {
-        return Err(RarError::unsupported(
-            "archive has no legacy PROTECT_HEAD recovery record",
-        ));
-    };
-    let (report, rebuilt) = repair_protect_head(&bytes, scan.sfx_offset, &protect)?;
-    let Some(rebuilt) = rebuilt else {
-        return Ok(report);
-    };
-    // Keep the write atomic: stage next to the destination, then rename.
-    use std::io::Write;
-    let (mut staged, mut file) = crate::fs::atomic::StagedFile::create(dst)?;
-    file.write_all(&rebuilt).map_err(RarError::Io)?;
-    drop(file);
-    staged.commit()?;
-    Ok(report)
 }
 
 // ── Write side ──────────────────────────────────────────────────────────────
@@ -984,7 +1016,7 @@ mod tests {
         let (report, rebuilt) = repair_protect_head(&damaged, 0, &protect).expect("tail scan");
         assert_eq!(
             report.sectors,
-            vec![LegacyDamagedSector {
+            vec![DamagedSector {
                 index: last as u32,
                 offset: last as u64 * 512,
                 recovered: true,

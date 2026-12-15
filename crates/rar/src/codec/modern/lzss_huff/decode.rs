@@ -5,22 +5,25 @@
 //! WinRAR compression-method byte (STORE/FASTEST..=BEST) into a call on the
 //! underlying raw `decode_raw` machinery.
 
+pub(crate) use super::decoder::decode_standalone;
 pub use super::decoder::{
     BlockStat, DecodeOptions, DecoderState, StreamAnalysis, TraceSymbol, analyze_stream,
-    decode_raw, decode_standalone, decode_to_writer,
+    decode_raw, decode_to_writer,
 };
 
 use super::{COMP_METHOD_BEST, COMP_METHOD_FASTEST, COMP_METHOD_STORE};
 use crate::error::{RarError, RarResult};
 
-/// Decode `data` using the specified RAR5 compression method.
-pub fn decode(
-    data: &[u8],
-    method: u8,
-    unpacked_size: u64,
-    dict_size_log: u8,
-    state: Option<&mut DecoderState>,
-) -> RarResult<Vec<u8>> {
+/// Decode one RAR5/RAR7 member using [`DecodeOptions`].
+pub fn decode(data: &[u8], opts: DecodeOptions<'_>) -> RarResult<Vec<u8>> {
+    let DecodeOptions {
+        method,
+        unpacked_size,
+        dict_size_log,
+        dict_size_bytes,
+        variant,
+        state,
+    } = opts;
     if method == COMP_METHOD_STORE {
         return Ok(data.to_vec());
     }
@@ -29,9 +32,12 @@ pub fn decode(
             data,
             unpacked_size,
             DecodeOptions {
+                method,
+                unpacked_size,
                 dict_size_log,
+                dict_size_bytes,
+                variant,
                 state,
-                ..Default::default()
             },
         )?;
         if result.len() != unpacked_size as usize {

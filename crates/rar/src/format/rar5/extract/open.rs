@@ -33,6 +33,7 @@ struct CatalogBuilder {
     last_file_index: Option<usize>,
     archive_solid: bool,
     quick_open_present: bool,
+    header_encrypted: bool,
     max_entries: usize,
     max_chunks: usize,
     /// Key-derivation strength ceiling for the archive-level encryption record
@@ -75,6 +76,7 @@ impl CatalogBuilder {
             last_file_index: None,
             archive_solid: false,
             quick_open_present: false,
+            header_encrypted: false,
             max_entries,
             max_chunks,
             max_kdf_strength,
@@ -275,10 +277,13 @@ impl CatalogBuilder {
                             // stream begins mid-member). Dropping it silently left
                             // `t`/`x` reporting success on a broken set. Mirrors
                             // RAR4's `SplitMerge` `ContinuationWithoutStart`.
-                            return Err(RarError::format(format!(
-                                "archive is missing a volume: member '{}' starts before the first volume",
-                                fh.name
-                            )));
+                            return Err(RarError::missing_volume(
+                                fh.name.clone(),
+                                format!(
+                                    "archive is missing a volume: member '{}' starts before the first volume",
+                                    fh.name
+                                ),
+                            ));
                         }
                     } else if continues_to {
                         self.pending = Some(ArchiveEntry {
@@ -324,6 +329,7 @@ impl CatalogBuilder {
                     return Ok(true);
                 }
                 BLOCK_TYPE_ENCRYPT_HEADER => {
+                    self.header_encrypted = true;
                     encr_key = Some(crate::format::rar5::headers::derive_header_key(
                         raw,
                         password,
@@ -490,6 +496,7 @@ fn try_quick_open_entries(cx: &mut dyn Engine) -> RarResult<bool> {
         return Ok(false);
     };
     let (ah, main_start, key) = if first.block_type == BLOCK_TYPE_ENCRYPT_HEADER {
+        cx.read_ctx_mut().header_encrypted = true;
         let params = crate::format::rar5::headers::parse_archive_encrypt_header(&first.raw)?;
         let Some(password) = cx.password() else {
             return Ok(false);
@@ -760,7 +767,7 @@ fn rebuild_catalog_capped(
     max_chunks: usize,
     salvage: bool,
 ) -> RarResult<()> {
-    let kdf_cap = cx.read_ctx().extract_options.max_kdf_strength;
+    let kdf_cap = cx.read_ctx().extract_options.limits.max_kdf_strength;
     let mut builder = CatalogBuilder::new(max_entries, max_chunks, kdf_cap);
     let mut saw_end_block = false;
 
@@ -868,10 +875,13 @@ fn rebuild_catalog_capped(
     // stream their payload before reporting the missing part.
     if let Some(pending) = builder.pending.take() {
         if !salvage {
-            return Err(RarError::format(format!(
-                "archive is missing a volume: member '{}' continues past the last volume",
-                pending.header.name
-            )));
+            return Err(RarError::missing_volume(
+                pending.header.name.clone(),
+                format!(
+                    "archive is missing a volume: member '{}' continues past the last volume",
+                    pending.header.name
+                ),
+            ));
         }
         builder.entries.push(pending);
     }
@@ -904,6 +914,7 @@ fn rebuild_catalog_capped(
         && builder.truncated_service.is_none()
         && cx.volume_paths().len() <= 1;
     cx.read_ctx_mut().quick_open_present = builder.quick_open_present;
+    cx.read_ctx_mut().header_encrypted = builder.header_encrypted;
     cx.read_ctx_mut().salvage_damaged = builder.damaged;
     cx.read_ctx_mut().main_header_damaged = builder.main_damaged;
     cx.read_ctx_mut().end_header_damaged = builder.end_damaged;
@@ -1399,6 +1410,7 @@ mod encrypted_quick_open_tests {
             Some("pw"),
             ScanStrategy::PreferQuickOpen,
             crate::crypto::MAX_KDF_COUNT_LOG,
+            None,
         )
         .unwrap();
         assert!(

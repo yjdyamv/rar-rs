@@ -1,6 +1,5 @@
 use rar_rs::{
-    ArchiveReader, ArchiveWriter, CompressionLevel, EntryWriteOptions, ExtractOptions, OpenOptions,
-    WriterOptions,
+    ArchiveReader, ArchiveWriter, CompressionLevel, EntryWriteOptions, OpenOptions, WriterOptions,
 };
 
 use crate::support::{create_sparse, file_sha256, temp_dir, unrar_bin, unrar_extract, unrar_test};
@@ -19,7 +18,7 @@ fn huge_sparse_file_streamed_compression_roundtrips() {
     let arc = dir.path().join("huge.rar");
     {
         let mut rar = ArchiveWriter::create_with(&arc, WriterOptions::default()).unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
@@ -37,12 +36,10 @@ fn huge_sparse_file_streamed_compression_roundtrips() {
     std::fs::create_dir_all(&ours).unwrap();
     {
         let mut rar = ArchiveReader::open(&arc).unwrap();
-        rar.extract_entry_with_options(rar.unique_entry("huge.bin").unwrap(), &ours, {
-            ExtractOptions {
-                max_unpacked_bytes: None,
-                max_total_unpacked_bytes: None,
-                ..Default::default()
-            }
+        rar.extract_entry_with(rar.unique_entry("huge.bin").unwrap(), &ours, {
+            rar_rs::ExtractOptions::new()
+                .max_unpacked_bytes(None)
+                .max_total_unpacked_bytes(None)
         })
         .unwrap();
     }
@@ -91,7 +88,7 @@ fn huge_sparse_file_streamed_encrypted_multivolume_roundtrips() {
                 .volume_size(256 * 1024 * 1024),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0u8).unwrap()),
         )
@@ -120,12 +117,10 @@ fn huge_sparse_file_streamed_encrypted_multivolume_roundtrips() {
     {
         let mut rar =
             ArchiveReader::open_with(&arc, OpenOptions::new().password("s3cret")).unwrap();
-        rar.extract_entry_with_options(rar.unique_entry("huge.bin").unwrap(), &ours, {
-            ExtractOptions {
-                max_unpacked_bytes: None,
-                max_total_unpacked_bytes: None,
-                ..Default::default()
-            }
+        rar.extract_entry_with(rar.unique_entry("huge.bin").unwrap(), &ours, {
+            rar_rs::ExtractOptions::new()
+                .max_unpacked_bytes(None)
+                .max_total_unpacked_bytes(None)
         })
         .unwrap();
     }
@@ -170,7 +165,7 @@ fn rar5_huge_single_file_decodes_with_winrar() {
     let arc = dir.path().join("huge.rar");
     {
         let mut rar = ArchiveWriter::create_with(&arc, WriterOptions::default()).unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
@@ -187,12 +182,10 @@ fn rar5_huge_single_file_decodes_with_winrar() {
     std::fs::create_dir_all(&ours).unwrap();
     {
         let mut rar = ArchiveReader::open(&arc).unwrap();
-        rar.extract_entry_with_options(rar.unique_entry("huge.bin").unwrap(), &ours, {
-            ExtractOptions {
-                max_unpacked_bytes: None,
-                max_total_unpacked_bytes: None,
-                ..Default::default()
-            }
+        rar.extract_entry_with(rar.unique_entry("huge.bin").unwrap(), &ours, {
+            rar_rs::ExtractOptions::new()
+                .max_unpacked_bytes(None)
+                .max_total_unpacked_bytes(None)
         })
         .unwrap();
     }

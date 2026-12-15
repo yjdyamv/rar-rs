@@ -5,17 +5,20 @@
 use std::fmt;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
 
 use crate::archive::RarArchive;
 use crate::error::{RarError, RarResult};
-use crate::options::{CreateOptions, DictionarySize, FilterOptions, Password, SolidReset};
+pub use crate::options::ThreadCount;
+use crate::options::{
+    AppendSettings, CancelToken, CreateOptions, DictionarySize, FilterOptions, Password,
+    SolidReset, TimePrecision, WriteMetadataSettings,
+};
 use crate::version::ArchiveVersion;
 
 /// Shared progress slot so a [`WriterOptions`] value stays reusable and
 /// cloneable; the engine consumes a plain `FnMut`.
 type ProgressSlot = Arc<Mutex<Option<Box<dyn FnMut(u64, u64) + Send>>>>;
-type MemberProgressSlot = Arc<Mutex<Option<crate::WriteMemberProgressCallback>>>;
+type MemberProgressSlot = Arc<Mutex<Option<crate::write_progress::WriteMemberProgressCallback>>>;
 type VolumeStartSlot = Arc<Mutex<Option<Box<dyn FnMut(u64) -> bool + Send>>>>;
 
 /// Display/cancel hooks shared by [`WriterOptions`] and [`AppendOptions`],
@@ -26,7 +29,7 @@ pub(crate) struct WriterHooks {
     progress: Option<ProgressSlot>,
     member_progress: Option<MemberProgressSlot>,
     volume_start: Option<VolumeStartSlot>,
-    cancel: Option<Arc<AtomicBool>>,
+    cancel: Option<CancelToken>,
     progress_total: Option<u64>,
 }
 
@@ -37,22 +40,20 @@ impl WriterHooks {
 
     pub(crate) fn install(self, archive: &mut RarArchive) {
         if let Some(flag) = self.cancel {
-            archive.set_cancel_flag(Some(flag));
+            archive.set_cancel_flag(Some(flag.into_arc()));
         }
         if let Some(slot) = self.progress {
             archive.set_progress_callback(Some(Box::new(move |done, total| {
-                if let Ok(mut guard) = slot.lock()
-                    && let Some(callback) = guard.as_mut()
-                {
+                let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(callback) = guard.as_mut() {
                     callback(done, total);
                 }
             })));
         }
         if let Some(slot) = self.member_progress {
             archive.set_member_progress_callback(Some(Box::new(move |index, done, total| {
-                if let Ok(mut guard) = slot.lock()
-                    && let Some(callback) = guard.as_mut()
-                {
+                let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(callback) = guard.as_mut() {
                     callback(index, done, total);
                 }
             })));
@@ -65,9 +66,10 @@ impl WriterHooks {
         }
         if let Some(slot) = self.volume_start {
             archive.set_volume_start_callback(Some(Box::new(move |number| {
-                slot.lock()
-                    .ok()
-                    .and_then(|mut guard| guard.as_mut().map(|callback| callback(number)))
+                let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard
+                    .as_mut()
+                    .map(|callback| callback(number))
                     .unwrap_or(true)
             })));
         }
@@ -104,6 +106,24 @@ impl Default for CompressionLevel {
     }
 }
 
+impl std::fmt::Display for CompressionLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::str::FromStr for CompressionLevel {
+    type Err = RarError;
+
+    fn from_str(spec: &str) -> Result<Self, Self::Err> {
+        let value: u8 = spec
+            .trim()
+            .parse()
+            .map_err(|_| RarError::invalid_option(format!("invalid compression level: {spec}")))?;
+        Self::try_from(value)
+    }
+}
+
 impl TryFrom<u8> for CompressionLevel {
     type Error = RarError;
 
@@ -121,41 +141,6 @@ impl TryFrom<u8> for CompressionLevel {
 impl From<CompressionLevel> for u8 {
     fn from(level: CompressionLevel) -> Self {
         level.get()
-    }
-}
-
-/// A per-archive compression thread count (`0` means automatic).
-///
-/// There is no fixed upper cap: the worker pool clamps to the host's
-/// available parallelism.
-///
-/// Only consulted when the `parallel` feature is enabled; without it
-/// compression stays sequential regardless of this value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ThreadCount(usize);
-
-impl ThreadCount {
-    /// Select automatic worker-pool sizing.
-    pub const AUTOMATIC: Self = Self(0);
-
-    /// Return the configured thread count (`0` means automatic).
-    pub const fn get(self) -> usize {
-        self.0
-    }
-}
-
-impl From<usize> for ThreadCount {
-    fn from(value: usize) -> Self {
-        // No upper cap: the worker pool clamps to the host's available
-        // parallelism (see `parallel::build_pool`), so a count above the core
-        // count is harmless rather than invalid.
-        Self(value)
-    }
-}
-
-impl From<ThreadCount> for usize {
-    fn from(count: ThreadCount) -> Self {
-        count.get()
     }
 }
 
@@ -196,7 +181,6 @@ pub struct WriterOptions {
     pub(crate) quick_open: bool,
     pub(crate) quick_open_auto: bool,
     pub(crate) estimated_size: Option<u64>,
-    pub(crate) blake2: bool,
     pub(crate) password: Option<Password>,
     pub(crate) encrypt_headers: bool,
     /// RAR5 KDF strength exponent for member/header encryption records.
@@ -212,21 +196,9 @@ pub struct WriterOptions {
     /// RAR4 `-md` window as FHD bits (0 = 64 KiB … 6 = 4 MiB); `None` keeps the
     /// member-size default. Capped at the default and only valid for `-ma4`.
     pub(crate) rar4_dict_bits: Option<u8>,
-    pub(crate) save_ctime: bool,
-    pub(crate) save_atime: bool,
-    pub(crate) time_precision_seconds: bool,
-    pub(crate) save_mtime: bool,
-    pub(crate) save_owner: bool,
-    pub(crate) save_streams: bool,
-    /// Store predefined attributes instead of the filesystem's (`-ai`).
-    pub(crate) ignore_attributes: bool,
-    /// Save the original archive name and creation time (`-ams`).
-    pub(crate) save_archive_metadata: bool,
-    /// Time to store in that record; `None` means "now".
-    pub(crate) archive_metadata_time: Option<std::time::SystemTime>,
-    pub(crate) archive_metadata_base: Option<String>,
+    /// Shared member/archive metadata policy (also used by `AppendOptions`).
+    pub(crate) meta: WriteMetadataSettings,
     pub(crate) thread_count: Option<ThreadCount>,
-    pub(crate) filters: FilterOptions,
     pub(crate) hooks: WriterHooks,
 }
 
@@ -238,7 +210,6 @@ impl Default for WriterOptions {
             quick_open: false,
             quick_open_auto: false,
             estimated_size: None,
-            blake2: false,
             password: None,
             encrypt_headers: false,
             kdf_strength: crate::options::DEFAULT_KDF_STRENGTH,
@@ -251,18 +222,8 @@ impl Default for WriterOptions {
             old_numbering: false,
             dictionary_size: None,
             rar4_dict_bits: None,
-            save_ctime: false,
-            save_atime: false,
-            time_precision_seconds: false,
-            save_mtime: true,
-            save_owner: false,
-            save_streams: false,
-            ignore_attributes: false,
-            save_archive_metadata: false,
-            archive_metadata_time: None,
-            archive_metadata_base: None,
+            meta: WriteMetadataSettings::default(),
             thread_count: None,
-            filters: FilterOptions::default(),
             hooks: WriterHooks::default(),
         }
     }
@@ -348,7 +309,7 @@ impl WriterOptions {
     /// Enable or disable BLAKE2sp member hashes.
     #[must_use]
     pub fn blake2(mut self, enabled: bool) -> Self {
-        self.blake2 = enabled;
+        self.meta.blake2 = enabled;
         self
     }
 
@@ -491,70 +452,70 @@ impl WriterOptions {
     /// Save creation/change timestamps in member metadata.
     #[must_use]
     pub fn save_ctime(mut self, enabled: bool) -> Self {
-        self.save_ctime = enabled;
+        self.meta.save_ctime = enabled;
         self
     }
 
     /// Save access timestamps in member metadata.
     #[must_use]
     pub fn save_atime(mut self, enabled: bool) -> Self {
-        self.save_atime = enabled;
+        self.meta.save_atime = enabled;
         self
     }
 
-    /// Store timestamps at one-second precision when enabled.
+    /// Select timestamp precision (default: full nanoseconds).
     #[must_use]
-    pub fn time_precision_seconds(mut self, enabled: bool) -> Self {
-        self.time_precision_seconds = enabled;
+    pub fn time_precision(mut self, precision: TimePrecision) -> Self {
+        self.meta.time_precision = precision;
         self
     }
 
     /// Save modification timestamps in member metadata.
     #[must_use]
     pub fn save_mtime(mut self, enabled: bool) -> Self {
-        self.save_mtime = enabled;
+        self.meta.save_mtime = enabled;
         self
     }
 
     /// Save Unix owner/group metadata when supported.
     #[must_use]
     pub fn save_owner(mut self, enabled: bool) -> Self {
-        self.save_owner = enabled;
+        self.meta.save_owner = enabled;
         self
     }
 
     /// Store predefined attributes instead of the filesystem's (`-ai`).
     #[must_use]
     pub fn ignore_attributes(mut self, enabled: bool) -> Self {
-        self.ignore_attributes = enabled;
+        self.meta.ignore_attributes = enabled;
         self
     }
 
     /// Save the archive's original name and creation time (`-ams`).
     #[must_use]
-    pub fn save_archive_metadata(mut self, enabled: bool) -> Self {
-        self.save_archive_metadata = enabled;
+    pub fn save_archive_origin(mut self, enabled: bool) -> Self {
+        self.meta.save_archive_metadata = enabled;
         self
     }
 
     /// Store `time` in the archive metadata record instead of "now".
     #[must_use]
-    pub fn archive_metadata_time(mut self, time: Option<std::time::SystemTime>) -> Self {
-        self.archive_metadata_time = time;
+    pub fn archive_origin_time(mut self, time: Option<std::time::SystemTime>) -> Self {
+        self.meta.archive_metadata_time = time;
         self
     }
 
     /// Name recorded by `-ams` when it differs from the writer's path, as it
     /// does for a staged volume set that is rebuilt under a temporary name.
-    pub fn archive_metadata_base(mut self, name: Option<String>) -> Self {
-        self.archive_metadata_base = name;
+    pub fn archive_origin_base(mut self, name: Option<String>) -> Self {
+        self.meta.archive_metadata_base = name;
         self
     }
 
     /// Save NTFS alternate data streams when supported.
     #[must_use]
     pub fn save_streams(mut self, enabled: bool) -> Self {
-        self.save_streams = enabled;
+        self.meta.save_streams = enabled;
         self
     }
 
@@ -562,7 +523,7 @@ impl WriterOptions {
     /// disabled or forced delta / x86 filters.
     #[must_use]
     pub fn filters(mut self, filters: FilterOptions) -> Self {
-        self.filters = filters;
+        self.meta.filters = filters;
         self
     }
 
@@ -603,8 +564,8 @@ impl WriterOptions {
     /// [`crate::ExtractOptions::with_cancel`]. The writer checks it between
     /// compression chunks.
     #[must_use]
-    pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
-        self.hooks.cancel = Some(cancel);
+    pub fn with_cancel(mut self, cancel: impl Into<CancelToken>) -> Self {
+        self.hooks.cancel = Some(cancel.into());
         self
     }
 
@@ -626,7 +587,7 @@ impl WriterOptions {
     }
 
     pub(crate) fn validate(&self) -> RarResult<()> {
-        if let Some(channels) = self.filters.delta_channels
+        if let Some(channels) = self.meta.filters.delta_channels
             && !(1..=31).contains(&channels)
         {
             return Err(RarError::invalid_option(format!(
@@ -697,7 +658,7 @@ impl WriterOptions {
             quick_open: self.quick_open,
             quick_open_auto: self.quick_open_auto,
             estimated_size: self.estimated_size,
-            blake2: self.blake2,
+            blake2: self.meta.blake2,
             password: self.password,
             encrypt_headers: self.encrypt_headers,
             kdf_strength: self.kdf_strength,
@@ -713,21 +674,55 @@ impl WriterOptions {
             dict_size_bytes: dictionary_bytes,
             rar4_dict_bits: self.rar4_dict_bits,
             force_v70: self.compression == ArchiveVersion::V70,
-            filters: self.filters,
-            save_ctime: self.save_ctime,
-            save_atime: self.save_atime,
-            time_precision_seconds: self.time_precision_seconds,
-            save_mtime: self.save_mtime,
-            save_owner: self.save_owner,
-            save_streams: self.save_streams,
-            ignore_attributes: self.ignore_attributes,
-            save_archive_metadata: self.save_archive_metadata,
-            archive_metadata_time: self.archive_metadata_time,
-            archive_metadata_base: self.archive_metadata_base,
+            filters: self.meta.filters,
+            save_ctime: self.meta.save_ctime,
+            save_atime: self.meta.save_atime,
+            time_precision_seconds: self.meta.time_precision == TimePrecision::Seconds,
+            save_mtime: self.meta.save_mtime,
+            save_owner: self.meta.save_owner,
+            save_streams: self.meta.save_streams,
+            ignore_attributes: self.meta.ignore_attributes,
+            save_archive_metadata: self.meta.save_archive_metadata,
+            archive_metadata_time: self.meta.archive_metadata_time,
+            archive_metadata_base: self.meta.archive_metadata_base.clone(),
             threads: self.thread_count.map(ThreadCount::get),
         })
     }
 }
+
+impl WriterOptions {
+    /// Whether `other` carries the same writer policy as `self`; callback and
+    /// cancellation handles are not part of the comparison.
+    pub fn same_policy_as(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl PartialEq for WriterOptions {
+    fn eq(&self, other: &Self) -> bool {
+        self.compression == other.compression
+            && self.solid_mode == other.solid_mode
+            && self.quick_open == other.quick_open
+            && self.quick_open_auto == other.quick_open_auto
+            && self.estimated_size == other.estimated_size
+            && self.password == other.password
+            && self.encrypt_headers == other.encrypt_headers
+            && self.kdf_strength == other.kdf_strength
+            && self.recovery_percent == other.recovery_percent
+            && self.recovery_sectors == other.recovery_sectors
+            && self.recovery_volumes_percent == other.recovery_volumes_percent
+            && self.recovery_volume_count == other.recovery_volume_count
+            && self.volume_size == other.volume_size
+            && self.volume_sizes == other.volume_sizes
+            && self.old_numbering == other.old_numbering
+            && self.dictionary_size == other.dictionary_size
+            && self.rar4_dict_bits == other.rar4_dict_bits
+            && self.meta == other.meta
+            && self.thread_count == other.thread_count
+    }
+}
+
+impl Eq for WriterOptions {}
 
 impl fmt::Debug for WriterOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -736,7 +731,7 @@ impl fmt::Debug for WriterOptions {
             .field("solid_mode", &self.solid_mode)
             .field("quick_open", &self.quick_open)
             .field("quick_open_auto", &self.quick_open_auto)
-            .field("blake2", &self.blake2)
+            .field("blake2", &self.meta.blake2)
             .field("password", &self.password)
             .field("encrypt_headers", &self.encrypt_headers)
             .field("kdf_strength", &self.kdf_strength)
@@ -747,12 +742,12 @@ impl fmt::Debug for WriterOptions {
             .field("volume_sizes", &self.volume_sizes)
             .field("old_numbering", &self.old_numbering)
             .field("dictionary_size", &self.dictionary_size)
-            .field("save_ctime", &self.save_ctime)
-            .field("save_atime", &self.save_atime)
-            .field("time_precision_seconds", &self.time_precision_seconds)
-            .field("save_mtime", &self.save_mtime)
-            .field("save_owner", &self.save_owner)
-            .field("save_streams", &self.save_streams)
+            .field("save_ctime", &self.meta.save_ctime)
+            .field("save_atime", &self.meta.save_atime)
+            .field("time_precision", &self.meta.time_precision)
+            .field("save_mtime", &self.meta.save_mtime)
+            .field("save_owner", &self.meta.save_owner)
+            .field("save_streams", &self.meta.save_streams)
             .field("thread_count", &self.thread_count)
             .finish()
     }
@@ -763,35 +758,15 @@ impl fmt::Debug for WriterOptions {
 /// Like [`WriterOptions`], cloning copies callback handles rather than the
 /// closures; clone before installing callbacks when two appends need
 /// independent sinks.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct AppendOptions {
     pub(crate) password: Option<Password>,
     pub(crate) dictionary_size: Option<DictionarySize>,
     pub(crate) thread_count: Option<ThreadCount>,
     pub(crate) volume_size: Option<u64>,
-    pub(crate) save_archive_metadata: bool,
-    pub(crate) save_ctime: bool,
-    pub(crate) save_atime: bool,
-    pub(crate) save_mtime: bool,
-    pub(crate) time_precision_seconds: bool,
+    /// Shared member/archive metadata policy (also used by `WriterOptions`).
+    pub(crate) meta: WriteMetadataSettings,
     pub(crate) hooks: WriterHooks,
-}
-
-impl Default for AppendOptions {
-    fn default() -> Self {
-        Self {
-            password: None,
-            dictionary_size: None,
-            thread_count: None,
-            volume_size: None,
-            save_archive_metadata: false,
-            save_ctime: false,
-            save_atime: false,
-            save_mtime: true,
-            time_precision_seconds: false,
-            hooks: WriterHooks::default(),
-        }
-    }
 }
 
 impl AppendOptions {
@@ -853,8 +828,8 @@ impl AppendOptions {
 
     /// Install a cooperative cancel flag; see [`WriterOptions::with_cancel`].
     #[must_use]
-    pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
-        self.hooks.cancel = Some(cancel);
+    pub fn with_cancel(mut self, cancel: impl Into<CancelToken>) -> Self {
+        self.hooks.cancel = Some(cancel.into());
         self
     }
 
@@ -877,22 +852,36 @@ impl AppendOptions {
     /// Save the archive name and creation time (`-ams`) in every volume's
     /// main header while the append rewrites the set.
     #[must_use]
-    pub fn save_archive_metadata(mut self, enabled: bool) -> Self {
-        self.save_archive_metadata = enabled;
+    pub fn save_archive_origin(mut self, enabled: bool) -> Self {
+        self.meta.save_archive_metadata = enabled;
+        self
+    }
+
+    /// Store `time` in the archive metadata record instead of "now".
+    #[must_use]
+    pub fn archive_origin_time(mut self, time: Option<std::time::SystemTime>) -> Self {
+        self.meta.archive_metadata_time = time;
+        self
+    }
+
+    /// Name recorded by `-ams` when it differs from the writer's path.
+    #[must_use]
+    pub fn archive_origin_base(mut self, name: Option<String>) -> Self {
+        self.meta.archive_metadata_base = name;
         self
     }
 
     /// Save the creation time (`-tsc`) in the appended members' headers.
     #[must_use]
     pub fn save_ctime(mut self, enabled: bool) -> Self {
-        self.save_ctime = enabled;
+        self.meta.save_ctime = enabled;
         self
     }
 
     /// Save the last access time (`-tsa`) in the appended members' headers.
     #[must_use]
     pub fn save_atime(mut self, enabled: bool) -> Self {
-        self.save_atime = enabled;
+        self.meta.save_atime = enabled;
         self
     }
 
@@ -900,15 +889,70 @@ impl AppendOptions {
     /// [`WriterOptions`].
     #[must_use]
     pub fn save_mtime(mut self, enabled: bool) -> Self {
-        self.save_mtime = enabled;
+        self.meta.save_mtime = enabled;
         self
     }
 
-    /// Store timestamps at whole-second precision (`-ts...1`).
+    /// Select timestamp precision for appended members (default: nanoseconds).
     #[must_use]
-    pub fn time_precision_seconds(mut self, enabled: bool) -> Self {
-        self.time_precision_seconds = enabled;
+    pub fn time_precision(mut self, precision: TimePrecision) -> Self {
+        self.meta.time_precision = precision;
         self
+    }
+
+    /// Save owner/group metadata on Unix (`-ow`) for appended members.
+    #[must_use]
+    pub fn save_owner(mut self, enabled: bool) -> Self {
+        self.meta.save_owner = enabled;
+        self
+    }
+
+    /// Save NTFS alternate data streams (`-os`) for appended members.
+    #[must_use]
+    pub fn save_streams(mut self, enabled: bool) -> Self {
+        self.meta.save_streams = enabled;
+        self
+    }
+
+    /// Store predefined attributes instead of the filesystem's (`-ai`).
+    #[must_use]
+    pub fn ignore_attributes(mut self, enabled: bool) -> Self {
+        self.meta.ignore_attributes = enabled;
+        self
+    }
+
+    /// Write BLAKE2sp hash records for appended members (`-htb`).
+    #[must_use]
+    pub fn blake2(mut self, enabled: bool) -> Self {
+        self.meta.blake2 = enabled;
+        self
+    }
+
+    /// Set the compression filter policy (`-mc`) for appended members.
+    #[must_use]
+    pub fn filters(mut self, filters: FilterOptions) -> Self {
+        self.meta.filters = filters;
+        self
+    }
+
+    pub(crate) fn to_settings(&self) -> AppendSettings {
+        AppendSettings {
+            password: self.password.clone(),
+            volume_size: self.volume_size,
+            dictionary_size: self.dictionary_size,
+            save_archive_metadata: self.meta.save_archive_metadata,
+            archive_metadata_time: self.meta.archive_metadata_time,
+            archive_metadata_base: self.meta.archive_metadata_base.clone(),
+            save_ctime: self.meta.save_ctime,
+            save_atime: self.meta.save_atime,
+            save_mtime: self.meta.save_mtime,
+            time_precision_seconds: self.meta.time_precision == TimePrecision::Seconds,
+            save_owner: self.meta.save_owner,
+            save_streams: self.meta.save_streams,
+            ignore_attributes: self.meta.ignore_attributes,
+            blake2: self.meta.blake2,
+            filters: self.meta.filters,
+        }
     }
 
     /// Reshape the archive into a multi-volume set of `bytes` bytes (WinRAR
@@ -922,6 +966,26 @@ impl AppendOptions {
     }
 }
 
+impl AppendOptions {
+    /// Whether `other` carries the same append policy as `self`; callback
+    /// and cancellation handles are not part of the comparison.
+    pub fn same_policy_as(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl PartialEq for AppendOptions {
+    fn eq(&self, other: &Self) -> bool {
+        self.password == other.password
+            && self.dictionary_size == other.dictionary_size
+            && self.thread_count == other.thread_count
+            && self.volume_size == other.volume_size
+            && self.meta == other.meta
+    }
+}
+
+impl Eq for AppendOptions {}
+
 impl fmt::Debug for AppendOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AppendOptions")
@@ -929,11 +993,16 @@ impl fmt::Debug for AppendOptions {
             .field("dictionary_size", &self.dictionary_size)
             .field("thread_count", &self.thread_count)
             .field("volume_size", &self.volume_size)
-            .field("save_archive_metadata", &self.save_archive_metadata)
-            .field("save_ctime", &self.save_ctime)
-            .field("save_atime", &self.save_atime)
-            .field("save_mtime", &self.save_mtime)
-            .field("time_precision_seconds", &self.time_precision_seconds)
+            .field("save_archive_origin", &self.meta.save_archive_metadata)
+            .field("save_ctime", &self.meta.save_ctime)
+            .field("save_atime", &self.meta.save_atime)
+            .field("save_mtime", &self.meta.save_mtime)
+            .field("time_precision", &self.meta.time_precision)
+            .field("save_owner", &self.meta.save_owner)
+            .field("save_streams", &self.meta.save_streams)
+            .field("ignore_attributes", &self.meta.ignore_attributes)
+            .field("blake2", &self.meta.blake2)
+            .field("filters", &self.meta.filters)
             .finish()
     }
 }

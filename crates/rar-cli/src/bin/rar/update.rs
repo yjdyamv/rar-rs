@@ -148,12 +148,12 @@ fn cmd_update_freshen(
                 .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|since| since.subsec_nanos())
                 .unwrap_or(0);
-            let newer = match entry.mtime_ns() {
+            let newer = match entry.raw_mtime_ns() {
                 Some(archived_ns) => {
-                    source_mtime > entry.mtime()
-                        || (source_mtime == entry.mtime() && source_ns > archived_ns)
+                    source_mtime > entry.raw_mtime()
+                        || (source_mtime == entry.raw_mtime() && source_ns > archived_ns)
                 }
-                None => source_mtime > entry.mtime(),
+                None => source_mtime > entry.raw_mtime(),
             };
             if newer {
                 to_delete.push(item.name.clone());
@@ -337,7 +337,7 @@ fn cmd_update_freshen(
                     } else {
                         u64::from(since.subsec_nanos())
                     };
-                    plan = plan.replace(id, data, secs, ns);
+                    plan = plan.replace_raw(id, data, secs, ns);
                 }
             }
             if usable && !plan.is_empty() {
@@ -398,11 +398,22 @@ fn cmd_update_freshen(
                     append_opts = append_opts.dictionary_size(size);
                 }
                 append_opts = append_opts
-                    .save_archive_metadata(misc.saves_archive_metadata())
+                    .save_archive_origin(misc.saves_archive_metadata())
                     .save_ctime(ts.save_ctime)
                     .save_atime(ts.save_atime)
                     .save_mtime(ts.save_mtime)
-                    .time_precision_seconds(ts.precision_seconds);
+                    .save_owner(misc.owner)
+                    .save_streams(misc.save_streams)
+                    .ignore_attributes(misc.ignore_attr)
+                    .filters(match args.mc_params.as_deref() {
+                        Some(spec) => crate::args::parse_mc_params(spec),
+                        None => Default::default(),
+                    })
+                    .time_precision(if ts.precision_seconds {
+                        rar_rs::TimePrecision::Seconds
+                    } else {
+                        rar_rs::TimePrecision::Nanoseconds
+                    });
                 crate::ops::append_writer(staged_path, append_opts).map_err(|error| {
                     CliError::from(error).context("open staged archive for append")
                 })?
@@ -416,12 +427,16 @@ fn cmd_update_freshen(
                     .save_owner(misc.owner)
                     .save_streams(misc.save_streams)
                     .ignore_attributes(misc.ignore_attr)
-                    .save_archive_metadata(misc.saves_archive_metadata())
+                    .save_archive_origin(misc.saves_archive_metadata())
                     .filters(match args.mc_params.as_deref() {
                         Some(spec) => crate::args::parse_mc_params(spec),
                         None => Default::default(),
                     })
-                    .time_precision_seconds(ts.precision_seconds);
+                    .time_precision(if ts.precision_seconds {
+                        rar_rs::TimePrecision::Seconds
+                    } else {
+                        rar_rs::TimePrecision::Nanoseconds
+                    });
                 if let Some(value) = password {
                     writer_opts = writer_opts.password(value.clone());
                 }
@@ -476,15 +491,14 @@ fn cmd_update_freshen(
                             .recovery_volume_count(u32::try_from(revs).unwrap_or(u32::MAX));
                     }
                 }
+                if misc.pause_volumes {
+                    writer_opts =
+                        writer_opts.with_volume_start(crate::progress::pause_before_volume);
+                }
                 recreated = true;
                 crate::ops::create_writer(staged_path, writer_opts)
                     .map_err(|error| CliError::from(error).context("recreate staged archive"))?
             };
-            if misc.pause_volumes {
-                staged
-                    .set_volume_start_callback(Some(Box::new(crate::progress::pause_before_volume)))
-                    .map_err(|error| CliError::from(error).context("volume pause"))?;
-            }
             let mut write_entries: Vec<rar_rs::WriteEntry<'_>> =
                 Vec::with_capacity(write_items.len());
             for item in write_items {
@@ -510,7 +524,7 @@ fn cmd_update_freshen(
                 .map_err(|error| CliError::from(error).context("append staged members"))?;
             for redirect in &redirects {
                 staged
-                    .add_redirect_member(
+                    .add_redirect(
                         rar_rs::RedirectMember::new(
                             &redirect.name,
                             redirect.kind,
@@ -601,7 +615,7 @@ fn cmd_update_freshen(
         let mut ar = ops::open_reader_for_write(archive_path, password.as_deref())
             .map_err(|error| error.context("open"))?;
         let report: rar_rs::VerificationReport = ar
-            .verify_with_options(ops::verify_options())
+            .verify_with(ops::verify_options())
             .map_err(|error| crate::error::CliError::from(error).context("test failed"))?;
         if report.failed() != 0 {
             return Err(format!("test failed: {} member(s) failed", report.failed()).into());

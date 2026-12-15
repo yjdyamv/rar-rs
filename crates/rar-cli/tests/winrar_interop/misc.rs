@@ -31,7 +31,7 @@ fn symlink_member_roundtrips_and_winrar_reads_redirect() {
     let out = dir.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let mut rar = ArchiveReader::open(&arc).unwrap();
-    rar.extract_all_with_options(&out, ExtractOptions::default())
+    rar.extract_all_with(&out, ExtractOptions::default())
         .unwrap();
     assert_eq!(
         std::fs::read_link(out.join("lnk/lnk.txt")).unwrap(),

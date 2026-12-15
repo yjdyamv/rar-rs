@@ -90,7 +90,7 @@ fn large_sparse_streamed_compression_roundtrips() {
     let arc = dir.path().join("big.rar");
     {
         let mut rar = ArchiveWriter::create(&arc).unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
@@ -107,12 +107,10 @@ fn large_sparse_streamed_compression_roundtrips() {
     {
         let mut rar = ArchiveReader::open(&arc).unwrap();
         let id = rar.unique_entry("big.bin").unwrap();
-        rar.extract_entry_with_options(id, &out, {
-            rar_rs::ExtractOptions {
-                max_unpacked_bytes: None,
-                max_total_unpacked_bytes: None,
-                ..Default::default()
-            }
+        rar.extract_entry_with(id, &out, {
+            rar_rs::ExtractOptions::new()
+                .max_unpacked_bytes(None)
+                .max_total_unpacked_bytes(None)
         })
         .unwrap();
     }
@@ -141,7 +139,7 @@ fn large_streamed_encrypted_multivolume_roundtrips() {
                 .volume_size(vol_size),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0u8).unwrap()),
         )
@@ -168,12 +166,10 @@ fn large_streamed_encrypted_multivolume_roundtrips() {
         let mut rar =
             ArchiveReader::open_with(&volumes[0], OpenOptions::new().password("s3cret")).unwrap();
         let id = rar.unique_entry("big.bin").unwrap();
-        rar.extract_entry_with_options(id, &out, {
-            rar_rs::ExtractOptions {
-                max_unpacked_bytes: None,
-                max_total_unpacked_bytes: None,
-                ..Default::default()
-            }
+        rar.extract_entry_with(id, &out, {
+            rar_rs::ExtractOptions::new()
+                .max_unpacked_bytes(None)
+                .max_total_unpacked_bytes(None)
         })
         .unwrap();
     }
@@ -218,9 +214,9 @@ fn large_streamed_delta_filter_roundtrips() {
                 .thread_count(rar_rs::ThreadCount::from(2usize)),
         )
         .unwrap();
-        rar.add_path(&a, opts).unwrap();
-        rar.add_path(&src, opts).unwrap();
-        rar.add_path(&b, opts).unwrap();
+        rar.add_path_with(&a, opts).unwrap();
+        rar.add_path_with(&src, opts).unwrap();
+        rar.add_path_with(&b, opts).unwrap();
         rar.finish().unwrap();
     }
     // The lane-walk member must compress hard (delta makes the lanes
@@ -238,7 +234,7 @@ fn large_streamed_delta_filter_roundtrips() {
     std::fs::create_dir_all(&out).unwrap();
     {
         let mut rar = ArchiveReader::open(&arc).unwrap();
-        rar.extract_all_with_options(&out, rar_rs::ExtractOptions::default())
+        rar.extract_all_with(&out, rar_rs::ExtractOptions::default())
             .unwrap();
     }
     assert_eq!(
@@ -285,9 +281,9 @@ fn large_streamed_x86_filter_roundtrips() {
                 .thread_count(rar_rs::ThreadCount::from(2usize)),
         )
         .unwrap();
-        rar.add_path(&a, opts).unwrap();
-        rar.add_path(&src, opts).unwrap();
-        rar.add_path(&b, opts).unwrap();
+        rar.add_path_with(&a, opts).unwrap();
+        rar.add_path_with(&src, opts).unwrap();
+        rar.add_path_with(&b, opts).unwrap();
         rar.finish().unwrap();
     }
     // The x86 member must compress hard (the E8 rel32 targets are
@@ -306,7 +302,7 @@ fn large_streamed_x86_filter_roundtrips() {
     std::fs::create_dir_all(&out).unwrap();
     {
         let mut rar = ArchiveReader::open(&arc).unwrap();
-        rar.extract_all_with_options(&out, rar_rs::ExtractOptions::default())
+        rar.extract_all_with(&out, rar_rs::ExtractOptions::default())
             .unwrap();
     }
     assert_eq!(
@@ -366,9 +362,9 @@ fn large_streamed_delta_x86_combined_roundtrips() {
                 .thread_count(rar_rs::ThreadCount::from(2usize)),
         )
         .unwrap();
-        rar.add_path(&a, opts).unwrap();
-        rar.add_path(&src, opts).unwrap();
-        rar.add_path(&b, opts).unwrap();
+        rar.add_path_with(&a, opts).unwrap();
+        rar.add_path_with(&src, opts).unwrap();
+        rar.add_path_with(&b, opts).unwrap();
         rar.finish().unwrap();
     }
     let total = rar_rs::discover_volumes(&arc)
@@ -384,7 +380,7 @@ fn large_streamed_delta_x86_combined_roundtrips() {
     std::fs::create_dir_all(&out).unwrap();
     {
         let mut rar = ArchiveReader::open(&arc).unwrap();
-        rar.extract_all_with_options(&out, rar_rs::ExtractOptions::default())
+        rar.extract_all_with(&out, rar_rs::ExtractOptions::default())
             .unwrap();
     }
     assert_eq!(sha256(&out.join("mix.bin")), sha256(&src));
@@ -449,7 +445,7 @@ fn long_range_matches_roundtrip_at_scale() {
             WriterOptions::default().dictionary_size(DictionarySize::from_rar5_log(8).unwrap()),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
@@ -471,12 +467,10 @@ fn long_range_matches_roundtrip_at_scale() {
     {
         let mut rar = ArchiveReader::open(&arc).unwrap();
         let id = rar.unique_entry("pair.bin").unwrap();
-        rar.extract_entry_with_options(id, &out, {
-            rar_rs::ExtractOptions {
-                max_unpacked_bytes: None,
-                max_total_unpacked_bytes: None,
-                ..Default::default()
-            }
+        rar.extract_entry_with(id, &out, {
+            rar_rs::ExtractOptions::new()
+                .max_unpacked_bytes(None)
+                .max_total_unpacked_bytes(None)
         })
         .unwrap();
     }
@@ -569,7 +563,7 @@ fn large_streamed_delta_filter_is_measured_not_guessed() {
         let mut archive =
             ArchiveWriter::create_with(&path, WriterOptions::default().filters(filters)).unwrap();
         archive
-            .add_path(
+            .add_path_with(
                 &src,
                 EntryWriteOptions::new()
                     .compression_level(CompressionLevel::try_from(1u8).unwrap()),

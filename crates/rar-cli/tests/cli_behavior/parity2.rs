@@ -229,9 +229,9 @@ fn cli_links_ol_stores_symlink_redirects() {
     // recreates the symlink.
     let lnk_id = rar.unique_entry("lnk/lnk.txt").unwrap();
     let entry = rar.entry(lnk_id).unwrap();
-    assert_eq!(entry.size(), 0);
+    assert_eq!(entry.unpacked_size(), 0);
     let out = dir.path().join("out");
-    rar.extract_all_with_options(&out, rar_rs::ExtractOptions::default())
+    rar.extract_all_with(&out, rar_rs::ExtractOptions::default())
         .unwrap();
     let link = std::fs::read_link(out.join("lnk/lnk.txt")).unwrap();
     assert_eq!(link, std::path::Path::new("target.txt"));
@@ -919,11 +919,11 @@ fn cli_hardlink_redirects_keep_the_file_mtime() {
     let id = rar.unique_entry("h2.txt").unwrap();
     let entry = rar.entry(id).unwrap();
     assert_eq!(
-        entry.mtime(),
+        entry.raw_mtime(),
         expected.as_secs() as u32,
         "the redirect must carry the link's mtime"
     );
-    assert_ne!(entry.mtime(), 0, "mtime must not be the 1970 default");
+    assert_ne!(entry.raw_mtime(), 0, "mtime must not be the 1970 default");
 
     // `lt` renders the link kind and its target, like WinRAR.
     let tech = std::process::Command::new(RAR_CLI)
@@ -1183,11 +1183,11 @@ fn cli_listing_marks_missing_timestamps() {
         let mut writer =
             rar_rs::ArchiveWriter::create_with(&archive, rar_rs::WriterOptions::new()).unwrap();
         writer
-            .add_bytes("file.txt", b"payload", rar_rs::EntryWriteOptions::new())
+            .add_bytes_with("file.txt", b"payload", rar_rs::EntryWriteOptions::new())
             .unwrap();
         // A redirect created without a time (the pre-2026-09 CLI shape).
         writer
-            .add_redirect_member(rar_rs::RedirectMember::new(
+            .add_redirect(rar_rs::RedirectMember::new(
                 "link.txt",
                 rar_rs::RedirectType::UnixSymlink,
                 "file.txt",
@@ -2133,7 +2133,7 @@ fn archive_metadata_saved_refreshed_and_restored() {
     let out = run(&["a", "-idq", "-y", "-ams", "meta.rar", "a.txt"]);
     assert!(out.status.success(), "{out:?}");
     let mut rar = rar_rs::ArchiveReader::open(dir.path().join("meta.rar")).unwrap();
-    let metadata = rar.archive_metadata().unwrap().expect("record saved");
+    let metadata = rar.archive_origin().unwrap().expect("record saved");
     assert_eq!(metadata.name, "meta.rar");
 
     // `lt` prints both fields, the time with a ninth-digit nanosecond field.
@@ -2153,10 +2153,7 @@ fn archive_metadata_saved_refreshed_and_restored() {
     let out = run(&["a", "-idq", "-y", "meta.rar", "b.txt"]);
     assert!(out.status.success(), "{out:?}");
     let mut rar = rar_rs::ArchiveReader::open(dir.path().join("meta.rar")).unwrap();
-    assert!(
-        rar.archive_metadata().unwrap().is_none(),
-        "dropped on append"
-    );
+    assert!(rar.archive_origin().unwrap().is_none(), "dropped on append");
     let out = run(&["l", "meta.rar"]);
     assert!(!String::from_utf8_lossy(&out.stdout).contains("Original name:"));
 
@@ -2164,7 +2161,7 @@ fn archive_metadata_saved_refreshed_and_restored() {
     let out = run(&["a", "-idq", "-y", "-ams", "meta.rar", "a.txt"]);
     assert!(out.status.success(), "{out:?}");
     let mut rar = rar_rs::ArchiveReader::open(dir.path().join("meta.rar")).unwrap();
-    assert_eq!(rar.archive_metadata().unwrap().unwrap().name, "meta.rar");
+    assert_eq!(rar.archive_origin().unwrap().unwrap().name, "meta.rar");
 
     // `ch -amr` renames the archive back to the saved name and sets its time.
     std::fs::copy(dir.path().join("meta.rar"), dir.path().join("renamed.rar")).unwrap();
@@ -3452,14 +3449,14 @@ fn update_rebuild_records_each_volume_name_with_ams() {
     let mut part2 = rar_rs::ArchiveReader::open(dir.path().join("v.part2.rar")).unwrap();
     assert_eq!(
         part1
-            .archive_metadata()
+            .archive_origin()
             .unwrap()
             .map(|metadata| metadata.name),
         Some("v.rar".to_string())
     );
     assert_eq!(
         part2
-            .archive_metadata()
+            .archive_origin()
             .unwrap()
             .map(|metadata| metadata.name),
         Some("v.part2.rar".to_string())

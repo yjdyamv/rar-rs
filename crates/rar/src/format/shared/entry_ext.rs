@@ -5,7 +5,7 @@
 //! extra record, and `has_mtime` switches on RAR5 file flags and the FILE_TIME
 //! record. As inherent impls they stay public API wherever they are written.
 
-use crate::engine::ArchiveEntry;
+use crate::engine::{EntryKind, EntryMetadata};
 use crate::model::{FileHeader, Redirect, RedirectType};
 
 /// Redirect type codes, as stored in [`RedirectSpec::redir_type`].
@@ -30,7 +30,7 @@ pub(crate) struct RedirectSpec {
     pub target: String,
 }
 
-impl ArchiveEntry {
+impl EntryMetadata {
     /// Link/copy redirect kind and target for redirect members (RAR5
     /// `EXTRA_FILE_REDIRECT`); `None` for regular members or unknown codes.
     pub fn redirect(&self) -> Option<Redirect> {
@@ -47,6 +47,23 @@ impl ArchiveEntry {
         self.redirect().is_some()
     }
 
+    /// What kind of member this is.
+    pub fn kind(&self) -> EntryKind {
+        if let Some(redirect) = self.redirect() {
+            EntryKind::Redirect(redirect.kind)
+        } else if self.header.is_directory {
+            EntryKind::Directory
+        } else {
+            EntryKind::File
+        }
+    }
+
+    /// Whether this is a real directory member. Redirects that also carry the
+    /// directory flag (Windows junctions) report `false`; use [`Self::kind`].
+    pub fn is_dir(&self) -> bool {
+        matches!(self.kind(), EntryKind::Directory)
+    }
+
     /// Whether the member carries a usable modification time. RAR5 stores
     /// it in the header's `FILE_FLAG_TIME_UNIX` field or in a FILE_TIME
     /// extra record; regular members without either default to the Unix
@@ -59,7 +76,7 @@ impl ArchiveEntry {
 
     /// The member's modification time as a [`std::time::SystemTime`].
     ///
-    /// Unlike [`Self::mtime`], this normalizes the legacy RAR 1.3–4.x local
+    /// Unlike [`Self::raw_mtime`], this normalizes the legacy RAR 1.3–4.x local
     /// civil-time field to a real Unix instant and includes the stored
     /// nanosecond component. Returns `None` when the header carries no usable
     /// modification time.
@@ -69,7 +86,7 @@ impl ArchiveEntry {
 
     /// The member's creation/change time as a [`std::time::SystemTime`].
     ///
-    /// Unlike [`Self::ctime`], this normalizes legacy local civil time like
+    /// Unlike [`Self::raw_ctime`], this normalizes legacy local civil time like
     /// [`Self::modified_time`] and returns `None` when the header carries no
     /// creation/change time or it is outside `SystemTime`'s range.
     pub fn created_time(&self) -> Option<std::time::SystemTime> {
@@ -78,7 +95,7 @@ impl ArchiveEntry {
 
     /// The member's last access time as a [`std::time::SystemTime`].
     ///
-    /// Unlike [`Self::atime`], this normalizes legacy local civil time like
+    /// Unlike [`Self::raw_atime`], this normalizes legacy local civil time like
     /// [`Self::modified_time`] and returns `None` when the header carries no
     /// access time or it is outside `SystemTime`'s range.
     pub fn accessed_time(&self) -> Option<std::time::SystemTime> {
@@ -105,7 +122,7 @@ fn normalized_unix_secs(header: &FileHeader, secs: u64) -> u64 {
     }
 }
 
-/// Header-level view of [`ArchiveEntry::modified_time`], for the decode paths
+/// Header-level view of [`EntryMetadata::modified_time`], for the decode paths
 /// that only hold a [`FileHeader`].
 pub(crate) fn file_header_modified_time(header: &FileHeader) -> Option<std::time::SystemTime> {
     if !file_header_has_mtime(header) {
@@ -115,19 +132,19 @@ pub(crate) fn file_header_modified_time(header: &FileHeader) -> Option<std::time
     unix_time(secs, header.mtime_ns.unwrap_or(0))
 }
 
-/// Header-level view of [`ArchiveEntry::created_time`].
+/// Header-level view of [`EntryMetadata::created_time`].
 pub(crate) fn file_header_created_time(header: &FileHeader) -> Option<std::time::SystemTime> {
     let (secs, nanos) = header.ctime?;
     unix_time(normalized_unix_secs(header, secs), nanos)
 }
 
-/// Header-level view of [`ArchiveEntry::accessed_time`].
+/// Header-level view of [`EntryMetadata::accessed_time`].
 pub(crate) fn file_header_accessed_time(header: &FileHeader) -> Option<std::time::SystemTime> {
     let (secs, nanos) = header.atime?;
     unix_time(normalized_unix_secs(header, secs), nanos)
 }
 
-/// Header-level view of [`ArchiveEntry::has_mtime`], for the decode paths
+/// Header-level view of [`EntryMetadata::has_mtime`], for the decode paths
 /// that only hold a [`FileHeader`].
 pub(crate) fn file_header_has_mtime(header: &FileHeader) -> bool {
     match header.format_version {
@@ -144,7 +161,7 @@ pub(crate) fn file_header_has_mtime(header: &FileHeader) -> bool {
 /// The redirect record for `entry`, when it is a link/copy member. The
 /// shared extractor uses this instead of reaching into the RAR5 header
 /// parser itself.
-pub(crate) fn redirect_of(entry: &ArchiveEntry) -> Option<RedirectSpec> {
+pub(crate) fn redirect_of(entry: &EntryMetadata) -> Option<RedirectSpec> {
     crate::format::rar5::headers::parse_redirect_record(&entry.header.extra_data)
 }
 

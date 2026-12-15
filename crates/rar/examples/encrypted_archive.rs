@@ -17,7 +17,7 @@ fn main() -> rar_rs::RarResult<()> {
         .password(&password)
         .encrypt_headers(true);
     let mut writer = ArchiveWriter::create_with(&archive, options)?;
-    writer.add_bytes(
+    writer.add_bytes_with(
         "secret.txt",
         b"only for the right password\n",
         EntryWriteOptions::new(),

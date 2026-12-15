@@ -21,7 +21,9 @@ fn empty_password_options_mean_no_password() {
         let path = dir.path().join(name);
         let options = WriterOptions::new().compression(version).password("");
         let mut writer = ArchiveWriter::create_with(&path, options).unwrap();
-        writer.add_bytes("plain.txt", b"plain", stored()).unwrap();
+        writer
+            .add_bytes_with("plain.txt", b"plain", stored())
+            .unwrap();
         writer.finish().unwrap();
 
         let mut reader = ArchiveReader::open(&path).unwrap();
@@ -48,7 +50,7 @@ fn empty_password_options_mean_no_password() {
         WriterOptions::new().password("pw").encrypt_headers(true),
     )
     .unwrap();
-    writer.add_bytes("a.txt", b"a", stored()).unwrap();
+    writer.add_bytes_with("a.txt", b"a", stored()).unwrap();
     writer.finish().unwrap();
     let empty = ArchiveReader::open_with(&secret, OpenOptions::new().password(""))
         .unwrap_err()
@@ -181,7 +183,7 @@ fn typed_rar50_big_dictionary_keeps_legacy_auto_semantics() {
     )
     .unwrap();
     legacy
-        .add_path(
+        .add_path_with(
             &source,
             EntryWriteOptions::new().compression_level(CompressionLevel::NORMAL),
         )
@@ -196,7 +198,7 @@ fn typed_rar50_big_dictionary_keeps_legacy_auto_semantics() {
     )
     .unwrap();
     writer
-        .add_path(
+        .add_path_with(
             &source,
             EntryWriteOptions::new().compression_level(CompressionLevel::NORMAL),
         )
@@ -219,7 +221,7 @@ fn typed_create_matches_equivalent_legacy_output() {
 
     let mut legacy = ArchiveWriter::create(&legacy_path).unwrap();
     legacy
-        .add_path(
+        .add_path_with(
             &source,
             EntryWriteOptions::new().compression_level(CompressionLevel::NORMAL),
         )
@@ -228,7 +230,7 @@ fn typed_create_matches_equivalent_legacy_output() {
 
     let mut typed = ArchiveWriter::create(&typed_path).unwrap();
     typed
-        .add_path(
+        .add_path_with(
             &source,
             EntryWriteOptions::new().compression_level(CompressionLevel::NORMAL),
         )
@@ -247,18 +249,18 @@ fn typed_create_and_append_abort_on_drop() {
     let create_path = dir.path().join("create-abort.rar");
     {
         let mut writer = ArchiveWriter::create(&create_path).unwrap();
-        writer.add_bytes("new.txt", b"new", stored()).unwrap();
+        writer.add_bytes_with("new.txt", b"new", stored()).unwrap();
     }
     assert!(!create_path.exists());
 
     let append_path = dir.path().join("append-abort.rar");
     let mut legacy = ArchiveWriter::create(&append_path).unwrap();
-    legacy.add_bytes("old.txt", b"old", stored()).unwrap();
+    legacy.add_bytes_with("old.txt", b"old", stored()).unwrap();
     legacy.finish().unwrap();
     let before = std::fs::read(&append_path).unwrap();
     {
         let mut writer = ArchiveWriter::append(&append_path).unwrap();
-        writer.add_bytes("new.txt", b"new", stored()).unwrap();
+        writer.add_bytes_with("new.txt", b"new", stored()).unwrap();
     }
     assert_eq!(std::fs::read(&append_path).unwrap(), before);
 }
@@ -268,12 +270,20 @@ fn failed_add_poisons_and_aborts_the_transaction() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("poisoned.rar");
     let mut writer = ArchiveWriter::create(&path).unwrap();
-    writer.add_bytes("first.txt", b"first", stored()).unwrap();
+    writer
+        .add_bytes_with("first.txt", b"first", stored())
+        .unwrap();
 
-    let error = writer
-        .add_path(dir.path().join("missing.txt"), stored())
-        .unwrap_err();
-    assert!(matches!(error, RarError::Io(_)));
+    let missing = dir.path().join("missing.txt");
+    let error = writer.add_path_with(&missing, stored()).unwrap_err();
+    assert_eq!(error.code(), rar_rs::ErrorCode::Io, "{error:?}");
+    assert!(error.io_error().is_some(), "{error:?}");
+    let rendered = error.to_string();
+    assert!(rendered.contains("read "), "{rendered}");
+    assert!(
+        rendered.contains(&missing.display().to_string()),
+        "{rendered}"
+    );
     assert!(matches!(writer.finish(), Err(RarError::InvalidState(_))));
     assert!(!path.exists());
 }
@@ -283,7 +293,7 @@ fn write_report_uses_final_single_and_multivolume_paths() {
     let dir = tempfile::tempdir().unwrap();
     let single = dir.path().join("single.rar");
     let mut writer = ArchiveWriter::create(&single).unwrap();
-    writer.add_bytes("one.bin", b"one", stored()).unwrap();
+    writer.add_bytes_with("one.bin", b"one", stored()).unwrap();
     let report = writer.finish().unwrap();
     assert_eq!(report.primary_path(), single);
     assert_eq!(report.volume_paths(), std::slice::from_ref(&single));
@@ -295,7 +305,9 @@ fn write_report_uses_final_single_and_multivolume_paths() {
         .collect();
     let mut writer =
         ArchiveWriter::create_with(&multi, WriterOptions::new().volume_size(32 * 1024)).unwrap();
-    writer.add_bytes("many.bin", &payload, stored()).unwrap();
+    writer
+        .add_bytes_with("many.bin", &payload, stored())
+        .unwrap();
     let report = writer.finish().unwrap();
     assert_eq!(report.volume_paths().len(), 10);
     let expected: Vec<PathBuf> = (1..=10)
@@ -319,7 +331,7 @@ fn exact_recovery_volume_generation_is_disarmed_after_close() {
     )
     .unwrap();
     archive
-        .add_bytes("payload.bin", &payload, stored())
+        .add_bytes_with("payload.bin", &payload, stored())
         .unwrap();
     archive.finish().unwrap();
 
@@ -386,7 +398,9 @@ fn typed_append_roundtrips_and_legacy_drop_still_commits() {
     let path = dir.path().join("append.rar");
     {
         let mut legacy = ArchiveWriter::create(&path).unwrap();
-        legacy.add_bytes("first.txt", b"first", stored()).unwrap();
+        legacy
+            .add_bytes_with("first.txt", b"first", stored())
+            .unwrap();
         // Compatibility behavior: legacy Drop still closes and commits.
         legacy.finish().unwrap();
     }
@@ -399,7 +413,9 @@ fn typed_append_roundtrips_and_legacy_drop_still_commits() {
             .thread_count(ThreadCount::AUTOMATIC),
     )
     .unwrap();
-    writer.add_bytes("second.txt", b"second", stored()).unwrap();
+    writer
+        .add_bytes_with("second.txt", b"second", stored())
+        .unwrap();
     let report = writer.finish().unwrap();
     assert_eq!(report.volume_paths(), std::slice::from_ref(&path));
 
@@ -442,7 +458,7 @@ fn typed_options_reject_combos_the_legacy_layer_would_silently_downgrade() {
     let mut writer =
         ArchiveWriter::create_with(&path, WriterOptions::new().compression(ArchiveVersion::V29))
             .unwrap();
-    writer.add_path(&source, stored()).unwrap();
+    writer.add_path_with(&source, stored()).unwrap();
     writer.finish().unwrap();
     assert!(path.exists());
 }
@@ -462,7 +478,7 @@ fn append_on_rar4_archives_is_supported() {
         .unwrap();
         let source = dir.path().join("a.txt");
         std::fs::write(&source, b"original").unwrap();
-        archive.add_path(&source, stored()).unwrap();
+        archive.add_path_with(&source, stored()).unwrap();
         archive.finish().unwrap();
     }
     let payload_new = b"appended member payload".repeat(120);
@@ -471,7 +487,7 @@ fn append_on_rar4_archives_is_supported() {
     {
         let mut writer = ArchiveWriter::append(&path).unwrap();
         writer
-            .add_bytes(
+            .add_bytes_with(
                 "b.txt",
                 &payload_new,
                 rar_rs::EntryWriteOptions::new()
@@ -493,7 +509,7 @@ fn append_on_rar4_archives_is_supported() {
     // Append through the writer facade.
     {
         let mut archive = ArchiveWriter::append(&path).unwrap();
-        archive.add_bytes("c.txt", b"third", stored()).unwrap();
+        archive.add_bytes_with("c.txt", b"third", stored()).unwrap();
         archive.finish().unwrap();
     }
     let reader = ArchiveReader::open(&path).unwrap();
@@ -513,7 +529,7 @@ fn abort_on_drop_leaves_no_data_or_recovery_volume_files() {
         )
         .unwrap();
         writer
-            .add_bytes("payload.bin", &vec![7u8; 96 * 1024], stored())
+            .add_bytes_with("payload.bin", &vec![7u8; 96 * 1024], stored())
             .unwrap();
         // Dropped without finish(): the transaction aborts, so neither the
         // data volumes nor the requested .rev files may ever appear.
@@ -541,7 +557,9 @@ fn failed_multivolume_commit_restores_the_previous_set() {
     // First set: commit normally and remember its bytes.
     let mut writer =
         ArchiveWriter::create_with(&base, WriterOptions::new().volume_size(32 * 1024)).unwrap();
-    writer.add_bytes("many.bin", &payload, stored()).unwrap();
+    writer
+        .add_bytes_with("many.bin", &payload, stored())
+        .unwrap();
     let old_paths = writer.finish().unwrap().into_volume_paths();
     assert!(old_paths.len() > 1, "expected a real volume set");
     let old_bytes: Vec<Vec<u8>> = old_paths
@@ -554,7 +572,9 @@ fn failed_multivolume_commit_restores_the_previous_set() {
     // phase after earlier volumes already landed.
     let mut writer =
         ArchiveWriter::create_with(&base, WriterOptions::new().volume_size(32 * 1024)).unwrap();
-    writer.add_bytes("many.bin", &payload, stored()).unwrap();
+    writer
+        .add_bytes_with("many.bin", &payload, stored())
+        .unwrap();
     let mut staged: Vec<PathBuf> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -594,13 +614,17 @@ fn shrinking_multivolume_overwrite_retires_stale_parts() {
 
     let mut writer =
         ArchiveWriter::create_with(&base, WriterOptions::new().volume_size(32 * 1024)).unwrap();
-    writer.add_bytes("many.bin", &payload, stored()).unwrap();
+    writer
+        .add_bytes_with("many.bin", &payload, stored())
+        .unwrap();
     let old = writer.finish().unwrap().into_volume_paths();
     assert!(old.len() > 1);
 
     let mut writer =
         ArchiveWriter::create_with(&base, WriterOptions::new().volume_size(32 * 1024)).unwrap();
-    writer.add_bytes("small.bin", b"tiny", stored()).unwrap();
+    writer
+        .add_bytes_with("small.bin", b"tiny", stored())
+        .unwrap();
     let report = writer.finish().unwrap();
     assert_eq!(report.volume_paths().len(), 1);
     // A set that shrank to a single volume is the plain `shrink.rar` (WinRAR
@@ -633,7 +657,9 @@ fn overwriting_a_volume_set_retires_stale_recovery_volumes() {
             .recovery_volume_count(1),
     )
     .unwrap();
-    writer.add_bytes("many.bin", &payload, stored()).unwrap();
+    writer
+        .add_bytes_with("many.bin", &payload, stored())
+        .unwrap();
     writer.finish().unwrap();
     let revs = |dir: &std::path::Path| -> Vec<String> {
         std::fs::read_dir(dir)
@@ -646,7 +672,9 @@ fn overwriting_a_volume_set_retires_stale_recovery_volumes() {
 
     let mut writer =
         ArchiveWriter::create_with(&base, WriterOptions::new().volume_size(32 * 1024)).unwrap();
-    writer.add_bytes("many.bin", &payload, stored()).unwrap();
+    writer
+        .add_bytes_with("many.bin", &payload, stored())
+        .unwrap();
     writer.finish().unwrap();
 
     let revs = revs(dir.path());
@@ -668,7 +696,7 @@ fn tiny_volume_size_is_rejected_instead_of_looping() {
     let rar5 = dir.path().join("tiny5.rar");
     let mut writer =
         ArchiveWriter::create_with(&rar5, WriterOptions::new().volume_size(16)).unwrap();
-    assert!(writer.add_path(&source, level).is_err());
+    assert!(writer.add_path_with(&source, level).is_err());
     drop(writer);
 
     let rar4 = dir.path().join("tiny4.rar");
@@ -679,7 +707,7 @@ fn tiny_volume_size_is_rejected_instead_of_looping() {
             .volume_size(16),
     )
     .unwrap();
-    assert!(writer.add_path(&source, level).is_err());
+    assert!(writer.add_path_with(&source, level).is_err());
     drop(writer);
 
     let leftovers: Vec<String> = std::fs::read_dir(dir.path())
@@ -705,7 +733,7 @@ fn tiny_volume_size_rejects_directory_and_redirect_members() {
     let rar5 = dir.path().join("tinydir5.rar");
     let mut writer =
         ArchiveWriter::create_with(&rar5, WriterOptions::new().volume_size(16)).unwrap();
-    assert!(writer.add_path(&sub, stored()).is_err());
+    assert!(writer.add_path_with(&sub, stored()).is_err());
     drop(writer);
 
     let rar4 = dir.path().join("tinydir4.rar");
@@ -716,7 +744,7 @@ fn tiny_volume_size_rejects_directory_and_redirect_members() {
             .volume_size(16),
     )
     .unwrap();
-    assert!(writer.add_path(&sub, stored()).is_err());
+    assert!(writer.add_path_with(&sub, stored()).is_err());
     drop(writer);
 
     let redir = dir.path().join("tinyredir.rar");
@@ -724,7 +752,7 @@ fn tiny_volume_size_rejects_directory_and_redirect_members() {
         ArchiveWriter::create_with(&redir, WriterOptions::new().volume_size(16)).unwrap();
     assert!(
         writer
-            .add_redirect_member(RedirectMember::new(
+            .add_redirect(RedirectMember::new(
                 "link",
                 RedirectType::UnixSymlink,
                 "target.bin"
@@ -747,9 +775,9 @@ fn rar5_directory_header_rolls_to_a_fresh_volume() {
 
     let mut writer =
         ArchiveWriter::create_with(&base, WriterOptions::new().volume_size(volume_size)).unwrap();
-    writer.add_bytes("a.bin", &payload, stored()).unwrap();
+    writer.add_bytes_with("a.bin", &payload, stored()).unwrap();
     writer
-        .add_directory(&sub, "directory_with_a_long_name")
+        .add_directory_as(&sub, "directory_with_a_long_name")
         .unwrap();
     writer.finish().unwrap();
 
@@ -788,8 +816,10 @@ fn empty_member_survives_multivolume_store_write() {
 
     let mut writer =
         ArchiveWriter::create_with(&base, WriterOptions::new().volume_size(4096)).unwrap();
-    writer.add_bytes("first.bin", &payload, stored()).unwrap();
-    writer.add_path(&source, stored()).unwrap();
+    writer
+        .add_bytes_with("first.bin", &payload, stored())
+        .unwrap();
+    writer.add_path_with(&source, stored()).unwrap();
     writer.finish().unwrap();
 
     let mut reader = ArchiveReader::open(&base).unwrap();
@@ -827,8 +857,12 @@ fn split_member_first_chunk_after_a_volume_boundary_keeps_its_member() {
         let mut writer =
             ArchiveWriter::create_with(&base, WriterOptions::new().volume_size(volume_size))
                 .unwrap();
-        writer.add_bytes("first.bin", &first, stored()).unwrap();
-        writer.add_bytes("second.bin", &second, stored()).unwrap();
+        writer
+            .add_bytes_with("first.bin", &first, stored())
+            .unwrap();
+        writer
+            .add_bytes_with("second.bin", &second, stored())
+            .unwrap();
         writer.finish().unwrap();
 
         let mut reader = ArchiveReader::open(&base).unwrap();
@@ -870,7 +904,9 @@ fn header_encrypted_volumes_roundtrip_a_member_wider_than_a_size_tier() {
                 .volume_size(volume_size),
         )
         .unwrap();
-        writer.add_bytes("wide.bin", &payload, stored()).unwrap();
+        writer
+            .add_bytes_with("wide.bin", &payload, stored())
+            .unwrap();
         let report = writer.finish().unwrap();
         assert!(
             report.volume_paths().len() > 3,
@@ -898,13 +934,13 @@ fn redirect_member_builder_roundtrips_named_kind_and_time() {
     let modified = std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, 123_000_000);
     let mut writer = ArchiveWriter::create(&path).unwrap();
     writer
-        .add_redirect_member(
+        .add_redirect(
             RedirectMember::new("lnk.txt", RedirectType::UnixSymlink, "target.txt")
                 .with_mtime(1_700_000_000, Some(123_000_000)),
         )
         .unwrap();
     writer
-        .add_redirect_member(
+        .add_redirect(
             RedirectMember::new("hard.txt", RedirectType::Hardlink, "target.txt")
                 .with_size(42)
                 .with_modified_time(modified),
@@ -920,8 +956,8 @@ fn redirect_member_builder_roundtrips_named_kind_and_time() {
     let redirect = entry.redirect().expect("named redirect");
     assert_eq!(redirect.kind, RedirectType::UnixSymlink);
     assert_eq!(redirect.target, "target.txt");
-    assert_eq!(entry.mtime(), 1_700_000_000);
-    assert_eq!(entry.mtime_ns(), Some(123_000_000));
+    assert_eq!(entry.raw_mtime(), 1_700_000_000);
+    assert_eq!(entry.raw_mtime_ns(), Some(123_000_000));
     assert_eq!(entry.modified_time(), Some(modified));
 
     let hardlink = reader
@@ -931,7 +967,7 @@ fn redirect_member_builder_roundtrips_named_kind_and_time() {
     let redirect = hardlink.redirect().expect("named redirect");
     assert_eq!(redirect.kind, RedirectType::Hardlink);
     assert_eq!(redirect.target, "target.txt");
-    assert_eq!(hardlink.size(), 42);
+    assert_eq!(hardlink.unpacked_size(), 42);
     assert_eq!(hardlink.modified_time(), Some(modified));
 }
 
@@ -946,13 +982,15 @@ fn entry_time_accessors_match_normalized_components() {
         WriterOptions::new().save_ctime(true).save_atime(true),
     )
     .unwrap();
-    writer.add_path_as(&source, "timed.bin", stored()).unwrap();
+    writer
+        .add_path_as_with(&source, "timed.bin", stored())
+        .unwrap();
     writer.finish().unwrap();
 
     let reader = ArchiveReader::open(&path).unwrap();
     let entry = reader.entries().next().expect("one member");
-    let ctime = entry.ctime().expect("ctime recorded");
-    let atime = entry.atime().expect("atime recorded");
+    let ctime = entry.raw_ctime().expect("ctime recorded");
+    let atime = entry.raw_atime().expect("atime recorded");
     assert_eq!(
         entry.created_time(),
         Some(std::time::UNIX_EPOCH + std::time::Duration::new(ctime.0, ctime.1))
@@ -969,16 +1007,15 @@ fn archive_metadata_is_exposed_as_named_fields() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("meta.rar");
     let mut writer =
-        ArchiveWriter::create_with(&path, WriterOptions::new().save_archive_metadata(true))
-            .unwrap();
-    writer.add_bytes("a.txt", b"a", stored()).unwrap();
+        ArchiveWriter::create_with(&path, WriterOptions::new().save_archive_origin(true)).unwrap();
+    writer.add_bytes_with("a.txt", b"a", stored()).unwrap();
     writer.finish().unwrap();
 
     let mut reader = ArchiveReader::open(&path).unwrap();
-    let metadata = reader.archive_metadata().unwrap().expect("metadata saved");
+    let metadata = reader.archive_origin().unwrap().expect("metadata saved");
     assert_eq!(metadata.name, "meta.rar");
     let mut editor = rar_rs::ArchiveEditor::open(&path).unwrap();
-    assert_eq!(editor.archive_metadata().unwrap(), Some(metadata));
+    assert_eq!(editor.archive_origin().unwrap(), Some(metadata));
 }
 
 #[test]
@@ -986,21 +1023,23 @@ fn editor_can_save_archive_metadata_with_explicit_time() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("meta-time.rar");
     let mut writer = ArchiveWriter::create(&path).unwrap();
-    writer.add_bytes("a.txt", b"a", stored()).unwrap();
+    writer.add_bytes_with("a.txt", b"a", stored()).unwrap();
     writer.finish().unwrap();
 
     let pinned = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
     let mut editor = rar_rs::ArchiveEditor::open(&path).unwrap();
     let id = editor.entries().next().unwrap().id();
     let name = editor.entries().next().unwrap().name().to_string();
-    editor.save_archive_metadata_with_time(true, pinned);
     editor
-        .apply(rar_rs::EditPlan::new().rename(id, name))
+        .apply_with(
+            rar_rs::EditPlan::new().rename(id, name),
+            rar_rs::EditOptions::new().archive_origin_with_time(true, pinned),
+        )
         .unwrap();
     drop(editor);
 
     let mut reader = ArchiveReader::open(&path).unwrap();
-    let metadata = reader.archive_metadata().unwrap().expect("record saved");
+    let metadata = reader.archive_origin().unwrap().expect("record saved");
     assert_eq!(metadata.time, pinned);
 }
 
@@ -1009,7 +1048,7 @@ fn add_directory_path_uses_the_basename() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("dirs.rar");
     let mut writer = ArchiveWriter::create(&path).unwrap();
-    writer.add_directory_path(dir.path()).unwrap();
+    writer.add_directory(dir.path()).unwrap();
     writer.finish().unwrap();
 
     let reader = ArchiveReader::open(&path).unwrap();

@@ -62,7 +62,15 @@ fn main() {
         packed.len() as f64 * 100.0 / data.len() as f64,
         (packed.len() as f64 / packed_seq.len() as f64 - 1.0) * 100.0,
     );
-    let out = rar_rs::decode(&packed, level, data.len() as u64, DICT, None).unwrap();
+    let out = rar_rs::decode(
+        &packed,
+        rar_rs::DecodeOptions::new(
+            level,
+            data.len() as u64,
+            rar_rs::DictionarySize::from_rar5_log(DICT).unwrap(),
+        ),
+    )
+    .unwrap();
     assert_eq!(out, data, "mt decode mismatch");
     println!("decode OK (byte-identical)");
 }

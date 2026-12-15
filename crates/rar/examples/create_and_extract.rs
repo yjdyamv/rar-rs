@@ -16,12 +16,12 @@ fn main() -> rar_rs::RarResult<()> {
     std::fs::write(&source, b"hello from rar-rs\n")?;
     let archive = dir.join("example.rar");
     let mut writer = ArchiveWriter::create(&archive)?;
-    writer.add_path_as(
+    writer.add_path_as_with(
         &source,
         "hello.txt",
         EntryWriteOptions::new().compression_level(CompressionLevel::NORMAL),
     )?;
-    writer.add_bytes(
+    writer.add_bytes_with(
         "notes.txt",
         b"bonus member\n",
         EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
@@ -37,8 +37,8 @@ fn main() -> rar_rs::RarResult<()> {
         println!(
             "  {} ({} bytes, {} packed, {})",
             entry.name(),
-            entry.size(),
-            entry.compressed_size(),
+            entry.unpacked_size(),
+            entry.packed_size(),
             entry.method_name()
         );
     }

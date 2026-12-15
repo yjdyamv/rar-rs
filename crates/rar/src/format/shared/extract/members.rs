@@ -1,6 +1,6 @@
 //! Whole-archive and single-member extraction.
 //!
-//! [`extract_all_with_options`] picks the parallel path for large archives
+//! [`extract_all_with`] picks the parallel path for large archives
 //! when the memory budget allows, otherwise streams member by member;
 //! [`extract_entry`] is the shared per-member body.
 
@@ -261,6 +261,7 @@ where
 /// [`written`](Self::written) and friends individually. Not `Clone` either:
 /// a report owns its failures, and a failure cannot be duplicated.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct ExtractionReport {
     written: Vec<PathBuf>,
     skipped: Vec<PathBuf>,
@@ -278,6 +279,7 @@ pub struct ExtractionReport {
 /// in the report and borrow from it, or take it out with
 /// [`into_parts`](Self::into_parts).
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ExtractionFailure {
     /// The member's stored name, so a front end can name it without
     /// resolving an id against a reader that may already be gone.
@@ -406,6 +408,11 @@ impl ExtractionReport {
         self.failures
     }
 
+    /// Whether no member failed and none was refused for a create error.
+    pub fn is_ok(&self) -> bool {
+        self.failures.is_empty() && self.create_refused.is_empty()
+    }
+
     /// Whether this run extracted nothing at all.
     ///
     /// True for a genuinely empty archive and for a run whose every member
@@ -464,7 +471,7 @@ fn check_member_limits(
             ),
         ));
     }
-    if let Some(limit) = opts.max_unpacked_bytes
+    if let Some(limit) = opts.limits.max_unpacked_bytes
         && hdr.unpacked_size > limit
     {
         return Err(RarError::limit_exceeded(
@@ -504,9 +511,8 @@ pub(crate) fn start_progress(
 ) -> Option<std::sync::Arc<std::sync::Mutex<crate::write_progress::ProgressTracker>>> {
     let sink = on_progress?;
     let callback: crate::options::ExtractionCallback = Box::new(move |committed, total| {
-        if let Ok(mut guard) = sink.lock()
-            && let Some(callback) = guard.as_mut()
-        {
+        let mut guard = sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(callback) = guard.as_mut() {
             callback(committed, total);
         }
     });
@@ -522,7 +528,7 @@ pub(crate) fn start_progress(
 /// continue.
 ///
 /// Both extraction loops call this (the whole-archive one and the
-/// id-selected one behind [`crate::ArchiveReader::extract_ids_with_options`]), so
+/// id-selected one behind [`crate::ArchiveReader::extract_ids_with`]), so
 /// `Collect` cannot mean "abort" on one of them. A cancellation is the
 /// caller's own request, never a per-member failure, so it always aborts.
 pub(crate) fn record_member_outcome(
@@ -547,7 +553,7 @@ pub(crate) fn record_member_outcome(
             if landed && let Some(progress) = progress {
                 progress
                     .lock()
-                    .expect("progress lock")
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .report(member, size, size);
             }
             Ok(())
@@ -569,7 +575,7 @@ pub(crate) fn record_member_outcome(
 
 /// Extract all archive contents with explicit options, returning what was
 /// written and what the skip-existing policy left untouched.
-pub(crate) fn extract_all_with_options(
+pub(crate) fn extract_all_with(
     cx: &mut dyn Engine,
     dest_dir: impl AsRef<Path>,
     mut opts: crate::options::ExtractOptions,
@@ -585,13 +591,13 @@ pub(crate) fn extract_all_with_options(
         .iter()
         .map(|entry| entry.header.unpacked_size)
         .fold(0u64, u64::saturating_add);
-    let progress = start_progress(opts.on_progress.take(), total);
+    let progress = start_progress(opts.hooks.on_progress.take(), total);
 
     if let Some(report) = extract_all_parallel(cx, dest, opts.clone())? {
         return Ok(report);
     }
 
-    let mut budget = UnpackedSizeBudget::new(opts.max_total_unpacked_bytes);
+    let mut budget = UnpackedSizeBudget::new(opts.limits.max_total_unpacked_bytes);
     let mut report = ExtractionReport::default();
     let entries: Vec<_> = cx.entries().to_vec();
     for (index, entry) in entries.iter().enumerate() {
@@ -803,7 +809,7 @@ pub(crate) fn resolve_dest_path_with(
         member_name = corrected;
         create_corrected = Some(literal);
     }
-    let (dest_path, corrected) = if options.flat_paths {
+    let (dest_path, corrected) = if options.path_layout == crate::options::PathLayout::Flat {
         if is_directory_entry(entry) {
             return Ok(Destination::Extract {
                 path: dest_dir.to_path_buf(),
@@ -827,27 +833,18 @@ pub(crate) fn resolve_dest_path_with(
 
     // `-o-` (skip existing): members whose destination already exists
     // are left untouched.
-    if options.skip_existing && dest_path.exists() {
+    if options.existing_files == crate::options::ExistingFilePolicy::Skip && dest_path.exists() {
         return Ok(Destination::Skip(dest_path));
     }
 
-    // Interactive overwrite prompt (WinRAR's console mode): with an installed
-    // prompt and `prompt_overwrite`, ask about each existing file. Without a
-    // prompt installed the flag falls back to skipping, never a silent
-    // overwrite. Directories never prompt (an existing directory is a no-op),
-    // and `-or` (`auto_rename`) takes precedence as documented: with both set
-    // the member is renamed without asking.
-    if options.prompt_overwrite
-        && !options.auto_rename
+    // Interactive overwrite prompt (WinRAR's console mode): ask about each
+    // existing file. Directories never prompt (an existing directory is a
+    // no-op). Without answering overwrite, the destination is left alone.
+    if let crate::options::ExistingFilePolicy::Ask(prompt) = &options.existing_files
         && !is_directory_entry(entry)
         && dest_path.exists()
     {
-        let prompt = cx.read_ctx().overwrite_prompt.clone();
-        let choice = match prompt {
-            Some(prompt) => prompt(&dest_path),
-            None => crate::options::OverwriteChoice::Skip,
-        };
-        match choice {
+        match prompt(&dest_path) {
             crate::options::OverwriteChoice::Overwrite
             | crate::options::OverwriteChoice::OverwriteAll => {}
             crate::options::OverwriteChoice::Skip => {
@@ -867,7 +864,15 @@ pub(crate) fn resolve_dest_path_with(
     // `-f` / `-u` (freshen/update): only replace a destination that is
     // older than the archived member. A missing destination is skipped
     // by freshen and extracted by update.
-    if !is_directory_entry(entry) && (options.freshen || options.update) {
+    let freshen = matches!(
+        options.existing_files,
+        crate::options::ExistingFilePolicy::Freshen
+    );
+    let update = matches!(
+        options.existing_files,
+        crate::options::ExistingFilePolicy::Update
+    );
+    if !is_directory_entry(entry) && (freshen || update) {
         match fs::metadata(&dest_path) {
             Ok(meta) => {
                 let newer = match (
@@ -882,7 +887,7 @@ pub(crate) fn resolve_dest_path_with(
                 }
             }
             Err(_) => {
-                if options.freshen && !options.update {
+                if freshen && !update {
                     return Ok(Destination::Skip(dest_path));
                 }
             }
@@ -905,16 +910,14 @@ pub(crate) fn resolve_dest_path_with(
     if !is_directory_entry(entry)
         && !entry.is_redirect()
         && occupied_by_directory
-        && !options.skip_existing
-        && !options.prompt_overwrite
-        && !options.freshen
-        && !options.update
-        && !options.auto_rename
+        && options.existing_files == crate::options::ExistingFilePolicy::Overwrite
     {
         return Ok(Destination::CreateRefused(dest_path));
     }
     let mut dest_path = dest_path;
-    if options.auto_rename && !is_directory_entry(entry) {
+    if options.existing_files == crate::options::ExistingFilePolicy::Rename
+        && !is_directory_entry(entry)
+    {
         dest_path = next_free_name(&dest_path);
     }
     Ok(Destination::Extract {
@@ -1070,7 +1073,7 @@ fn extract_entry(
     };
 
     let keep_broken = cx.read_ctx().extract_options.keep_broken;
-    let bytes = cx.read_ctx().extract_options.on_member_bytes.clone();
+    let bytes = cx.read_ctx().extract_options.hooks.on_member_bytes.clone();
     let member_total = entry.header.unpacked_size;
     materialize_member_file(&dest_path, keep_broken, |file| {
         let mut counted = MemberByteCounter::new(file, bytes, idx, member_total);
@@ -1139,7 +1142,9 @@ const PARALLEL_PEAK_BUDGET: u64 = 512 * 1024 * 1024;
 /// Worker count the pool would use if the budget allowed it.
 #[cfg(feature = "parallel")]
 fn parallel_workers(opts: &crate::options::ExtractOptions) -> usize {
-    extraction_pool(opts.threads).current_num_threads().max(1)
+    extraction_pool(opts.threads.map(crate::options::ThreadCount::get))
+        .current_num_threads()
+        .max(1)
 }
 /// How many members may decode at once without exceeding the budget: the
 /// pre-read payloads stay resident for the whole run, so the remaining
@@ -1316,7 +1321,7 @@ fn decode_parallel_member(
     check_member_limits(hdr, opts)?;
     match payload {
         ParallelPayload::Modern(payload) => {
-            let _ = capped_dict_bytes(hdr, opts.max_dict_size)?;
+            let _ = capped_dict_bytes(hdr, opts.limits.max_dict_size)?;
             if hdr.packed_size != 0 || hdr.unpacked_size != 0 {
                 crate::format::rar5::payload::decode_member(hdr, payload, None, data)?;
             }
@@ -1379,9 +1384,12 @@ fn pool_plan<'a>(
     if !crate::format::shared::extract::supports_parallel_extract(cx)
         || count < PARALLEL_MIN_MEMBERS
         || cx.progress_slot().is_some()
-        || opts.on_progress.is_some()
-        || opts.on_member_bytes.is_some()
-        || opts.prompt_overwrite
+        || opts.hooks.on_progress.is_some()
+        || opts.hooks.on_member_bytes.is_some()
+        || matches!(
+            opts.existing_files,
+            crate::options::ExistingFilePolicy::Ask(_)
+        )
     {
         return None;
     }
@@ -1458,7 +1466,7 @@ pub(crate) fn extract_all_parallel(
             return Ok(None);
         };
         let total_unpacked = plan.unpacked;
-        if let Some(limit) = opts.max_total_unpacked_bytes
+        if let Some(limit) = opts.limits.max_total_unpacked_bytes
             && total_unpacked > limit
         {
             return Err(RarError::limit_exceeded(
@@ -1624,7 +1632,7 @@ pub(crate) fn verify_indices_parallel(
         };
         let live = plan.live;
         let total_unpacked = plan.unpacked;
-        if let Some(limit) = opts.max_total_unpacked_bytes
+        if let Some(limit) = opts.limits.max_total_unpacked_bytes
             && total_unpacked > limit
         {
             return Err(RarError::limit_exceeded(

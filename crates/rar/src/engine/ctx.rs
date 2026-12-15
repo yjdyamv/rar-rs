@@ -118,7 +118,7 @@ pub(crate) trait EngineState {
     /// Whether the container is the modern RAR5/RAR7 family (`Rar50Plus`).
     #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
     fn is_rar50_plus(&self) -> bool {
-        self.family() == ArchiveFamily::Rar50Plus
+        self.family() == ArchiveFamily::Rar5Plus
     }
 }
 

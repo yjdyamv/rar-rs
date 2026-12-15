@@ -1,4 +1,4 @@
-//! Recovery-volume fuzz target: streaming `repair_archive_path`, fabricated
+//! Recovery-volume fuzz target: streaming `repair_archive`, fabricated
 //! REV5 sets rebuilt through `rebuild_missing_volumes` (header CRC
 //! recomputed after mutation), and rev3 sets built with the public API and
 //! mutated at the trailer (CRC32 recomputed). Reaches the shard math and

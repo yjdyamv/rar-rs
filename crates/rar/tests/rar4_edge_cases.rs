@@ -205,10 +205,10 @@ mod rar4_edit_first_volume {
             )
             .unwrap();
             writer
-                .add_bytes("a.bin", &patterned(150_000, 251), stored())
+                .add_bytes_with("a.bin", &patterned(150_000, 251), stored())
                 .unwrap();
             writer
-                .add_bytes("b.bin", &patterned(150_000, 253), stored())
+                .add_bytes_with("b.bin", &patterned(150_000, 253), stored())
                 .unwrap();
             writer.finish().unwrap();
         }
@@ -353,9 +353,9 @@ mod rar4_edit_streaming {
                 WriterOptions::new().compression(ArchiveVersion::V29),
             )
             .unwrap();
-            writer.add_path(&member, stored()).unwrap();
+            writer.add_path_with(&member, stored()).unwrap();
             writer
-                .add_bytes("small.txt", b"small member", stored())
+                .add_bytes_with("small.txt", b"small member", stored())
                 .unwrap();
             writer.finish().unwrap();
         }
@@ -416,10 +416,10 @@ mod rar4_erase_multivolume {
             )
             .unwrap();
             writer
-                .add_bytes("a.bin", &patterned(150_000, 251), stored())
+                .add_bytes_with("a.bin", &patterned(150_000, 251), stored())
                 .unwrap();
             writer
-                .add_bytes("b.bin", &patterned(150_000, 253), stored())
+                .add_bytes_with("b.bin", &patterned(150_000, 253), stored())
                 .unwrap();
             writer.finish().unwrap();
         }
@@ -600,7 +600,7 @@ mod rar4_solid_store_fallback {
             .unwrap_or_else(|e| panic!("create {version} {case}: {e}"));
             for (name, data) in members {
                 archive
-                    .add_bytes(name, data, ewo(level))
+                    .add_bytes_with(name, data, ewo(level))
                     .unwrap_or_else(|e| panic!("add {version} {case} {name}: {e}"));
             }
             archive.finish().unwrap();
@@ -753,7 +753,7 @@ mod rar4_solid_repack_password {
         )
         .unwrap();
         for (name, data) in payloads {
-            writer.add_bytes(name, data, normal()).unwrap();
+            writer.add_bytes_with(name, data, normal()).unwrap();
         }
         writer.finish().unwrap();
     }
@@ -812,7 +812,7 @@ mod rar4_solid_repack_password {
         {
             let mut writer =
                 ArchiveWriter::append_with(&path, AppendOptions::new().password("secret")).unwrap();
-            writer.add_bytes("f3.bin", &f3, normal()).unwrap();
+            writer.add_bytes_with("f3.bin", &f3, normal()).unwrap();
             writer.finish().unwrap();
         }
 

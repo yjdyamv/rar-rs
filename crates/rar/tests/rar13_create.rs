@@ -45,14 +45,16 @@ fn rar13_create_roundtrips_stored_and_compressed_members() {
     let text = repetitive(b"the quick brown fox jumps over the lazy dog. ", 512);
 
     let mut writer = ArchiveWriter::create_with(&path, writer_options()).unwrap();
-    writer.add_bytes("store.bin", &stored, level(0)).unwrap();
+    writer
+        .add_bytes_with("store.bin", &stored, level(0))
+        .unwrap();
     for compression in 1..=5 {
         println!("compression level {compression}");
         writer
-            .add_bytes(&format!("c{compression}.txt"), &text, level(compression))
+            .add_bytes_with(&format!("c{compression}.txt"), &text, level(compression))
             .unwrap();
     }
-    writer.add_bytes("empty.bin", &[], level(5)).unwrap();
+    writer.add_bytes_with("empty.bin", &[], level(5)).unwrap();
     writer.finish().unwrap();
 
     let mut reader = ArchiveReader::open(&path).unwrap();
@@ -91,9 +93,9 @@ fn rar13_create_solid_chain_links_members() {
     let mut writer =
         ArchiveWriter::create_with(&path, writer_options().solid_mode(SolidMode::Continuous))
             .unwrap();
-    writer.add_bytes("a.txt", &first, level(5)).unwrap();
-    writer.add_bytes("b.txt", &second, level(5)).unwrap();
-    writer.add_bytes("c.txt", &third, level(5)).unwrap();
+    writer.add_bytes_with("a.txt", &first, level(5)).unwrap();
+    writer.add_bytes_with("b.txt", &second, level(5)).unwrap();
+    writer.add_bytes_with("c.txt", &third, level(5)).unwrap();
     writer.finish().unwrap();
 
     let mut reader = ArchiveReader::open(&path).unwrap();
@@ -117,9 +119,9 @@ fn rar13_create_directory_and_payload_order_roundtrip() {
 
     let mut writer = ArchiveWriter::create_with(&path, writer_options()).unwrap();
     writer
-        .add_bytes("SUB/INNER.TXT", b"inside\r\n", level(5))
+        .add_bytes_with("SUB/INNER.TXT", b"inside\r\n", level(5))
         .unwrap();
-    writer.add_directory(&subdir, "SUB").unwrap();
+    writer.add_directory_as(&subdir, "SUB").unwrap();
     writer.finish().unwrap();
 
     let mut reader = ArchiveReader::open(&path).unwrap();
@@ -142,7 +144,9 @@ fn rar13_create_archive_comment_is_stored_before_members() {
 
     let mut writer = ArchiveWriter::create_with(&path, writer_options()).unwrap();
     writer.set_archive_comment(comment.clone()).unwrap();
-    writer.add_bytes("a.txt", b"payload", level(5)).unwrap();
+    writer
+        .add_bytes_with("a.txt", b"payload", level(5))
+        .unwrap();
     writer.finish().unwrap();
 
     let mut reader = ArchiveReader::open(&path).unwrap();
@@ -172,9 +176,11 @@ fn rar13_create_encrypted_members_require_the_password() {
     let text = repetitive(b"encrypted payload; ", 200);
 
     let mut writer = ArchiveWriter::create_with(&path, writer_options().password("pw")).unwrap();
-    writer.add_bytes("secret.txt", &text, level(5)).unwrap();
     writer
-        .add_bytes("stored.txt", b"plaintext?", level(0))
+        .add_bytes_with("secret.txt", &text, level(5))
+        .unwrap();
+    writer
+        .add_bytes_with("stored.txt", b"plaintext?", level(0))
         .unwrap();
     writer.finish().unwrap();
 
@@ -236,8 +242,8 @@ fn rar13_multivolume_store_fills_volumes_exactly() {
 
     let mut writer =
         ArchiveWriter::create_with(&path, writer_options().volume_size(20_000)).unwrap();
-    writer.add_bytes("big.bin", &seed, level(0)).unwrap();
-    writer.add_bytes("tail.txt", &tail, level(5)).unwrap();
+    writer.add_bytes_with("big.bin", &seed, level(0)).unwrap();
+    writer.add_bytes_with("tail.txt", &tail, level(5)).unwrap();
     let report = writer.finish().unwrap();
 
     let volumes = report.volume_paths();
@@ -279,7 +285,7 @@ fn rar13_create_large_member_streams_compressed() {
     std::fs::write(&src, &payload).unwrap();
 
     let mut writer = ArchiveWriter::create_with(&path, writer_options()).unwrap();
-    writer.add_path(&src, level(5)).unwrap();
+    writer.add_path_with(&src, level(5)).unwrap();
     writer.finish().unwrap();
 
     let mut reader = ArchiveReader::open(&path).unwrap();
@@ -291,9 +297,9 @@ fn rar13_create_large_member_streams_compressed() {
         "a huge RAR13 member must stream compressed, not as STORE"
     );
     assert!(
-        entry.compressed_size() < size as u64 / 8,
+        entry.packed_size() < size as u64 / 8,
         "the streamed member must really compress ({} packed)",
-        entry.compressed_size()
+        entry.packed_size()
     );
     assert_eq!(reader.read_entry(id).unwrap(), payload);
 }
@@ -319,12 +325,12 @@ fn rar13_multivolume_large_member_streams_compressed() {
     // the streamed payload into several fragments.
     let probe_path = dir.path().join("probe.rar");
     let mut probe = ArchiveWriter::create_with(&probe_path, writer_options()).unwrap();
-    probe.add_path(&src, level(5)).unwrap();
+    probe.add_path_with(&src, level(5)).unwrap();
     probe.finish().unwrap();
     let packed = {
         let reader = ArchiveReader::open(&probe_path).unwrap();
         let id = reader.unique_entry("big.txt").unwrap();
-        reader.entry(id).unwrap().compressed_size()
+        reader.entry(id).unwrap().packed_size()
     };
     let volume_size = (packed / 3).clamp(64 * 1024, 4 * 1024 * 1024);
 
@@ -333,7 +339,7 @@ fn rar13_multivolume_large_member_streams_compressed() {
         writer_options().password("pw").volume_size(volume_size),
     )
     .unwrap();
-    writer.add_path(&src, level(5)).unwrap();
+    writer.add_path_with(&src, level(5)).unwrap();
     let report = writer.finish().unwrap();
     assert!(
         report.volume_paths().len() > 1,
@@ -345,11 +351,7 @@ fn rar13_multivolume_large_member_streams_compressed() {
     let id = reader.unique_entry("big.txt").unwrap();
     let entry = reader.entry(id).unwrap();
     assert_ne!(entry.method(), 0, "the split member must stay compressed");
-    assert_eq!(
-        entry.compressed_size(),
-        packed,
-        "packed size across volumes"
-    );
+    assert_eq!(entry.packed_size(), packed, "packed size across volumes");
     assert_eq!(reader.read_entry(id).unwrap(), payload);
 }
 
@@ -371,9 +373,9 @@ fn rar13_multivolume_solid_and_encrypted_roundtrip() {
             .volume_size(6_000),
     )
     .unwrap();
-    writer.add_bytes("a.txt", &first, level(5)).unwrap();
-    writer.add_bytes("b.txt", &second, level(5)).unwrap();
-    writer.add_bytes("c.txt", &third, level(5)).unwrap();
+    writer.add_bytes_with("a.txt", &first, level(5)).unwrap();
+    writer.add_bytes_with("b.txt", &second, level(5)).unwrap();
+    writer.add_bytes_with("c.txt", &third, level(5)).unwrap();
     let report = writer.finish().unwrap();
     assert!(report.volume_paths().len() >= 2);
 
@@ -406,11 +408,11 @@ fn rar13_multivolume_comment_directories_and_empty_members() {
     let mut writer =
         ArchiveWriter::create_with(&path, writer_options().volume_size(4_000)).unwrap();
     writer.set_archive_comment(comment.clone()).unwrap();
-    writer.add_bytes("first.txt", &data, level(5)).unwrap();
-    writer.add_bytes("empty.bin", &[], level(5)).unwrap();
+    writer.add_bytes_with("first.txt", &data, level(5)).unwrap();
+    writer.add_bytes_with("empty.bin", &[], level(5)).unwrap();
     let sub = dir.path().join("sub");
     std::fs::create_dir(&sub).unwrap();
-    writer.add_directory(&sub, "sub").unwrap();
+    writer.add_directory_as(&sub, "sub").unwrap();
     let report = writer.finish().unwrap();
     assert!(report.volume_paths().len() >= 2);
 
@@ -437,7 +439,7 @@ fn rar13_multivolume_rejects_sets_beyond_the_naming_limit() {
 
     let mut writer = ArchiveWriter::create_with(&path, writer_options().volume_size(64)).unwrap();
     let error = writer
-        .add_bytes("big.bin", &data, level(0))
+        .add_bytes_with("big.bin", &data, level(0))
         .expect_err("volume naming must be bounded");
     assert!(matches!(error, RarError::InvalidOption(_)), "{error:?}");
     assert!(!path.exists(), "a failed create must leave no archive");
@@ -454,7 +456,7 @@ fn rar13_multivolume_rejects_volumes_below_the_header_size() {
     let path = dir.path().join("tiny.rar");
     let mut writer = ArchiveWriter::create_with(&path, writer_options().volume_size(30)).unwrap();
     let error = writer
-        .add_bytes("member.bin", b"payload", level(0))
+        .add_bytes_with("member.bin", b"payload", level(0))
         .expect_err("volume size must fit a header");
     assert!(matches!(error, RarError::InvalidOption(_)), "{error:?}");
     assert!(!path.exists());
@@ -469,7 +471,7 @@ fn rar13_multivolume_rejects_a_memberless_first_volume() {
     let mut writer = ArchiveWriter::create_with(&path, writer_options().volume_size(130)).unwrap();
     writer.set_archive_comment(pseudo_random(100)).unwrap();
     let error = writer
-        .add_bytes("member.bin", b"payload", level(0))
+        .add_bytes_with("member.bin", b"payload", level(0))
         .expect_err("the first member must fit in volume 1");
     assert!(matches!(error, RarError::InvalidOption(_)), "{error:?}");
     assert!(!path.exists(), "a failed create must leave no archive");
@@ -495,10 +497,10 @@ fn rar13_solid_survives_store_and_directory_members() {
     let mut writer =
         ArchiveWriter::create_with(&path, writer_options().solid_mode(SolidMode::Continuous))
             .unwrap();
-    writer.add_bytes("a.txt", &first, level(5)).unwrap();
-    writer.add_bytes("b.bin", &stored, level(0)).unwrap();
-    writer.add_directory(&sub, "sub").unwrap();
-    writer.add_bytes("c.txt", &last, level(5)).unwrap();
+    writer.add_bytes_with("a.txt", &first, level(5)).unwrap();
+    writer.add_bytes_with("b.bin", &stored, level(0)).unwrap();
+    writer.add_directory_as(&sub, "sub").unwrap();
+    writer.add_bytes_with("c.txt", &last, level(5)).unwrap();
     writer.finish().unwrap();
 
     let mut reader = ArchiveReader::open(&path).unwrap();
@@ -513,7 +515,7 @@ fn rar13_append_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("append.rar");
     let mut writer = ArchiveWriter::create_with(&path, writer_options()).unwrap();
-    writer.add_bytes("a.txt", b"data", level(5)).unwrap();
+    writer.add_bytes_with("a.txt", b"data", level(5)).unwrap();
     writer.finish().unwrap();
 
     let error = ArchiveWriter::append(&path).unwrap_err();

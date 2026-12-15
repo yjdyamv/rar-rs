@@ -37,11 +37,17 @@ impl RarArchive {
         password: Option<&str>,
         strategy: crate::archive::open_options::ScanStrategy,
         max_kdf_strength: u8,
+        cancel: Option<crate::options::CancelToken>,
     ) -> RarResult<Self> {
         let path = path.as_ref();
         let mut archive =
             Self::new_for_mode(path.to_path_buf(), Mode::Read, password.map(Password::from));
-        archive.read_ctx_mut().extract_options.max_kdf_strength = max_kdf_strength;
+        archive.cancel = cancel.map(crate::options::CancelToken::into_arc);
+        archive
+            .read_ctx_mut()
+            .extract_options
+            .limits
+            .max_kdf_strength = max_kdf_strength;
         let opened = match strategy {
             crate::archive::open_options::ScanStrategy::Full => {
                 crate::format::shared::extract::open::open_read(&mut archive)
@@ -62,7 +68,7 @@ impl RarArchive {
     /// that still parse. Used by `rar r`'s reconstruct fallback; other
     /// families are rejected (see `open_read_salvage`).
     pub(crate) fn open_salvage(path: impl AsRef<Path>, password: Option<&str>) -> RarResult<Self> {
-        Self::open_salvage_with(path, password, crate::MAX_KDF_STRENGTH)
+        Self::open_salvage_with(path, password, crate::MAX_KDF_STRENGTH, None)
     }
 
     /// [`Self::open_salvage`] with the header-key derivation ceiling installed
@@ -71,11 +77,17 @@ impl RarArchive {
         path: impl AsRef<Path>,
         password: Option<&str>,
         max_kdf_strength: u8,
+        cancel: Option<crate::options::CancelToken>,
     ) -> RarResult<Self> {
         let path = path.as_ref();
         let mut archive =
             Self::new_for_mode(path.to_path_buf(), Mode::Read, password.map(Password::from));
-        archive.read_ctx_mut().extract_options.max_kdf_strength = max_kdf_strength;
+        archive.cancel = cancel.map(crate::options::CancelToken::into_arc);
+        archive
+            .read_ctx_mut()
+            .extract_options
+            .limits
+            .max_kdf_strength = max_kdf_strength;
         crate::format::shared::extract::open::open_read_salvage(&mut archive)
             .map_err(|error| with_io_path("open", path, error))?;
         Ok(archive)
@@ -160,51 +172,59 @@ impl RarArchive {
         password: &str,
         volume_size: Option<u64>,
     ) -> RarResult<Self> {
-        Self::open_append_options(
-            path,
-            password,
+        let settings = crate::options::AppendSettings {
+            password: (!password.is_empty()).then(|| Password::from(password)),
             volume_size,
-            false,
-            false,
-            false,
-            true,
-            false,
-        )
+            save_mtime: true,
+            ..Default::default()
+        };
+        Self::open_append_options(path, settings)
     }
 
     /// Like [`Self::open_append_rewrite`], also carrying the `-ams` flag into
     /// the write context before the append prepares its staged rewrite (a
     /// volume set is rebuilt inside `prepare_append`).
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_append_options(
         path: impl AsRef<Path>,
-        password: &str,
-        volume_size: Option<u64>,
-        save_archive_metadata: bool,
-        save_ctime: bool,
-        save_atime: bool,
-        save_mtime: bool,
-        time_precision_seconds: bool,
+        settings: crate::options::AppendSettings,
     ) -> RarResult<Self> {
-        if volume_size == Some(0) {
+        if settings.volume_size == Some(0) {
             return Err(RarError::invalid_option(
                 "volume size must be greater than zero",
             ));
         }
-        let pw = if password.is_empty() {
-            None
-        } else {
-            Some(Password::from(password))
-        };
-        let mut archive = Self::new_for_mode(path.as_ref().to_path_buf(), Mode::Append, pw);
-        archive.write_ctx_mut().meta.save_archive_metadata = save_archive_metadata;
-        archive.write_ctx_mut().meta.ctime = save_ctime;
-        archive.write_ctx_mut().meta.atime = save_atime;
-        archive.write_ctx_mut().meta.mtime = save_mtime;
-        archive.write_ctx_mut().meta.time_precision_seconds = time_precision_seconds;
-        archive.write_ctx_mut().append_volume_size = volume_size;
-        let appended = crate::format::shared::extract::open::open_read(&mut archive)
-            .and_then(|()| archive.prepare_append());
+        let mut archive = Self::new_for_mode(
+            path.as_ref().to_path_buf(),
+            Mode::Append,
+            settings.password.clone(),
+        );
+        {
+            let write = archive
+                .write
+                .as_mut()
+                .ok_or_else(|| RarError::invalid_state("write context is not available"))?;
+            write.meta.save_archive_metadata = settings.save_archive_metadata;
+            write.meta.archive_metadata_time = settings.archive_metadata_time;
+            write.meta.archive_metadata_base = settings.archive_metadata_base.clone();
+            write.meta.ctime = settings.save_ctime;
+            write.meta.atime = settings.save_atime;
+            write.meta.mtime = settings.save_mtime;
+            write.meta.time_precision_seconds = settings.time_precision_seconds;
+            write.meta.owner = settings.save_owner;
+            write.meta.streams = settings.save_streams;
+            write.meta.ignore_attributes = settings.ignore_attributes;
+            write.meta.blake2 = settings.blake2;
+            write.compression.filters = settings.filters;
+            write.append_volume_size = settings.volume_size;
+        }
+        let appended =
+            crate::format::shared::extract::open::open_read(&mut archive).and_then(|()| {
+                crate::archive::create::validate_append_settings(
+                    archive.container_version(),
+                    &settings,
+                )?;
+                archive.prepare_append()
+            });
         if let Err(error) = appended {
             archive.abort();
             return Err(with_io_path("append", &archive.path, error));

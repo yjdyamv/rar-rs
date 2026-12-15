@@ -208,7 +208,7 @@ fn write_with_our_writer(version: ArchiveVersion, name: &str) -> tempfile::TempD
     let mut writer =
         ArchiveWriter::create_with(&path, WriterOptions::new().compression(version)).unwrap();
     writer
-        .add_bytes(name, &generate::payload("text.txt"), Default::default())
+        .add_bytes_with(name, &generate::payload("text.txt"), Default::default())
         .unwrap();
     writer.finish().unwrap();
     dir

@@ -20,7 +20,7 @@
 //! axis: `v15`–`v36` always live in the legacy `Rar!\x1a\x07\x00` (7-byte
 //! signature, fixed-width headers) container, `v50`/`v70` in the modern
 //! 8-byte-signature RAR5 container. Readers report a version per member
-//! ([`crate::ArchiveEntry::version`]); writers select the version on the
+//! ([`crate::EntryMetadata::version`]); writers select the version on the
 //! writer options ([`crate::WriterOptions::compression`] /
 //! `CreateOptions::compression`). `v14`, `v15`, `v20`, `v29`, `v50` and
 //! `v70` are writable; `v26` (same RAR20 codec as `v20`, read-only) and
@@ -34,6 +34,54 @@
 //! The `v15`/`v20` writers cover the same feature set as the `v29` pipeline
 //! (solid chains, `-p` member encryption and `-hp` header encryption;
 //! 2026-09).
+
+/// Which container family an archive belongs to.
+///
+/// This vocabulary lives with [`ArchiveVersion`] because the container is
+/// derived from the version's family entry rather than tracked as a second
+/// independent axis. [`crate::detect::ArchiveFamily`] is a re-export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ArchiveFamily {
+    /// The RAR 1.3/1.4 container (`RE~^`).
+    Rar13To14,
+    /// The RAR 1.5–4.x container (7-byte `Rar!\x1a\x07\x00`).
+    Rar15To40,
+    /// The RAR5/RAR7 container (8-byte `Rar!\x1a\x07\x01\x00`).
+    Rar5Plus,
+}
+
+/// The member codec family selected by an [`ArchiveVersion`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Codec {
+    /// RAR 1.3/1.4 Unpack15.
+    Rar13,
+    /// RAR 1.5 adaptive-Huffman LZ.
+    Rar15,
+    /// RAR 2.x LZSS + Huffman (shared by v20 and v26).
+    Rar20,
+    /// RAR 3.x/4.x LZSS + Huffman + PPMd (shared by v29 and v36).
+    Rar29,
+    /// RAR5 v50 LZSS + Huffman.
+    Rar50,
+    /// RAR7 v70 LZSS + Huffman with the 80-entry distance table.
+    Rar70,
+}
+
+impl Codec {
+    /// Stable short name of the codec family.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rar13 => "rar13",
+            Self::Rar15 => "rar15",
+            Self::Rar20 => "rar20",
+            Self::Rar29 => "rar29",
+            Self::Rar50 => "rar50",
+            Self::Rar70 => "rar70",
+        }
+    }
+}
 
 /// A member compression version in the archive version table.
 ///
@@ -103,9 +151,30 @@ impl ArchiveVersion {
         }
     }
 
+    /// The container family this version lives in.
+    pub const fn family(self) -> ArchiveFamily {
+        match self {
+            Self::V14 => ArchiveFamily::Rar13To14,
+            Self::V15 | Self::V20 | Self::V26 | Self::V29 | Self::V36 => ArchiveFamily::Rar15To40,
+            Self::V50 | Self::V70 => ArchiveFamily::Rar5Plus,
+        }
+    }
+
+    /// The member codec family this version selects.
+    pub const fn codec(self) -> Codec {
+        match self {
+            Self::V14 => Codec::Rar13,
+            Self::V15 => Codec::Rar15,
+            Self::V20 | Self::V26 => Codec::Rar20,
+            Self::V29 | Self::V36 => Codec::Rar29,
+            Self::V50 => Codec::Rar50,
+            Self::V70 => Codec::Rar70,
+        }
+    }
+
     /// Whether this version lives in the RAR 1.3/1.4 (`RE~^`) container.
     pub const fn is_rar13(self) -> bool {
-        matches!(self, Self::V14)
+        matches!(self.family(), ArchiveFamily::Rar13To14)
     }
 
     /// Whether the archive comment lives *inside* the main header (a nested
@@ -124,28 +193,19 @@ impl ArchiveVersion {
     /// family; see [`Self::is_rar13`] for the DOS-era container and
     /// [`Self::is_rar13_to40`] for either old container.
     pub const fn is_rar15_to40(self) -> bool {
-        matches!(
-            self,
-            Self::V15 | Self::V20 | Self::V26 | Self::V29 | Self::V36
-        )
-    }
-
-    /// Deprecated alias for [`Self::is_rar15_to40`] (RAR 1.5–4.x only).
-    #[deprecated(note = "use `is_rar15_to40()` for the RAR 1.5–4.x container")]
-    pub const fn is_legacy(self) -> bool {
-        self.is_rar15_to40()
+        matches!(self.family(), ArchiveFamily::Rar15To40)
     }
 
     /// Whether this version lives in any RAR 1.3–4.x container: the DOS-era
     /// RAR 1.3/1.4 (`RE~^`) or the RAR 1.5–4.x (`Rar!\x1a\x07\x00`) family.
     pub const fn is_rar13_to40(self) -> bool {
-        self.is_rar13() || self.is_rar15_to40()
+        !matches!(self.family(), ArchiveFamily::Rar5Plus)
     }
 
     /// Whether this version lives in the modern RAR5/RAR7 container
-    /// (`v50`/`v70`), matching `ArchiveFamily::Rar50Plus`.
+    /// (`v50`/`v70`).
     pub const fn is_rar50_plus(self) -> bool {
-        !self.is_rar13_to40()
+        matches!(self.family(), ArchiveFamily::Rar5Plus)
     }
 
     /// Whether the version is writable with the current writers: `v14`
@@ -181,12 +241,6 @@ impl ArchiveVersion {
         matches!(self, ArchiveVersion::V70)
     }
 
-    /// Deprecated alias for [`Self::uses_rar7_distance_table`].
-    #[deprecated(note = "use `uses_rar7_distance_table()` for the v70/RAR7 distance table")]
-    pub const fn uses_extra_dist(self) -> bool {
-        self.uses_rar7_distance_table()
-    }
-
     /// Map a legacy member `unp_ver` field (`15`/`20`/`26`/`29`/`36`) onto
     /// the version table, or `None` for an unknown value.
     pub const fn from_unp_ver(unp_ver: u8) -> Option<Self> {
@@ -211,12 +265,6 @@ impl ArchiveVersion {
         } else {
             ArchiveVersion::V50
         }
-    }
-
-    /// Deprecated alias for [`Self::v50_or_v70`].
-    #[deprecated(note = "use `v50_or_v70(is_v70)` for the RAR5-container version")]
-    pub const fn from_v70(is_v70: bool) -> Self {
-        Self::v50_or_v70(is_v70)
     }
 }
 

@@ -1,21 +1,21 @@
 //! Locks the construction ergonomics of the types a caller builds.
 //!
-//! Input options with `pub` fields are built with functional update
-//! (`Type { ..Default::default() }`), as the `ExtractOptions` `# Stability`
-//! section and `docs/PITFALLS.md` describe. `#[non_exhaustive]` would forbid
-//! that syntax (E0639) from every other crate; input enums stay exhaustively
-//! matchable so a new variant is a compiler error at the caller's switch.
-//! Sealing belongs on data the library returns (`FileHeader`, `StreamInfo`,
-//! reports) and on error enums, not on what the caller hands in.
+//! Operation options (Open/Extract/Writer/Append/Edit/Recovery) are opaque
+//! builders: private fields, `Default`/`new()`, and chainable setters so new
+//! policies stay source-compatible. Fixed value types keep public fields and
+//! functional update (`Type { ..Default::default() }`). Input enums stay
+//! exhaustively matchable so a new variant is a compiler error at the caller's
+//! switch; returned data and errors stay `#[non_exhaustive]`.
 
 use rar_rs::*;
 
 #[test]
-fn input_options_use_functional_update() {
-    let extract = ExtractOptions {
-        threads: Some(2),
-        ..ExtractOptions::default()
-    };
+fn operation_options_are_builders_and_value_types_keep_functional_update() {
+    let extract = ExtractOptions::new()
+        .thread_count(ThreadCount::from(2))
+        .existing_files(ExistingFilePolicy::Skip)
+        .path_layout(PathLayout::Flat)
+        .unlimited_unpacked_bytes();
     let filter = FilterOptions {
         delta: FilterMode::Disabled,
         ..FilterOptions::default()
@@ -28,16 +28,39 @@ fn input_options_use_functional_update() {
         method: 3,
         ..EncodeOptions::default()
     };
-    // The writer-side options are sealed the other way: private fields and
-    // builder methods, so a new field cannot break a caller's literal either.
     let entry = EntryWriteOptions::new().compression_level(CompressionLevel::GOOD);
+    let writer = WriterOptions::new()
+        .time_precision(TimePrecision::Seconds)
+        .with_cancel(CancelToken::new());
+    let read = ReadOptions::new()
+        .unlimited_unpacked_bytes()
+        .max_metadata_bytes(Some(1 << 20));
+    let edit = EditOptions::new().with_cancel(CancelToken::new());
+    let append = AppendOptions::new()
+        .save_archive_origin(true)
+        .with_progress(|_, _| {});
+    let recovery = RecoveryOptions::new()
+        .without_password()
+        .with_cancel(CancelToken::new());
+    let decode = DecodeOptions::new(3, 1024, DictionarySize::from_rar5_log(4).unwrap());
 
-    assert_eq!(extract.threads, Some(2));
+    let rendered = format!("{extract:?} {writer:?} {read:?} {edit:?} {append:?} {recovery:?}");
+    assert_eq!(decode.method, 3);
+    assert_eq!(decode.unpacked_size, 1024);
+    assert_eq!(decode.dict_size_log, 4);
+    assert!(rendered.contains("path_layout: Flat"), "{rendered}");
+    assert!(rendered.contains("existing_files: Skip"), "{rendered}");
+    assert!(rendered.contains("time_precision"), "{rendered}");
     assert_eq!(filter.delta, FilterMode::Disabled);
     assert!(motw.all_fields);
     assert_eq!(encode.method, 3);
     assert_eq!(entry.level(), CompressionLevel::GOOD);
     assert_eq!(u8::from(CompressionLevel::GOOD), 4);
+    assert_eq!(
+        "4".parse::<CompressionLevel>().unwrap(),
+        CompressionLevel::GOOD
+    );
+    assert_eq!(CompressionLevel::GOOD.to_string(), "4");
     assert_eq!(
         usize::from(ThreadCount::from(4)),
         4,
@@ -74,6 +97,16 @@ fn input_enums_are_exhaustively_matchable() {
             ExtractErrorPolicy::Collect => false,
         }
     }
+    fn existing(p: ExistingFilePolicy) -> bool {
+        match p {
+            ExistingFilePolicy::Overwrite => true,
+            ExistingFilePolicy::Skip => false,
+            ExistingFilePolicy::Rename => false,
+            ExistingFilePolicy::Freshen => false,
+            ExistingFilePolicy::Update => false,
+            ExistingFilePolicy::Ask(_) => false,
+        }
+    }
     fn solid(s: SolidMode) -> u8 {
         match s {
             SolidMode::Disabled => 0,
@@ -92,6 +125,7 @@ fn input_enums_are_exhaustively_matchable() {
 
     assert_eq!(version(ArchiveVersion::V50), "5.0");
     assert!(policy(ExtractErrorPolicy::Abort));
+    assert!(existing(ExistingFilePolicy::Overwrite));
     assert_eq!(solid(SolidMode::Disabled), 0);
     assert_eq!(scan(ScanStrategy::Full), 0);
 }

@@ -416,7 +416,7 @@ fn write_own(
     let level = EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3).ok()?);
     for name in names {
         let data = generate::payload(name);
-        if writer.add_bytes(name, &data, level).is_err() {
+        if writer.add_bytes_with(name, &data, level).is_err() {
             return None;
         }
     }

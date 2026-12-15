@@ -671,7 +671,7 @@ fn ours(case: &Case, dir: &Path) -> Vec<u8> {
     for member in case.members {
         let src = sample(dir, member);
         writer
-            .add_path_as(
+            .add_path_as_with(
                 &src,
                 member,
                 EntryWriteOptions::new().compression_level(case.level),
@@ -1371,7 +1371,7 @@ fn our_volume_set_with(
     )
     .unwrap();
     writer
-        .add_path_as(
+        .add_path_as_with(
             &src,
             member,
             EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
@@ -1544,7 +1544,7 @@ fn check_recovery_volumes(
     )
     .unwrap();
     writer
-        .add_path_as(
+        .add_path_as_with(
             &src,
             member,
             EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
@@ -1755,7 +1755,7 @@ fn locator_width_follows_official_size_tiers() {
         )
         .unwrap();
         writer
-            .add_path_as(
+            .add_path_as_with(
                 &src,
                 member,
                 EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
@@ -1820,7 +1820,7 @@ fn quick_open_automatic_matches_official() {
         )
         .unwrap();
         writer
-            .add_path_as(
+            .add_path_as_with(
                 &src,
                 member,
                 EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
@@ -2042,7 +2042,7 @@ fn edits_rebuild_the_quick_open_record() {
     for member in members {
         let src = sample(dir.path(), member);
         writer
-            .add_path_as(&src, member, EntryWriteOptions::new())
+            .add_path_as_with(&src, member, EntryWriteOptions::new())
             .unwrap();
     }
     writer.finish().unwrap();
@@ -2064,7 +2064,7 @@ fn edits_rebuild_the_quick_open_record() {
     let mut writer = ArchiveWriter::append(&archive).unwrap();
     let added = sample(dir.path(), "data.bin");
     writer
-        .add_path_as(&added, "data.bin", EntryWriteOptions::new())
+        .add_path_as_with(&added, "data.bin", EntryWriteOptions::new())
         .unwrap();
     writer.finish().unwrap();
     assert_eq!(
@@ -2085,7 +2085,7 @@ fn edits_do_not_invent_a_quick_open_record() {
     for member in ["text.txt", "noise.bin"] {
         let src = sample(dir.path(), member);
         writer
-            .add_path_as(&src, member, EntryWriteOptions::new())
+            .add_path_as_with(&src, member, EntryWriteOptions::new())
             .unwrap();
     }
     writer.finish().unwrap();

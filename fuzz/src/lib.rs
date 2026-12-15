@@ -117,7 +117,7 @@ fn build_seed(version: ArchiveVersion, level: u8, recovery_percent: Option<u8>) 
         .enumerate()
     {
         writer
-            .add_bytes(name, &seed_payload(index), entry)
+            .add_bytes_with(name, &seed_payload(index), entry)
             .expect("add seed member");
     }
     writer.finish().expect("finish seed archive");
@@ -292,23 +292,25 @@ pub fn parse(data: &[u8]) {
     let path = dir.path().join("in.rar");
     let _ = std::fs::write(&path, data);
 
-    let opts = rar_rs::ExtractOptions {
-        safe_paths: true,
-        max_unpacked_bytes: Some(64 * 1024 * 1024),
-        max_total_unpacked_bytes: Some(128 * 1024 * 1024),
-        max_dict_size: Some(rar_rs::ExtractOptions::DEFAULT_MAX_DICT_SIZE),
-        ..Default::default()
-    };
+    let opts = rar_rs::ExtractOptions::new()
+        .safe_paths(true)
+        .max_unpacked_bytes(Some(64 * 1024 * 1024))
+        .max_total_unpacked_bytes(Some(128 * 1024 * 1024))
+        .max_dict_size(Some(rar_rs::ExtractOptions::DEFAULT_MAX_DICT_SIZE));
+    let read_opts = rar_rs::ReadOptions::new()
+        .max_unpacked_bytes(Some(64 * 1024 * 1024))
+        .max_total_unpacked_bytes(Some(128 * 1024 * 1024))
+        .max_dict_size(Some(rar_rs::ReadOptions::DEFAULT_MAX_DICT_SIZE));
 
     // Plain read path: scan + list + read every member + extract all.
     if let Ok(mut a) = rar_rs::ArchiveReader::open(&path) {
         let names: Vec<String> = a.entries().map(|e| e.name().to_string()).collect();
         for name in &names {
             if let Some(id) = a.entries_named(name).next().map(|e| e.id()) {
-                let _ = a.read_entry_with_options(id, opts.clone());
+                let _ = a.read_entry_with(id, read_opts.clone());
             }
         }
-        let _ = a.extract_all_with_options(dir.path().join("x"), opts.clone());
+        let _ = a.extract_all_with(dir.path().join("x"), opts.clone());
     }
     // Password path: also walks the header-encryption scan. A random
     // input almost never forms a valid block envelope, so the KDF is
@@ -317,7 +319,7 @@ pub fn parse(data: &[u8]) {
     if let Ok(mut a) =
         rar_rs::ArchiveReader::open_with(&path, rar_rs::OpenOptions::new().password("fuzz"))
     {
-        let _ = a.extract_all_with_options(dir.path().join("y"), opts);
+        let _ = a.extract_all_with(dir.path().join("y"), opts);
     }
 
     let _ = rar_rs::sfx_offset_of(data);
@@ -491,7 +493,7 @@ pub fn write_roundtrip(data: &[u8]) {
         };
         let entry_opts = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(level).unwrap());
-        rar.add_bytes(name, payload, entry_opts)
+        rar.add_bytes_with(name, payload, entry_opts)
             .unwrap_or_else(|err| panic!("add_bytes({name}) failed: {err}"));
     }
     rar.finish()
@@ -618,9 +620,9 @@ pub fn rewrite(data: &[u8]) {
         .unwrap();
         let lv3 = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
-        rar.add_bytes("a.bin", a, lv3).unwrap();
-        rar.add_bytes("b.bin", b, lv3).unwrap();
-        rar.add_bytes("c.bin", c, lv3).unwrap();
+        rar.add_bytes_with("a.bin", a, lv3).unwrap();
+        rar.add_bytes_with("b.bin", b, lv3).unwrap();
+        rar.add_bytes_with("c.bin", c, lv3).unwrap();
         rar.finish().unwrap();
     }
 
@@ -654,7 +656,7 @@ pub fn rewrite(data: &[u8]) {
             rar_rs::ArchiveWriter::append_with(&path, rar_rs::AppendOptions::default()).unwrap();
         let opts = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0).unwrap());
-        rar.add_bytes("d.bin", d, opts).unwrap();
+        rar.add_bytes_with("d.bin", d, opts).unwrap();
         rar.finish().unwrap();
         expected.push(("d.bin", d));
         verify_members(&path, &expected);
@@ -749,7 +751,7 @@ pub fn crypto(data: &[u8]) {
 pub fn recovery(data: &[u8]) {
     // Inline recovery record: parse + repair (allocations bounded by the
     // input length — chunk sizes must fit inside the input).
-    let _ = rar_rs::repair_archive(data);
+    let _ = rar_rs::repair_archive_bytes(data);
 
     if !data.is_empty() {
         // Build real `{RB}` recovery data over the input at a bounded
@@ -760,10 +762,10 @@ pub fn recovery(data: &[u8]) {
         if let Ok(rr) = rar_rs::wire::build_structural_inline_recovery_data(data, pct) {
             let mut full = data.to_vec();
             full.extend_from_slice(&rr);
-            let _ = rar_rs::repair_archive(&full);
+            let _ = rar_rs::repair_archive_bytes(&full);
             let bit = (data[0] as usize) % data.len();
             full[bit] ^= 0xFF;
-            let _ = rar_rs::repair_archive(&full);
+            let _ = rar_rs::repair_archive_bytes(&full);
         }
     }
 
@@ -777,16 +779,16 @@ pub fn recovery(data: &[u8]) {
     let prefix = &corpus_winrar()[..prefix_len.min(corpus_winrar().len())];
     let pct = u64::from(data.first().copied().unwrap_or(2) % 20) + 1;
     for (case, _) in structured::inline_rr_cases(prefix, pct, &mut rng) {
-        let _ = rar_rs::repair_archive(&case);
+        let _ = rar_rs::repair_archive_bytes(&case);
     }
 
     // A genuine WinRAR-produced RR archive: repair it, then mutate the real
     // chunk fields/states with the CRC recomputed. Gated on a larger input
     // so the per-iteration cost stays close to the raw loop's.
     if data.len() >= 256 {
-        let _ = rar_rs::repair_archive(corpus_rr());
+        let _ = rar_rs::repair_archive_bytes(corpus_rr());
         for (case, _) in structured::rr_archive_mutations(corpus_rr(), &mut rng) {
-            let _ = rar_rs::repair_archive(&case);
+            let _ = rar_rs::repair_archive_bytes(&case);
         }
     }
 
@@ -803,7 +805,7 @@ pub fn recovery(data: &[u8]) {
     }
 }
 
-/// Recovery-volume / streaming-repair surface: `repair_archive_path` on a
+/// Recovery-volume / streaming-repair surface: `repair_archive` on a
 /// structured inline record, fabricated REV5 sets driven through
 /// `rebuild_missing_volumes` (header CRC recomputed after mutation), and
 /// rev3 `.rev` sets built with the public API and mutated at the trailer
@@ -824,7 +826,7 @@ pub fn rev(data: &[u8]) {
         let src = dir.path().join("inline.rar");
         let dst = dir.path().join("inline.fixed.rar");
         if std::fs::write(&src, &cases[pick].0).is_ok() {
-            let _ = rar_rs::repair_archive_path(&src, &dst);
+            let _ = rar_rs::repair_archive(&src, &dst);
         }
     }
 
@@ -951,12 +953,9 @@ pub fn legacy(data: &[u8]) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("in.rar");
     let fixed = dir.path().join("fixed.rar");
-    let opts = rar_rs::ExtractOptions {
-        safe_paths: true,
-        max_unpacked_bytes: Some(8 * 1024 * 1024),
-        max_total_unpacked_bytes: Some(16 * 1024 * 1024),
-        ..Default::default()
-    };
+    let read_opts = rar_rs::ReadOptions::new()
+        .max_unpacked_bytes(Some(8 * 1024 * 1024))
+        .max_total_unpacked_bytes(Some(16 * 1024 * 1024));
 
     // Round-robin the per-input case budget across seeds: with a single
     // shared budget the first two seeds' ~64 cases consumed everything, so
@@ -993,14 +992,14 @@ pub fn legacy(data: &[u8]) {
                     .collect();
                 for name in names.iter().take(4) {
                     if let Some(id) = reader.entries_named(name).next().map(|entry| entry.id()) {
-                        let _ = reader.read_entry_with_options(id, opts.clone());
+                        let _ = reader.read_entry_with(id, read_opts.clone());
                     }
                 }
             }
             // The RAR 2.5 `PROTECT_HEAD` seed exercises the legacy
             // recovery scan/repair on the mutated header stream.
             if corpus_legacy()[seed_index].starts_with(b"Rar!\x1a\x07\x00") {
-                let _ = rar_rs::repair_legacy_archive_path(&path, &fixed);
+                let _ = rar_rs::repair_archive(&path, &fixed);
             }
         }
         if !progressed {

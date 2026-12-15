@@ -44,12 +44,12 @@ pub(crate) fn apply_length_bonus(length: u32, dist: u64) -> u32 {
 // to plan around. Everything else below is crate plumbing kept importable for
 // the archive code and the tests; the parallel entry points are reachable only
 // through [`crate::internal`].
-pub use decode::{decode, decode_standalone};
+pub use decode::{DecodeOptions, DecoderState, decode};
 pub use encode::{
     DEFAULT_CHUNK_SIZE, EncodeOptions, MAX_FILTER_BLOCK_LENGTH, encode, encode_chunked,
 };
 
-pub(crate) use decode::{DecodeOptions, DecoderState, decode_to_writer};
+pub(crate) use decode::{decode_standalone, decode_to_writer};
 pub(crate) use encode::EncodeSpec;
 #[cfg(feature = "parallel")]
 pub(crate) use encode::encode_chunked_mt_with_progress;
@@ -108,7 +108,7 @@ pub(crate) const COMP_METHOD_NORMAL: u8 = 3;
 pub(crate) const COMP_METHOD_BEST: u8 = 5;
 
 /// Display name of a compression-method byte, for the public
-/// `ArchiveEntry::method_name` accessor. Same vocabulary as the
+/// `EntryMetadata::method_name` accessor. Same vocabulary as the
 /// `COMP_METHOD_*` values above, so it lives with them.
 pub fn method_name(method: u8) -> &'static str {
     match method {

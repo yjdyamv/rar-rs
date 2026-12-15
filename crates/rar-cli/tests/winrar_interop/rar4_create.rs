@@ -139,9 +139,9 @@ fn winrar_validates_our_legacy_version_writers() {
                     .unwrap();
             let opts = EntryWriteOptions::new()
                 .compression_level(CompressionLevel::try_from(3u8).unwrap());
-            rar.add_bytes("text.txt", &text, opts).unwrap();
-            rar.add_bytes("run.bin", &run, opts).unwrap();
-            rar.add_bytes("pcm.bin", &pcm, opts).unwrap();
+            rar.add_bytes_with("text.txt", &text, opts).unwrap();
+            rar.add_bytes_with("run.bin", &run, opts).unwrap();
+            rar.add_bytes_with("pcm.bin", &pcm, opts).unwrap();
             rar.finish().unwrap();
         }
 

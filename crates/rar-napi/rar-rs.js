@@ -36,6 +36,8 @@ const RAR_ERROR_CODES = Object.freeze([
   'cancelled',
   'wrong_password',
   'create',
+  'no_recovery_record',
+  'missing_volume',
   'io',
   'internal',
 ])

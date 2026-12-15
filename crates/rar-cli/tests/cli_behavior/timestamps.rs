@@ -25,8 +25,8 @@ fn cli_ts_saves_and_restores_file_times() {
     {
         let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
         let e = rar.entry(rar.unique_entry("t.txt").unwrap()).unwrap();
-        assert!(e.ctime().is_none(), "default must not store ctime");
-        assert!(e.atime().is_none(), "default must not store atime");
+        assert!(e.raw_ctime().is_none(), "default must not store ctime");
+        assert!(e.raw_atime().is_none(), "default must not store atime");
     }
 
     // -ts: all three times stored with ns precision.
@@ -42,9 +42,9 @@ fn cli_ts_saves_and_restores_file_times() {
     {
         let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
         let e = rar.entry(rar.unique_entry("t.txt").unwrap()).unwrap();
-        assert!(e.ctime().is_some(), "-ts must store ctime");
+        assert!(e.raw_ctime().is_some(), "-ts must store ctime");
         if let Some(src_ctime) = src_ctime {
-            let c = e.ctime().unwrap();
+            let c = e.raw_ctime().unwrap();
             let restored = std::time::UNIX_EPOCH
                 + std::time::Duration::from_secs(c.0)
                 + std::time::Duration::from_nanos(c.1 as u64);
@@ -102,7 +102,11 @@ fn cli_ts_saves_and_restores_file_times() {
     {
         let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
         let e = rar.entry(rar.unique_entry("t.txt").unwrap()).unwrap();
-        assert_eq!(e.mtime_ns(), Some(0), "-ts1 must store second precision");
+        assert_eq!(
+            e.raw_mtime_ns(),
+            Some(0),
+            "-ts1 must store second precision"
+        );
     }
 
     // -ts-: no times stored at all.
@@ -118,12 +122,12 @@ fn cli_ts_saves_and_restores_file_times() {
     {
         let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
         let e = rar.entry(rar.unique_entry("t.txt").unwrap()).unwrap();
-        assert!(e.ctime().is_none() && e.atime().is_none());
+        assert!(e.raw_ctime().is_none() && e.raw_atime().is_none());
         assert!(
-            e.mtime_ns().is_none(),
+            e.raw_mtime_ns().is_none(),
             "-ts- must not write a time extra record"
         );
-        assert_eq!(e.mtime(), 0, "-ts- must omit the header time field");
+        assert_eq!(e.raw_mtime(), 0, "-ts- must omit the header time field");
         assert!(!e.has_mtime(), "no stored time at all");
     }
     let listing = std::process::Command::new(RAR_CLI)

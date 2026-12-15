@@ -130,6 +130,10 @@ pub(crate) struct ReadState {
     /// carries no "STM" service records; extraction replaces such a
     /// catalog with a full scan first (see `ensure_full_catalog`).
     pub quick_open_catalog: bool,
+    /// Whether the scan saw a RAR5 archive-level encryption header (`-hp`).
+    /// Recorded during the scan so [`crate::ArchiveInfo`] can be read without
+    /// opening the file again.
+    pub header_encrypted: bool,
     /// True once a full scan walked this archive (or one of its volumes)
     /// all the way to the end-of-archive block, so `entries` provably holds
     /// every member. The quick-open record is only a summary of the members
@@ -156,10 +160,6 @@ pub(crate) struct ReadState {
     /// keep the token: the payload offset resolves the entry across the
     /// rescan reorder.
     pub catalog_token: u64,
-    /// Interactive overwrite prompt for extraction, installed by the front
-    /// end through
-    /// [`ArchiveReader::set_overwrite_prompt`](crate::ArchiveReader::set_overwrite_prompt).
-    pub overwrite_prompt: Option<std::sync::Arc<crate::options::OverwritePrompt>>,
     /// Set by a salvage scan when it had to resync past a corrupt block. The
     /// damaged member never enters the catalog, so this is how `rar r` still
     /// reports the loss (and exits 3).
@@ -195,10 +195,10 @@ impl Default for ReadState {
             streams: Vec::new(),
             quick_open_present: false,
             quick_open_catalog: false,
+            header_encrypted: false,
             catalog_complete: false,
             catalog_truncated: false,
             catalog_token: 0,
-            overwrite_prompt: None,
             salvage_damaged: false,
             main_header_damaged: false,
             end_header_damaged: false,

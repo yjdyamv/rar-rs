@@ -15,7 +15,7 @@ archive            -> codec, crypto, detect, engine, error, extract_progress, fo
 codec              -> crc32, error, io_util, options, parallel, tuning, version
 crc32              -> (none)
 crypto             -> crc32, error, vint
-detect             -> (none)
+detect             -> version
 engine             -> codec, crypto, detect, error, fs, model, options, platform, version, write_progress
 error              -> (none)
 extract_progress   -> options
@@ -26,7 +26,7 @@ model              -> error
 options            -> crypto, error, version
 parallel           -> tuning
 platform           -> (none)
-recovery           -> crc32, crypto, detect, error, format, fs, io_util, platform, vint, write_progress
+recovery           -> crc32, crypto, detect, error, format, fs, io_util, options, platform, vint, write_progress
 test_winrar        -> (none)
 time               -> (none)
 tuning             -> (none)

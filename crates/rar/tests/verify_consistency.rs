@@ -60,10 +60,10 @@ fn build_rar5(dir: &Path) -> std::path::PathBuf {
     let mut writer =
         ArchiveWriter::create_with(&path, WriterOptions::new().quick_open(true)).unwrap();
     writer
-        .add_bytes(STORED_NAME, &stored_payload(), store())
+        .add_bytes_with(STORED_NAME, &stored_payload(), store())
         .unwrap();
     writer
-        .add_bytes(PACKED_NAME, &packed_payload(), normal())
+        .add_bytes_with(PACKED_NAME, &packed_payload(), normal())
         .unwrap();
     writer.finish().unwrap();
     path
@@ -75,10 +75,10 @@ fn build_rar4(dir: &Path) -> std::path::PathBuf {
         ArchiveWriter::create_with(&path, WriterOptions::new().compression(ArchiveVersion::V29))
             .unwrap();
     writer
-        .add_bytes(STORED_NAME, &stored_payload(), store())
+        .add_bytes_with(STORED_NAME, &stored_payload(), store())
         .unwrap();
     writer
-        .add_bytes(PACKED_NAME, &packed_payload(), normal())
+        .add_bytes_with(PACKED_NAME, &packed_payload(), normal())
         .unwrap();
     writer.finish().unwrap();
     path

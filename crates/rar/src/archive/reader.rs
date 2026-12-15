@@ -8,17 +8,17 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
-use super::entries::{Entries, EntryId, EntryMatches, EntryRef};
+use super::entries::{Entries, Entry, EntryId, EntryMatches};
+use super::metadata::{ArchiveHealth, ArchiveInfo};
 use super::open_options::{OpenOptions, RecoveryRecord, SalvageOptions};
 use super::{ArchiveEntry, ExtractionReport, RarArchive};
 use crate::error::{RarError, RarResult};
-use crate::options::{ExtractOptions, UnpackedLimitPhase, UnpackedSizeBudget};
+use crate::options::{ExtractOptions, ReadOptions, UnpackedLimitPhase, UnpackedSizeBudget};
 
 /// One member that failed archive verification.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct VerificationFailure {
     entry_id: EntryId,
     error: RarError,
@@ -43,6 +43,7 @@ impl VerificationFailure {
 
 /// Result of verifying every non-directory member in an archive.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct VerificationReport {
     checked: usize,
     failures: Vec<VerificationFailure>,
@@ -90,7 +91,7 @@ impl VerificationReport {
 fn verify_parallel(
     reader: &mut ArchiveReader,
     ids: &[EntryId],
-    options: &crate::options::ExtractOptions,
+    options: &ReadOptions,
 ) -> RarResult<Option<VerificationReport>> {
     let mut failures = Vec::new();
     let resolved: Option<Vec<usize>> = ids.iter().map(|id| reader.resolve_id(*id).ok()).collect();
@@ -161,12 +162,14 @@ impl ArchiveReader {
             password,
             scan_strategy,
             max_kdf_strength,
+            cancel,
         } = options;
         let archive = RarArchive::open_capped(
             path,
             password.as_deref(),
             scan_strategy,
             max_kdf_strength.unwrap_or(crate::MAX_KDF_STRENGTH),
+            cancel,
         )?;
         Ok(Self { archive })
     }
@@ -225,19 +228,9 @@ impl ArchiveReader {
                 path,
                 options.password.as_deref(),
                 options.max_kdf_strength,
+                options.cancel,
             )?,
         })
-    }
-
-    /// Install the interactive overwrite prompt. When
-    /// [`ExtractOptions::prompt_overwrite`](crate::options::ExtractOptions::prompt_overwrite)
-    /// is set, the extraction loop calls this for each existing destination
-    /// and acts on the returned
-    /// [`OverwriteChoice`](crate::options::OverwriteChoice). The library never
-    /// reads the terminal itself, so a front end supplies the prompt (and any
-    /// "all" state) here. `None` removes it (the default).
-    pub fn set_overwrite_prompt(&mut self, prompt: Option<Arc<crate::options::OverwritePrompt>>) {
-        self.archive.read_ctx_mut().overwrite_prompt = prompt;
     }
 
     /// The container version a rewrite should target when re-emitting this
@@ -250,8 +243,30 @@ impl ArchiveReader {
 
     /// Original archive name and creation time saved by `-ams`, if the
     /// archive carries the main-header metadata record.
-    pub fn archive_metadata(&mut self) -> RarResult<Option<super::ArchiveMetadata>> {
-        self.archive.archive_metadata()
+    pub fn archive_origin(&mut self) -> RarResult<Option<super::ArchiveOrigin>> {
+        self.archive.archive_origin()
+    }
+
+    /// Cheap scan snapshot of this archive; reading it performs no I/O.
+    pub fn info(&self) -> ArchiveInfo {
+        let ctx = self.archive.read_ctx();
+        ArchiveInfo {
+            family: self.archive.family,
+            version: self.archive.container_version(),
+            solid: self.is_solid(),
+            volume_set: ctx.volume_set,
+            new_numbering: ctx.legacy.new_numbering,
+            headers_encrypted: self.archive.headers_encrypted(),
+            quick_open: ctx.quick_open_present,
+            health: ArchiveHealth {
+                salvage_damaged: ctx.salvage_damaged,
+                catalog_truncated: ctx.catalog_truncated,
+                main_header_damaged: ctx.main_header_damaged,
+                end_header_damaged: ctx.end_header_damaged,
+                any_member_damaged: self.any_damaged(),
+                truncated_service: ctx.truncated_service.clone(),
+            },
+        }
     }
 
     /// Path the archive was opened from.
@@ -319,7 +334,7 @@ impl ArchiveReader {
     /// A resync skips whatever it could not read, so this is the flag a
     /// caller checks to warn that part of the archive was unreadable. A
     /// corrupt *file* header is not the same thing: the walk keeps it as a
-    /// damaged entry (see [`ArchiveEntry::damaged`]) so the member stays
+    /// damaged entry (see [`crate::EntryMetadata::damaged`]) so the member stays
     /// listable and, when its data survived, readable.
     pub fn salvage_damaged(&self) -> bool {
         self.archive.read_ctx().salvage_damaged
@@ -353,22 +368,13 @@ impl ArchiveReader {
     }
 
     /// Whether any catalogued member came from a header whose checksum
-    /// failed ([`ArchiveEntry::damaged`]).
+    /// failed ([`crate::EntryMetadata::damaged`]).
     ///
     /// This is WinRAR's `Corrupt header is found` condition: the members are
     /// all there, but at least one header had to be trusted anyway, so a read
     /// command reports the damage and exits 3.
     pub fn any_damaged(&self) -> bool {
         self.archive.entries.iter().any(ArchiveEntry::damaged)
-    }
-
-    /// Cached scan-state view of header encryption (`-hp`).
-    ///
-    /// Prefer [`Self::headers_encrypted`], which also covers scans that
-    /// cleared this cache and legacy archives' main-header flag.
-    #[deprecated(note = "use `headers_encrypted()` for the reliable check")]
-    pub fn has_encrypted_headers(&self) -> bool {
-        self.archive.header_encryption
     }
 
     /// Whether the RAR5 main header declares a quick-open record.
@@ -400,9 +406,9 @@ impl ArchiveReader {
     ///
     /// Returns [`RarError::StaleEntryId`] when the ID came from another
     /// reader or no longer identifies an entry in this catalog.
-    pub fn entry(&self, id: EntryId) -> RarResult<EntryRef<'_>> {
+    pub fn entry(&self, id: EntryId) -> RarResult<Entry<'_>> {
         let index = self.resolve_id(id)?;
-        Ok(EntryRef {
+        Ok(Entry {
             id,
             entry: &self.archive.entries[index],
         })
@@ -426,43 +432,43 @@ impl ArchiveReader {
 
     /// Read one member into memory with the safe default limits.
     pub fn read_entry(&mut self, id: EntryId) -> RarResult<Vec<u8>> {
-        self.read_entry_with_options(id, ExtractOptions::default())
+        self.read_entry_with(id, ReadOptions::default())
     }
 
-    /// Read one member into memory using explicit extraction limits.
-    pub fn read_entry_with_options(
-        &mut self,
-        id: EntryId,
-        options: ExtractOptions,
-    ) -> RarResult<Vec<u8>> {
+    /// Read one member into memory with explicit read options.
+    pub fn read_entry_with(&mut self, id: EntryId, options: ReadOptions) -> RarResult<Vec<u8>> {
         options.validate()?;
-        let cancel = options.cancel.clone();
+        let cancel = options.cancel_arc();
         self.with_run_cancel_flag(cancel, move |reader| {
-            reader
-                .resolve_id(id)
-                .and_then(|index| reader.archive.read_at_index_with_options(index, options))
+            let extract_options = options.into_extract_options();
+            reader.resolve_id(id).and_then(|index| {
+                reader
+                    .archive
+                    .read_at_index_with_options(index, extract_options)
+            })
         })
     }
 
     /// Stream one member into `writer` with the safe default limits.
     pub fn copy_entry_to(&mut self, id: EntryId, writer: &mut dyn Write) -> RarResult<u64> {
-        self.copy_entry_to_with_options(id, writer, ExtractOptions::default())
+        self.copy_entry_to_with(id, writer, ReadOptions::default())
     }
 
-    /// Stream one member into `writer` using explicit extraction limits.
-    pub fn copy_entry_to_with_options(
+    /// Stream one member into `writer` with explicit read options.
+    pub fn copy_entry_to_with(
         &mut self,
         id: EntryId,
         writer: &mut dyn Write,
-        options: ExtractOptions,
+        options: ReadOptions,
     ) -> RarResult<u64> {
         options.validate()?;
-        let cancel = options.cancel.clone();
+        let cancel = options.cancel_arc();
         self.with_run_cancel_flag(cancel, move |reader| {
+            let extract_options = options.into_extract_options();
             reader.resolve_id(id).and_then(|index| {
                 reader
                     .archive
-                    .read_to_writer_at_index_with_options(index, writer, options)
+                    .read_to_writer_at_index_with_options(index, writer, extract_options)
             })
         })
     }
@@ -474,19 +480,19 @@ impl ArchiveReader {
         id: EntryId,
         destination: impl AsRef<Path>,
     ) -> RarResult<PathBuf> {
-        self.extract_entry_with_options(id, destination, ExtractOptions::default())
+        self.extract_entry_with(id, destination, ExtractOptions::default())
     }
 
     /// Extract one member into the `destination` directory, returning the
     /// path written, with explicit options.
-    pub fn extract_entry_with_options(
+    pub fn extract_entry_with(
         &mut self,
         id: EntryId,
         destination: impl AsRef<Path>,
         options: ExtractOptions,
     ) -> RarResult<PathBuf> {
         options.validate()?;
-        let cancel = options.cancel.clone();
+        let cancel = options.cancel_arc();
         self.with_run_cancel_flag(cancel, move |reader| {
             reader.resolve_id(id).and_then(|index| {
                 reader
@@ -502,42 +508,66 @@ impl ArchiveReader {
     /// can identify duplicate-name failures by ID. Cancellation aborts the
     /// operation immediately instead of being recorded as a member failure.
     pub fn verify(&mut self) -> RarResult<VerificationReport> {
-        self.verify_with_options(ExtractOptions::default())
+        self.verify_with(ReadOptions::default())
     }
 
-    /// Verify every non-directory member using explicit extraction limits.
-    pub fn verify_with_options(
-        &mut self,
-        options: ExtractOptions,
-    ) -> RarResult<VerificationReport> {
+    /// Verify every non-directory member using explicit read options.
+    pub fn verify_with(&mut self, options: ReadOptions) -> RarResult<VerificationReport> {
         options.validate()?;
         let mut ids = Vec::new();
-        let mut budget = UnpackedSizeBudget::new(options.max_total_unpacked_bytes);
+        let mut budget = UnpackedSizeBudget::new(options.limits.max_total_unpacked_bytes);
         for entry in self.entries().filter(|entry| !entry.is_dir()) {
-            budget.charge(entry.size(), entry.name(), UnpackedLimitPhase::Verifying)?;
+            budget.charge(
+                entry.unpacked_size(),
+                entry.name(),
+                UnpackedLimitPhase::Verifying,
+            )?;
             ids.push(entry.id());
         }
-        self.verify_ids_with_options(&ids, options)
+        self.verify_ids_with(&ids, options)
     }
 
     /// Verify only the listed member IDs with safe default limits.
     pub fn verify_ids(&mut self, ids: &[EntryId]) -> RarResult<VerificationReport> {
-        self.verify_ids_with_options(ids, ExtractOptions::default())
+        self.verify_ids_with(ids, ReadOptions::default())
     }
 
     /// Verify only the listed member IDs (used by filtered `t` runs).
-    pub fn verify_ids_with_options(
+    pub fn verify_ids_with(
         &mut self,
         ids: &[EntryId],
-        options: ExtractOptions,
+        options: ReadOptions,
     ) -> RarResult<VerificationReport> {
         options.validate()?;
-        let mut budget = UnpackedSizeBudget::new(options.max_total_unpacked_bytes);
+        let cancel = options.cancel_arc();
+        let mut budget = UnpackedSizeBudget::new(options.limits.max_total_unpacked_bytes);
         for &id in ids {
             let entry = self.entry(id)?;
-            budget.charge(entry.size(), entry.name(), UnpackedLimitPhase::Verifying)?;
+            budget.charge(
+                entry.unpacked_size(),
+                entry.name(),
+                UnpackedLimitPhase::Verifying,
+            )?;
         }
+        if let Some(cancel) = cancel {
+            let mut result = Ok(VerificationReport {
+                checked: ids.len(),
+                failures: Vec::new(),
+            });
+            self.with_run_cancel_flag(Some(cancel), |reader| {
+                result = reader.verify_ids_inner(ids, &options);
+                Ok(())
+            })?;
+            return result;
+        }
+        self.verify_ids_inner(ids, &options)
+    }
 
+    fn verify_ids_inner(
+        &mut self,
+        ids: &[EntryId],
+        options: &ReadOptions,
+    ) -> RarResult<VerificationReport> {
         let mut failures = Vec::new();
 
         // The parallel verifier decodes members on the Rayon pool after
@@ -546,12 +576,12 @@ impl ArchiveReader {
         // callbacks, oversized sets) and the serial loop below handles those
         // unchanged, including the cancellation behaviour.
         #[cfg(feature = "parallel")]
-        if let Some(report) = verify_parallel(self, ids, &options)? {
+        if let Some(report) = verify_parallel(self, ids, options)? {
             return Ok(report);
         }
 
         let mut sink = std::io::sink();
-        let bytes_sink = options.on_member_bytes.clone();
+        let bytes_sink = options.hooks.on_member_bytes.clone();
 
         for &id in ids {
             // Verification decodes into `sink`; wrap it so a progress display
@@ -560,7 +590,9 @@ impl ArchiveReader {
             let (index, member_size) = match self.resolve_id(id) {
                 Ok(index) => (
                     index,
-                    self.entries().nth(index).map_or(0, |entry| entry.size()),
+                    self.entries()
+                        .nth(index)
+                        .map_or(0, |entry| entry.unpacked_size()),
                 ),
                 Err(_) => (0, 0),
             };
@@ -570,12 +602,15 @@ impl ArchiveReader {
                 index,
                 member_size,
             );
-            match self.copy_entry_to_with_options(id, &mut counted, options.clone()) {
+            match self.copy_entry_to_with(id, &mut counted, options.clone()) {
                 Ok(_) => {
                     // The byte counter stops one byte short (the CRC check has
                     // not run yet); a clean decode is the member's completion.
                     drop(counted);
-                    crate::extract_progress::report_member_done(&options.on_progress, member_size);
+                    crate::extract_progress::report_member_done(
+                        &options.hooks.on_progress,
+                        member_size,
+                    );
                 }
                 Err(error) => {
                     if matches!(error, RarError::Cancelled) {
@@ -605,9 +640,9 @@ impl ArchiveReader {
 
     /// Whether the archive's headers are encrypted (`-hp`).
     ///
-    /// RAR 1.5–4.x reports the main-header `MHD_PASSWORD` flag recorded by
-    /// the scan; RAR5 probes for the leading plaintext `ENCR` block when the
-    /// scan has cleared its cached encryption state. RAR 1.3/1.4 has no
+    /// This is the flag recorded by the scan and never touches the file again.
+    /// RAR 1.5–4.x reports the main-header `MHD_PASSWORD` flag; RAR5 records
+    /// the leading plaintext `ENCR` block during the scan. RAR 1.3/1.4 has no
     /// header encryption and reports `false`.
     pub fn headers_encrypted(&self) -> bool {
         self.archive.headers_encrypted()
@@ -625,22 +660,20 @@ impl ArchiveReader {
     /// Extract all archive entries with safe default options.
     pub fn extract_all(&mut self, destination: impl AsRef<Path>) -> RarResult<ExtractionReport> {
         self.archive
-            .extract_all_with_options(destination, ExtractOptions::default())
+            .extract_all_with(destination, ExtractOptions::default())
     }
 
     /// Extract all archive entries with explicit options, returning what was
     /// written and what the skip-existing policy left untouched.
-    pub fn extract_all_with_options(
+    pub fn extract_all_with(
         &mut self,
         destination: impl AsRef<Path>,
         options: ExtractOptions,
     ) -> RarResult<ExtractionReport> {
         options.validate()?;
-        let cancel = options.cancel.clone();
+        let cancel = options.cancel_arc();
         self.with_run_cancel_flag(cancel, move |reader| {
-            reader
-                .archive
-                .extract_all_with_options(destination, options)
+            reader.archive.extract_all_with(destination, options)
         })
     }
 
@@ -650,7 +683,7 @@ impl ArchiveReader {
         ids: &[EntryId],
         destination: impl AsRef<Path>,
     ) -> RarResult<ExtractionReport> {
-        self.extract_ids_with_options(ids, destination, ExtractOptions::default())
+        self.extract_ids_with(ids, destination, ExtractOptions::default())
     }
 
     /// Extract the listed member IDs with explicit options, returning what
@@ -662,19 +695,19 @@ impl ArchiveReader {
     /// extraction, which checks the running total member by member — the
     /// limit is the same, the failure point is not.
     ///
-    /// `ExtractOptions::on_progress` and `error_policy` apply here exactly as
-    /// they do to [`Self::extract_all_with_options`]: the reported total is
+    /// `ExtractOptions::with_progress` and `error_policy` apply here exactly
+    /// as they do to [`Self::extract_all_with`]: the reported total is
     /// the summed size of the **listed** members (so a filtered run still
     /// reaches 100%), and `Collect` records a failing member in
     /// [`ExtractionReport::failures`] instead of ending the run.
-    pub fn extract_ids_with_options(
+    pub fn extract_ids_with(
         &mut self,
         ids: &[EntryId],
         destination: impl AsRef<Path>,
         options: ExtractOptions,
     ) -> RarResult<ExtractionReport> {
         options.validate()?;
-        let cancel = options.cancel.clone();
+        let cancel = options.cancel_arc();
         self.with_run_cancel_flag(cancel, |reader| {
             reader.extract_ids_inner(ids, destination, options)
         })
@@ -686,14 +719,19 @@ impl ArchiveReader {
         destination: impl AsRef<Path>,
         options: ExtractOptions,
     ) -> RarResult<ExtractionReport> {
-        let mut budget = UnpackedSizeBudget::new(options.max_total_unpacked_bytes);
+        let mut budget = UnpackedSizeBudget::new(options.limits.max_total_unpacked_bytes);
         for &id in ids {
             let entry = self.entry(id)?;
-            budget.charge(entry.size(), entry.name(), UnpackedLimitPhase::Extracting)?;
+            budget.charge(
+                entry.unpacked_size(),
+                entry.name(),
+                UnpackedLimitPhase::Extracting,
+            )?;
         }
 
         let destination = destination.as_ref();
-        std::fs::create_dir_all(destination).map_err(RarError::Io)?;
+        std::fs::create_dir_all(destination)
+            .map_err(|e| RarError::io_context_with("create directory", destination, e))?;
         let indexes: Vec<usize> = ids
             .iter()
             .map(|&id| self.resolve_id(id))
@@ -703,12 +741,12 @@ impl ArchiveReader {
         if indexes.len() == self.archive.entries.len()
             && indexes.iter().enumerate().all(|(i, &idx)| i == idx)
         {
-            return self.archive.extract_all_with_options(destination, options);
+            return self.archive.extract_all_with(destination, options);
         }
 
         let progress = self
             .archive
-            .start_extraction_progress(options.on_progress.clone(), budget.total());
+            .start_extraction_progress(options.hooks.on_progress.clone(), budget.total());
         let mut report = ExtractionReport::default();
         for &id in ids {
             // Resolve freshly per member: the first extraction can rebuild a
@@ -755,12 +793,12 @@ impl ArchiveReader {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        self.extract_names_with_options(names, destination, ExtractOptions::default())
+        self.extract_names_with(names, destination, ExtractOptions::default())
     }
 
     /// Extract members by name with explicit options; see
-    /// [`Self::extract_names`] and [`Self::extract_ids_with_options`].
-    pub fn extract_names_with_options<I, S>(
+    /// [`Self::extract_names`] and [`Self::extract_ids_with`].
+    pub fn extract_names_with<I, S>(
         &mut self,
         names: I,
         destination: impl AsRef<Path>,
@@ -774,30 +812,18 @@ impl ArchiveReader {
             .into_iter()
             .map(|name| self.unique_entry(name.as_ref()))
             .collect::<RarResult<Vec<EntryId>>>()?;
-        self.extract_ids_with_options(&ids, destination, options)
-    }
-
-    /// Install or clear a caller-owned cooperative cancellation flag.
-    ///
-    /// Prefer [`ExtractOptions::with_cancel`]:
-    /// a flag installed here lives as long as the reader and is shared by
-    /// every extraction through it, while the per-call flag is scoped to one
-    /// run and restored afterwards.
-    #[deprecated(
-        note = "pass the flag through ExtractOptions::with_cancel for per-run cancellation"
-    )]
-    pub fn set_cancel_flag(&mut self, flag: Option<Arc<AtomicBool>>) {
-        self.archive.set_cancel_flag(flag);
+        self.extract_ids_with(&ids, destination, options)
     }
 
     /// Run one operation with the caller's per-run cancellation flag
     /// installed, restoring the previously installed flag afterwards.
     ///
     /// `None` means the caller did not ask for per-run cancellation, so the
-    /// reader keeps whatever flag was already installed.
+    /// reader keeps whatever flag was already installed (for example the
+    /// handle-level [`OpenOptions::with_cancel`] token).
     fn with_run_cancel_flag<T>(
         &mut self,
-        cancel: Option<Arc<AtomicBool>>,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         run: impl FnOnce(&mut Self) -> RarResult<T>,
     ) -> RarResult<T> {
         let previous = cancel.map(|flag| {

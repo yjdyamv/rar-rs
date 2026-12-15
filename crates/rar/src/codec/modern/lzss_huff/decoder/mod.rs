@@ -25,7 +25,8 @@ mod tables;
 mod tests;
 
 pub use analysis::{BlockStat, StreamAnalysis, TraceSymbol, analyze_stream};
-pub use engine::{decode_raw, decode_standalone, decode_to_writer};
+pub(crate) use engine::decode_standalone;
+pub use engine::{decode_raw, decode_to_writer};
 
 use symbols::SymbolState;
 
@@ -81,6 +82,10 @@ impl DecoderState {
 /// log is ignored by construction.
 #[derive(Default)]
 pub struct DecodeOptions<'a> {
+    /// WinRAR compression method byte: 0 = store, 1..=5 = fastest..best.
+    pub method: u8,
+    /// Expected decompressed size in bytes.
+    pub unpacked_size: u64,
     /// Dictionary size as log2(size/128KB), 0 = 128KB. Used when `state`
     /// is `None`.
     pub dict_size_log: u8,
@@ -92,4 +97,24 @@ pub struct DecodeOptions<'a> {
     /// Shared decoder state for solid-chain continuity (`None` for
     /// standalone members).
     pub state: Option<&'a mut DecoderState>,
+}
+
+impl<'a> DecodeOptions<'a> {
+    /// Create options for decoding one member with `method`, expected
+    /// `unpacked_size` bytes and the given dictionary size; the remaining
+    /// fields carry their defaults (RAR5 v50, no solid state).
+    pub fn new(method: u8, unpacked_size: u64, dictionary: crate::options::DictionarySize) -> Self {
+        let (dict_size_log, dict_size_bytes) = match dictionary.rar5_log() {
+            Some(log) => (log, None),
+            None => (0, Some(dictionary.bytes())),
+        };
+        Self {
+            method,
+            unpacked_size,
+            dict_size_log,
+            dict_size_bytes,
+            variant: ArchiveVersion::default(),
+            state: None,
+        }
+    }
 }

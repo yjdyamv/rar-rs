@@ -26,7 +26,7 @@ fn unrar_reads_our_delta_filtered_output() {
     let arc = dir.path().join("delta.rar");
     {
         let mut rar = ArchiveWriter::create_with(&arc, WriterOptions::default()).unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
@@ -152,7 +152,7 @@ fn filtered_member_with_encrypted_header_interops() {
                 .encrypt_headers(true),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(5u8).unwrap()),
         )
@@ -189,7 +189,7 @@ fn filtered_member_with_multivolume_interops() {
     let vol_size = {
         let scratch = dir.path().join("sizing.rar");
         let mut rar = ArchiveWriter::create_with(&scratch, WriterOptions::default()).unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(5u8).unwrap()),
         )
@@ -225,7 +225,7 @@ fn filtered_member_with_multivolume_interops() {
         let mut rar =
             ArchiveWriter::create_with(&arc, WriterOptions::default().volume_size(vol_size))
                 .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(5u8).unwrap()),
         )
@@ -349,7 +349,7 @@ fn write_combined_forced(arc: &std::path::Path, src: &std::path::Path) {
         }),
     )
     .unwrap();
-    rar.add_path(
+    rar.add_path_with(
         src,
         EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
     )

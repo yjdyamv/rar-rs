@@ -719,12 +719,11 @@ fn cli_sfx_family_follows_the_payload_not_the_stub() {
     assert!(status.success(), "s must convert with our stub");
 
     let bytes = std::fs::read(dir.path().join(format!("base.{}", sfx_ext()))).unwrap();
-    let (family, offset) =
-        rar_rs::detect::find_archive_start(&bytes, rar_rs::detect::SFX_SCAN_LIMIT)
-            .expect("the embedded payload must be detected");
-    assert_eq!(family, rar_rs::detect::ArchiveFamily::Rar15To40);
-    assert!(offset > 0, "the module prefix must be skipped");
-    assert_eq!(Some(offset), rar_rs::sfx_offset_of(&bytes));
+    let start = rar_rs::detect::find_archive_start(&bytes, rar_rs::detect::SFX_SCAN_LIMIT)
+        .expect("the embedded payload must be detected");
+    assert_eq!(start.family, rar_rs::detect::ArchiveFamily::Rar15To40);
+    assert!(start.offset > 0, "the module prefix must be skipped");
+    assert_eq!(Some(start.offset), rar_rs::sfx_offset_of(&bytes));
 }
 
 /// `-sfx` renames the first volume to the stub name. A queued `-z` comment must

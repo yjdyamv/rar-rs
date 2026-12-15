@@ -44,7 +44,7 @@ pub fn set_volume_comment_with_password(
 }
 
 fn set_volume_comment_impl(path: &Path, comment: &[u8], password: Option<&str>) -> RarResult<()> {
-    let head = std::fs::read(path)?;
+    let head = std::fs::read(path).map_err(|e| RarError::io_context_with("read", path, e))?;
     let sfx =
         crate::detect::sfx_offset_of(&head).ok_or_else(|| RarError::format("not a RAR archive"))?;
     let after = &head[sfx.min(head.len())..];
@@ -90,7 +90,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("absent.rar");
         let error = set_volume_comment(&path, b"x").unwrap_err();
-        assert!(matches!(error, RarError::Io(_)));
+        assert_eq!(error.code(), crate::ErrorCode::Io);
+        assert_eq!(
+            error.io_error().map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound)
+        );
+        assert!(
+            error.to_string().contains("absent.rar"),
+            "the error must name the path: {error}"
+        );
     }
 
     #[test]
@@ -111,7 +119,7 @@ mod tests {
         )
         .unwrap();
         writer
-            .add_bytes(
+            .add_bytes_with(
                 "a.txt",
                 b"data",
                 EntryWriteOptions::new().compression_level(CompressionLevel::STORE),

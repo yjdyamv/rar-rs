@@ -176,24 +176,25 @@ pub(crate) struct Rar4VolumeScan {
 
 /// Map the shared merge error to the RAR4 texts.
 fn map_rar4_split_error(error: SplitMergeError) -> RarError {
-    RarError::Format(match error {
-        SplitMergeError::ContinuationWithoutStart { fragment } => {
-            format!("RAR4: {fragment}: split continuation without a start")
-        }
-        SplitMergeError::Overlapping { .. } => "RAR4: overlapping split members".into(),
-        SplitMergeError::Interrupted { pending } => {
-            format!("RAR4: {pending}: split member is interrupted by a regular entry")
-        }
-        SplitMergeError::MissingFinal { pending } => {
-            format!("RAR4: split member {pending} is missing its final volume")
-        }
+    match error {
+        SplitMergeError::MissingFinal { pending } => RarError::missing_volume(
+            pending.clone(),
+            format!("RAR4: split member {pending} is missing its final volume"),
+        ),
+        SplitMergeError::ContinuationWithoutStart { fragment } => RarError::format(format!(
+            "RAR4: {fragment}: split continuation without a start"
+        )),
+        SplitMergeError::Overlapping { .. } => RarError::format("RAR4: overlapping split members"),
+        SplitMergeError::Interrupted { pending } => RarError::format(format!(
+            "RAR4: {pending}: split member is interrupted by a regular entry"
+        )),
         SplitMergeError::PackedSizeOverflow { pending } => {
-            format!("RAR4: {pending}: split packed size overflow")
+            RarError::format(format!("RAR4: {pending}: split packed size overflow"))
         }
-        SplitMergeError::ChunkCountExceeded { pending, max } => {
-            format!("RAR4: {pending}: split member exceeds the {max}-chunk ceiling")
-        }
-    })
+        SplitMergeError::ChunkCountExceeded { pending, max } => RarError::format(format!(
+            "RAR4: {pending}: split member exceeds the {max}-chunk ceiling"
+        )),
+    }
 }
 
 impl Rar4VolumeScan {

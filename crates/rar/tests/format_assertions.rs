@@ -18,13 +18,13 @@ fn quick_open_record_written_with_correct_relative_locator() {
             rar_rs::WriterOptions::default().quick_open(true),
         )
         .unwrap();
-        rar.add_bytes(
+        rar.add_bytes_with(
             "f1.bin",
             &payload,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
         .unwrap();
-        rar.add_bytes(
+        rar.add_bytes_with(
             "f2.bin",
             &vec![7u8; 4096],
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0u8).unwrap()),
@@ -60,7 +60,7 @@ fn recovery_locator_offset_is_relative_to_archive_start() {
             rar_rs::WriterOptions::default().recovery_percent(10),
         )
         .unwrap();
-        rar.add_bytes(
+        rar.add_bytes_with(
             "a.bin",
             &b"recovery test payload ".repeat(1000),
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
@@ -102,7 +102,7 @@ fn nanosecond_mtime_roundtrip() {
     let path = dir.path().join("ns.rar");
     {
         let mut rar = rar_rs::ArchiveWriter::create(&path).unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
@@ -189,7 +189,7 @@ fn nanosecond_mtime_roundtrip() {
     {
         let mut rar = rar_rs::ArchiveReader::open(&path).unwrap();
         let id = rar.unique_entry("ns.bin").unwrap();
-        assert_eq!(rar.entry(id).unwrap().mtime_ns(), Some(disk_ns));
+        assert_eq!(rar.entry(id).unwrap().raw_mtime_ns(), Some(disk_ns));
         rar.extract_entry(id, &out).unwrap();
     }
     let extracted = std::fs::metadata(out.join("ns.bin")).unwrap();
@@ -212,7 +212,7 @@ fn size_estimate_selects_the_locator_offset_width() {
     let build = |name: &str, options: rar_rs::WriterOptions| -> u64 {
         let path = dir.path().join(name);
         let mut rar = rar_rs::ArchiveWriter::create_with(&path, options).unwrap();
-        rar.add_bytes("a.txt", b"x", EntryWriteOptions::new())
+        rar.add_bytes_with("a.txt", b"x", EntryWriteOptions::new())
             .unwrap();
         rar.finish().unwrap();
         std::fs::metadata(&path).unwrap().len()
@@ -340,7 +340,7 @@ fn whole_second_mtime_has_no_file_time_record_on_unix() {
     let path = dir.path().join("sec.rar");
     {
         let mut rar = rar_rs::ArchiveWriter::create(&path).unwrap();
-        rar.add_path(&src, EntryWriteOptions::new()).unwrap();
+        rar.add_path_with(&src, EntryWriteOptions::new()).unwrap();
         rar.finish().unwrap();
     }
 

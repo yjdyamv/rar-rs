@@ -83,7 +83,8 @@ try {
   `'invalid_option'`, `'crc_mismatch'`, `'hash_mismatch'`, `'encrypted'`,
   `'unsupported'`, `'security'`, `'limit_exceeded'`, `'member_not_found'`,
   `'ambiguous_member'`, `'stale_entry_id'`, `'archive_locked'`, `'cancelled'`,
-  `'wrong_password'`, `'create'`, `'io'`, `'internal'`.
+  `'wrong_password'`, `'create'`, `'no_recovery_record'`, `'missing_volume'`,
+  `'io'`, `'internal'`.
 - `err.code` — the raw N-API status string (`'InvalidArg'`, `'GenericFailure'`,
   `'Cancelled'`), kept for code that checked it before.
 - `isRarError` works across multiple loaded copies of the module (it checks

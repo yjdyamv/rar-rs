@@ -2,9 +2,49 @@
 //! the input description used by batch addition.
 
 use crate::codec::lzss_huff::method_name;
-use crate::model::{DataChunk, FileHeader};
+use crate::model::{DataChunk, FileHeader, RedirectType};
 use crate::version::ArchiveVersion;
 use std::path::Path;
+
+/// Which kind of member an entry is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum EntryKind {
+    /// A regular file.
+    File,
+    /// A real directory member.
+    Directory,
+    /// A link/copy redirect member of the given kind.
+    Redirect(RedirectType),
+}
+
+/// The raw timestamp fields stored in a member header, before any
+/// normalization to [`std::time::SystemTime`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RawTimes {
+    /// Raw modification-time seconds (Unix timestamp for RAR5, DOS civil
+    /// seconds for legacy members).
+    pub mtime: u32,
+    /// Modification-time nanosecond component, when stored.
+    pub mtime_ns: Option<u32>,
+    /// Raw creation/change time `(seconds, nanoseconds)`.
+    pub ctime: Option<(u64, u32)>,
+    /// Raw last access time `(seconds, nanoseconds)`.
+    pub atime: Option<(u64, u32)>,
+}
+
+/// Stored content checksum of a member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Checksum {
+    /// CRC32 of the uncompressed content (RAR5 and RAR 1.5–4.x).
+    Crc32(u32),
+    /// BLAKE2sp hash of the uncompressed content (`-htb`).
+    Blake2sp([u8; 32]),
+    /// 16-bit rolling checksum (RAR 1.3/1.4).
+    Rar13(u16),
+}
 
 /// A single entry in the archive (public API).
 ///
@@ -13,7 +53,7 @@ use std::path::Path;
 /// into the wire representation, so the archive layer is free to change how
 /// a member's data is located.
 #[derive(Clone, Debug)]
-pub struct ArchiveEntry {
+pub struct EntryMetadata {
     pub(crate) header: FileHeader,
     pub(crate) chunks: Vec<DataChunk>,
     /// Set when the member was recovered from an archive whose own file
@@ -22,6 +62,9 @@ pub struct ArchiveEntry {
     /// scan produces such entries; every other constructor sets `false`.
     pub(crate) damaged: bool,
 }
+
+/// Migration alias for [`EntryMetadata`].
+pub type ArchiveEntry = EntryMetadata;
 
 /// One entry to add through the batch paths: the facade's
 /// [`ArchiveWriter::add_batch`](crate::ArchiveWriter::add_batch) accepts
@@ -102,27 +145,36 @@ pub(crate) struct BatchPrepareCtx<'a> {
     pub(crate) cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
-impl ArchiveEntry {
+impl EntryMetadata {
     /// Archive member name (forward-slash separated, UTF-8).
     pub fn name(&self) -> &str {
         &self.header.name
     }
 
     /// Uncompressed size in bytes.
-    pub fn size(&self) -> u64 {
+    pub fn unpacked_size(&self) -> u64 {
         self.header.unpacked_size
     }
 
     /// On-disk (packed) size in bytes.
-    pub fn compressed_size(&self) -> u64 {
+    pub fn packed_size(&self) -> u64 {
         self.header.packed_size
     }
 
-    /// Whether this entry carries the directory flag. RAR5 junction redirects
-    /// carry that flag too; combine with [`Self::redirect`] when only real
-    /// directories should match.
-    pub fn is_dir(&self) -> bool {
-        self.header.is_directory
+    /// Alias for [`Self::unpacked_size`].
+    #[deprecated(
+        note = "use `unpacked_size()` instead; the `size()` alias is kept for one release and will be removed in the next breaking release"
+    )]
+    pub fn size(&self) -> u64 {
+        self.unpacked_size()
+    }
+
+    /// Alias for [`Self::packed_size`].
+    #[deprecated(
+        note = "use `packed_size()` instead; the `compressed_size()` alias is kept for one release and will be removed in the next breaking release"
+    )]
+    pub fn compressed_size(&self) -> u64 {
+        self.packed_size()
     }
 
     /// Whether this member's packed payload is encrypted.
@@ -152,10 +204,16 @@ impl ArchiveEntry {
         self.damaged
     }
 
-    /// Stored content checksum, if present: CRC32 for RAR5 and RAR 1.5–4.x,
-    /// the 16-bit rolling checksum in the low half for RAR 1.3/1.4.
+    /// Stored CRC32, when the member carries one.
+    ///
+    /// RAR5 and RAR 1.5–4.x store a CRC32 here; RAR 1.3/1.4 use the field
+    /// for a 16-bit rolling checksum, which is exposed through
+    /// [`Self::checksum`] as [`Checksum::Rar13`] and returns `None` here so
+    /// it cannot be mistaken for a CRC32.
     pub fn crc32(&self) -> Option<u32> {
-        self.header.crc32_val
+        (self.header.format_version != 3)
+            .then_some(self.header.crc32_val)
+            .flatten()
     }
 
     /// Stored BLAKE2sp content hash (writer `blake2(true)` / WinRAR `-htb`),
@@ -164,6 +222,22 @@ impl ArchiveEntry {
         (self.header.hash_type == 0)
             .then_some(self.header.hash_value)
             .flatten()
+    }
+
+    /// The member's stored content checksum, typed by algorithm.
+    pub fn checksum(&self) -> Option<Checksum> {
+        if self.header.format_version == 3 {
+            return self
+                .header
+                .crc32_val
+                .map(|value| Checksum::Rar13(value as u16));
+        }
+        if self.header.hash_type == 0
+            && let Some(hash) = self.header.hash_value
+        {
+            return Some(Checksum::Blake2sp(hash));
+        }
+        self.header.crc32_val.map(Checksum::Crc32)
     }
 
     /// Human-readable compression method name ("Store", "Normal", etc.).
@@ -176,6 +250,16 @@ impl ArchiveEntry {
         self.header.comp_method
     }
 
+    /// All raw timestamp header fields at once.
+    pub fn raw_times(&self) -> RawTimes {
+        RawTimes {
+            mtime: self.header.mtime,
+            mtime_ns: self.header.mtime_ns,
+            ctime: self.header.ctime,
+            atime: self.header.atime,
+        }
+    }
+
     /// Raw modification-time seconds (format-dependent).
     ///
     /// RAR5 members carry a Unix timestamp (seconds since epoch). For
@@ -183,27 +267,27 @@ impl ArchiveEntry {
     /// catalog preserves it as civil seconds (the stored date/time fields
     /// interpreted as UTC). Prefer [`Self::modified_time`] for a normalized
     /// [`std::time::SystemTime`].
-    pub fn mtime(&self) -> u32 {
+    pub fn raw_mtime(&self) -> u32 {
         self.header.mtime
     }
 
-    /// Modification time nanosecond component (`None` when stored at
+    /// Raw modification-time nanosecond component (`None` when stored at
     /// 1-second precision or when the archive has no FILE_TIME record).
-    pub fn mtime_ns(&self) -> Option<u32> {
+    pub fn raw_mtime_ns(&self) -> Option<u32> {
         self.header.mtime_ns
     }
 
     /// Raw creation/change time `(seconds, nanoseconds)` from the header
     /// (`None` when absent). Prefer [`Self::created_time`] for a normalized
     /// [`std::time::SystemTime`].
-    pub fn ctime(&self) -> Option<(u64, u32)> {
+    pub fn raw_ctime(&self) -> Option<(u64, u32)> {
         self.header.ctime
     }
 
     /// Raw last access time `(seconds, nanoseconds)` from the header (`None`
     /// when absent). Prefer [`Self::accessed_time`] for a normalized
     /// [`std::time::SystemTime`].
-    pub fn atime(&self) -> Option<(u64, u32)> {
+    pub fn raw_atime(&self) -> Option<(u64, u32)> {
         self.header.atime
     }
 
@@ -335,7 +419,7 @@ pub struct StreamInfo {
     pub owner_index: usize,
     /// Stream name including the leading `:` (e.g. `:stream1`).
     pub name: String,
-    /// Packed (stored) size in bytes, matching [`ArchiveEntry::compressed_size`].
+    /// Packed (stored) size in bytes, matching [`EntryMetadata::packed_size`].
     pub compressed_size: u64,
     /// Unpacked stream size in bytes.
     pub unpacked_size: u64,
@@ -349,11 +433,11 @@ pub struct StreamInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::ArchiveEntry;
+    use super::EntryMetadata;
     use crate::model::FileHeader;
 
-    fn entry(header: FileHeader) -> ArchiveEntry {
-        ArchiveEntry {
+    fn entry(header: FileHeader) -> EntryMetadata {
+        EntryMetadata {
             header,
             chunks: Vec::new(),
             damaged: false,
@@ -398,5 +482,20 @@ mod tests {
         assert_eq!(crc_only.owner(), None);
         assert_eq!(crc_only.group(), None);
         assert_eq!(crc_only.blake2sp_hash(), None);
+    }
+
+    #[test]
+    fn rar13_rolling_checksum_is_not_exposed_as_crc32() {
+        let entry = entry(FileHeader {
+            format_version: 3,
+            crc32_val: Some(0x1234_5678),
+            ..Default::default()
+        });
+        assert_eq!(entry.crc32(), None);
+        assert_eq!(
+            entry.checksum(),
+            Some(super::Checksum::Rar13(0x5678)),
+            "the rolling checksum stays available through checksum()"
+        );
     }
 }

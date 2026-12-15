@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::error::{CliError, CliResult};
 use crate::output;
 use rar_rs::version::ArchiveVersion;
-use rar_rs::{ArchiveReader, EntryId, EntryRef, ExtractOptions, ExtractionReport, ScanStrategy};
+use rar_rs::{
+    ArchiveReader, Entry, EntryId, ExtractOptions, ExtractionReport, ReadOptions, ScanStrategy,
+};
 
 /// Process-wide `-limt<sec>` deadline flag. It is installed on every archive
 /// the CLI opens, so a long read or write returns
@@ -42,10 +44,11 @@ pub fn install_time_limit(seconds: u64) {
     });
 }
 
-/// The `-limt` flag to install with `set_cancel_flag`, or `None` when no
-/// limit was requested.
-pub fn time_limit_flag() -> Option<Arc<AtomicBool>> {
-    TIME_LIMIT.get().cloned()
+/// The `-limt` flag as a library [`CancelToken`](rar_rs::CancelToken), or
+/// `None` when no limit was requested. Installed once in the open/create
+/// options of the command's archive handle.
+pub fn time_limit_token() -> Option<rar_rs::CancelToken> {
+    TIME_LIMIT.get().cloned().map(rar_rs::CancelToken::from)
 }
 
 /// Whether the `-limt` timer fired (so the CLI reports exit 15, not a user
@@ -62,11 +65,12 @@ pub fn timed_out() -> bool {
 #[allow(dead_code)]
 pub fn create_writer(
     path: impl AsRef<Path>,
-    options: rar_rs::WriterOptions,
+    mut options: rar_rs::WriterOptions,
 ) -> rar_rs::RarResult<rar_rs::ArchiveWriter> {
-    let mut writer = rar_rs::ArchiveWriter::create_with(path, options)?;
-    let _ = writer.set_cancel_flag(time_limit_flag());
-    Ok(writer)
+    if let Some(token) = time_limit_token() {
+        options = options.with_cancel(token);
+    }
+    rar_rs::ArchiveWriter::create_with(path, options)
 }
 
 /// [`ArchiveWriter::append_with`](rar_rs::ArchiveWriter::append_with) with the
@@ -74,11 +78,12 @@ pub fn create_writer(
 #[allow(dead_code)]
 pub fn append_writer(
     path: impl AsRef<Path>,
-    options: rar_rs::AppendOptions,
+    mut options: rar_rs::AppendOptions,
 ) -> rar_rs::RarResult<rar_rs::ArchiveWriter> {
-    let mut writer = rar_rs::ArchiveWriter::append_with(path, options)?;
-    let _ = writer.set_cancel_flag(time_limit_flag());
-    Ok(writer)
+    if let Some(token) = time_limit_token() {
+        options = options.with_cancel(token);
+    }
+    rar_rs::ArchiveWriter::append_with(path, options)
 }
 
 /// Quiet labels (`-idq` / `-inul`) suppress the listing tables entirely,
@@ -111,7 +116,7 @@ pub fn open_reader(path: impl AsRef<Path>, password: Option<&str>) -> CliResult<
         // empty catalog then made `t` exit 10 without a word while `x` exited 0
         // (measured with the last part deleted). Official names the absent
         // part and the member it breaks, and exits 6 - see `bad_archive_error`.
-        Err(strict) if missing_volume_member(strict.message()).is_some() => {
+        Err(strict) if strict.missing_volume_member().is_some() => {
             Err(bad_archive_error(path, strict))
         }
         Err(strict) => match open_reader_salvage(path, password) {
@@ -138,7 +143,7 @@ pub(crate) fn open_reader_for_write(
     let path = path.as_ref();
     match open_reader_with_strategy(path, password, ScanStrategy::Full) {
         Ok(reader) => Ok(reader),
-        Err(strict) if missing_volume_member(strict.message()).is_some() => {
+        Err(strict) if strict.missing_volume_member().is_some() => {
             Err(crate::ops::cannot_modify_volume())
         }
         Err(strict) => match open_reader_salvage(path, password) {
@@ -165,7 +170,7 @@ pub(crate) fn open_reader_for_print(
     let path = path.as_ref();
     match open_reader_with_strategy(path, password, ScanStrategy::Full) {
         Ok(reader) => Ok((reader, None)),
-        Err(strict) if missing_volume_member(strict.message()).is_some() => {
+        Err(strict) if strict.missing_volume_member().is_some() => {
             match open_reader_salvage(path, password) {
                 Ok(reader) => Ok((reader, missing_volume_after_set(path))),
                 Err(_) => Err(bad_archive_error(path, strict)),
@@ -246,15 +251,6 @@ pub(crate) fn volume_is_rar5(path: &Path) -> bool {
     })
 }
 
-/// The member whose data needs a volume that is not there, when `message` is a
-/// missing-volume failure.
-///
-/// Thin delegate: the parsers live with the errors that carry the wording
-/// ([`rar_rs::error::missing_volume_member`]).
-pub(crate) fn missing_volume_member(message: &str) -> Option<&str> {
-    rar_rs::error::missing_volume_member(message)
-}
-
 /// Format failures read `Bad archive <name>` like WinRAR; everything else
 /// keeps the library's message and its own exit code.
 fn bad_archive_error(path: &Path, error: crate::error::CliError) -> crate::error::CliError {
@@ -263,7 +259,7 @@ fn bad_archive_error(path: &Path, error: crate::error::CliError) -> crate::error
     // exit 6 (measured on 6.23 and 7.23 for RAR5 and RAR4, last part and
     // middle part missing). The name comes from the same parser the library
     // uses to refuse such a set.
-    if let Some(member) = rar_rs::error::missing_volume_member(error.message()) {
+    if let Some(member) = error.missing_volume_member() {
         if !crate::output::silent() {
             // The discovery stops at the first gap, so the part after the last
             // one found is the one official names (`part5` for a five-part set
@@ -299,15 +295,14 @@ fn open_reader_salvage(
     path: &Path,
     password: Option<&str>,
 ) -> Result<ArchiveReader, rar_rs::RarError> {
-    let mut reader = match password {
-        Some(password) => ArchiveReader::open_salvage_with_password(path, password)?,
-        None => ArchiveReader::open_salvage(path)?,
-    };
-    // The `-limt` flag covers the whole command, so it is installed on the
-    // reader rather than threaded through every per-call `ExtractOptions`.
-    #[allow(deprecated)]
-    reader.set_cancel_flag(time_limit_flag());
-    Ok(reader)
+    let mut salvage = rar_rs::SalvageOptions::new();
+    if let Some(password) = password {
+        salvage = salvage.password(password);
+    }
+    if let Some(token) = time_limit_token() {
+        salvage = salvage.with_cancel(token);
+    }
+    ArchiveReader::open_salvage_with(path, salvage)
 }
 
 /// Open an archive for a *listing* command, preferring the RAR5 quick-open
@@ -411,7 +406,7 @@ pub fn report_truncated_notice(family: rar_rs::detect::ArchiveFamily) -> usize {
     }
     start_diagnostics();
     match family {
-        rar_rs::detect::ArchiveFamily::Rar50Plus => {
+        rar_rs::detect::ArchiveFamily::Rar5Plus => {
             crate::conout::print_stderr(format_args!(
                 "Unexpected end of archive\r\nUnexpected end of archive"
             ));
@@ -439,7 +434,7 @@ pub fn report_damage(rar: &ArchiveReader) -> usize {
         // the damage.
         return damaged.len().max(1);
     }
-    let rar5 = family == rar_rs::detect::ArchiveFamily::Rar50Plus;
+    let rar5 = family == rar_rs::detect::ArchiveFamily::Rar5Plus;
     if damaged.is_empty() && !main_damaged && !rar5 {
         // A corrupt RAR4 end-of-archive block: official only sets exit 3 and
         // prints nothing at all. RAR5 does print `Corrupt header is found`.
@@ -523,21 +518,18 @@ fn open_reader_with_strategy(
         if let Some(password) = password {
             options = options.password(password);
         }
+        if let Some(token) = time_limit_token() {
+            options = options.with_cancel(token);
+        }
         ArchiveReader::open_with(candidate, options)
     };
     let first = match open(path) {
-        Ok(mut rar) => {
-            #[allow(deprecated)]
-            rar.set_cancel_flag(time_limit_flag());
-            return Ok(rar);
-        }
+        Ok(rar) => return Ok(rar),
         Err(error) => error,
     };
     if !path.exists() && path.extension().is_none() {
         for candidate in inferred_archive_paths(path) {
-            if let Ok(mut rar) = open(&candidate) {
-                #[allow(deprecated)]
-                rar.set_cancel_flag(time_limit_flag());
+            if let Ok(rar) = open(&candidate) {
                 return Ok(rar);
             }
         }
@@ -625,7 +617,7 @@ impl VolumeView {
     /// The chunk of `entry` that lives in the opened volume, with its
     /// position in the member's chunk list and its stored checksum; `None`
     /// when the member has no data in this volume (WinRAR omits it).
-    fn fragment(&self, entry: &EntryRef<'_>) -> Option<(usize, u64, Option<u32>)> {
+    fn fragment(&self, entry: &Entry<'_>) -> Option<(usize, u64, Option<u32>)> {
         let chunks = entry.chunks();
         if self.count <= 1 {
             let chunk = chunks.first()?;
@@ -638,13 +630,13 @@ impl VolumeView {
         Some((position, chunk.packed_size, chunk.crc32_val))
     }
 
-    fn includes(&self, entry: &EntryRef<'_>) -> bool {
+    fn includes(&self, entry: &Entry<'_>) -> bool {
         self.count <= 1 || self.fragment(entry).is_some()
     }
 
     /// WinRAR's Ratio cell for a fragment: `-->`/`<->`/`<--` for members
     /// split across volumes, the integer percentage otherwise.
-    fn ratio_cell(&self, entry: &EntryRef<'_>, position: usize, packed: u64) -> String {
+    fn ratio_cell(&self, entry: &Entry<'_>, position: usize, packed: u64) -> String {
         let chunks = entry.chunks();
         if self.count > 1 && chunks.len() > 1 {
             return if position == 0 {
@@ -655,7 +647,7 @@ impl VolumeView {
                 "<->".to_string()
             };
         }
-        ratio_percent(entry.size(), packed)
+        ratio_percent(entry.unpacked_size(), packed)
     }
 
     /// Whether this fragment starts the member in the opened volume; the
@@ -666,7 +658,7 @@ impl VolumeView {
 
     /// Whether the fragment is the member's last chunk (the one carrying
     /// the whole-member checksum).
-    fn is_final_fragment(&self, entry: &EntryRef<'_>, position: usize) -> bool {
+    fn is_final_fragment(&self, entry: &Entry<'_>, position: usize) -> bool {
         position + 1 == entry.chunks().len()
     }
 }
@@ -675,7 +667,7 @@ impl VolumeView {
 fn list_preamble(rar: &mut ArchiveReader, archive: &str, view: &VolumeView, technical: bool) {
     println!("Archive: {archive}");
     println!("Details: {}", archive_details(rar, view));
-    if let Ok(Some(metadata)) = rar.archive_metadata() {
+    if let Ok(Some(metadata)) = rar.archive_origin() {
         println!("Original name: {}", metadata.name);
         println!(
             "Original time: {}",
@@ -803,7 +795,7 @@ fn unix_attributes(attrs: u64) -> String {
     out
 }
 
-fn attributes_cell(entry: &EntryRef<'_>) -> String {
+fn attributes_cell(entry: &Entry<'_>) -> String {
     let unix_host = if entry.version().is_rar13() {
         false
     } else if entry.version().is_rar15_to40() {
@@ -821,7 +813,7 @@ fn attributes_cell(entry: &EntryRef<'_>) -> String {
 
 /// WinRAR omits `Host OS` for RAR 1.3/1.4 members; legacy members show
 /// their raw host (DOS/OS-2/Windows/Unix/Mac).
-fn host_os_cell(entry: &EntryRef<'_>) -> Option<&'static str> {
+fn host_os_cell(entry: &Entry<'_>) -> Option<&'static str> {
     if entry.version().is_rar13() {
         return None;
     }
@@ -844,7 +836,7 @@ fn format_byte_count(bytes: u64) -> String {
 }
 
 /// Dictionary size for the `-md=` suffix, per container family.
-fn dictionary_size(entry: &EntryRef<'_>) -> Option<String> {
+fn dictionary_size(entry: &Entry<'_>) -> Option<String> {
     if entry.is_dir() {
         return None;
     }
@@ -867,7 +859,7 @@ fn dictionary_size(entry: &EntryRef<'_>) -> Option<String> {
 }
 
 /// WinRAR's `Compression:` cell (`RAR 5.0(v50) -m3 -md=4m`).
-fn compression_cell(entry: &EntryRef<'_>) -> String {
+fn compression_cell(entry: &Entry<'_>) -> String {
     let version = entry.version();
     let (family, tag) = if version.is_rar13() {
         // WinRAR labels the RAR 1.3/1.4 codec "RAR 5.0(v13)".
@@ -891,7 +883,7 @@ fn compression_cell(entry: &EntryRef<'_>) -> String {
 
 /// The date/time column pair (`YYYY-MM-DD`, `HH:MM`) WinRAR prints;
 /// `????-??-??` / `??:??` when the member carries no time.
-fn list_stamp(entry: &EntryRef<'_>) -> (String, String) {
+fn list_stamp(entry: &Entry<'_>) -> (String, String) {
     if !entry.has_mtime() {
         return ("????-??-??".to_string(), "??:??".to_string());
     }
@@ -901,13 +893,13 @@ fn list_stamp(entry: &EntryRef<'_>) -> (String, String) {
 
 /// Member timestamp in the container's own time convention: RAR5 stores UTC
 /// (rendered local), RAR 1.3–4.x stores DOS local time (rendered as-is).
-fn member_stamp(entry: &EntryRef<'_>) -> String {
-    member_stamp_at(entry, entry.mtime())
+fn member_stamp(entry: &Entry<'_>) -> String {
+    member_stamp_at(entry, entry.raw_mtime())
 }
 
 /// A member timestamp in the container's own time convention (see
 /// [`member_stamp`]); used for `Created:`/`Accessed:` too.
-fn member_stamp_at(entry: &EntryRef<'_>, secs: u32) -> String {
+fn member_stamp_at(entry: &Entry<'_>, secs: u32) -> String {
     let version = entry.version();
     if version.is_rar13_to40() {
         crate::time::format_civil_time(secs)
@@ -931,7 +923,7 @@ fn display_name(name: &str) -> String {
 /// record is what distinguishes an old version from a plain member, so the
 /// suffix comes from the header, not from the stored name. Version 0 is the
 /// current member (WinRAR writes the record for it too) and prints bare.
-fn entry_display_name(entry: &rar_rs::ArchiveEntry) -> String {
+fn entry_display_name(entry: &rar_rs::EntryMetadata) -> String {
     match entry.file_version() {
         Some(version) if version > 0 => display_name(&format!("{};{version}", entry.name())),
         _ => display_name(entry.name()),
@@ -1019,43 +1011,45 @@ pub fn list_entries(
     let mut total_size = 0u64;
     let mut total_packed = 0u64;
     let mut shown = 0usize;
-    let mut row =
-        |entry: &EntryRef<'_>, position: usize, packed: u64, fragment_crc: Option<u32>| {
-            let (date, time) = list_stamp(entry);
-            let attrs = attributes_cell(entry);
-            let name = entry_display_name(entry);
-            if verbose {
-                let checksum = if entry.version().is_rar13() {
-                    if entry.is_dir() {
-                        String::new()
-                    } else {
-                        "????????".to_string()
-                    }
-                } else if view.is_final_fragment(entry, position) {
-                    entry
-                        .crc32()
-                        .map(|crc| format!("{crc:08X}"))
-                        .unwrap_or_default()
+    let mut row = |entry: &Entry<'_>, position: usize, packed: u64, fragment_crc: Option<u32>| {
+        let (date, time) = list_stamp(entry);
+        let attrs = attributes_cell(entry);
+        let name = entry_display_name(entry);
+        if verbose {
+            let checksum = if entry.version().is_rar13() {
+                if entry.is_dir() {
+                    String::new()
                 } else {
-                    fragment_crc
-                        .map(|crc| format!("{crc:08X}"))
-                        .unwrap_or_default()
-                };
-                println!(
-                    "{attrs:>11} {:>10} {:>10} {:>4}  {date} {time}  {checksum:>8}  {name}",
-                    entry.size(),
-                    packed,
-                    view.ratio_cell(entry, position, packed),
-                );
+                    "????????".to_string()
+                }
+            } else if view.is_final_fragment(entry, position) {
+                entry
+                    .crc32()
+                    .map(|crc| format!("{crc:08X}"))
+                    .unwrap_or_default()
             } else {
-                println!("{attrs:>11} {:>10}  {date} {time}  {name}", entry.size(),);
-            }
-            if view.starts_here(position) {
-                total_size += entry.size();
-                shown += 1;
-            }
-            total_packed += packed;
-        };
+                fragment_crc
+                    .map(|crc| format!("{crc:08X}"))
+                    .unwrap_or_default()
+            };
+            println!(
+                "{attrs:>11} {:>10} {:>10} {:>4}  {date} {time}  {checksum:>8}  {name}",
+                entry.unpacked_size(),
+                packed,
+                view.ratio_cell(entry, position, packed),
+            );
+        } else {
+            println!(
+                "{attrs:>11} {:>10}  {date} {time}  {name}",
+                entry.unpacked_size(),
+            );
+        }
+        if view.starts_here(position) {
+            total_size += entry.unpacked_size();
+            shown += 1;
+        }
+        total_packed += packed;
+    };
 
     if verbose {
         println!(" Attributes       Size     Packed Ratio    Date    Time   Checksum  Name");
@@ -1081,7 +1075,7 @@ pub fn list_entries(
     // Legacy sets annotate the totals row like WinRAR (`volume N`); RAR5/RAR7
     // leave the cell empty. A set missing a part keeps the annotation, which
     // is why this asks the container rather than the number of files found.
-    let legacy = !matches!(rar.family(), rar_rs::detect::ArchiveFamily::Rar50Plus);
+    let legacy = !matches!(rar.family(), rar_rs::detect::ArchiveFamily::Rar5Plus);
     let volume_cell = (legacy && (view.count > 1 || rar.is_volume_set()))
         .then(|| format!("volume {}", view.number));
     let volume_cell = volume_cell.as_deref().unwrap_or("");
@@ -1127,7 +1121,7 @@ pub fn list_technical(
             println!("{:>12}: {}", "Target", redirect.target);
         }
         if !entry.is_dir() {
-            println!("{:>12}: {}", "Size", entry.size());
+            println!("{:>12}: {}", "Size", entry.unpacked_size());
             println!("{:>12}: {}", "Packed size", packed);
             println!(
                 "{:>12}: {}",
@@ -1140,13 +1134,13 @@ pub fn list_technical(
                 "{:>12}: {},{:09}",
                 "Modified",
                 member_stamp(&entry),
-                entry.mtime_ns().unwrap_or(0)
+                entry.raw_mtime_ns().unwrap_or(0)
             );
         }
         // WinRAR lists the creation and access times after the modification
         // time when the archive carries them (RAR5 FILE_TIME records and RAR
         // 1.5-4.x extended-time fields alike).
-        if let Some((secs, ns)) = entry.ctime() {
+        if let Some((secs, ns)) = entry.raw_ctime() {
             println!(
                 "{:>12}: {},{:09}",
                 "Created",
@@ -1154,7 +1148,7 @@ pub fn list_technical(
                 ns
             );
         }
-        if let Some((secs, ns)) = entry.atime() {
+        if let Some((secs, ns)) = entry.raw_atime() {
             println!(
                 "{:>12}: {},{:09}",
                 "Accessed",
@@ -1227,7 +1221,7 @@ pub fn list_technical(
 
 /// WinRAR's `Type:` cell: redirect members carry their link kind, other
 /// entries are files or directories.
-fn member_type_cell(entry: &EntryRef<'_>) -> &'static str {
+fn member_type_cell(entry: &Entry<'_>) -> &'static str {
     match entry.redirect().map(|redirect| redirect.kind) {
         Some(rar_rs::RedirectType::UnixSymlink) => "Unix symbolic link",
         Some(rar_rs::RedirectType::WindowsSymlink) => "Windows symbolic link",
@@ -1300,14 +1294,14 @@ pub fn verify_members(
                 crate::info!("No files to extract");
                 return Err(CliError::silent(crate::error::EXIT_NO_FILES));
             }
-            install_progress(rar, Some(&ids), &mut options);
+            options = install_progress(rar, Some(&ids), options);
             return rar
-                .verify_ids_with_options(&ids, options)
+                .verify_ids_with(&ids, options)
                 .map_err(|e| CliError::from(e).context("test"));
         }
-        install_progress(rar, None, &mut options);
+        options = install_progress(rar, None, options);
         return rar
-            .verify_with_options(options)
+            .verify_with(options)
             .map_err(|e| CliError::from(e).context("test"));
     }
     let ids = crate::selector::select_entries(
@@ -1340,8 +1334,8 @@ pub fn verify_members(
     } else {
         ids
     };
-    install_progress(rar, Some(&ids), &mut options);
-    rar.verify_ids_with_options(&ids, options)
+    options = install_progress(rar, Some(&ids), options);
+    rar.verify_ids_with(&ids, options)
         .map_err(|e| CliError::from(e).context("test"))
 }
 
@@ -1352,9 +1346,31 @@ pub fn verify_members(
 /// they never produce bytes and would desynchronize the sequential
 /// completion matching. `wanted` limits the display to the selected members;
 /// `None` means the whole archive.
-fn install_progress(rar: &ArchiveReader, wanted: Option<&[EntryId]>, options: &mut ExtractOptions) {
+trait InstallProgress: Sized {
+    fn install_progress_sinks(self) -> Self;
+}
+
+impl InstallProgress for ExtractOptions {
+    fn install_progress_sinks(self) -> Self {
+        self.with_progress(|_, total| crate::progress::member_finished(total))
+            .with_member_progress(crate::progress::member_bytes)
+    }
+}
+
+impl InstallProgress for ReadOptions {
+    fn install_progress_sinks(self) -> Self {
+        self.with_progress(|_, total| crate::progress::member_finished(total))
+            .with_member_progress(crate::progress::member_bytes)
+    }
+}
+
+fn install_progress<T: InstallProgress>(
+    rar: &ArchiveReader,
+    wanted: Option<&[EntryId]>,
+    options: T,
+) -> T {
     if !crate::progress::enabled() {
-        return;
+        return options;
     }
     let members: Vec<(usize, String)> = rar
         .entries()
@@ -1372,12 +1388,7 @@ fn install_progress(rar: &ArchiveReader, wanted: Option<&[EntryId]>, options: &m
     // skipped or refused, so the sequential completion matching stays
     // aligned with `members`. Either callback forces the serial paths the
     // display needs.
-    options.on_progress = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(
-        |_, total| crate::progress::member_finished(total),
-    )))));
-    options.on_member_bytes = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(
-        crate::progress::member_bytes,
-    )))));
+    options.install_progress_sinks()
 }
 
 /// Print each failing member and return the exit code scripts expect: the
@@ -1529,7 +1540,7 @@ fn print_missing_volume_prefix(
     files: &[String],
     max_dict_size: Option<u64>,
 ) -> CliResult<()> {
-    let options = stdout_extract_options(max_dict_size);
+    let options = stdout_read_options(max_dict_size);
     let wanted: Vec<_> = crate::selector::select_entries(
         rar.entries()
             .filter(|entry| !entry.is_dir())
@@ -1547,7 +1558,7 @@ fn print_missing_volume_prefix(
             .to_string();
         last_name = name.clone();
         if rar
-            .copy_entry_to_with_options(id, &mut out, options.clone())
+            .copy_entry_to_with(id, &mut out, options.clone())
             .is_err()
         {
             // The salvaged catalog stops exactly where the missing volume
@@ -1702,26 +1713,19 @@ pub fn test_failure_exit_code(rar: &ArchiveReader, report: &rar_rs::Verification
 /// guarding the materializing read API do not apply (official `Rar.exe t`
 /// tests members of any size). The dictionary cap stays: it bounds decoder
 /// memory.
-pub(crate) fn verify_options() -> ExtractOptions {
-    ExtractOptions {
-        max_unpacked_bytes: None,
-        max_total_unpacked_bytes: None,
-        ..Default::default()
-    }
+pub(crate) fn verify_options() -> ReadOptions {
+    ReadOptions::new().unlimited_unpacked_bytes()
 }
 
 /// Options for `p`/`x -so`: a size cap would only truncate what the caller
 /// asked to see, and a cut member's readable prefix still belongs on stdout —
 /// official Rar streams it and then reports. Only the volume-cut case differs;
 /// nothing is left on disk.
-fn stdout_extract_options(max_dict_size: Option<u64>) -> ExtractOptions {
-    ExtractOptions {
-        max_unpacked_bytes: None,
-        max_total_unpacked_bytes: None,
-        max_dict_size: max_dict_size.or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)),
-        keep_broken: true,
-        ..Default::default()
-    }
+fn stdout_read_options(max_dict_size: Option<u64>) -> ReadOptions {
+    ReadOptions::new()
+        .unlimited_unpacked_bytes()
+        .max_dict_size(max_dict_size.or(Some(ReadOptions::DEFAULT_MAX_DICT_SIZE)))
+        .allow_truncated(true)
 }
 
 /// Extraction size guards: reject a member (or a whole run) whose declared
@@ -1864,45 +1868,57 @@ impl ExtractRequest {
     /// `--max-*-unpacked` guards are opt-in ceilings on *disk* growth —
     /// absent them, a decompression bomb is unconstrained.
     fn options(&self) -> ExtractOptions {
-        let mut options = ExtractOptions {
-            flat_paths: self.flat,
-            max_unpacked_bytes: self.max_unpacked_bytes,
-            max_total_unpacked_bytes: self.max_total_unpacked_bytes,
-            ..Default::default()
-        };
-        options.max_dict_size = self
-            .max_dict_size
-            .or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE));
+        let mut options = ExtractOptions::new()
+            .path_layout(if self.flat {
+                rar_rs::PathLayout::Flat
+            } else {
+                rar_rs::PathLayout::Preserve
+            })
+            .max_unpacked_bytes(self.max_unpacked_bytes)
+            .max_total_unpacked_bytes(self.max_total_unpacked_bytes)
+            .max_dict_size(
+                self.max_dict_size
+                    .or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)),
+            )
+            .mark_web(self.mark_web.clone())
+            .keep_broken(self.keep_broken)
+            .set_mtime(self.set_mtime)
+            .set_creation_time(self.set_creation_time)
+            .set_access_time(self.set_access_time)
+            .skip_links(self.skip_links)
+            .allow_unsafe_links(self.allow_unsafe_links)
+            .ignore_attributes(self.ignore_attributes)
+            .allow_incompatible_names(self.allow_names)
+            .file_version_suffix(
+                matches!(self.version, VersionSelection::All)
+                    || self
+                        .names
+                        .iter()
+                        .any(|name| split_version_selector(name).is_some()),
+            )
+            .strip_path_prefix(self.strip_path_prefix.clone());
         // `-mt<N>`: scoped to this extraction, like the writer's.
-        options.threads = self.threads;
-        // `-om`: Mark of the Web propagation for this run.
-        options.mark_web = self.mark_web.clone();
+        if let Some(threads) = self.threads {
+            options = options.thread_count(rar_rs::ThreadCount::from(threads));
+        }
         // `-f`/`-u` decide overwrites by timestamp themselves; without them
         // the non-interactive default is skip-except-`-y`. An explicit `-o-`
         // still wins.
-        options.skip_existing =
-            if (self.freshen || self.update) && self.overwrite.as_deref() != Some("never") {
-                false
+        let policy = if (self.freshen || self.update) && self.overwrite.as_deref() != Some("never")
+        {
+            if self.update {
+                rar_rs::ExistingFilePolicy::Update
             } else {
-                output::skip_existing(self.overwrite.as_deref(), self.assume_yes, self.auto_rename)
-            };
-        options.auto_rename = self.auto_rename;
-        options.freshen = self.freshen;
-        options.update = self.update;
-        options.keep_broken = self.keep_broken;
-        options.set_mtime = self.set_mtime;
-        options.set_creation_time = self.set_creation_time;
-        options.set_access_time = self.set_access_time;
-        options.skip_links = self.skip_links;
-        options.allow_unsafe_links = self.allow_unsafe_links;
-        options.ignore_attributes = self.ignore_attributes;
-        options.allow_incompatible_names = self.allow_names;
-        options.file_version_suffix = matches!(self.version, VersionSelection::All)
-            || self
-                .names
-                .iter()
-                .any(|name| split_version_selector(name).is_some());
-        options.strip_path_prefix = self.strip_path_prefix.clone();
+                rar_rs::ExistingFilePolicy::Freshen
+            }
+        } else if self.auto_rename {
+            rar_rs::ExistingFilePolicy::Rename
+        } else if output::skip_existing(self.overwrite.as_deref(), self.assume_yes, false) {
+            rar_rs::ExistingFilePolicy::Skip
+        } else {
+            rar_rs::ExistingFilePolicy::Overwrite
+        };
+        options = options.existing_files(policy);
         options
     }
 
@@ -1934,22 +1950,20 @@ pub fn extract(
         if output::quiet() && request.quiet_answers_yes {
             // `rar -idq` answers its prompts with Yes: an existing destination
             // is replaced without asking.
-            options.skip_existing = false;
+            options = options.existing_files(rar_rs::ExistingFilePolicy::Overwrite);
         } else if output::interactive() {
             // WinRAR's console mode: ask about every existing destination. The
             // callback carries the "All" state for this run.
-            options.prompt_overwrite = true;
-            options.skip_existing = false;
             let all = std::sync::Arc::new(output::OverwriteAllState::new(0));
-            rar.set_overwrite_prompt(Some(std::sync::Arc::new(move |path: &std::path::Path| {
-                output::prompt_overwrite(path, &all)
-            })));
+            options = options.existing_files(rar_rs::ExistingFilePolicy::Ask(std::sync::Arc::new(
+                move |path: &std::path::Path| output::prompt_overwrite(path, &all),
+            )));
         } else {
             // No console and no `-y`/`-o+`: WinRAR prints the question and
             // then dies on the unanswerable read; we skip instead, so a
             // script never replaces a file it did not ask about (`-o+`
-            // clears `skip_existing` again and keeps overwriting).
-            options.skip_existing = true;
+            // clears skipping and keeps overwriting).
+            options = options.existing_files(rar_rs::ExistingFilePolicy::Skip);
         }
     }
     let report = extract_members(rar, request, options)?;
@@ -1958,7 +1972,7 @@ pub fn extract(
 
 /// Whether `-ver[n]` selects this entry: version 0 / no VERSION record is the
 /// current member, which every mode keeps.
-fn version_allowed(entry: &rar_rs::ArchiveEntry, version: VersionSelection) -> bool {
+fn version_allowed(entry: &rar_rs::EntryMetadata, version: VersionSelection) -> bool {
     let file_version = entry.file_version().unwrap_or(0);
     match version {
         VersionSelection::Current => file_version == 0,
@@ -2149,9 +2163,9 @@ fn extract_members(
         return Err(CliError::silent(code));
     }
 
-    install_progress(rar, Some(&wanted), &mut options);
+    options = install_progress(rar, Some(&wanted), options);
     let report = rar
-        .extract_ids_with_options(&wanted, dest, options)
+        .extract_ids_with(&wanted, dest, options)
         .map_err(CliError::from)?;
     // WinRAR warns on stderr for every reserved device name it corrects, and
     // `-idq` does not suppress it.
@@ -2387,7 +2401,7 @@ fn extract_to_stdout(
         return Err(CliError::silent(crate::error::EXIT_NO_FILES));
     }
 
-    let options = stdout_extract_options(max_dict_size);
+    let options = stdout_read_options(max_dict_size);
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     for id in wanted {
@@ -2396,7 +2410,7 @@ fn extract_to_stdout(
             .map_err(|error| CliError::from(error).context("resolve archive member"))?
             .name()
             .to_string();
-        rar.copy_entry_to_with_options(id, &mut out, options.clone())
+        rar.copy_entry_to_with(id, &mut out, options.clone())
             .map_err(|error| CliError::from(error).context(format!("read {name}")))?;
     }
     out.flush().map_err(CliError::from)
@@ -2435,7 +2449,7 @@ pub fn print_members(
         return Err(CliError::silent(crate::error::EXIT_NO_FILES));
     }
 
-    let options = stdout_extract_options(max_dict_size);
+    let options = stdout_read_options(max_dict_size);
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     for id in wanted {
@@ -2444,7 +2458,7 @@ pub fn print_members(
             .map_err(|error| CliError::from(error).context("resolve archive member"))?
             .name()
             .to_string();
-        if let Err(error) = rar.copy_entry_to_with_options(id, &mut out, options.clone()) {
+        if let Err(error) = rar.copy_entry_to_with(id, &mut out, options.clone()) {
             let error = CliError::from(error).context(name);
             // What the decoder managed to produce before failing still belongs
             // on stdout (official streams the readable prefix, then reports),
@@ -2474,7 +2488,7 @@ mod tests {
         ExtractRequest, VersionSelection, extract_names_and_dest, inferred_archive_paths,
         split_version_selector, verify_options,
     };
-    use rar_rs::ExtractOptions;
+    use rar_rs::{ExtractOptions, ReadOptions};
 
     /// An exhaustive request. `ExtractRequest` has no `Default` on purpose, so
     /// a new field makes every construction site - this one included - say
@@ -2522,19 +2536,19 @@ mod tests {
             version: VersionSelection::All,
             ..request()
         };
-        assert!(all.options().file_version_suffix);
+        assert!(format!("{:?}", all.options()).contains("file_version_suffix: true"));
 
         let only = ExtractRequest {
             version: VersionSelection::Only(2),
             ..request()
         };
-        assert!(!only.options().file_version_suffix);
+        assert!(format!("{:?}", only.options()).contains("file_version_suffix: false"));
 
         let explicit = ExtractRequest {
             names: vec!["f.txt;2".to_string()],
             ..request()
         };
-        assert!(explicit.options().file_version_suffix);
+        assert!(format!("{:?}", explicit.options()).contains("file_version_suffix: true"));
     }
 
     /// Only a trailing `;<number>` is a version selector.
@@ -2561,11 +2575,18 @@ mod tests {
     #[test]
     fn verify_options_drop_the_read_size_caps() {
         let options = verify_options();
-        assert_eq!(options.max_unpacked_bytes, None);
-        assert_eq!(options.max_total_unpacked_bytes, None);
-        assert_eq!(
-            options.max_dict_size,
-            Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)
+        let rendered = format!("{options:?}");
+        assert!(rendered.contains("max_unpacked_bytes: None"), "{rendered}");
+        assert!(
+            rendered.contains("max_total_unpacked_bytes: None"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!(
+                "max_dict_size: Some({})",
+                ReadOptions::DEFAULT_MAX_DICT_SIZE
+            )),
+            "{rendered}"
         );
     }
 
@@ -2585,11 +2606,18 @@ mod tests {
     #[test]
     fn extraction_request_clears_the_read_size_caps() {
         let options = request().options();
-        assert_eq!(options.max_unpacked_bytes, None);
-        assert_eq!(options.max_total_unpacked_bytes, None);
-        assert_eq!(
-            options.max_dict_size,
-            Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)
+        let rendered = format!("{options:?}");
+        assert!(rendered.contains("max_unpacked_bytes: None"), "{rendered}");
+        assert!(
+            rendered.contains("max_total_unpacked_bytes: None"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!(
+                "max_dict_size: Some({})",
+                ExtractOptions::DEFAULT_MAX_DICT_SIZE
+            )),
+            "{rendered}"
         );
 
         let raised = 8 * 1024 * 1024 * 1024;
@@ -2597,7 +2625,11 @@ mod tests {
             max_dict_size: Some(raised),
             ..request()
         };
-        assert_eq!(request.options().max_dict_size, Some(raised));
+        let rendered = format!("{:?}", request.options());
+        assert!(
+            rendered.contains(&format!("max_dict_size: Some({raised})")),
+            "{rendered}"
+        );
     }
 
     /// A positional extraction destination is recognized through

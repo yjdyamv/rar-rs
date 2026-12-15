@@ -2,7 +2,7 @@ use std::process::Command;
 
 use rar_rs::{
     ArchiveReader, ArchiveVersion, ArchiveWriter, CompressionLevel, DictionarySize,
-    EntryWriteOptions, ExtractOptions, WriterOptions,
+    EntryWriteOptions, WriterOptions,
 };
 
 use crate::support::{
@@ -54,12 +54,10 @@ fn rar7_v70_archives_decode_with_mdx() {
     std::fs::create_dir_all(&out_dir).unwrap();
     let mut ar = ArchiveReader::open(&arc).unwrap();
     let err = ar
-        .extract_all_with_options(&out_dir, {
-            ExtractOptions {
-                max_unpacked_bytes: None,
-                max_total_unpacked_bytes: None,
-                ..Default::default()
-            }
+        .extract_all_with(&out_dir, {
+            rar_rs::ExtractOptions::new()
+                .max_unpacked_bytes(None)
+                .max_total_unpacked_bytes(None)
         })
         .unwrap_err();
     assert!(
@@ -71,13 +69,11 @@ fn rar7_v70_archives_decode_with_mdx() {
     let out_dir = dir.path().join("out_mdx");
     std::fs::create_dir_all(&out_dir).unwrap();
     let mut ar = ArchiveReader::open(&arc).unwrap();
-    ar.extract_all_with_options(&out_dir, {
-        ExtractOptions {
-            max_unpacked_bytes: None,
-            max_total_unpacked_bytes: None,
-            max_dict_size: None,
-            ..Default::default()
-        }
+    ar.extract_all_with(&out_dir, {
+        rar_rs::ExtractOptions::new()
+            .max_unpacked_bytes(None)
+            .max_total_unpacked_bytes(None)
+            .max_dict_size(None)
     })
     .unwrap();
     assert_eq!(file_sha256(&out_dir.join("big.bin")), file_sha256(&src));
@@ -123,13 +119,11 @@ fn we_create_v70_archives_decode_everywhere() {
     std::fs::create_dir_all(&out_dir).unwrap();
     {
         let mut ar = ArchiveReader::open(&arc).unwrap();
-        ar.extract_all_with_options(&out_dir, {
-            ExtractOptions {
-                max_unpacked_bytes: None,
-                max_total_unpacked_bytes: None,
-                max_dict_size: None,
-                ..Default::default()
-            }
+        ar.extract_all_with(&out_dir, {
+            rar_rs::ExtractOptions::new()
+                .max_unpacked_bytes(None)
+                .max_total_unpacked_bytes(None)
+                .max_dict_size(None)
         })
         .unwrap();
     }
@@ -171,7 +165,7 @@ fn our_small_dict_v70_archives_decode_with_winrar() {
                 .compression(ArchiveVersion::V70),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )

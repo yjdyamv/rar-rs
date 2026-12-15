@@ -115,7 +115,7 @@ fn unix_writer_stamps_the_raw_mode() {
 
     let path = dir.path().join("mode.rar");
     let mut writer = create(&path);
-    writer.add_path(&src, store()).unwrap();
+    writer.add_path_with(&src, store()).unwrap();
     writer.finish().unwrap();
 
     let bytes = std::fs::read(&path).unwrap();
@@ -142,7 +142,7 @@ fn unix_writer_stamps_the_directory_mode() {
 
     let path = dir.path().join("dirmode.rar");
     let mut writer = create(&path);
-    writer.add_directory(&src, "sub").unwrap();
+    writer.add_directory_as(&src, "sub").unwrap();
     writer.finish().unwrap();
 
     let bytes = std::fs::read(&path).unwrap();
@@ -166,7 +166,7 @@ fn windows_writer_stamps_dos_bits() {
 
     let path = dir.path().join("dos.rar");
     let mut writer = create(&path);
-    writer.add_path(&src, store()).unwrap();
+    writer.add_path_with(&src, store()).unwrap();
     writer.finish().unwrap();
 
     let bytes = std::fs::read(&path).unwrap();
@@ -194,7 +194,9 @@ fn the_unix_attribute_word_passes_through_unshifted() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("raw.rar");
     let mut writer = create(&path);
-    writer.add_bytes("a.bin", b"payload\n", store()).unwrap();
+    writer
+        .add_bytes_with("a.bin", b"payload\n", store())
+        .unwrap();
     writer.finish().unwrap();
 
     let mut bytes = std::fs::read(&path).unwrap();
@@ -232,7 +234,7 @@ fn a_unix_mode_survives_the_round_trip() {
 
     let path = dir.path().join("mode.rar");
     let mut writer = create(&path);
-    writer.add_path(&src, store()).unwrap();
+    writer.add_path_with(&src, store()).unwrap();
     writer.finish().unwrap();
 
     let out = dir.path().join("out");
@@ -254,7 +256,9 @@ fn a_patched_unix_mode_is_restored() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("patched.rar");
     let mut writer = create(&path);
-    writer.add_bytes("a.bin", b"payload\n", store()).unwrap();
+    writer
+        .add_bytes_with("a.bin", b"payload\n", store())
+        .unwrap();
     writer.finish().unwrap();
 
     let mut bytes = std::fs::read(&path).unwrap();
@@ -287,7 +291,9 @@ fn the_comment_block_follows_the_writer_host() {
     writer
         .set_archive_comment(b"hello comment\n".to_vec())
         .unwrap();
-    writer.add_bytes("a.txt", b"payload\n", store()).unwrap();
+    writer
+        .add_bytes_with("a.txt", b"payload\n", store())
+        .unwrap();
     writer.finish().unwrap();
 
     let bytes = std::fs::read(&path).unwrap();

@@ -4,7 +4,7 @@ use crate::error::RarError;
 
 /// A link/copy redirect member's kind and target.
 ///
-/// Returned by [`ArchiveEntry::redirect`](crate::ArchiveEntry::redirect).
+/// Returned by [`EntryMetadata::redirect`](crate::EntryMetadata::redirect).
 /// This is data returned by the library, so the struct is `#[non_exhaustive]`:
 /// fields can be read directly and new metadata can be added without breaking
 /// callers.

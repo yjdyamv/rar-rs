@@ -8,8 +8,8 @@ mod support;
 use support::*;
 
 use rar_rs::{
-    ArchiveReader, ArchiveVersion, ArchiveWriter, CompressionLevel, EntryWriteOptions,
-    ExtractOptions, OpenOptions, SolidMode, WriteEntry, WriterOptions, discover_volumes,
+    ArchiveReader, ArchiveVersion, ArchiveWriter, CompressionLevel, EntryWriteOptions, OpenOptions,
+    SolidMode, WriteEntry, WriterOptions, discover_volumes,
 };
 use std::io::Write;
 
@@ -33,7 +33,7 @@ second line
             ArchiveWriter::create_with(&path, WriterOptions::new().compression(version)).unwrap();
         writer.set_archive_comment(text.to_vec()).unwrap();
         writer
-            .add_bytes(
+            .add_bytes_with(
                 "a.txt",
                 b"payload
 ",
@@ -111,7 +111,7 @@ fn legacy_comment_edits_are_refused_with_a_reason() {
         )
         .unwrap();
     writer
-        .add_bytes(
+        .add_bytes_with(
             "a.txt",
             b"payload
 ",
@@ -174,7 +174,7 @@ fn recovery_sector_count_is_exact_and_legacy_only() {
                 .recovery_sectors(10),
         )
         .expect("create");
-        archive.add_path(&src, ewo(0)).expect("add");
+        archive.add_path_with(&src, ewo(0)).expect("add");
         archive.finish().expect("close");
         assert_eq!(
             recovery_sectors(&arc),
@@ -233,7 +233,9 @@ fn create_rar4_store_single_roundtrip() {
         WriterOptions::default().compression(ArchiveVersion::V29),
     )
     .expect("create");
-    archive.add_path(&src, ewo(0)).expect("add STORE member");
+    archive
+        .add_path_with(&src, ewo(0))
+        .expect("add STORE member");
     archive.finish().expect("close");
 
     // Read back through the RAR4 reader.
@@ -241,7 +243,7 @@ fn create_rar4_store_single_roundtrip() {
     let entries: Vec<_> = archive.entries().collect();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].name(), "hello.txt");
-    assert_eq!(entries[0].size(), content.len() as u64);
+    assert_eq!(entries[0].unpacked_size(), content.len() as u64);
     assert_eq!(entries[0].crc32(), Some(crate_crc(content)));
     // Level 0 ("STORE") writes a RAR 2.x member inside the v29 container,
     // exactly like WinRAR's -m0.
@@ -267,8 +269,8 @@ fn create_rar4_store_multiple_files() {
         WriterOptions::default().compression(ArchiveVersion::V29),
     )
     .expect("create");
-    archive.add_path(&a, ewo(0)).expect("add a");
-    archive.add_path(&b, ewo(0)).expect("add b");
+    archive.add_path_with(&a, ewo(0)).expect("add a");
+    archive.add_path_with(&b, ewo(0)).expect("add b");
     archive.finish().expect("close");
 
     let mut archive = ArchiveReader::open(&arc).expect("reopen");
@@ -327,7 +329,7 @@ fn create_rar4_compressed_roundtrip_all_levels() {
             WriterOptions::default().compression(ArchiveVersion::V29),
         )
         .expect("create");
-        archive.add_path(&src, ewo(level)).expect("add");
+        archive.add_path_with(&src, ewo(level)).expect("add");
         archive.finish().expect("close");
 
         // Byte-identical read-back through the RAR4 reader.
@@ -335,7 +337,7 @@ fn create_rar4_compressed_roundtrip_all_levels() {
         let entries: Vec<_> = archive.entries().collect();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name(), "compressible.txt");
-        assert_eq!(entries[0].size(), content.len() as u64);
+        assert_eq!(entries[0].unpacked_size(), content.len() as u64);
         // Must have actually compressed (method 1..=5), not STORE fallback.
         let method = entries[0].method();
         assert!(
@@ -343,7 +345,7 @@ fn create_rar4_compressed_roundtrip_all_levels() {
             "level {level}: expected compressed method, got {method}"
         );
         assert!(
-            entries[0].compressed_size() < content.len() as u64,
+            entries[0].packed_size() < content.len() as u64,
             "level {level}: expected compression to shrink data"
         );
         assert_eq!(entries[0].crc32(), Some(crate_crc(&content)));
@@ -391,7 +393,7 @@ fn create_rar4_ppmd_wins_on_text_m5() {
             WriterOptions::default().compression(ArchiveVersion::V29),
         )
         .expect("create");
-        archive.add_path(&src, ewo(level)).expect("add");
+        archive.add_path_with(&src, ewo(level)).expect("add");
         archive.finish().expect("close");
         std::fs::metadata(&arc).unwrap().len()
     };
@@ -435,7 +437,7 @@ fn create_rar4_compressed_store_fallback_random() {
             WriterOptions::default().compression(ArchiveVersion::V29),
         )
         .expect("create");
-        archive.add_path(&src, ewo(level)).expect("add");
+        archive.add_path_with(&src, ewo(level)).expect("add");
         archive.finish().expect("close");
 
         let mut archive = ArchiveReader::open(&arc).expect("reopen");
@@ -475,7 +477,7 @@ fn create_rar4_legacy_incompressible_members_store() {
         let mut archive =
             ArchiveWriter::create_with(&arc, WriterOptions::default().compression(version))
                 .unwrap();
-        archive.add_path(&src, ewo(5)).unwrap();
+        archive.add_path_with(&src, ewo(5)).unwrap();
         archive.finish().unwrap();
 
         let mut archive = ArchiveReader::open(&arc).unwrap();
@@ -513,14 +515,14 @@ fn create_rar4_legacy_large_members_stream_compressed_v15() {
         WriterOptions::default().compression(ArchiveVersion::V15),
     )
     .unwrap();
-    archive.add_path(&src, ewo(5)).unwrap();
+    archive.add_path_with(&src, ewo(5)).unwrap();
     archive.finish().unwrap();
 
     let packed = {
         let mut archive = ArchiveReader::open(&arc).unwrap();
         let entries: Vec<_> = archive.entries().collect();
         let method = entries[0].method();
-        let packed = entries[0].compressed_size();
+        let packed = entries[0].packed_size();
         drop(entries);
         assert_ne!(
             method, 0,
@@ -548,7 +550,7 @@ fn create_rar4_legacy_large_members_stream_compressed_v15() {
             .volume_size(volume_size),
     )
     .unwrap();
-    archive.add_path(&src, ewo(5)).unwrap();
+    archive.add_path_with(&src, ewo(5)).unwrap();
     archive.finish().unwrap();
     assert!(
         discover_volumes(&arc).len() > 1,
@@ -573,8 +575,8 @@ fn create_rar4_legacy_large_members_stream_compressed_v15() {
             .solid_mode(SolidMode::Continuous),
     )
     .unwrap();
-    archive.add_path(&src, ewo(5)).unwrap();
-    archive.add_path(&tail, ewo(5)).unwrap();
+    archive.add_path_with(&src, ewo(5)).unwrap();
+    archive.add_path_with(&tail, ewo(5)).unwrap();
     archive.finish().unwrap();
     let mut archive = ArchiveReader::open(&arc).unwrap();
     assert_eq!(
@@ -619,7 +621,7 @@ fn create_rar4_legacy_large_members_stream_compressed() {
             options = options.volume_size(volume_size);
         }
         let mut archive = ArchiveWriter::create_with(&arc, options).unwrap();
-        archive.add_path(&src, ewo(5)).unwrap();
+        archive.add_path_with(&src, ewo(5)).unwrap();
         archive.finish().unwrap();
 
         let mut archive = ArchiveReader::open(&arc).unwrap();
@@ -666,7 +668,7 @@ fn create_rar4_legacy_large_encrypted_members_roundtrip() {
                 options = options.volume_size(volume_size);
             }
             let mut writer = ArchiveWriter::create_with(&arc, options).unwrap();
-            writer.add_path(&src, ewo(5)).unwrap();
+            writer.add_path_with(&src, ewo(5)).unwrap();
             writer.finish().unwrap();
 
             let mut reader =
@@ -711,7 +713,7 @@ fn create_rar4_compressed_multivolume_split_member() {
             .volume_size(20_000),
     )
     .expect("create");
-    archive.add_path(&src, ewo(3)).expect("add");
+    archive.add_path_with(&src, ewo(3)).expect("add");
     archive.finish().expect("close");
 
     let volumes = discover_volumes(&arc);
@@ -724,7 +726,7 @@ fn create_rar4_compressed_multivolume_split_member() {
     let entries: Vec<_> = archive.entries().collect();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].name(), "big.txt");
-    assert_eq!(entries[0].size(), content.len() as u64);
+    assert_eq!(entries[0].unpacked_size(), content.len() as u64);
     let chunks = entries[0].chunks();
     assert!(chunks.len() > 1);
     assert!(
@@ -741,7 +743,7 @@ fn create_rar4_compressed_multivolume_split_member() {
     assert!(chunks.iter().all(|chunk| chunk.extra_data.is_empty()));
     assert_eq!(
         chunks.iter().map(|chunk| chunk.packed_size).sum::<u64>(),
-        entries[0].compressed_size()
+        entries[0].packed_size()
     );
     let out = archive
         .read_entry(archive.unique_entry("big.txt").unwrap())
@@ -766,7 +768,7 @@ fn create_rar4_store_multivolume_split_member() {
             .volume_size(5_000),
     )
     .expect("create");
-    archive.add_path(&src, ewo(0)).expect("add");
+    archive.add_path_with(&src, ewo(0)).expect("add");
     archive.finish().expect("close");
 
     // Discover the volume set and read it back.
@@ -780,7 +782,7 @@ fn create_rar4_store_multivolume_split_member() {
     let entries: Vec<_> = archive.entries().collect();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].name(), "big.bin");
-    assert_eq!(entries[0].size(), content.len() as u64);
+    assert_eq!(entries[0].unpacked_size(), content.len() as u64);
     let chunks = entries[0].chunks();
     assert!(chunks.len() > 1);
     assert!(
@@ -797,7 +799,7 @@ fn create_rar4_store_multivolume_split_member() {
     assert!(chunks.iter().all(|chunk| chunk.extra_data.is_empty()));
     assert_eq!(
         chunks.iter().map(|chunk| chunk.packed_size).sum::<u64>(),
-        entries[0].compressed_size()
+        entries[0].packed_size()
     );
 
     let out = archive
@@ -889,9 +891,11 @@ fn add_bytes_directory_stamps_the_flags_marker() {
         WriterOptions::default().compression(ArchiveVersion::V29),
     )
     .expect("create");
-    archive.add_bytes("sub/", &[], ewo(0)).expect("add dir");
     archive
-        .add_bytes("sub/a.txt", b"payload", ewo(0))
+        .add_bytes_with("sub/", &[], ewo(0))
+        .expect("add dir");
+    archive
+        .add_bytes_with("sub/a.txt", b"payload", ewo(0))
         .expect("add file");
     archive.finish().expect("close");
 
@@ -956,7 +960,9 @@ fn create_rar4_directory_tree_roundtrip() {
         WriterOptions::default().compression(ArchiveVersion::V29),
     )
     .expect("create");
-    archive.add_path(&src, ewo(3)).expect("add directory tree");
+    archive
+        .add_path_with(&src, ewo(3))
+        .expect("add directory tree");
     archive.finish().expect("close");
 
     // Read back: every directory and file must round-trip with exact UTF-8
@@ -992,7 +998,7 @@ fn create_rar4_directory_tree_roundtrip() {
             .entry(archive.unique_entry(name).unwrap())
             .expect("dir entry");
         assert!(entry.is_dir(), "{name} must list as a directory");
-        assert_eq!(entry.size(), 0, "{name} must have zero size");
+        assert_eq!(entry.unpacked_size(), 0, "{name} must have zero size");
     }
     for (name, content) in [
         ("src/top.txt", b"top".as_slice()),
@@ -1078,7 +1084,7 @@ fn create_rar4_directory_multivolume() {
     )
     .expect("create");
     archive
-        .add_path(&src, ewo(0))
+        .add_path_with(&src, ewo(0))
         .expect("add tree across volumes");
     archive.finish().expect("close");
 
@@ -1144,7 +1150,7 @@ fn create_rar4_encrypted_members_roundtrip() {
     )
     .expect("create");
     archive
-        .add_path(&src, ewo(3))
+        .add_path_with(&src, ewo(3))
         .expect("add encrypted member");
     archive.finish().expect("close");
 
@@ -1217,7 +1223,7 @@ fn create_rar4_encrypted_multivolume() {
     )
     .expect("create");
     archive
-        .add_path(&src, ewo(0))
+        .add_path_with(&src, ewo(0))
         .expect("add encrypted split member"); // STORE: keeps size predictable
     archive.finish().expect("close");
 
@@ -1258,7 +1264,7 @@ fn create_rar4_header_encrypted_roundtrip() {
             .password("hunter2"),
     )
     .expect("create");
-    archive.add_path(&src, ewo(3)).expect("add");
+    archive.add_path_with(&src, ewo(3)).expect("add");
     archive.finish().expect("close");
 
     // The 7-byte signature is at offset 0; the 13-byte main header follows.
@@ -1344,7 +1350,7 @@ fn create_rar4_exttime_mtime_ns_roundtrip() {
         WriterOptions::default().compression(ArchiveVersion::V29),
     )
     .expect("create");
-    archive.add_path(&src, ewo(3)).expect("add"); // level ≥1 keeps unp_ver 29 (the ext-time carrier)
+    archive.add_path_with(&src, ewo(3)).expect("add"); // level ≥1 keeps unp_ver 29 (the ext-time carrier)
     archive.finish().expect("close");
 
     // The FILE_HEAD must carry FHD_EXTTIME (0x1000).
@@ -1363,7 +1369,7 @@ fn create_rar4_exttime_mtime_ns_roundtrip() {
         .expect("entry");
     let expect = (disk_ns / 100) * 100;
     assert_eq!(
-        entry.mtime_ns(),
+        entry.raw_mtime_ns(),
         (expect > 0).then_some(expect),
         "mtime_ns must round-trip to 100 ns resolution"
     );
@@ -1530,13 +1536,13 @@ fn create_rar4_carries_ctime_and_atime() {
             .save_atime(true),
     )
     .expect("create");
-    archive.add_path(&f, ewo(3)).expect("add");
+    archive.add_path_with(&f, ewo(3)).expect("add");
     archive.finish().expect("close");
 
     let reader = ArchiveReader::open(&arc).expect("reopen");
     let entry = reader.entries().next().expect("one member");
-    assert!(entry.ctime().is_some(), "ctime must be recorded");
-    let atime = entry.atime().expect("atime must be recorded");
+    assert!(entry.raw_ctime().is_some(), "ctime must be recorded");
+    let atime = entry.raw_atime().expect("atime must be recorded");
     // RAR4 keeps the DOS field in local civil time and the reader reports a
     // civil timestamp (the same convention as the mtime), so the value differs
     // from the file's Unix atime by at most a timezone offset.
@@ -1563,12 +1569,12 @@ fn create_rar4_carries_ctime_and_atime() {
         WriterOptions::default().compression(ArchiveVersion::V29),
     )
     .expect("create");
-    archive.add_path(&f, ewo(3)).expect("add");
+    archive.add_path_with(&f, ewo(3)).expect("add");
     archive.finish().expect("close");
     let reader = ArchiveReader::open(&plain).expect("reopen");
     let entry = reader.entries().next().expect("one member");
-    assert!(entry.ctime().is_none(), "ctime is off by default");
-    assert!(entry.atime().is_none(), "atime is off by default");
+    assert!(entry.raw_ctime().is_none(), "ctime is off by default");
+    assert!(entry.raw_atime().is_none(), "atime is off by default");
     assert!(entry.created_time().is_none());
     assert!(entry.accessed_time().is_none());
 }
@@ -1603,7 +1609,7 @@ fn create_rar4_solid_never_stores_or_breaks() {
             .solid_mode(SolidMode::Continuous),
     )
     .expect("create");
-    archive.add_path(&src, ewo(3)).expect("add solid tree");
+    archive.add_path_with(&src, ewo(3)).expect("add solid tree");
     archive.finish().expect("close");
 
     // Walk the FILE_HEADs for `(name, flags, method)`.
@@ -1677,11 +1683,13 @@ fn create_rar4_solid_empty_member_keeps_the_chain_readable() {
         )
         .expect("create");
         archive
-            .add_bytes("a.txt", &text, ewo(level))
+            .add_bytes_with("a.txt", &text, ewo(level))
             .expect("add a");
-        archive.add_bytes("b.txt", &[], ewo(level)).expect("add b");
         archive
-            .add_bytes("c.txt", &text, ewo(level))
+            .add_bytes_with("b.txt", &[], ewo(level))
+            .expect("add b");
+        archive
+            .add_bytes_with("c.txt", &text, ewo(level))
             .expect("add c");
         archive.finish().expect("close");
 
@@ -1725,7 +1733,7 @@ fn create_rar4_multivolume_keeps_empty_members() {
             .volume_size(4_000),
     )
     .expect("create");
-    archive.add_path(&src, ewo(3)).expect("add tree");
+    archive.add_path_with(&src, ewo(3)).expect("add tree");
     archive.finish().expect("close");
 
     let mut reader = ArchiveReader::open(&arc).expect("reopen");
@@ -1818,7 +1826,7 @@ fn create_rar4_pre_rar3_members_carry_no_exttime_record() {
         let mut archive =
             ArchiveWriter::create_with(&arc, WriterOptions::default().compression(version))
                 .unwrap();
-        archive.add_path(&src, ewo(3)).unwrap();
+        archive.add_path_with(&src, ewo(3)).unwrap();
         archive.finish().unwrap();
 
         let raw = std::fs::read(&arc).unwrap();
@@ -1860,7 +1868,7 @@ fn create_rar4_solid_chain() {
             .solid_mode(SolidMode::Continuous),
     )
     .expect("create");
-    archive.add_path(&src, ewo(3)).expect("add solid tree");
+    archive.add_path_with(&src, ewo(3)).expect("add solid tree");
     archive.finish().expect("close");
 
     // The main header must carry MHD_SOLID (0x0008) alongside LONG_BLOCK.
@@ -1899,7 +1907,9 @@ fn create_rar4_solid_chain() {
             .solid_mode(SolidMode::Disabled),
     )
     .expect("create");
-    archive.add_path(&src, ewo(3)).expect("add non-solid tree");
+    archive
+        .add_path_with(&src, ewo(3))
+        .expect("add non-solid tree");
     archive.finish().expect("close");
     let solid_size = std::fs::metadata(&solid_arc).unwrap().len();
     let ns_size = std::fs::metadata(&ns_arc).unwrap().len();
@@ -1930,10 +1940,10 @@ fn create_rar4_v20_solid_large_member_roundtrips() {
     )
     .expect("create");
     archive
-        .add_bytes("big.txt", &payload, ewo(3))
+        .add_bytes_with("big.txt", &payload, ewo(3))
         .expect("add big");
     archive
-        .add_bytes("tail.txt", b"trailing member continues the chain", ewo(3))
+        .add_bytes_with("tail.txt", b"trailing member continues the chain", ewo(3))
         .expect("add tail");
     archive.finish().expect("close");
 
@@ -1976,7 +1986,7 @@ fn create_rar4_solid_extension_reset() {
             .solid_mode(SolidMode::PerExtension),
     )
     .expect("create");
-    archive.add_path(&src, ewo(3)).expect("add");
+    archive.add_path_with(&src, ewo(3)).expect("add");
     archive.finish().expect("close");
 
     let raw = std::fs::read(&arc).unwrap();
@@ -2028,7 +2038,9 @@ fn rar4_second_solid_run_starts_at_its_own_chain_head() {
     )
     .expect("create");
     for name in ["a1.txt", "a2.txt", "b1.bin", "b2.bin"] {
-        archive.add_path(dir.path().join(name), ewo(3)).unwrap();
+        archive
+            .add_path_with(dir.path().join(name), ewo(3))
+            .unwrap();
     }
     archive.finish().expect("close");
 
@@ -2048,11 +2060,8 @@ fn rar4_second_solid_run_starts_at_its_own_chain_head() {
 
     let mut archive = ArchiveReader::open(&arc).expect("reopen");
     let output = archive
-        .read_entry_with_options(archive.unique_entry("b2.bin").unwrap(), {
-            ExtractOptions {
-                max_unpacked_bytes: Some(1024),
-                ..Default::default()
-            }
+        .read_entry_with(archive.unique_entry("b2.bin").unwrap(), {
+            rar_rs::ReadOptions::new().max_unpacked_bytes(Some(1024))
         })
         .expect("decode only the second solid run");
     assert_eq!(output, second);
@@ -2086,7 +2095,7 @@ fn create_rar4_recovery_record_repairs_periodic_damage() {
             .recovery_percent(10),
     )
     .expect("create");
-    archive.add_path(&src, ewo(0)).expect("add"); // STORE: keeps the sector grid stable
+    archive.add_path_with(&src, ewo(0)).expect("add"); // STORE: keeps the sector grid stable
     archive.finish().expect("close");
 
     // A short 64-byte damage fully inside one protected payload sector.
@@ -2100,9 +2109,9 @@ fn create_rar4_recovery_record_repairs_periodic_damage() {
     let damaged_path = dir.path().join("periodic_damaged.rar");
     std::fs::write(&damaged_path, &damaged).unwrap();
     let fixed_path = dir.path().join("periodic_fixed.rar");
-    let repaired = rar_rs::repair_legacy_archive_path(&damaged_path, &fixed_path).expect("repair");
+    let repaired = rar_rs::repair_archive(&damaged_path, &fixed_path).expect("repair");
     assert!(
-        repaired.repaired,
+        repaired.is_repaired(),
         "periodic damage must be repairable by us: {repaired:?}"
     );
     assert_eq!(
@@ -2150,7 +2159,7 @@ fn create_rar4_auto_delta_filter_on_samples() {
         WriterOptions::default().compression(ArchiveVersion::V29),
     )
     .expect("create");
-    archive.add_path(&src, ewo(3)).expect("add");
+    archive.add_path_with(&src, ewo(3)).expect("add");
     archive.finish().expect("close");
 
     let raw = std::fs::read(&arc).unwrap();
@@ -2197,7 +2206,7 @@ fn create_rar4_auto_audio_filter_on_waveform() {
         WriterOptions::default().compression(ArchiveVersion::V29),
     )
     .expect("create");
-    archive.add_path(&src, ewo(3)).expect("add");
+    archive.add_path_with(&src, ewo(3)).expect("add");
     archive.finish().expect("close");
 
     let size = std::fs::metadata(&arc).unwrap().len();
@@ -2263,7 +2272,7 @@ fn create_rar4_solid_ppmd_text_chain() {
         )
         .expect("create");
         for (src, _) in &sources {
-            archive.add_path(src, ewo(5)).expect("add");
+            archive.add_path_with(src, ewo(5)).expect("add");
         }
         archive.finish().expect("close");
         std::fs::metadata(&arc).unwrap().len()
@@ -2330,8 +2339,10 @@ fn create_rar4_large_members_stream_on_extract() {
         WriterOptions::default().compression(ArchiveVersion::V29),
     )
     .expect("create");
-    archive.add_path(&store, ewo(0)).expect("store member");
-    archive.add_path(&text, ewo(5)).expect("compressed member");
+    archive.add_path_with(&store, ewo(0)).expect("store member");
+    archive
+        .add_path_with(&text, ewo(5))
+        .expect("compressed member");
     archive.finish().expect("close");
 
     let out = dir.path().join("out");
@@ -2389,9 +2400,9 @@ fn rar4_batch_matches_sequential_bytes() {
             WriterOptions::default().compression(ArchiveVersion::V29),
         )
         .expect("create");
-        archive.add_path(&bin, ewo(3)).expect("audio member");
+        archive.add_path_with(&bin, ewo(3)).expect("audio member");
         for (p, _) in &paths {
-            archive.add_path(p, ewo(5)).expect("text member");
+            archive.add_path_with(p, ewo(5)).expect("text member");
         }
         archive.finish().expect("close");
         arc
@@ -2482,7 +2493,7 @@ fn rar4_multivolume_volumes_do_not_exceed_the_requested_size() {
             .volume_size(volume_size),
     )
     .expect("create");
-    archive.add_path(&src, ewo(0)).expect("add");
+    archive.add_path_with(&src, ewo(0)).expect("add");
     archive.finish().expect("close");
 
     let volumes = discover_volumes(&base);
@@ -2583,7 +2594,7 @@ fn create_rar4_streams_large_members_beyond_the_threshold() {
             .volume_size(volume_size),
     )
     .unwrap();
-    archive.add_path(&src, ewo(0)).unwrap();
+    archive.add_path_with(&src, ewo(0)).unwrap();
     archive.finish().unwrap();
     let volumes = discover_volumes(&store);
     assert!(volumes.len() > 1, "expected multiple volumes");
@@ -2608,7 +2619,7 @@ fn create_rar4_streams_large_members_beyond_the_threshold() {
             .password("hunter2"),
     )
     .unwrap();
-    archive.add_path(&src, ewo(0)).unwrap();
+    archive.add_path_with(&src, ewo(0)).unwrap();
     archive.finish().unwrap();
     let mut reader =
         ArchiveReader::open_with(&enc, OpenOptions::new().password("hunter2")).unwrap();
@@ -2631,7 +2642,7 @@ fn create_rar4_streams_large_members_beyond_the_threshold() {
         WriterOptions::new().compression(ArchiveVersion::V29),
     )
     .unwrap();
-    archive.add_path(&text, ewo(1)).unwrap();
+    archive.add_path_with(&text, ewo(1)).unwrap();
     archive.finish().unwrap();
     let mut reader = ArchiveReader::open(&packed).unwrap();
     let entry = reader.unique_entry("large.txt").unwrap();
@@ -2677,7 +2688,7 @@ fn rar4_multivolume_uses_new_numbering_and_the_volume_endarc() {
             .volume_size(100_000),
     )
     .unwrap();
-    archive.add_path(&src, ewo(0)).unwrap();
+    archive.add_path_with(&src, ewo(0)).unwrap();
     archive.finish().unwrap();
 
     let volumes = discover_volumes(&arc);
@@ -2749,7 +2760,7 @@ fn rar4_single_volume_dash_v_is_the_plain_archive() {
             .volume_size(150_000),
     )
     .unwrap();
-    archive.add_path(&src, ewo(0)).unwrap();
+    archive.add_path_with(&src, ewo(0)).unwrap();
     archive.finish().unwrap();
 
     assert!(sized.exists(), "a single volume must be named {{base}}.rar");
@@ -2782,7 +2793,7 @@ fn rar4_single_volume_dash_v_is_the_plain_archive() {
         WriterOptions::new().compression(ArchiveVersion::V29),
     )
     .unwrap();
-    archive.add_path(&src, ewo(0)).unwrap();
+    archive.add_path_with(&src, ewo(0)).unwrap();
     archive.finish().unwrap();
     assert_eq!(bytes, std::fs::read(&plain).unwrap());
 }
@@ -2815,7 +2826,7 @@ fn old_numbering_is_ignored_by_rar5_and_rar13() {
             .volume_size(100_000),
     )
     .unwrap();
-    archive.add_path(&src, ewo(0)).unwrap();
+    archive.add_path_with(&src, ewo(0)).unwrap();
     let report = archive.finish().unwrap();
     let volumes = report.volume_paths();
     assert!(volumes.len() >= 2, "{volumes:?}");
@@ -2836,7 +2847,7 @@ fn old_numbering_is_ignored_by_rar5_and_rar13() {
             .volume_size(100_000),
     )
     .unwrap();
-    archive.add_path(&src, ewo(0)).unwrap();
+    archive.add_path_with(&src, ewo(0)).unwrap();
     let report = archive.finish().unwrap();
     let volumes = report.volume_paths();
     assert!(volumes.len() >= 2, "{volumes:?}");
@@ -2873,7 +2884,7 @@ fn rar4_volumes_build_legacy_recovery_volumes() {
             .volume_size(100_000),
     )
     .expect("create");
-    archive.add_path(&src, ewo(0)).expect("add");
+    archive.add_path_with(&src, ewo(0)).expect("add");
     archive.finish().expect("close");
     let volumes = discover_volumes(&arc);
     assert!(
@@ -2919,10 +2930,10 @@ fn rar4_solid_survives_store_and_directory_members() {
                 .solid_mode(SolidMode::Continuous),
         )
         .unwrap();
-        archive.add_bytes("a.txt", &first, ewo(5)).unwrap();
-        archive.add_bytes("b.bin", &stored, ewo(0)).unwrap();
-        archive.add_directory(&sub, "sub").unwrap();
-        archive.add_bytes("c.txt", &last, ewo(5)).unwrap();
+        archive.add_bytes_with("a.txt", &first, ewo(5)).unwrap();
+        archive.add_bytes_with("b.bin", &stored, ewo(0)).unwrap();
+        archive.add_directory_as(&sub, "sub").unwrap();
+        archive.add_bytes_with("c.txt", &last, ewo(5)).unwrap();
         archive.finish().unwrap();
 
         let mut reader = ArchiveReader::open(&arc).unwrap();
@@ -2962,7 +2973,7 @@ fn rar4_volume_edit_rebuilds_the_legacy_recovery_volumes() {
             .recovery_volume_count(1),
     )
     .expect("create");
-    archive.add_path(&src, ewo(0)).expect("add");
+    archive.add_path_with(&src, ewo(0)).expect("add");
     archive.finish().expect("close");
 
     let rev_paths = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {

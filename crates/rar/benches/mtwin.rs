@@ -232,8 +232,15 @@ fn main() {
                 );
                 let mt_ms = t1.elapsed().as_millis();
                 let mt_ratio = packed.len() as f64 * 100.0 / corpus.len() as f64;
-                let out = rar_rs::decode(&packed, level, corpus.len() as u64, DICT_LOG, None)
-                    .unwrap_or_else(|e| panic!("mt {threads} decode: {e:?}"));
+                let out = rar_rs::decode(
+                    &packed,
+                    rar_rs::DecodeOptions::new(
+                        level,
+                        corpus.len() as u64,
+                        rar_rs::DictionarySize::from_rar5_log(DICT_LOG).unwrap(),
+                    ),
+                )
+                .unwrap_or_else(|e| panic!("mt {threads} decode: {e:?}"));
                 assert_eq!(out, *corpus, "mt{threads} decode mismatch");
                 pair.push((*threads, mt_ms, mt_ratio, packed.len()));
             }

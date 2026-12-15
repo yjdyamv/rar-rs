@@ -93,11 +93,11 @@ fn structured_inline_rr_mutations_are_classified() {
             .map(|(case, _)| case.clone())
             .expect("generator emits the intact case");
         assert_eq!(
-            rar_rs::repair_archive(&intact).expect("intact record repairs"),
+            rar_rs::repair_archive_bytes(&intact).expect("intact record repairs"),
             intact
         );
         if let Some((damaged, _)) = cases.iter().find(|(_, label)| *label == "damaged prefix")
-            && let Ok(repaired) = rar_rs::repair_archive(damaged)
+            && let Ok(repaired) = rar_rs::repair_archive_bytes(damaged)
         {
             assert_eq!(
                 repaired, intact,
@@ -106,7 +106,7 @@ fn structured_inline_rr_mutations_are_classified() {
         }
         for (case, label) in cases {
             checked += 1;
-            let outcome = catch_unwind(AssertUnwindSafe(|| rar_rs::repair_archive(&case)));
+            let outcome = catch_unwind(AssertUnwindSafe(|| rar_rs::repair_archive_bytes(&case)));
             match outcome {
                 Ok(Ok(_)) | Ok(Err(_)) => {}
                 Err(_) => failures.push(format!("round {round}: {label}")),
@@ -134,14 +134,14 @@ fn structured_inline_rr_full_repair_cycle() {
     let mut archive = prefix.to_vec();
     archive.extend_from_slice(&chunk);
     assert_eq!(
-        rar_rs::repair_archive(&archive).expect("intact record repairs"),
+        rar_rs::repair_archive_bytes(&archive).expect("intact record repairs"),
         archive
     );
 
     let mut damaged = archive.clone();
     damaged[prefix.len() / 2] ^= 0x5a;
     assert_eq!(
-        rar_rs::repair_archive(&damaged).expect("one damaged shard repairs"),
+        rar_rs::repair_archive_bytes(&damaged).expect("one damaged shard repairs"),
         archive
     );
 }
@@ -160,7 +160,7 @@ fn reversed_shard_range_geometry_must_not_panic() {
     let mut input = prefix.to_vec();
     input.extend_from_slice(&chunk);
 
-    let outcome = catch_unwind(AssertUnwindSafe(|| rar_rs::repair_archive(&input)));
+    let outcome = catch_unwind(AssertUnwindSafe(|| rar_rs::repair_archive_bytes(&input)));
     match outcome {
         Ok(Ok(_)) | Ok(Err(_)) => {}
         Err(_) => panic!(
@@ -351,12 +351,9 @@ fn structured_legacy_block_mutations_are_classified() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("in.rar");
     let fixed = dir.path().join("fixed.rar");
-    let opts = rar_rs::ExtractOptions {
-        safe_paths: true,
-        max_unpacked_bytes: Some(8 * 1024 * 1024),
-        max_total_unpacked_bytes: Some(16 * 1024 * 1024),
-        ..Default::default()
-    };
+    let opts = rar_rs::ReadOptions::new()
+        .max_unpacked_bytes(Some(8 * 1024 * 1024))
+        .max_total_unpacked_bytes(Some(16 * 1024 * 1024));
     let mut checked = 0usize;
     let mut failures: Vec<String> = Vec::new();
 
@@ -375,12 +372,12 @@ fn structured_legacy_block_mutations_are_classified() {
                     for name in names.iter().take(4) {
                         if let Some(id) = reader.entries_named(name).next().map(|entry| entry.id())
                         {
-                            let _ = reader.read_entry_with_options(id, opts.clone());
+                            let _ = reader.read_entry_with(id, opts.clone());
                         }
                     }
                 }
                 if seed.starts_with(b"Rar!\x1a\x07\x00") {
-                    let _ = rar_rs::repair_legacy_archive_path(&path, &fixed);
+                    let _ = rar_rs::repair_archive(&path, &fixed);
                 }
             }));
             if outcome.is_err() {

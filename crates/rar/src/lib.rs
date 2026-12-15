@@ -14,15 +14,19 @@
 //!
 //! // Create an archive
 //! let mut writer = ArchiveWriter::create("backup.rar").unwrap();
-//! let opts = EntryWriteOptions::new().compression_level(CompressionLevel::NORMAL);
-//! writer.add_path("src/", opts).unwrap();
-//! writer.add_bytes("notes.txt", b"Some notes", opts).unwrap();
+//! writer.add_path("src/").unwrap();
+//! writer.add_bytes("notes.txt", b"Some notes").unwrap();
+//! let stored = EntryWriteOptions::new().compression_level(CompressionLevel::STORE);
+//! writer.add_bytes_with("stored.bin", b"payload", stored).unwrap();
 //! writer.finish().unwrap();
 //!
 //! // Extract an archive
 //! let mut reader = ArchiveReader::open("backup.rar").unwrap();
 //! reader.extract_all("/tmp/output/").unwrap();
 //! ```
+//!
+//! See `docs/USAGE.md` for the full option and recovery recipes, and
+//! `docs/MIGRATION.md` for the 0.23 old-to-new API table.
 //!
 //! ## What stays stable
 //!
@@ -70,7 +74,7 @@ pub mod error;
 // depend on the other.
 mod engine;
 // In-flight per-member byte counter shared by disk extraction and
-// verification (display-only progress; see `ExtractOptions::on_member_bytes`).
+// verification (display-only progress; see `with_member_progress`).
 mod extract_progress;
 mod fs;
 // Generic `std::io` helpers owned by no single layer, so that the public
@@ -117,13 +121,13 @@ pub mod wire;
 mod write_progress;
 
 pub use archive::{
-    AppendOptions, ArchiveEditor, ArchiveEntry, ArchiveMetadata, ArchiveReader, ArchiveWriter,
-    CompressionLevel, EditOp, EditPlan, EditReport, Entries, EntryId, EntryMatches, EntryRef,
-    EntryWriteOptions, ExtractionFailure, ExtractionReport, OpenOptions, ReconstructReport,
-    RecoveryRecord, Redirect, RedirectMember, RedirectType, SalvageOptions, ScanStrategy,
-    SolidMode, StreamInfo, ThreadCount, VerificationFailure, VerificationReport, WriteEntry,
-    WriteReport, WriterOptions, discover_volumes, reconstruct_archive_path,
-    reconstruct_archive_path_with_password,
+    AppendOptions, ArchiveEditor, ArchiveHealth, ArchiveInfo, ArchiveOrigin, ArchiveReader,
+    ArchiveWriter, Checksum, CompressionLevel, EditOp, EditOptions, EditPlan, EditReport, Entries,
+    Entry, EntryId, EntryKind, EntryMatches, EntryMetadata, EntryWriteOptions, ExtractionFailure,
+    ExtractionReport, OpenOptions, RawTimes, ReconstructReport, RecoveryRecord, Redirect,
+    RedirectMember, RedirectType, SalvageOptions, ScanStrategy, SolidMode, StreamInfo, ThreadCount,
+    VerificationFailure, VerificationReport, WriteEntry, WriteReport, WriterOptions,
+    discover_volumes, reconstruct_archive, reconstruct_archive_with,
 };
 // Root re-exports of the supported codec surface: pack one member, unpack one
 // member, the options that choose how, and the two format limits callers plan
@@ -136,24 +140,24 @@ pub use archive::{
 /// [`ExtractOptions::max_kdf_strength`].
 pub use crate::crypto::MAX_KDF_COUNT_LOG as MAX_KDF_STRENGTH;
 pub use archive::{set_volume_comment, set_volume_comment_with_password};
-pub use codec::lzss_huff::{EncodeOptions, decode, decode_standalone, encode, encode_chunked};
+pub use codec::lzss_huff::{
+    DecodeOptions, DecoderState, EncodeOptions, decode, encode, encode_chunked,
+};
 pub use detect::sfx_offset_of;
 pub use error::{ErrorCode, RarError, RarResult};
 pub use options::{
-    DictionarySize, ExtractErrorPolicy, ExtractOptions, ExtractionCallback, ExtractionProgress,
+    CancelToken, DictionarySize, ExistingFilePolicy, ExtractErrorPolicy, ExtractOptions,
     FilterMode, FilterOptions, MarkOfTheWeb, OverwriteChoice, OverwritePrompt, Password,
-    parse_dict_bytes, parse_dict_size, parse_dict_size_rar4,
+    PathLayout, ReadOptions, TimePrecision, parse_dict_bytes, parse_dict_size,
+    parse_dict_size_rar4,
 };
 pub use parallel::{set_compression_threads, set_extraction_threads};
 pub use recovery::rev50::plan_recovery_volume_count;
 pub use recovery::{
-    LegacyDamagedSector, LegacyRepair, RepairOutcome, rebuild_missing_volumes,
-    rebuild_missing_volumes_with, repair_archive, repair_archive_path, repair_archive_path_report,
-    repair_archive_path_with, repair_archive_path_with_report, repair_legacy_archive_path,
-    repair_legacy_archive_path_with_password,
+    DamagedSector, RecoveryOptions, RepairOutcome, RepairReport, rebuild_missing_volumes,
+    rebuild_missing_volumes_with, repair_archive, repair_archive_bytes, repair_archive_with,
 };
-pub use version::ArchiveVersion;
-pub use write_progress::WriteMemberProgressCallback;
+pub use version::{ArchiveFamily, ArchiveVersion, Codec};
 
 /// Cross-crate plumbing for this repository's own front ends.
 ///

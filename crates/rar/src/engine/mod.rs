@@ -24,7 +24,7 @@ pub(crate) use ctx::{
 };
 pub use discovery::discover_volumes;
 pub(crate) use entry::BatchEntry;
-pub use entry::{ArchiveEntry, StreamInfo};
+pub use entry::{ArchiveEntry, Checksum, EntryKind, EntryMetadata, RawTimes, StreamInfo};
 #[cfg(feature = "parallel")]
 pub(crate) use entry::{BatchPrepareCtx, PreparedEntry};
 pub(crate) use plan::MemberPlan;

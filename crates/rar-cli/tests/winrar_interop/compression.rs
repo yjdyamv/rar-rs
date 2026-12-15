@@ -2,7 +2,7 @@ use std::process::Command;
 
 use rar_rs::{
     ArchiveReader, ArchiveWriter, CompressionLevel, DictionarySize, EntryWriteOptions,
-    ExtractOptions, WriterOptions,
+    WriterOptions,
 };
 
 use crate::support::{
@@ -24,7 +24,7 @@ fn dictionary_size_md_interops_with_winrar() {
             WriterOptions::default().dictionary_size(DictionarySize::from_rar5_log(9).unwrap()),
         )
         .unwrap();
-        rar.add_path(
+        rar.add_path_with(
             &src,
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(3u8).unwrap()),
         )
@@ -126,12 +126,10 @@ fn long_range_matches_winrar_compression_ratio() {
     let out_dir = dir.path().join("out_ours");
     std::fs::create_dir_all(&out_dir).unwrap();
     let mut ar = ArchiveReader::open(&our_arc).unwrap();
-    ar.extract_all_with_options(&out_dir, {
-        ExtractOptions {
-            max_unpacked_bytes: None,
-            max_total_unpacked_bytes: None,
-            ..Default::default()
-        }
+    ar.extract_all_with(&out_dir, {
+        rar_rs::ExtractOptions::new()
+            .max_unpacked_bytes(None)
+            .max_total_unpacked_bytes(None)
     })
     .unwrap();
     assert_eq!(file_sha256(&out_dir.join("pair.bin")), file_sha256(&src));

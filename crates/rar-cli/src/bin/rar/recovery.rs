@@ -7,7 +7,6 @@ use crate::error;
 use crate::error::CliError;
 use crate::error::CliResult;
 use crate::info;
-use crate::list::is_rar4_file;
 use crate::output;
 /// Lock the archive (like `rar k`).
 pub(crate) fn cmd_lock(args: &ArchiveArgs) -> CliResult<()> {
@@ -125,10 +124,7 @@ pub(crate) fn cmd_recovery_volumes(args: &RecoveryVolumesArgs) -> CliResult<()> 
 /// `repair: ` prefix the library used to add as well, which produced
 /// `repair: RAR format error: repair: …`.
 fn repair_failure(error: rar_rs::RarError) -> error::CliError {
-    match error {
-        rar_rs::RarError::Unsupported(message) => format!("repair: {message}").into(),
-        other => error::CliError::from(other).context("repair"),
-    }
+    error::CliError::from(error).context("repair")
 }
 
 /// Repair an archive with its inline recovery record (like `rar r`); when the
@@ -161,40 +157,30 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs) -> CliResult<()> {
         .as_deref()
         .filter(|pw| !pw.is_empty());
     let fixed_path = format!("fixed.{name}");
-    // Streaming repair: bounded memory regardless of archive size; the
-    // repaired archive is staged and renamed atomically by the library. A
-    // legacy repair reports per sector (WinRAR's `Sector N (offsets ...)`
-    // lines); the RAR5 record has no such report.
-    let repaired: rar_rs::RarResult<(rar_rs::RepairOutcome, Vec<rar_rs::LegacyDamagedSector>)> =
-        if is_rar4_file(std::path::Path::new(archive_path)) {
-            // `-hp`: the recovery record's header is encrypted, so locating it
-            // needs the archive password (the protected bytes are not).
-            let report = match password {
-                Some(password) => rar_rs::repair_legacy_archive_path_with_password(
-                    archive_path,
-                    &fixed_path,
-                    password,
-                ),
-                None => rar_rs::repair_legacy_archive_path(archive_path, &fixed_path),
-            };
-            report.map(|report| {
-                let outcome = if report.repaired {
-                    rar_rs::RepairOutcome::Repaired
-                } else {
-                    rar_rs::RepairOutcome::Intact
-                };
-                (outcome, report.sectors)
-            })
-        } else {
-            rar_rs::repair_archive_path_report(
+    let mut options = rar_rs::RecoveryOptions::new();
+    if let Some(password) = password {
+        options = options.password(password);
+    }
+    if let Some(token) = crate::ops::time_limit_token() {
+        options = options.with_cancel(token);
+    }
+    let report = match rar_rs::repair_archive_with(archive_path, &fixed_path, options) {
+        Ok(report) => report,
+        // Nothing to repair *with*: rebuild from the members that still
+        // decode, the way WinRAR does.
+        Err(rar_rs::RarError::NoRecoveryRecord(_)) => {
+            return reconstruct(
                 std::path::Path::new(archive_path),
-                std::path::Path::new(&fixed_path),
-            )
-            .map(|outcome| (outcome, Vec::new()))
-        };
-    match repaired {
-        Ok((rar_rs::RepairOutcome::Repaired, sectors)) => {
-            report_sectors(&sectors);
+                &name,
+                password,
+                Some("Data recovery record not found"),
+            );
+        }
+        Err(other) => return Err(repair_failure(other)),
+    };
+    match report.outcome {
+        rar_rs::RepairOutcome::Repaired => {
+            report_sectors(&report.damaged_sectors);
             // The official tool refuses an obviously truncated archive with a
             // clear error; validate the repaired bytes with our own reader. A
             // `-hp` archive must be opened with its password, or the open
@@ -217,19 +203,19 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs) -> CliResult<()> {
         // exits 3 rather than calling the archive healthy, and so do we — an `r`
         // that says "All OK" here would leave the user thinking the archive is
         // still protected when it can no longer be repaired.
-        Ok((rar_rs::RepairOutcome::RecordDamaged, _)) => {
+        rar_rs::RepairOutcome::RecordDamaged => {
             eprintln!("Recovery record is damaged; the archive can no longer be repaired");
             Err(error::CliError::silent(error::EXIT_CRC))
         }
-        // Nothing rebuilt: either the archive is intact, or it is damaged
-        // where the record cannot reach (WinRAR reports the sector and offers
-        // a structural rebuild instead of calling the archive healthy).
-        Ok((rar_rs::RepairOutcome::Intact, sectors)) if sectors.is_empty() => {
+        rar_rs::RepairOutcome::Intact if report.damaged_sectors.is_empty() => {
             info!("All OK");
             Ok(())
         }
-        Ok((rar_rs::RepairOutcome::Intact, sectors)) => {
-            report_sectors(&sectors);
+        // Nothing rebuilt: damaged where the record cannot reach (WinRAR
+        // reports the sector and offers a structural rebuild instead of
+        // calling the archive healthy).
+        rar_rs::RepairOutcome::Intact | rar_rs::RepairOutcome::Unrecoverable => {
+            report_sectors(&report.damaged_sectors);
             // WinRAR asks before rebuilding the structure, and rebuilds when it
             // cannot ask (`-idq`, no console). A declined or unreadable answer
             // leaves only the report.
@@ -245,22 +231,16 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs) -> CliResult<()> {
             // when the rebuild succeeded (WinRAR exits 3 here).
             Err(error::CliError::silent(error::EXIT_CRC))
         }
-        // Nothing to repair *with*: rebuild from the members that still
-        // decode, the way WinRAR does.
-        Err(rar_rs::RarError::Unsupported(_)) => reconstruct(
-            std::path::Path::new(archive_path),
-            &name,
-            password,
-            Some("Data recovery record not found"),
-        ),
-        Err(other) => Err(repair_failure(other)),
+        _ => Err(error::CliError::from(rar_rs::RarError::invalid_state(
+            "unknown repair outcome",
+        ))),
     }
 }
 
 /// WinRAR's per-sector diagnosis: `Sector 5 (offsets A00...C00) damaged -
 /// data recovered`, where the offsets are the damaged sector's byte range in
 /// hexadecimal.
-fn report_sectors(sectors: &[rar_rs::LegacyDamagedSector]) {
+fn report_sectors(sectors: &[rar_rs::DamagedSector]) {
     for sector in sectors {
         let outcome = if sector.recovered {
             "data recovered"
@@ -292,13 +272,15 @@ fn reconstruct(
     }
     info!("Reconstructing {}", archive.display());
     info!("Building {rebuilt}");
-    let report = match password {
-        Some(password) => {
-            rar_rs::reconstruct_archive_path_with_password(archive, &rebuilt, password)
-        }
-        None => rar_rs::reconstruct_archive_path(archive, &rebuilt),
+    let mut options = rar_rs::RecoveryOptions::new();
+    if let Some(password) = password {
+        options = options.password(password);
     }
-    .map_err(|e| error::CliError::from(e).context("reconstruct"))?;
+    if let Some(token) = crate::ops::time_limit_token() {
+        options = options.with_cancel(token);
+    }
+    let report = rar_rs::reconstruct_archive_with(archive, &rebuilt, options)
+        .map_err(|e| error::CliError::from(e).context("reconstruct"))?;
     for member in report.recovered() {
         info!("Found  {member}");
     }
@@ -323,7 +305,11 @@ fn reconstruct(
 /// Rebuild missing volumes from the `.rev` recovery volumes (like `rar rc`).
 pub(crate) fn cmd_rebuild_volumes(args: &ArchiveArgs) -> CliResult<()> {
     let first = &args.archive;
-    let rebuilt = rar_rs::rebuild_missing_volumes(std::path::Path::new(first))
+    let mut options = rar_rs::RecoveryOptions::new();
+    if let Some(token) = crate::ops::time_limit_token() {
+        options = options.with_cancel(token);
+    }
+    let rebuilt = rar_rs::rebuild_missing_volumes_with(std::path::Path::new(first), options)
         .map_err(|e| CliError::from(e).context("rc"))?;
     if rebuilt.is_empty() {
         info!("All volumes present");

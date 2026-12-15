@@ -58,7 +58,7 @@ mod volume_case_discovery {
                     .volume_size(30_000),
             )
             .unwrap();
-            writer.add_bytes("f.bin", &data, stored()).unwrap();
+            writer.add_bytes_with("f.bin", &data, stored()).unwrap();
             writer.finish().unwrap();
         }
         upper_case_all(dir.path());
@@ -95,7 +95,7 @@ mod volume_case_discovery {
             let mut writer =
                 ArchiveWriter::create_with(&first, WriterOptions::default().volume_size(30_000))
                     .unwrap();
-            writer.add_bytes("f.bin", &data, stored()).unwrap();
+            writer.add_bytes_with("f.bin", &data, stored()).unwrap();
             writer.finish().unwrap();
         }
         upper_case_all(dir.path());
@@ -152,7 +152,7 @@ mod volume_non_utf8_discovery {
             let mut writer =
                 ArchiveWriter::create_with(&first, WriterOptions::default().volume_size(30_000))
                     .unwrap();
-            writer.add_bytes("f.bin", &data, stored()).unwrap();
+            writer.add_bytes_with("f.bin", &data, stored()).unwrap();
             writer.finish().unwrap();
         }
 
@@ -233,7 +233,7 @@ mod volume_part_base {
             let mut writer =
                 ArchiveWriter::create_with(&first, WriterOptions::default().volume_size(30_000))
                     .unwrap();
-            writer.add_bytes("f1.bin", &data, stored()).unwrap();
+            writer.add_bytes_with("f1.bin", &data, stored()).unwrap();
             writer.finish().unwrap();
         }
 

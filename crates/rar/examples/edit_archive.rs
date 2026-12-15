@@ -14,8 +14,8 @@ fn main() -> rar_rs::RarResult<()> {
     let archive = dir.join("example.rar");
     let mut writer = ArchiveWriter::create(&archive)?;
     let opts = EntryWriteOptions::new();
-    writer.add_bytes("old-name.txt", b"keep this\n", opts)?;
-    writer.add_bytes("remove-me.txt", b"delete this\n", opts)?;
+    writer.add_bytes_with("old-name.txt", b"keep this\n", opts)?;
+    writer.add_bytes_with("remove-me.txt", b"delete this\n", opts)?;
     writer.finish()?;
 
     // `ArchiveEditor` addresses members by IDs from its current catalog. One

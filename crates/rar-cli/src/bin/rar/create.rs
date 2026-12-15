@@ -22,6 +22,28 @@ use crate::list::apply_rarfiles_order;
 use crate::ops;
 use crate::time;
 use std::process;
+fn with_cli_writer_progress(
+    mut options: rar_rs::WriterOptions,
+    pause_volumes: bool,
+) -> rar_rs::WriterOptions {
+    options = options.with_member_progress(crate::progress::member_progress);
+    if pause_volumes {
+        options = options.with_volume_start(crate::progress::pause_before_volume);
+    }
+    options
+}
+
+fn with_cli_append_progress(
+    mut options: rar_rs::AppendOptions,
+    pause_volumes: bool,
+) -> rar_rs::AppendOptions {
+    options = options.with_member_progress(crate::progress::member_progress);
+    if pause_volumes {
+        options = options.with_volume_start(crate::progress::pause_before_volume);
+    }
+    options
+}
+
 pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliResult<()> {
     if let Some(threads) = args.threads {
         rar_rs::set_compression_threads(threads);
@@ -269,8 +291,12 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         .save_owner(misc.owner)
         .save_streams(misc.save_streams)
         .ignore_attributes(misc.ignore_attr)
-        .save_archive_metadata(misc.saves_archive_metadata())
-        .time_precision_seconds(ts.precision_seconds);
+        .save_archive_origin(misc.saves_archive_metadata())
+        .time_precision(if ts.precision_seconds {
+            rar_rs::TimePrecision::Seconds
+        } else {
+            rar_rs::TimePrecision::Nanoseconds
+        });
 
     // A set is often addressed by its base name (`rar a set.rar …`) while the
     // volumes on disk are `set.part1.rar` …; treat that as an existing archive
@@ -536,8 +562,11 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         None
     } else {
         Some(
-            crate::ops::create_writer(archive_path, opts.clone())
-                .map_err(|e| CliError::from(e).context("create"))?,
+            crate::ops::create_writer(
+                archive_path,
+                with_cli_writer_progress(opts.clone(), misc.pause_volumes),
+            )
+            .map_err(|e| CliError::from(e).context("create"))?,
         )
     };
     // Directory entries always come after the files, like WinRAR, deepest
@@ -653,14 +682,6 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
             members.push((members.len(), name.clone()));
         }
         crate::progress::set_members(members);
-        writer
-            .set_member_progress_callback(Some(Box::new(crate::progress::member_progress)))
-            .map_err(|e| CliError::from(e).context("progress"))?;
-        if misc.pause_volumes {
-            writer
-                .set_volume_start_callback(Some(Box::new(crate::progress::pause_before_volume)))
-                .map_err(|e| CliError::from(e).context("volume pause"))?;
-        }
         // RAR 1.3/1.4 and RAR 1.5/2.x keep the comment inside the main
         // header, which is written before the first member: `-z` has to be
         // queued here. RAR 3.0+ (and RAR5) attach it after creation through
@@ -692,7 +713,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         // reference target name is what matters, not the order).
         for redirect in &redirects {
             writer
-                .add_redirect_member(
+                .add_redirect(
                     rar_rs::RedirectMember::new(&redirect.name, redirect.kind, &redirect.target)
                         .with_size(redirect.size)
                         .with_mtime(
@@ -720,7 +741,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                     .map_err(|e| CliError::from(e).context("level"))?,
             );
             writer
-                .add_bytes(&name, &data, stdin_options)
+                .add_bytes_with(&name, &data, stdin_options)
                 .map_err(|e| CliError::from(e).context("add stdin"))?;
         }
         let report = writer
@@ -866,13 +887,28 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                     append_opts = append_opts.volume_size(size);
                 }
                 append_opts = append_opts
-                    .save_archive_metadata(misc.saves_archive_metadata())
+                    .save_archive_origin(misc.saves_archive_metadata())
                     .save_ctime(ts.save_ctime)
                     .save_atime(ts.save_atime)
                     .save_mtime(ts.save_mtime)
-                    .time_precision_seconds(ts.precision_seconds);
-                let writer = crate::ops::append_writer(staged_path, append_opts)
-                    .map_err(|e| CliError::from(e).context("open"))?;
+                    .save_owner(misc.owner)
+                    .save_streams(misc.save_streams)
+                    .ignore_attributes(misc.ignore_attr)
+                    .blake2(args.blake2)
+                    .filters(match args.mc_params.as_deref() {
+                        Some(spec) => crate::args::parse_mc_params(spec),
+                        None => Default::default(),
+                    })
+                    .time_precision(if ts.precision_seconds {
+                        rar_rs::TimePrecision::Seconds
+                    } else {
+                        rar_rs::TimePrecision::Nanoseconds
+                    });
+                let writer = crate::ops::append_writer(
+                    staged_path,
+                    with_cli_append_progress(append_opts, misc.pause_volumes),
+                )
+                .map_err(|e| CliError::from(e).context("open"))?;
                 (write_members(writer)?, false)
             } else {
                 // Rebuild with the shape and metadata captured above; plain
@@ -932,8 +968,11 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                         None => {}
                     }
                 }
-                let writer = crate::ops::create_writer(staged_path, recreate)
-                    .map_err(|e| CliError::from(e).context("create"))?;
+                let writer = crate::ops::create_writer(
+                    staged_path,
+                    with_cli_writer_progress(recreate, misc.pause_volumes),
+                )
+                .map_err(|e| CliError::from(e).context("create"))?;
                 (write_members(writer)?, true)
             };
             if recreated && let Some(comment) = archive_comment {
@@ -1130,7 +1169,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         let mut ar =
             ops::open_reader(&test_path, password.as_deref()).map_err(|e| e.context("open"))?;
         let report: rar_rs::VerificationReport = ar
-            .verify_with_options(ops::verify_options())
+            .verify_with(ops::verify_options())
             .map_err(|e| error::CliError::from(e).context("test failed"))?;
         if report.failed() != 0 {
             return Err(format!("test failed: {} member(s) failed", report.failed()).into());

@@ -379,8 +379,8 @@ pub(crate) fn cmd_info(args: &ArchiveArgs) -> CliResult<()> {
 
     let files: Vec<_> = rar.entries().filter(|e| !e.is_dir()).collect();
     let dirs: Vec<_> = rar.entries().filter(|e| e.is_dir()).collect();
-    let total_size: u64 = files.iter().map(|e| e.size()).sum();
-    let total_packed: u64 = files.iter().map(|e| e.compressed_size()).sum();
+    let total_size: u64 = files.iter().map(|e| e.unpacked_size()).sum();
+    let total_packed: u64 = files.iter().map(|e| e.packed_size()).sum();
 
     println!("Archive: {}", args.archive);
     println!("Files:   {}", files.len());
@@ -560,7 +560,7 @@ fn archive_family_of(path: &std::path::Path) -> Option<rar_rs::detect::ArchiveFa
     let n = f.read(&mut buf).ok()?;
     buf.truncate(n);
     rar_rs::detect::find_archive_start(&buf, rar_rs::detect::SFX_SCAN_LIMIT)
-        .map(|(family, _)| family)
+        .map(|start| start.family)
 }
 
 /// Whether `path` is (or wraps) a RAR 1.5-4.x archive. Judged by the reader's
@@ -578,7 +578,7 @@ pub(crate) fn is_rar4_file(path: &std::path::Path) -> bool {
 pub(crate) fn is_rar13_file(path: &std::path::Path) -> bool {
     matches!(
         archive_family_of(path),
-        Some(rar_rs::detect::ArchiveFamily::Rar13)
+        Some(rar_rs::detect::ArchiveFamily::Rar13To14)
     )
 }
 

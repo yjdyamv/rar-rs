@@ -31,7 +31,7 @@ fn open_quick_lists_identically_to_full_scan() {
         let opts = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
         for (name, data) in payloads() {
-            rar.add_bytes(name, &data, opts).expect("add");
+            rar.add_bytes_with(name, &data, opts).expect("add");
         }
         rar.finish().expect("close");
     }
@@ -45,11 +45,25 @@ fn open_quick_lists_identically_to_full_scan() {
 
     let full_list: Vec<_> = full
         .entries()
-        .map(|e| (e.name().to_string(), e.size(), e.method(), e.is_dir()))
+        .map(|e| {
+            (
+                e.name().to_string(),
+                e.unpacked_size(),
+                e.method(),
+                e.is_dir(),
+            )
+        })
         .collect();
     let quick_list: Vec<_> = quick
         .entries()
-        .map(|e| (e.name().to_string(), e.size(), e.method(), e.is_dir()))
+        .map(|e| {
+            (
+                e.name().to_string(),
+                e.unpacked_size(),
+                e.method(),
+                e.is_dir(),
+            )
+        })
         .collect();
     assert_eq!(quick_list, full_list, "QO listing must match the full scan");
     assert!(!quick_list.is_empty());
@@ -68,7 +82,7 @@ fn open_quick_reads_and_extracts_members() {
         let opts = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
         for (name, data) in payloads() {
-            rar.add_bytes(name, &data, opts).expect("add");
+            rar.add_bytes_with(name, &data, opts).expect("add");
         }
         rar.finish().expect("close");
     }
@@ -88,12 +102,7 @@ fn open_quick_reads_and_extracts_members() {
 
     let out = dir.path().join("out");
     quick
-        .extract_all_with_options(&out, {
-            rar_rs::ExtractOptions {
-                safe_paths: true,
-                ..Default::default()
-            }
-        })
+        .extract_all_with(&out, { rar_rs::ExtractOptions::new().safe_paths(true) })
         .expect("extract via QO");
     for (name, expect) in &source {
         assert_eq!(
@@ -113,7 +122,7 @@ fn open_quick_falls_back_without_quick_open_record() {
         let opts = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
         for (name, data) in payloads() {
-            rar.add_bytes(name, &data, opts).expect("add");
+            rar.add_bytes_with(name, &data, opts).expect("add");
         }
         rar.finish().expect("close");
     }
@@ -148,7 +157,7 @@ fn open_quick_handles_encrypted_archives() {
         let opts = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
         for (name, data) in payloads() {
-            rar.add_bytes(name, &data, opts).expect("add");
+            rar.add_bytes_with(name, &data, opts).expect("add");
         }
         rar.finish().expect("close");
     }
@@ -182,7 +191,7 @@ fn open_quick_handles_encrypted_archives() {
         let opts = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
         for (name, data) in payloads() {
-            rar.add_bytes(name, &data, opts).expect("add");
+            rar.add_bytes_with(name, &data, opts).expect("add");
         }
         rar.finish().expect("close");
     }
@@ -311,8 +320,8 @@ fn create_swapped_quick_open_archive(dir: &tempfile::TempDir) -> (std::path::Pat
         .expect("create");
         let opts = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("aa.txt", &aa, opts).expect("add aa");
-        rar.add_bytes("bb.txt", &bb, opts).expect("add bb");
+        rar.add_bytes_with("aa.txt", &aa, opts).expect("add aa");
+        rar.add_bytes_with("bb.txt", &bb, opts).expect("add bb");
         rar.finish().expect("close");
     }
 
@@ -354,7 +363,7 @@ fn quick_open_id_loop_extracts_every_listed_member() {
     let out = dir.path().join("out");
     for (name, id) in &listed {
         let extracted = reader
-            .extract_entry_with_options(*id, &out, rar_rs::ExtractOptions::default())
+            .extract_entry_with(*id, &out, rar_rs::ExtractOptions::default())
             .unwrap_or_else(|err| panic!("extract {name} through its listed ID: {err}"));
         assert_eq!(
             extracted.file_name().and_then(|n| n.to_str()),
@@ -434,7 +443,7 @@ fn quick_open_id_for_member_missing_from_the_scan_is_stale() {
     let out = dir.path().join("out");
     let (aa_name, aa_id) = &listed[1];
     let extracted = reader
-        .extract_entry_with_options(*aa_id, &out, rar_rs::ExtractOptions::default())
+        .extract_entry_with(*aa_id, &out, rar_rs::ExtractOptions::default())
         .expect("valid ID must extract across the rescan");
     assert_eq!(
         extracted.file_name().and_then(|n| n.to_str()),
@@ -473,8 +482,8 @@ fn quick_open_rescan_never_extracts_a_different_member() {
         .expect("create");
         let opts = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
-        rar.add_bytes("aa.txt", &aa, opts).expect("add aa");
-        rar.add_bytes("bb.txt", &bb, opts).expect("add bb");
+        rar.add_bytes_with("aa.txt", &aa, opts).expect("add aa");
+        rar.add_bytes_with("bb.txt", &bb, opts).expect("add bb");
         rar.finish().expect("close");
     }
 
@@ -528,8 +537,8 @@ fn open_quick_lists_directories_like_the_full_scan() {
             rar_rs::WriterOptions::default().quick_open(true),
         )
         .expect("create");
-        rar.add_directory(&sub, "sub").expect("add dir");
-        rar.add_bytes("sub/a.bin", b"data", rar_rs::EntryWriteOptions::new())
+        rar.add_directory_as(&sub, "sub").expect("add dir");
+        rar.add_bytes_with("sub/a.bin", b"data", rar_rs::EntryWriteOptions::new())
             .expect("add file");
         rar.finish().expect("close");
     }
@@ -573,7 +582,7 @@ fn open_quick_reports_solid_archives() {
                 .solid_mode(rar_rs::SolidMode::Continuous),
         )
         .unwrap();
-        rar.add_bytes(
+        rar.add_bytes_with(
             "a.txt",
             &data,
             rar_rs::EntryWriteOptions::new()
@@ -613,10 +622,11 @@ fn open_quick_complete_lists_members_the_record_omits() {
         .expect("create");
         let opts = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(0).unwrap());
-        rar.add_bytes("big.bin", &big, opts).expect("add big");
-        rar.add_bytes("small.txt", b"tiny\n", opts)
+        rar.add_bytes_with("big.bin", &big, opts).expect("add big");
+        rar.add_bytes_with("small.txt", b"tiny\n", opts)
             .expect("add small");
-        rar.add_bytes("zero.txt", b"", opts).expect("add empty");
+        rar.add_bytes_with("zero.txt", b"", opts)
+            .expect("add empty");
         rar.finish().expect("close");
     }
 
@@ -660,7 +670,7 @@ fn open_quick_lists_header_encrypted_archives() {
         let opts = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(3).unwrap());
         for (name, data) in payloads() {
-            rar.add_bytes(name, &data, opts).expect("add");
+            rar.add_bytes_with(name, &data, opts).expect("add");
         }
         rar.finish().expect("close");
     }
@@ -685,11 +695,25 @@ fn open_quick_lists_header_encrypted_archives() {
 
     let full_list: Vec<_> = full
         .entries()
-        .map(|e| (e.name().to_string(), e.size(), e.method(), e.is_dir()))
+        .map(|e| {
+            (
+                e.name().to_string(),
+                e.unpacked_size(),
+                e.method(),
+                e.is_dir(),
+            )
+        })
         .collect();
     let quick_list: Vec<_> = quick
         .entries()
-        .map(|e| (e.name().to_string(), e.size(), e.method(), e.is_dir()))
+        .map(|e| {
+            (
+                e.name().to_string(),
+                e.unpacked_size(),
+                e.method(),
+                e.is_dir(),
+            )
+        })
         .collect();
     assert_eq!(quick_list, full_list, "encrypted QO listing must match");
 }

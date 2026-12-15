@@ -43,6 +43,7 @@ pub const EXIT_USER_BREAK: i32 = 255;
 pub struct CliError {
     message: String,
     exit_code: i32,
+    missing_volume_member: Option<String>,
 }
 
 pub type CliResult<T> = Result<T, CliError>;
@@ -53,6 +54,7 @@ impl CliError {
         Self {
             message: message.into(),
             exit_code: EXIT_FATAL,
+            missing_volume_member: None,
         }
     }
 
@@ -61,6 +63,7 @@ impl CliError {
         Self {
             message: message.into(),
             exit_code,
+            missing_volume_member: None,
         }
     }
 
@@ -70,6 +73,7 @@ impl CliError {
         Self {
             message: String::new(),
             exit_code,
+            missing_volume_member: None,
         }
     }
 
@@ -98,6 +102,10 @@ impl CliError {
 
     pub fn exit_code(&self) -> i32 {
         self.exit_code
+    }
+
+    pub fn missing_volume_member(&self) -> Option<&str> {
+        self.missing_volume_member.as_deref()
     }
 }
 
@@ -144,14 +152,18 @@ impl From<RarError> for CliError {
         // archive (`d`/`ch`/`rr`, reads); the create/update commands answer
         // 9 for the same failure instead, see `run` in `main.rs`. Both were
         // measured against 7.23 on a file held with share mode 0.
+        let missing_volume_member = error.missing_volume_member().map(str::to_owned);
         if let Some(io) = error.io_error()
             && open_denied(io)
         {
-            return Self::with_code(error.to_string(), EXIT_OPEN);
+            let mut out = Self::with_code(error.to_string(), EXIT_OPEN);
+            out.missing_volume_member = missing_volume_member;
+            return out;
         }
         Self {
             exit_code: exit_code_for(error.code()),
             message: error.to_string(),
+            missing_volume_member,
         }
     }
 }
@@ -170,6 +182,8 @@ pub fn exit_code_for(code: ErrorCode) -> i32 {
         ErrorCode::MemberNotFound | ErrorCode::AmbiguousMember => EXIT_NO_FILES,
         ErrorCode::Create => EXIT_CREATE,
         ErrorCode::LimitExceeded => EXIT_MEMORY,
+        ErrorCode::MissingVolume => EXIT_OPEN,
+        ErrorCode::NoRecoveryRecord => EXIT_FATAL,
         ErrorCode::Format
         | ErrorCode::InvalidState
         | ErrorCode::Unsupported
@@ -192,19 +206,23 @@ pub fn exit_code_for(code: ErrorCode) -> i32 {
 /// mode 0, measured on all three); it reserves 9 for a failure to open the
 /// archive for *writing*, which append reaches through a different path.
 pub fn open_error(error: RarError) -> CliError {
-    if error
+    let missing_volume_member = error.missing_volume_member().map(str::to_owned);
+    let mut out = if error
         .io_error()
         .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
     {
-        return CliError::with_code(error.to_string(), EXIT_NO_FILES);
+        CliError::with_code(error.to_string(), EXIT_NO_FILES)
+    } else if error.io_error().is_some_and(open_denied) {
+        CliError::with_code(error.to_string(), EXIT_OPEN)
+    } else if matches!(error, RarError::Format(_)) {
+        CliError::with_code(error.to_string(), EXIT_BAD_ARCHIVE)
+    } else {
+        CliError::from(error)
+    };
+    if out.missing_volume_member.is_none() {
+        out.missing_volume_member = missing_volume_member;
     }
-    if error.io_error().is_some_and(open_denied) {
-        return CliError::with_code(error.to_string(), EXIT_OPEN);
-    }
-    if matches!(error, RarError::Format(_)) {
-        return CliError::with_code(error.to_string(), EXIT_BAD_ARCHIVE);
-    }
-    CliError::from(error)
+    out
 }
 
 /// Whether an open failed because this process may not touch the archive:

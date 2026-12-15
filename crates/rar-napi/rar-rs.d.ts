@@ -58,6 +58,8 @@ export type RarErrorCode =
   | 'cancelled'
   | 'wrong_password'
   | 'create'
+  | 'no_recovery_record'
+  | 'missing_volume'
   | 'io'
   | 'internal'
 

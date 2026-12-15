@@ -49,12 +49,9 @@ fn archive_parse_random_inputs_do_not_panic() {
     let path = dir.path().join("fuzz-archive.rar");
     let mut rng = Rng::new(0x5EED_0001);
 
-    let opts = rar_rs::ExtractOptions {
-        safe_paths: true,
-        max_unpacked_bytes: Some(64 * 1024 * 1024),
-        max_total_unpacked_bytes: Some(128 * 1024 * 1024),
-        ..Default::default()
-    };
+    let opts = rar_rs::ReadOptions::new()
+        .max_unpacked_bytes(Some(64 * 1024 * 1024))
+        .max_total_unpacked_bytes(Some(128 * 1024 * 1024));
 
     for _ in 0..100 {
         let data = random_bytes(&mut rng, 256 * 1024);
@@ -67,7 +64,7 @@ fn archive_parse_random_inputs_do_not_panic() {
         let names: Vec<String> = archive.entries().map(|e| e.name().to_string()).collect();
         for name in &names {
             if let Ok(id) = archive.unique_entry(name) {
-                let _ = archive.read_entry_with_options(id, opts.clone());
+                let _ = archive.read_entry_with(id, opts.clone());
             }
         }
     }
@@ -94,12 +91,13 @@ fn unpack50_decode_random_inputs_do_not_panic() {
             continue;
         }
         let stream = random_bytes(&mut rng, 1024 * 1024);
-        let _ = rar_rs::decode_standalone(
+        let _ = rar_rs::decode(
             &stream,
-            unpacked,
-            dict.min(13),
-            None,
-            rar_rs::ArchiveVersion::V50,
+            rar_rs::DecodeOptions::new(
+                3,
+                unpacked,
+                rar_rs::DictionarySize::from_rar5_log(dict.min(13)).unwrap(),
+            ),
         );
     }
 }
@@ -183,6 +181,6 @@ fn rar5_recovery_random_inputs_do_not_panic() {
             let _ = wire::crc64_xz(&data);
             let _ = wire::crc64_rar_state(&data);
         }
-        let _ = rar_rs::repair_archive(&data);
+        let _ = rar_rs::repair_archive_bytes(&data);
     }
 }

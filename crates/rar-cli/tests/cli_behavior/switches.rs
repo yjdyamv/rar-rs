@@ -273,7 +273,7 @@ fn cli_exit_codes_distinguish_failure_categories() {
     )
     .unwrap();
     writer
-        .add_bytes(
+        .add_bytes_with(
             "secret.bin",
             b"top secret payload",
             EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
@@ -293,7 +293,7 @@ fn cli_exit_codes_distinguish_failure_categories() {
     let payload = b"known payload for the crc damage test".to_vec();
     let mut writer = rar_rs::ArchiveWriter::create(&damaged).unwrap();
     writer
-        .add_bytes(
+        .add_bytes_with(
             "d.bin",
             &payload,
             EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
@@ -341,7 +341,7 @@ fn cli_inul_suppresses_messages_but_keeps_exit_codes() {
     let payload = b"known payload for the inul damage test".to_vec();
     let mut writer = rar_rs::ArchiveWriter::create(&damaged).unwrap();
     writer
-        .add_bytes(
+        .add_bytes_with(
             "d.bin",
             &payload,
             EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
@@ -856,7 +856,7 @@ fn cli_append_dir_extracts_under_archive_name() {
     {
         let mut rar =
             rar_rs::ArchiveWriter::create_with(&archive, rar_rs::WriterOptions::default()).unwrap();
-        rar.add_bytes(
+        rar.add_bytes_with(
             "f.txt",
             b"x",
             EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0).unwrap()),
@@ -1035,7 +1035,7 @@ fn cli_hardlink_flag_stores_redirects() {
         reader
             .entry(reader.unique_entry(name).unwrap())
             .unwrap()
-            .compressed_size()
+            .packed_size()
     };
     assert!(packed("h1.txt") > 0);
     assert_eq!(
@@ -1048,7 +1048,7 @@ fn cli_hardlink_flag_stores_redirects() {
     let declared = reader
         .entry(reader.unique_entry("h2.txt").unwrap())
         .unwrap()
-        .size();
+        .unpacked_size();
     assert_eq!(
         declared,
         b"hardlink body".len() as u64,
@@ -1092,7 +1092,7 @@ fn cli_hardlink_flag_stores_redirects() {
         reader4
             .entry(reader4.unique_entry(name).unwrap())
             .unwrap()
-            .compressed_size()
+            .packed_size()
     };
     assert!(packed4("h1.txt") > 0 && packed4("h2.txt") > 0);
 }
@@ -1127,7 +1127,7 @@ fn cli_identical_flag_stores_references() {
         reader
             .entry(reader.unique_entry(name).unwrap())
             .unwrap()
-            .compressed_size()
+            .packed_size()
     };
     assert!(packed("i1.bin") > 0);
     assert_eq!(
@@ -1166,7 +1166,7 @@ fn cli_identical_flag_stores_references() {
         reader
             .entry(reader.unique_entry("i2.bin").unwrap())
             .unwrap()
-            .compressed_size()
+            .packed_size()
             > 0
     );
 
@@ -1185,7 +1185,7 @@ fn cli_identical_flag_stores_references() {
         reader
             .entry(reader.unique_entry("i2.bin").unwrap())
             .unwrap()
-            .compressed_size()
+            .packed_size()
             > 0
     );
 
@@ -1207,7 +1207,7 @@ fn cli_identical_flag_stores_references() {
         reader
             .entry(reader.unique_entry("s2.bin").unwrap())
             .unwrap()
-            .compressed_size(),
+            .packed_size(),
         0
     );
 }
@@ -1529,7 +1529,7 @@ fn cli_mc_filter_policy_controls_filters() {
         reader
             .entry(reader.unique_entry("ramp.bin").unwrap())
             .unwrap()
-            .compressed_size()
+            .packed_size()
     };
 
     let auto = create(None, "auto.rar");
@@ -1585,7 +1585,7 @@ fn cli_mc_filter_policy_controls_filters() {
         reader
             .entry(reader.unique_entry("ramp.bin").unwrap())
             .unwrap()
-            .compressed_size()
+            .packed_size()
     };
     let forced4 = {
         let status = std::process::Command::new(RAR_CLI)
@@ -1598,7 +1598,7 @@ fn cli_mc_filter_policy_controls_filters() {
         reader
             .entry(reader.unique_entry("ramp.bin").unwrap())
             .unwrap()
-            .compressed_size()
+            .packed_size()
     };
     assert!(
         forced4 < disabled4,
@@ -2177,7 +2177,7 @@ fn cli_windows_hostile_names_are_corrected() {
             .enumerate()
         {
             writer
-                .add_bytes(
+                .add_bytes_with(
                     name,
                     format!("c{i}").as_bytes(),
                     rar_rs::EntryWriteOptions::new(),
@@ -2242,7 +2242,7 @@ fn cli_non_empty_directory_is_a_create_error() {
     {
         let mut writer = rar_rs::ArchiveWriter::create(&archive).unwrap();
         writer
-            .add_bytes("f.txt", b"payload", rar_rs::EntryWriteOptions::new())
+            .add_bytes_with("f.txt", b"payload", rar_rs::EntryWriteOptions::new())
             .unwrap();
         writer.finish().unwrap();
     }

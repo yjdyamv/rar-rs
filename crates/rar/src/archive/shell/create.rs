@@ -111,11 +111,11 @@ impl RarArchive {
             entries: Vec::new(),
             sfx_offset: 0,
             family: if is_rar13 {
-                crate::detect::ArchiveFamily::Rar13
+                crate::detect::ArchiveFamily::Rar13To14
             } else if is_rar4 {
                 crate::detect::ArchiveFamily::Rar15To40
             } else {
-                crate::detect::ArchiveFamily::Rar50Plus
+                crate::detect::ArchiveFamily::Rar5Plus
             },
             archive_solid: false,
             stream: None,

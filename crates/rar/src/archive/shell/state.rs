@@ -19,7 +19,7 @@ impl RarArchive {
             finalize_started: false,
             entries: Vec::new(),
             sfx_offset: 0,
-            family: crate::detect::ArchiveFamily::Rar50Plus,
+            family: crate::detect::ArchiveFamily::Rar5Plus,
             archive_solid: false,
             stream: None,
             // Empty is no password everywhere: keep that invariant on the
@@ -350,7 +350,7 @@ impl RarArchive {
     /// callback, it is a display hook rather than a monotonic total).
     pub fn set_member_progress_callback(
         &mut self,
-        callback: Option<crate::WriteMemberProgressCallback>,
+        callback: Option<crate::write_progress::WriteMemberProgressCallback>,
     ) {
         let progress = self.progress.get_or_insert_with(|| {
             std::sync::Arc::new(std::sync::Mutex::new(ProgressTracker::new(None)))

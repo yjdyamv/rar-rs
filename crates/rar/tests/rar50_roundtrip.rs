@@ -70,11 +70,11 @@ fn solid_archive_roundtrips_with_interleaved_directories_and_store() {
             rar_rs::WriterOptions::default().solid_mode(rar_rs::SolidMode::Continuous),
         )
         .expect("create");
-        rar.add_bytes("a.bin", &payload_a, opts(3)).unwrap();
-        rar.add_directory(dir.path(), "emptydir").unwrap();
-        rar.add_bytes("b.bin", &payload_b, opts(3)).unwrap();
-        rar.add_bytes("c.txt", b"small", opts(0)).unwrap(); // STORE resets the chain
-        rar.add_bytes("d.bin", &payload_a, opts(3)).unwrap();
+        rar.add_bytes_with("a.bin", &payload_a, opts(3)).unwrap();
+        rar.add_directory_as(dir.path(), "emptydir").unwrap();
+        rar.add_bytes_with("b.bin", &payload_b, opts(3)).unwrap();
+        rar.add_bytes_with("c.txt", b"small", opts(0)).unwrap(); // STORE resets the chain
+        rar.add_bytes_with("d.bin", &payload_a, opts(3)).unwrap();
         rar.finish().unwrap();
     }
     let mut rar = ArchiveReader::open(&path).unwrap();
@@ -128,7 +128,7 @@ fn blake2_roundtrip_and_tamper_detection() {
             rar_rs::WriterOptions::default().blake2(true),
         )
         .unwrap();
-        rar.add_bytes("data.bin", &payload, opts(3)).unwrap();
+        rar.add_bytes_with("data.bin", &payload, opts(3)).unwrap();
         rar.finish().unwrap();
     }
     let mut rar = ArchiveReader::open(&path).unwrap();
@@ -170,7 +170,7 @@ fn encrypted_tamper_detected_via_mac_checksum() {
             rar_rs::WriterOptions::default().password("secret"),
         )
         .unwrap();
-        rar.add_bytes("data.bin", &payload, opts(3)).unwrap();
+        rar.add_bytes_with("data.bin", &payload, opts(3)).unwrap();
         rar.finish().unwrap();
     }
     let mut rar =
@@ -218,12 +218,12 @@ fn extract_rejects_unsafe_entry_names() {
             .join(format!("evil-{}.rar", bad.replace(['/', ':'], "_")));
         {
             let mut rar = rar_rs::ArchiveWriter::create(&path).unwrap();
-            rar.add_bytes(bad, b"nope", opts(0)).unwrap();
+            rar.add_bytes_with(bad, b"nope", opts(0)).unwrap();
             rar.finish().unwrap();
         }
         let mut rar = ArchiveReader::open(&path).unwrap();
         let report = rar
-            .extract_all_with_options(&out, rar_rs::ExtractOptions::default())
+            .extract_all_with(&out, rar_rs::ExtractOptions::default())
             .unwrap();
         assert!(report.failures().is_empty(), "{bad}: {report:?}");
         assert!(out.join(landed).is_file(), "{bad} must land at {landed}");
@@ -236,11 +236,12 @@ fn extract_rejects_unsafe_entry_names() {
     let path = dir.path().join("drive-letter.rar");
     {
         let mut rar = rar_rs::ArchiveWriter::create(&path).unwrap();
-        rar.add_bytes("C:/windows/x", b"nope", opts(0)).unwrap();
+        rar.add_bytes_with("C:/windows/x", b"nope", opts(0))
+            .unwrap();
         rar.finish().unwrap();
     }
     let mut rar = ArchiveReader::open(&path).unwrap();
-    rar.extract_all_with_options(&out, rar_rs::ExtractOptions::default())
+    rar.extract_all_with(&out, rar_rs::ExtractOptions::default())
         .expect("a drive-looking name is extracted after host correction");
     #[cfg(not(windows))]
     assert_eq!(std::fs::read(out.join("C:/windows/x")).unwrap(), b"nope");
@@ -257,12 +258,13 @@ fn extract_with_safe_paths_false_preserves_legacy_behavior() {
     let path = dir.path().join("flat.rar");
     {
         let mut rar = rar_rs::ArchiveWriter::create(&path).unwrap();
-        rar.add_bytes("nested/file.txt", b"hello", opts(0)).unwrap();
+        rar.add_bytes_with("nested/file.txt", b"hello", opts(0))
+            .unwrap();
         rar.finish().unwrap();
     }
     let out = dir.path().join("out");
     let mut rar = ArchiveReader::open(&path).unwrap();
-    rar.extract_all_with_options(&out, rar_rs::ExtractOptions::default())
+    rar.extract_all_with(&out, rar_rs::ExtractOptions::default())
         .unwrap();
     assert_eq!(
         std::fs::read(out.join("nested/file.txt")).unwrap(),
@@ -276,8 +278,9 @@ fn flat_extraction_flattens_names_and_never_escapes() {
     let path = dir.path().join("flat.rar");
     {
         let mut rar = rar_rs::ArchiveWriter::create(&path).unwrap();
-        rar.add_bytes("dir/sub/file.txt", b"flat", opts(0)).unwrap();
-        rar.add_bytes("top.txt", b"top", opts(0)).unwrap();
+        rar.add_bytes_with("dir/sub/file.txt", b"flat", opts(0))
+            .unwrap();
+        rar.add_bytes_with("top.txt", b"top", opts(0)).unwrap();
         rar.finish().unwrap();
     }
     // Flat extraction writes every member under its basename, no tree.
@@ -285,11 +288,8 @@ fn flat_extraction_flattens_names_and_never_escapes() {
     std::fs::create_dir_all(&out).unwrap();
     {
         let mut rar = ArchiveReader::open(&path).unwrap();
-        rar.extract_all_with_options(&out, {
-            rar_rs::ExtractOptions {
-                flat_paths: true,
-                ..Default::default()
-            }
+        rar.extract_all_with(&out, {
+            rar_rs::ExtractOptions::new().path_layout(rar_rs::PathLayout::Flat)
         })
         .unwrap();
     }
@@ -302,8 +302,8 @@ fn flat_extraction_flattens_names_and_never_escapes() {
     let evil = dir.path().join("evil.rar");
     {
         let mut rar = rar_rs::ArchiveWriter::create(&evil).unwrap();
-        rar.add_bytes("good.txt", b"ok", opts(0)).unwrap();
-        rar.add_bytes("..", b"escape", opts(0)).unwrap();
+        rar.add_bytes_with("good.txt", b"ok", opts(0)).unwrap();
+        rar.add_bytes_with("..", b"escape", opts(0)).unwrap();
         rar.finish().unwrap();
     }
     let out2 = dir.path().join("out2");
@@ -311,11 +311,8 @@ fn flat_extraction_flattens_names_and_never_escapes() {
     {
         let mut rar = ArchiveReader::open(&evil).unwrap();
         let err = rar
-            .extract_all_with_options(&out2, {
-                rar_rs::ExtractOptions {
-                    flat_paths: true,
-                    ..Default::default()
-                }
+            .extract_all_with(&out2, {
+                rar_rs::ExtractOptions::new().path_layout(rar_rs::PathLayout::Flat)
             })
             .unwrap_err();
         assert!(err.to_string().contains("security"), "{err}");
@@ -334,16 +331,13 @@ fn extract_limits_reject_oversized_members() {
     let payload = vec![7u8; 1_000_000];
     {
         let mut rar = rar_rs::ArchiveWriter::create(&path).unwrap();
-        rar.add_bytes("f.bin", &payload, opts(0)).unwrap();
+        rar.add_bytes_with("f.bin", &payload, opts(0)).unwrap();
         rar.finish().unwrap();
     }
     let mut rar = ArchiveReader::open(&path).unwrap();
     let err = rar
-        .read_entry_with_options(rar.unique_entry("f.bin").unwrap(), {
-            rar_rs::ExtractOptions {
-                max_unpacked_bytes: Some(1000),
-                ..Default::default()
-            }
+        .read_entry_with(rar.unique_entry("f.bin").unwrap(), {
+            rar_rs::ReadOptions::new().max_unpacked_bytes(Some(1000))
         })
         .unwrap_err();
     assert!(err.to_string().contains("limit"), "{err}");
@@ -351,11 +345,8 @@ fn extract_limits_reject_oversized_members() {
     let out = dir.path().join("out");
     let mut rar = ArchiveReader::open(&path).unwrap();
     let err = rar
-        .extract_all_with_options(&out, {
-            rar_rs::ExtractOptions {
-                max_total_unpacked_bytes: Some(10),
-                ..Default::default()
-            }
+        .extract_all_with(&out, {
+            rar_rs::ExtractOptions::new().max_total_unpacked_bytes(Some(10))
         })
         .unwrap_err();
     assert!(err.to_string().contains("limit"), "{err}");
@@ -393,8 +384,8 @@ fn solid_multivolume_roundtrips_with_exact_volumes() {
                 .volume_size(128 * 1024),
         )
         .unwrap();
-        rar.add_path(&a, opts(3)).unwrap();
-        rar.add_path(&b, opts(3)).unwrap();
+        rar.add_path_with(&a, opts(3)).unwrap();
+        rar.add_path_with(&b, opts(3)).unwrap();
         rar.finish().unwrap();
     }
     let volumes = rar_rs::discover_volumes(&arc);
@@ -413,7 +404,7 @@ fn solid_multivolume_roundtrips_with_exact_volumes() {
     let out = dir.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let mut rar = ArchiveReader::open(&volumes[0]).unwrap();
-    rar.extract_all_with_options(&out, rar_rs::ExtractOptions::default())
+    rar.extract_all_with(&out, rar_rs::ExtractOptions::default())
         .unwrap();
     assert_eq!(std::fs::read(out.join("a.bin")).unwrap(), data_a);
     assert_eq!(std::fs::read(out.join("b.bin")).unwrap(), data_b);
@@ -436,8 +427,8 @@ fn combined_solid_quickopen_blake2_recovery_password_roundtrip() {
                 .recovery_percent(10),
         )
         .unwrap();
-        rar.add_bytes("a.bin", &a, opts(3)).unwrap();
-        rar.add_bytes("b.bin", &b, opts(3)).unwrap();
+        rar.add_bytes_with("a.bin", &a, opts(3)).unwrap();
+        rar.add_bytes_with("b.bin", &b, opts(3)).unwrap();
         rar.finish().unwrap();
     }
     let mut rar =
@@ -479,7 +470,7 @@ fn large_store_file_streams_roundtrip() {
     let path = dir.path().join("big.rar");
     {
         let mut rar = rar_rs::ArchiveWriter::create(&path).unwrap();
-        rar.add_path(&src, opts(5)).unwrap(); // incompressible -> streaming STORE
+        rar.add_path_with(&src, opts(5)).unwrap(); // incompressible -> streaming STORE
         rar.finish().unwrap();
     }
     let mut rar = ArchiveReader::open(&path).unwrap();
@@ -507,8 +498,10 @@ fn create_read_roundtrip_matches_input() {
 
     {
         let mut rar = ArchiveWriter::create(&path).expect("create");
-        rar.add_bytes("data.bin", &payload, opts(5)).expect("add");
-        rar.add_bytes("note.txt", b"hello", opts(5)).expect("add");
+        rar.add_bytes_with("data.bin", &payload, opts(5))
+            .expect("add");
+        rar.add_bytes_with("note.txt", b"hello", opts(5))
+            .expect("add");
         rar.finish().expect("close");
     }
 
@@ -535,7 +528,8 @@ fn encrypted_archive_roundtrip() {
         let mut rar =
             ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default().password("hunter2"))
                 .expect("create encrypted");
-        rar.add_bytes("secret.txt", &payload, opts(3)).expect("add");
+        rar.add_bytes_with("secret.txt", &payload, opts(3))
+            .expect("add");
         rar.finish().expect("close");
     }
 
@@ -577,7 +571,8 @@ fn multivolume_creation_roundtrip() {
             rar_rs::WriterOptions::default().volume_size(262_144),
         )
         .expect("create volumes");
-        rar.add_bytes("big.bin", &payload, opts(5)).expect("add");
+        rar.add_bytes_with("big.bin", &payload, opts(5))
+            .expect("add");
         rar.finish().expect("close");
     }
 
@@ -612,7 +607,7 @@ fn multivolume_creation_roundtrip() {
         assert!(chunks.last().unwrap().is_final);
         assert_eq!(
             chunks.iter().map(|chunk| chunk.packed_size).sum::<u64>(),
-            entry.compressed_size()
+            entry.packed_size()
         );
     }
     assert_eq!(
@@ -632,9 +627,9 @@ fn add_as_uses_custom_archive_name() {
     let path = dir.path().join("named.rar");
     {
         let mut rar = ArchiveWriter::create(&path).expect("create");
-        rar.add_path_as(src.join("a.txt"), "docs/renamed.txt", opts(3))
+        rar.add_path_as_with(src.join("a.txt"), "docs/renamed.txt", opts(3))
             .expect("add");
-        rar.add_path_as(src, "root", opts(3)).expect("add");
+        rar.add_path_as_with(src, "root", opts(3)).expect("add");
         rar.finish().expect("close");
     }
 
@@ -671,8 +666,8 @@ fn add_directory_only_writes_dir_entries_without_children() {
     {
         let mut rar = ArchiveWriter::create(&path).expect("create");
         // Directory entry only — the child must NOT be pulled in.
-        rar.add_directory(&src, "tree").expect("add dir");
-        rar.add_path_as(src.join("top.txt"), "tree/top.txt", opts(3))
+        rar.add_directory_as(&src, "tree").expect("add dir");
+        rar.add_path_as_with(src.join("top.txt"), "tree/top.txt", opts(3))
             .expect("add file");
         rar.finish().expect("close");
     }
@@ -698,8 +693,8 @@ fn add_directory_only_writes_dir_entries_without_children() {
     let path2 = dir.path().join("dironly2.rar");
     {
         let mut rar = ArchiveWriter::create(&path2).expect("create");
-        rar.add_directory(&src, "tree").expect("add dir");
-        rar.add_directory(src.join("empty"), "tree/empty")
+        rar.add_directory_as(&src, "tree").expect("add dir");
+        rar.add_directory_as(src.join("empty"), "tree/empty")
             .expect("add empty dir");
         rar.finish().expect("close");
     }
@@ -719,12 +714,14 @@ fn progress_callback_reports_monotonic_progress() {
 
     let events: Arc<Mutex<Vec<(u64, u64)>>> = Arc::new(Mutex::new(Vec::new()));
     {
-        let mut rar = ArchiveWriter::create(&path).expect("create");
         let sink = events.clone();
-        let cb: Box<dyn FnMut(u64, u64) + Send> = Box::new(move |done, total| {
-            sink.lock().expect("lock").push((done, total));
-        });
-        let _ = rar.set_progress_callback(Some(cb));
+        let mut rar = ArchiveWriter::create_with(
+            &path,
+            rar_rs::WriterOptions::new().with_progress(move |done, total| {
+                sink.lock().expect("lock").push((done, total));
+            }),
+        )
+        .expect("create");
         rar.add_batch(&[rar_rs::WriteEntry::Bytes {
             name: "data.bin",
             data: &payload,
@@ -770,12 +767,14 @@ fn progress_callback_reports_exact_deltas_across_batch_files() {
 
     let events: Arc<Mutex<Vec<(u64, u64)>>> = Arc::new(Mutex::new(Vec::new()));
     {
-        let mut rar = ArchiveWriter::create(&path).expect("create");
         let sink = events.clone();
-        let cb: Box<dyn FnMut(u64, u64) + Send> = Box::new(move |done, total| {
-            sink.lock().expect("lock").push((done, total));
-        });
-        let _ = rar.set_progress_callback(Some(cb));
+        let mut rar = ArchiveWriter::create_with(
+            &path,
+            rar_rs::WriterOptions::new().with_progress(move |done, total| {
+                sink.lock().expect("lock").push((done, total));
+            }),
+        )
+        .expect("create");
         rar.add_batch(&[
             rar_rs::WriteEntry::Path {
                 path: &small,
@@ -833,7 +832,7 @@ fn lz_tail_match_fixture_roundtrips_without_panic() {
 
     {
         let mut rar = ArchiveWriter::create(&path).expect("create");
-        rar.add_bytes("tail.json", data, opts(3)).expect("add");
+        rar.add_bytes_with("tail.json", data, opts(3)).expect("add");
         rar.finish().expect("close");
     }
 
@@ -860,7 +859,8 @@ fn large_file_exceeding_1MiB_window_roundtrips() {
 
     {
         let mut rar = ArchiveWriter::create(&path).expect("create");
-        rar.add_bytes("big.bin", &payload, opts(5)).expect("add");
+        rar.add_bytes_with("big.bin", &payload, opts(5))
+            .expect("add");
         rar.finish().expect("close");
     }
 
@@ -883,7 +883,7 @@ fn multi_chunk_compressed_file_roundtrips() {
     let path = dir.path().join("multi-chunk.rar");
     {
         let mut rar = ArchiveWriter::create(&path).unwrap();
-        rar.add_bytes("big.bin", &payload, opts(5)).unwrap();
+        rar.add_bytes_with("big.bin", &payload, opts(5)).unwrap();
         rar.finish().unwrap();
     }
     let mut rar = ArchiveReader::open(&path).unwrap();
@@ -938,12 +938,13 @@ fn dense_x86_multi_chunk_roundtrips_byte_identical() {
         opts.chunk_size = chunk;
         opts.variant = rar_rs::ArchiveVersion::V50;
         let packed = rar_rs::encode_chunked(&data, opts).expect("encode");
-        let back = rar_rs::decode_standalone(
+        let back = rar_rs::decode(
             &packed,
-            data.len() as u64,
-            dict_log,
-            None,
-            rar_rs::ArchiveVersion::V50,
+            rar_rs::DecodeOptions::new(
+                3,
+                data.len() as u64,
+                rar_rs::DictionarySize::from_rar5_log(dict_log).unwrap(),
+            ),
         )
         .expect("decode");
         assert_eq!(
@@ -974,7 +975,8 @@ fn incompressible_large_file_roundtrips_via_store() {
     let path = dir.path().join("rand.rar");
     {
         let mut rar = ArchiveWriter::create(&path).expect("create");
-        rar.add_bytes("rand.bin", &payload, opts(3)).expect("add");
+        rar.add_bytes_with("rand.bin", &payload, opts(3))
+            .expect("add");
         rar.finish().expect("close");
     }
 
@@ -1008,7 +1010,7 @@ fn parallel_extraction_matches_sequential() {
                     *b = b.wrapping_add(i);
                 }
             }
-            rar.add_bytes(&format!("m{i}.bin"), &data, opts(3))
+            rar.add_bytes_with(&format!("m{i}.bin"), &data, opts(3))
                 .expect("add");
         }
         rar.finish().expect("close");
@@ -1019,7 +1021,7 @@ fn parallel_extraction_matches_sequential() {
         let rar = ArchiveReader::open(&path).expect("open");
         let entries: Vec<_> = rar.entries().collect();
         assert_eq!(entries.len(), 4, "parallel eligibility: member count");
-        let total: u64 = entries.iter().map(|e| e.size()).sum();
+        let total: u64 = entries.iter().map(|e| e.unpacked_size()).sum();
         assert!(
             total >= 64 * 1024 * 1024,
             "parallel eligibility: {total} unpacked bytes"
@@ -1032,17 +1034,17 @@ fn parallel_extraction_matches_sequential() {
         let mut rar = ArchiveReader::open(&path).expect("open");
         // The whole catalog in order would take the whole-archive path (the
         // parallel one here); permuting the ids makes
-        // `extract_ids_with_options` extract member by member through the
+        // `extract_ids_with` extract member by member through the
         // serial path instead, so the two runs really do compare the two
         // code paths on the same archive.
         let mut ids: Vec<_> = rar.entries().map(|e| e.id()).collect();
         ids.rotate_left(1);
-        rar.extract_ids_with_options(&ids, &seq_dir, rar_rs::ExtractOptions::default())
+        rar.extract_ids_with(&ids, &seq_dir, rar_rs::ExtractOptions::default())
             .expect("sequential extract");
     }
     {
         let mut rar = ArchiveReader::open(&path).expect("open");
-        rar.extract_all_with_options(&par_dir, rar_rs::ExtractOptions::default())
+        rar.extract_all_with(&par_dir, rar_rs::ExtractOptions::default())
             .expect("parallel extract");
     }
     for i in 0..4u8 {
@@ -1099,10 +1101,10 @@ fn batch_archive_matches_sequential_bytes() {
     let seq_path = dir.path().join("seq.rar");
     {
         let mut ar = ArchiveWriter::create(&seq_path).unwrap();
-        ar.add_directory(&src_dir, "folder").unwrap();
-        ar.add_path(&small, opts(3)).unwrap();
-        ar.add_path_as(&big, "renamed.bin", opts(3)).unwrap();
-        ar.add_path_as(&small, "copy.bin", opts(1)).unwrap();
+        ar.add_directory_as(&src_dir, "folder").unwrap();
+        ar.add_path_with(&small, opts(3)).unwrap();
+        ar.add_path_as_with(&big, "renamed.bin", opts(3)).unwrap();
+        ar.add_path_as_with(&small, "copy.bin", opts(1)).unwrap();
         ar.finish().unwrap();
     }
     let batch_path = dir.path().join("batch.rar");
@@ -1165,9 +1167,9 @@ fn batch_bytes_member_carries_the_current_time() {
     let archive = ArchiveReader::open(&path).unwrap();
     let entry = archive.entries().next().expect("one member");
     assert!(
-        (before..=after).contains(&entry.mtime()),
+        (before..=after).contains(&entry.raw_mtime()),
         "batch bytes member mtime {} must be within {before}..={after}",
-        entry.mtime()
+        entry.raw_mtime()
     );
 }
 
@@ -1276,7 +1278,7 @@ fn batch_large_file_matches_sequential_bytes() {
     let seq_path = dir.path().join("seq.rar");
     {
         let mut ar = ArchiveWriter::create(&seq_path).unwrap();
-        ar.add_path(&big, opts(3)).unwrap();
+        ar.add_path_with(&big, opts(3)).unwrap();
         ar.finish().unwrap();
     }
     let batch_path = dir.path().join("batch.rar");
@@ -1334,8 +1336,8 @@ fn batch_solid_falls_back_to_sequential() {
             rar_rs::WriterOptions::default().solid_mode(rar_rs::SolidMode::Continuous),
         )
         .unwrap();
-        ar.add_path(&a_path, opts(3)).unwrap();
-        ar.add_path(&b_path, opts(3)).unwrap();
+        ar.add_path_with(&a_path, opts(3)).unwrap();
+        ar.add_path_with(&b_path, opts(3)).unwrap();
         ar.finish().unwrap();
     }
     let batch_path = dir.path().join("batch-solid.rar");
@@ -1367,13 +1369,13 @@ fn streaming_extract_roundtrips_large_filtered_member() {
     let data = x86_like(8 * 1024 * 1024);
     {
         let mut ar = ArchiveWriter::create(&path).unwrap();
-        ar.add_bytes("x86.bin", &data, opts(3)).unwrap();
+        ar.add_bytes_with("x86.bin", &data, opts(3)).unwrap();
         ar.finish().unwrap();
     }
     let out = dir.path().join("out");
     {
         let mut ar = ArchiveReader::open(&path).unwrap();
-        ar.extract_all_with_options(&out, rar_rs::ExtractOptions::default())
+        ar.extract_all_with(&out, rar_rs::ExtractOptions::default())
             .unwrap();
     }
     assert_eq!(std::fs::read(out.join("x86.bin")).unwrap(), data);
@@ -1421,7 +1423,7 @@ fn extract_options_threads_drive_the_parallel_path() {
         let mut writer = ArchiveWriter::create(&path).unwrap();
         for (i, data) in members.iter().enumerate() {
             writer
-                .add_bytes(&format!("m{i}.bin"), data, opts(0))
+                .add_bytes_with(&format!("m{i}.bin"), data, opts(0))
                 .unwrap();
         }
         writer.finish().unwrap();
@@ -1430,11 +1432,13 @@ fn extract_options_threads_drive_the_parallel_path() {
     for threads in [Some(2usize), Some(0)] {
         let out = dir.path().join(format!("out{}", threads.unwrap_or(99)));
         let mut reader = ArchiveReader::open(&path).unwrap();
-        let options = rar_rs::ExtractOptions {
-            threads,
-            ..Default::default()
+        let options = match threads {
+            Some(threads) => {
+                rar_rs::ExtractOptions::new().thread_count(rar_rs::ThreadCount::from(threads))
+            }
+            None => rar_rs::ExtractOptions::new(),
         };
-        let report = reader.extract_all_with_options(&out, options).unwrap();
+        let report = reader.extract_all_with(&out, options).unwrap();
         assert_eq!(report.written_count(), members.len(), "threads={threads:?}");
         for (i, data) in members.iter().enumerate() {
             assert_eq!(
@@ -1468,7 +1472,7 @@ fn create_options_threads_produces_valid_archive() {
             rar_rs::WriterOptions::default().thread_count(rar_rs::ThreadCount::from(4)),
         )
         .unwrap();
-        ar.add_bytes("m.bin", &payload, opts(3)).unwrap();
+        ar.add_bytes_with("m.bin", &payload, opts(3)).unwrap();
         ar.finish().unwrap();
     }
     let mut ar = ArchiveReader::open(&path).unwrap();
@@ -1509,7 +1513,7 @@ fn concurrent_creates_with_different_threads_are_isolated() {
                             .thread_count(rar_rs::ThreadCount::from(threads)),
                     )
                     .unwrap();
-                    ar.add_bytes("m.bin", &payload, opts(3)).unwrap();
+                    ar.add_bytes_with("m.bin", &payload, opts(3)).unwrap();
                     ar.finish().unwrap();
                 }
                 let mut ar = ArchiveReader::open(&path).unwrap();
@@ -1544,7 +1548,7 @@ fn read_to_writer_matches_read_and_streams() {
     let payload: Vec<u8> = (0..500_000u32).map(|i| (i % 251) as u8).collect();
     {
         let mut ar = ArchiveWriter::create(&path).unwrap();
-        ar.add_bytes("m.bin", &payload, opts(3)).unwrap();
+        ar.add_bytes_with("m.bin", &payload, opts(3)).unwrap();
         ar.finish().unwrap();
     }
 
@@ -1563,8 +1567,8 @@ fn read_to_writer_matches_read_and_streams() {
             rar_rs::WriterOptions::default().solid_mode(rar_rs::SolidMode::Continuous),
         )
         .unwrap();
-        ar.add_bytes("a.bin", &payload, opts(3)).unwrap();
-        ar.add_bytes("b.bin", &payload, opts(3)).unwrap();
+        ar.add_bytes_with("a.bin", &payload, opts(3)).unwrap();
+        ar.add_bytes_with("b.bin", &payload, opts(3)).unwrap();
         ar.finish().unwrap();
     }
     let mut ar = rar_rs::ArchiveReader::open(&solid).unwrap();
@@ -1589,8 +1593,8 @@ fn test_reports_member_integrity() {
     let b: Vec<u8> = (0..70_000u32).map(|i| (i % 253) as u8).collect();
     {
         let mut ar = ArchiveWriter::create(&path).unwrap();
-        ar.add_bytes("a.bin", &a, opts(3)).unwrap();
-        ar.add_bytes("b.bin", &b, opts(0)).unwrap();
+        ar.add_bytes_with("a.bin", &a, opts(3)).unwrap();
+        ar.add_bytes_with("b.bin", &b, opts(0)).unwrap();
         ar.finish().unwrap();
     }
     let mut ar = rar_rs::ArchiveReader::open(&path).unwrap();
@@ -1628,17 +1632,14 @@ fn buffered_read_enforces_the_dictionary_cap() {
     let path = dir.path().join("dict-cap.rar");
     let payload: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
     let mut writer = ArchiveWriter::create(&path).unwrap();
-    writer.add_bytes("m.bin", &payload, opts(3)).unwrap();
+    writer.add_bytes_with("m.bin", &payload, opts(3)).unwrap();
     writer.finish().unwrap();
 
     let mut reader = ArchiveReader::open(&path).unwrap();
     let id = reader.unique_entry("m.bin").unwrap();
-    let capped = rar_rs::ExtractOptions {
-        max_dict_size: Some(1),
-        ..Default::default()
-    };
+    let capped = rar_rs::ReadOptions::new().max_dict_size(Some(1));
     assert!(matches!(
-        reader.read_entry_with_options(id, capped),
+        reader.read_entry_with(id, capped),
         Err(rar_rs::RarError::LimitExceeded { .. })
     ));
     // The default cap (4 GiB) still reads it.
@@ -1661,7 +1662,7 @@ fn kdf_strength_is_written_and_can_be_capped_on_read() {
                 .kdf_strength(20),
         )
         .unwrap();
-        rar.add_bytes("m.bin", &payload, opts(0)).unwrap();
+        rar.add_bytes_with("m.bin", &payload, opts(0)).unwrap();
         rar.finish().unwrap();
     }
     // The strength is a stored header field, so the default cap (the format
@@ -1677,12 +1678,9 @@ fn kdf_strength_is_written_and_can_be_capped_on_read() {
     // iterations take seconds, and the error names the declared strength.
     let mut rar =
         ArchiveReader::open_with(&path, rar_rs::OpenOptions::new().password("pw")).unwrap();
-    let capped = rar_rs::ExtractOptions {
-        max_kdf_strength: 18,
-        ..Default::default()
-    };
+    let capped = rar_rs::ReadOptions::new().max_kdf_strength(18);
     let id = rar.unique_entry("m.bin").unwrap();
-    let error = rar.read_entry_with_options(id, capped).unwrap_err();
+    let error = rar.read_entry_with(id, capped).unwrap_err();
     let text = error.to_string();
     assert!(
         matches!(error, rar_rs::RarError::LimitExceeded { .. }),
@@ -1702,7 +1700,7 @@ fn kdf_strength_is_written_and_can_be_capped_on_read() {
                 .kdf_strength(20),
         )
         .unwrap();
-        rar.add_bytes("m.bin", &payload, opts(0)).unwrap();
+        rar.add_bytes_with("m.bin", &payload, opts(0)).unwrap();
         rar.finish().unwrap();
     }
     let error = rar_rs::ArchiveReader::open_with(
@@ -1732,7 +1730,7 @@ fn truncated_recovery_volume_errors_instead_of_panicking() {
             .recovery_volume_count(1),
     )
     .unwrap();
-    writer.add_bytes("a.bin", &payload, opts(0)).unwrap();
+    writer.add_bytes_with("a.bin", &payload, opts(0)).unwrap();
     writer.finish().unwrap();
 
     // Drop the first data volume so a rebuild is attempted, then truncate the
@@ -1774,7 +1772,7 @@ fn split_chunks_repeat_the_time_extra() {
             rar_rs::WriterOptions::default().volume_size(64 * 1024),
         )
         .unwrap();
-        rar.add_path(&source, opts(0)).unwrap();
+        rar.add_path_with(&source, opts(0)).unwrap();
         rar.finish().unwrap();
     }
 

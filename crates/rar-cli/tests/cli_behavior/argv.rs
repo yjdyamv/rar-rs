@@ -560,8 +560,8 @@ fn cli_update_and_move_accept_compression_switches() {
     let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
     let f2 = rar.entry(rar.unique_entry("f2.txt").unwrap()).unwrap();
     assert_eq!(
-        f2.compressed_size(),
-        f2.size(),
+        f2.packed_size(),
+        f2.unpacked_size(),
         "-m0 must store the appended member"
     );
 
@@ -589,7 +589,7 @@ fn cli_update_and_move_accept_compression_switches() {
     assert!(status.success(), "rar a -u -m0 must succeed");
     let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
     let f3 = rar.entry(rar.unique_entry("f3.txt").unwrap()).unwrap();
-    assert_eq!(f3.compressed_size(), f3.size());
+    assert_eq!(f3.packed_size(), f3.unpacked_size());
 
     // A move that creates the archive honors -m and -s.
     std::fs::write(dir.path().join("m1.txt"), b"move").unwrap();
@@ -606,7 +606,7 @@ fn cli_update_and_move_accept_compression_switches() {
     let rar = rar_rs::ArchiveReader::open(&moved).unwrap();
     assert!(rar.is_solid(), "m -s must create a solid archive");
     let m1 = rar.entry(rar.unique_entry("m1.txt").unwrap()).unwrap();
-    assert_eq!(m1.compressed_size(), m1.size());
+    assert_eq!(m1.packed_size(), m1.unpacked_size());
 }
 
 /// `rar x -mdx<size>` parses and extracts (the cap only matters for

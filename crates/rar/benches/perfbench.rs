@@ -331,7 +331,7 @@ fn time_archive(
         let entry_opts = rar_rs::EntryWriteOptions::new()
             .compression_level(rar_rs::CompressionLevel::try_from(level).expect("level"));
         for (name, src) in inputs {
-            ar.add_path_as(src, name, entry_opts).expect("add");
+            ar.add_path_as_with(src, name, entry_opts).expect("add");
         }
         ar.finish().expect("close");
     }

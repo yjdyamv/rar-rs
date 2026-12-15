@@ -140,7 +140,7 @@ fn main() {
         let _ = std::fs::remove_file(&path);
         let mut writer = ArchiveWriter::create(&path).expect("create archive");
         writer
-            .add_bytes(
+            .add_bytes_with(
                 name,
                 data,
                 EntryWriteOptions::new().compression_level(CompressionLevel::NORMAL),

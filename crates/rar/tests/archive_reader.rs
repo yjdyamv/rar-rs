@@ -39,13 +39,13 @@ fn quick_open_presence_is_an_archive_property() {
         ArchiveWriter::create_with(&with_record, WriterOptions::default().quick_open(true))
             .expect("create archive with quick-open");
     writer
-        .add_bytes("payload.bin", &[7u8; 8192], EntryWriteOptions::new())
+        .add_bytes_with("payload.bin", &[7u8; 8192], EntryWriteOptions::new())
         .expect("add payload");
     writer.finish().expect("close archive");
 
     let mut writer = ArchiveWriter::create(&without_record).expect("create plain archive");
     writer
-        .add_bytes("payload.bin", b"x", EntryWriteOptions::new())
+        .add_bytes_with("payload.bin", b"x", EntryWriteOptions::new())
         .expect("add payload");
     writer.finish().expect("close archive");
 
@@ -61,7 +61,7 @@ fn quick_open_presence_is_an_archive_property() {
     )
     .expect("create RAR4 archive");
     writer
-        .add_bytes("payload.bin", b"x", EntryWriteOptions::new())
+        .add_bytes_with("payload.bin", b"x", EntryWriteOptions::new())
         .expect("add payload");
     writer.finish().expect("close archive");
     let rar4 = ArchiveReader::open(&rar4_path).expect("open RAR4 archive");
@@ -73,10 +73,10 @@ fn create_duplicate_archive(path: &std::path::Path) {
     let mut archive = ArchiveWriter::create_with(path, WriterOptions::default().quick_open(true))
         .expect("create archive");
     archive
-        .add_bytes("same.bin", b"first payload", opts)
+        .add_bytes_with("same.bin", b"first payload", opts)
         .expect("add first duplicate");
     archive
-        .add_bytes("same.bin", b"second payload", opts)
+        .add_bytes_with("same.bin", b"second payload", opts)
         .expect("add second duplicate");
     archive.finish().expect("close archive");
 }
@@ -129,7 +129,7 @@ fn duplicate_entries_are_addressable_by_id() {
         .copy_entry_to(ids[0], &mut first_copy)
         .expect("copy first");
     reader
-        .copy_entry_to_with_options(ids[1], &mut second_copy, ExtractOptions::default())
+        .copy_entry_to_with(ids[1], &mut second_copy, rar_rs::ReadOptions::default())
         .expect("copy second");
     assert_eq!(first_copy, b"first payload");
     assert_eq!(second_copy, b"second payload");
@@ -139,11 +139,8 @@ fn duplicate_entries_are_addressable_by_id() {
         .extract_entry(ids[0], &output)
         .expect("extract first");
     let second_path = reader
-        .extract_entry_with_options(ids[1], &output, {
-            ExtractOptions {
-                auto_rename: true,
-                ..Default::default()
-            }
+        .extract_entry_with(ids[1], &output, {
+            rar_rs::ExtractOptions::new().existing_files(rar_rs::ExistingFilePolicy::Rename)
         })
         .expect("extract second");
     assert_ne!(first_path, second_path);
@@ -168,7 +165,7 @@ fn auto_rename_numbers_without_nesting_the_suffix() {
         let mut archive = ArchiveWriter::create(&path).expect("create archive");
         for byte in *b"abc" {
             archive
-                .add_bytes("same.bin", &[byte; 16], opts)
+                .add_bytes_with("same.bin", &[byte; 16], opts)
                 .expect("add duplicate");
         }
         archive.finish().expect("close archive");
@@ -177,11 +174,8 @@ fn auto_rename_numbers_without_nesting_the_suffix() {
     let output = dir.path().join("output");
     let mut reader = ArchiveReader::open(&path).expect("open");
     let report = reader
-        .extract_all_with_options(&output, {
-            ExtractOptions {
-                auto_rename: true,
-                ..Default::default()
-            }
+        .extract_all_with(&output, {
+            rar_rs::ExtractOptions::new().existing_files(rar_rs::ExistingFilePolicy::Rename)
         })
         .expect("extract");
     let names: Vec<String> = report
@@ -223,7 +217,9 @@ fn assert_solid_reader_recovers_after_writer_failure(version: ArchiveVersion, fi
     for (name, payload) in ["a.txt", "b.txt", "c.txt"].into_iter().zip(&payloads) {
         let source = source_dir.join(name);
         std::fs::write(&source, payload).expect("write solid source");
-        archive.add_path(&source, opts).expect("add solid member");
+        archive
+            .add_path_with(&source, opts)
+            .expect("add solid member");
     }
     archive.finish().expect("close solid archive");
 
@@ -307,12 +303,10 @@ fn verification_enforces_the_total_unpacked_limit() {
 
     let mut reader = ArchiveReader::open(&path).expect("open reader");
     let error = reader
-        .verify_with_options({
-            ExtractOptions {
-                max_unpacked_bytes: Some(20),
-                max_total_unpacked_bytes: Some(20),
-                ..Default::default()
-            }
+        .verify_with({
+            rar_rs::ReadOptions::new()
+                .max_unpacked_bytes(Some(20))
+                .max_total_unpacked_bytes(Some(20))
         })
         .expect_err("aggregate limit must reject the archive");
     assert!(matches!(error, RarError::LimitExceeded { limit: 20, .. }));
@@ -378,17 +372,14 @@ fn extraction_reports_written_and_skipped_members() {
     let output = dir.path().join("out");
 
     let error = reader
-        .extract_ids_with_options(&ids, &output, {
-            ExtractOptions {
-                max_total_unpacked_bytes: Some(20),
-                ..Default::default()
-            }
+        .extract_ids_with(&ids, &output, {
+            rar_rs::ExtractOptions::new().max_total_unpacked_bytes(Some(20))
         })
         .expect_err("the selected members must respect the total cap");
     assert!(matches!(error, RarError::LimitExceeded { limit: 20, .. }));
 
     let report = reader
-        .extract_ids_with_options(&ids[..1], &output, ExtractOptions::default())
+        .extract_ids_with(&ids[..1], &output, ExtractOptions::default())
         .expect("extract the selected member");
     assert_eq!(report.written_count(), 1);
     assert_eq!(report.skipped_count(), 0);
@@ -399,11 +390,8 @@ fn extraction_reports_written_and_skipped_members() {
     );
 
     let report = reader
-        .extract_all_with_options(&output, {
-            ExtractOptions {
-                skip_existing: true,
-                ..Default::default()
-            }
+        .extract_all_with(&output, {
+            rar_rs::ExtractOptions::new().existing_files(rar_rs::ExistingFilePolicy::Skip)
         })
         .expect("re-extract with skip-existing");
     assert_eq!(report.written_count(), 0);
@@ -427,7 +415,7 @@ fn create_numbered_archive(path: &std::path::Path) {
     let mut archive = ArchiveWriter::create(path).expect("create archive");
     for (index, size) in [400usize, 700, 900].into_iter().enumerate() {
         archive
-            .add_bytes(&format!("f{index}.bin"), &vec![b'x'; size], opts)
+            .add_bytes_with(&format!("f{index}.bin"), &vec![b'x'; size], opts)
             .expect("add member");
     }
     archive.finish().expect("close archive");
@@ -436,16 +424,14 @@ fn create_numbered_archive(path: &std::path::Path) {
 /// Every `(committed, total)` a counting sink was handed.
 type ProgressLog = std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>;
 
-/// A sink that records every `(committed, total)` it is handed.
-fn counting_sink() -> (rar_rs::ExtractionProgress, ProgressLog) {
+/// Options whose progress sink records every `(committed, total)` it is handed.
+fn counting_options() -> (ExtractOptions, ProgressLog) {
     let seen: ProgressLog = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorder = seen.clone();
-    let sink: rar_rs::ExtractionProgress = std::sync::Arc::new(std::sync::Mutex::new(Some(
-        Box::new(move |committed, total| {
-            recorder.lock().expect("recorder").push((committed, total));
-        }),
-    )));
-    (sink, seen)
+    let options = ExtractOptions::new().with_progress(move |committed, total| {
+        recorder.lock().expect("recorder").push((committed, total));
+    });
+    (options, seen)
 }
 
 /// The sink is borrowed, not consumed: `ExtractOptions` is `Clone` and its
@@ -458,22 +444,18 @@ fn extraction_progress_survives_reuse_of_the_same_options_value() {
     let path = dir.path().join("progress-reuse.rar");
     create_numbered_archive(&path);
 
-    let (sink, seen) = counting_sink();
-    let options = ExtractOptions {
-        on_progress: Some(sink),
-        ..Default::default()
-    };
+    let (options, seen) = counting_options();
 
     let mut reader = ArchiveReader::open(&path).expect("open reader");
     reader
-        .extract_all_with_options(dir.path().join("first"), options.clone())
+        .extract_all_with(dir.path().join("first"), options.clone())
         .expect("first extraction");
     let after_first = seen.lock().expect("recorder").len();
     assert!(after_first > 0, "the first run must report progress");
 
     let mut reader = ArchiveReader::open(&path).expect("reopen reader");
     reader
-        .extract_all_with_options(dir.path().join("second"), options.clone())
+        .extract_all_with(dir.path().join("second"), options.clone())
         .expect("second extraction");
     let after_second = seen.lock().expect("recorder").len();
     assert!(
@@ -501,15 +483,11 @@ fn id_selected_extraction_reports_progress_over_the_selected_members() {
 
     let mut reader = ArchiveReader::open(&path).expect("open reader");
     let id = reader.unique_entry("f1.bin").expect("middle member");
-    let selected_size = reader.entry(id).expect("metadata").size();
+    let selected_size = reader.entry(id).expect("metadata").unpacked_size();
 
-    let (sink, seen) = counting_sink();
-    let options = ExtractOptions {
-        on_progress: Some(sink),
-        ..Default::default()
-    };
+    let (options, seen) = counting_options();
     reader
-        .extract_ids_with_options(&[id], dir.path().join("out"), options)
+        .extract_ids_with(&[id], dir.path().join("out"), options)
         .expect("extract the selected member");
 
     let seen = seen.lock().expect("recorder").clone();
@@ -559,7 +537,7 @@ fn collect_policy_collects_failures_on_the_id_selected_path() {
         .map(|entry| entry.id())
         .collect();
     let error = reader
-        .extract_ids_with_options(&ids, &output, ExtractOptions::default())
+        .extract_ids_with(&ids, &output, ExtractOptions::default())
         .expect_err("Abort stops at the first failing member");
     assert_eq!(error.code(), ErrorCode::CrcMismatch);
 
@@ -569,11 +547,8 @@ fn collect_policy_collects_failures_on_the_id_selected_path() {
         .map(|entry| entry.id())
         .collect();
     let report = reader
-        .extract_ids_with_options(&ids, &output, {
-            ExtractOptions {
-                error_policy: ExtractErrorPolicy::Collect,
-                ..Default::default()
-            }
+        .extract_ids_with(&ids, &output, {
+            rar_rs::ExtractOptions::new().error_policy(ExtractErrorPolicy::Collect)
         })
         .expect("Collect finishes the run");
     assert_eq!(report.failed_count(), 1, "the bad member is recorded");
@@ -594,14 +569,14 @@ fn extract_names_selects_members_and_reports_missing_names() {
     let level = CompressionLevel::try_from(0u8).unwrap();
     let mut writer = ArchiveWriter::create(&path).expect("create");
     writer
-        .add_bytes(
+        .add_bytes_with(
             "a.txt",
             b"a",
             EntryWriteOptions::new().compression_level(level),
         )
         .expect("add a");
     writer
-        .add_bytes(
+        .add_bytes_with(
             "b.txt",
             b"b",
             EntryWriteOptions::new().compression_level(level),
@@ -653,7 +628,7 @@ fn salvage_with_honours_the_kdf_ceiling() {
         )
         .expect("create");
         writer
-            .add_bytes("a.txt", b"hello", EntryWriteOptions::default())
+            .add_bytes_with("a.txt", b"hello", EntryWriteOptions::default())
             .expect("add");
         writer.finish().expect("finish");
     }

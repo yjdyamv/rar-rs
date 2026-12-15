@@ -9,7 +9,7 @@
 //!
 //! Every case is driven through the whole read surface — open, list, read,
 //! verify, extract (with tight caps) — plus `repair_archive` and
-//! `reconstruct_archive_path`.
+//! `reconstruct_archive`.
 
 #![allow(dead_code)] // the shared support module exposes more than this suite drives
 
@@ -24,7 +24,7 @@ use std::path::Path;
 
 use rar_rs::{
     ArchiveReader, ArchiveVersion, ArchiveWriter, CompressionLevel, EntryId, EntryWriteOptions,
-    ExtractOptions, OpenOptions, ScanStrategy, WriterOptions,
+    OpenOptions, ScanStrategy, WriterOptions,
 };
 
 const STORED_NAME: &str = "stored.bin";
@@ -53,10 +53,10 @@ fn build_rar5(dir: &Path) -> Vec<u8> {
     let path = dir.join("h5.rar");
     let mut writer = ArchiveWriter::create_with(&path, WriterOptions::new()).unwrap();
     writer
-        .add_bytes(STORED_NAME, &stored_payload(), store())
+        .add_bytes_with(STORED_NAME, &stored_payload(), store())
         .unwrap();
     writer
-        .add_bytes(PACKED_NAME, &packed_payload(), normal())
+        .add_bytes_with(PACKED_NAME, &packed_payload(), normal())
         .unwrap();
     writer.finish().unwrap();
     std::fs::read(&path).unwrap()
@@ -69,10 +69,10 @@ fn build_rar4(dir: &Path) -> Vec<u8> {
         ArchiveWriter::create_with(&path, WriterOptions::new().compression(ArchiveVersion::V29))
             .unwrap();
     writer
-        .add_bytes(STORED_NAME, &stored_payload(), store())
+        .add_bytes_with(STORED_NAME, &stored_payload(), store())
         .unwrap();
     writer
-        .add_bytes(PACKED_NAME, &packed_payload(), normal())
+        .add_bytes_with(PACKED_NAME, &packed_payload(), normal())
         .unwrap();
     writer.finish().unwrap();
     std::fs::read(&path).unwrap()
@@ -89,26 +89,27 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 /// Tight caps: a hostile declared size must be refused, not allocated, and a
 /// hostile dictionary must be rejected rather than reserving GiBs.
 fn drive(path: &Path, out: &Path) {
-    let opts = ExtractOptions {
-        safe_paths: true,
-        max_unpacked_bytes: Some(1 << 20),
-        max_total_unpacked_bytes: Some(1 << 21),
-        max_dict_size: Some(1 << 20),
-        ..Default::default()
-    };
+    let extract_opts = rar_rs::ExtractOptions::new()
+        .max_unpacked_bytes(Some(1 << 20))
+        .max_total_unpacked_bytes(Some(1 << 21))
+        .max_dict_size(Some(1 << 20));
+    let read_opts = rar_rs::ReadOptions::new()
+        .max_unpacked_bytes(Some(1 << 20))
+        .max_total_unpacked_bytes(Some(1 << 21))
+        .max_dict_size(Some(1 << 20));
     if let Ok(mut reader) = ArchiveReader::open(path) {
         let ids: Vec<EntryId> = reader.entries().map(|entry| entry.id()).collect();
         for id in ids {
-            let _ = reader.read_entry_with_options(id, opts.clone());
+            let _ = reader.read_entry_with(id, read_opts.clone());
         }
         let _ = reader.verify();
-        let _ = reader.extract_all_with_options(out, opts);
+        let _ = reader.extract_all_with(out, extract_opts);
     }
     if let Ok(bytes) = std::fs::read(path) {
-        let _ = rar_rs::repair_archive(&bytes);
+        let _ = rar_rs::repair_archive_bytes(&bytes);
     }
     let rebuilt = path.with_extension("rebuilt.rar");
-    let _ = rar_rs::reconstruct_archive_path(path, &rebuilt);
+    let _ = rar_rs::reconstruct_archive(path, &rebuilt);
     let _ = std::fs::remove_file(&rebuilt);
 }
 
@@ -430,10 +431,10 @@ fn quick_open_payload_damage_never_poisons_the_catalog() {
         let mut writer =
             ArchiveWriter::create_with(&path, WriterOptions::new().quick_open(true)).unwrap();
         writer
-            .add_bytes(STORED_NAME, &stored_payload(), store())
+            .add_bytes_with(STORED_NAME, &stored_payload(), store())
             .unwrap();
         writer
-            .add_bytes(PACKED_NAME, &packed_payload(), normal())
+            .add_bytes_with(PACKED_NAME, &packed_payload(), normal())
             .unwrap();
         writer.finish().unwrap();
     }

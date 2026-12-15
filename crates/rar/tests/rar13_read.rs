@@ -47,7 +47,7 @@ fn build(name: &str, options: WriterOptions, members: &[(&str, &[u8])]) -> std::
     let path = target(name);
     let mut archive = rar_rs::ArchiveWriter::create_with(&path, options).unwrap();
     for (member, data) in members {
-        archive.add_bytes(member, data, level(3)).unwrap();
+        archive.add_bytes_with(member, data, level(3)).unwrap();
     }
     if members.is_empty() {
         // RAR 1.3 has no end-of-archive marker; a lone main header is legal.
@@ -173,16 +173,16 @@ fn rar14_directories_extract_as_empty_entries() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = target("withdir.rar");
     let mut writer = rar_rs::ArchiveWriter::create_with(&path, v14()).unwrap();
-    writer.add_directory(&dir, "SUBDIR").unwrap();
+    writer.add_directory_as(&dir, "SUBDIR").unwrap();
     writer
-        .add_bytes("SUBDIR\\INNER.TXT", b"Inside subdir.\r\n", store())
+        .add_bytes_with("SUBDIR\\INNER.TXT", b"Inside subdir.\r\n", store())
         .unwrap();
     writer.finish().unwrap();
 
     let reader = ArchiveReader::open(&path).unwrap();
     let first = reader.entries().next().unwrap();
     assert!(first.is_dir());
-    assert_eq!(first.size(), 0);
+    assert_eq!(first.unpacked_size(), 0);
     let inner = reader
         .entries()
         .map(|entry| entry.name().to_string())
@@ -263,7 +263,7 @@ fn rar14_archive_comment_decodes() {
         .set_archive_comment(b"This is the archive comment.\r\n".to_vec())
         .unwrap();
     writer
-        .add_bytes("HELLO.TXT", b"Hello, comment fixture.\r\n", store())
+        .add_bytes_with("HELLO.TXT", b"Hello, comment fixture.\r\n", store())
         .unwrap();
     writer.finish().unwrap();
 

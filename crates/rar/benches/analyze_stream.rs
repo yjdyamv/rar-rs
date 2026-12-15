@@ -23,13 +23,13 @@ fn analyze(path: &str) {
             return;
         }
     };
-    let entries: Vec<rar_rs::EntryRef<'_>> = reader.entries().collect();
+    let entries: Vec<rar_rs::Entry<'_>> = reader.entries().collect();
     let mut f = std::fs::File::open(path).unwrap();
     println!("== {path}: {} member(s)", entries.len());
     for e in &entries {
         let name = e.name();
-        let packed = e.compressed_size();
-        let unpacked = e.size();
+        let packed = e.packed_size();
+        let unpacked = e.unpacked_size();
         println!(
             "  [{}] method={} dict=2^{} solid={} packed={} unpacked={}",
             name,

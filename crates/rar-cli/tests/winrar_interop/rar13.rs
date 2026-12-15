@@ -343,7 +343,7 @@ fn rar13_streamed_compressed_matches_unrar() {
         )
         .unwrap();
         writer
-            .add_path(
+            .add_path_with(
                 &src,
                 EntryWriteOptions::new()
                     .compression_level(CompressionLevel::try_from(5u8).unwrap()),

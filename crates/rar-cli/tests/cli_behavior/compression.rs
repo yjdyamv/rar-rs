@@ -129,11 +129,8 @@ fn long_range_compresses_distant_copies() {
     let out_dir = dir.path().join("out");
     std::fs::create_dir_all(&out_dir).unwrap();
     let mut rar = rar_rs::ArchiveReader::open(&archive).unwrap();
-    rar.extract_all_with_options(&out_dir, {
-        rar_rs::ExtractOptions {
-            max_unpacked_bytes: None,
-            ..Default::default()
-        }
+    rar.extract_all_with(&out_dir, {
+        rar_rs::ExtractOptions::new().max_unpacked_bytes(None)
     })
     .unwrap();
     assert_eq!(std::fs::read(out_dir.join("pair32.bin")).unwrap(), data);

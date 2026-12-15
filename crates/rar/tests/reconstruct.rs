@@ -1,4 +1,4 @@
-//! `reconstruct_archive_path`: decode-validated salvage of an archive that
+//! `reconstruct_archive`: decode-validated salvage of an archive that
 //! carries no recovery record (WinRAR's `rar r` fallback).
 
 #[path = "support/mod.rs"]
@@ -16,11 +16,15 @@ fn reconstruct_reads_password_protected_archives() {
     {
         let mut writer =
             ArchiveWriter::create_with(&src, rar_rs::WriterOptions::new().password("pw")).unwrap();
-        writer.add_bytes("secret.txt", b"secret", store()).unwrap();
+        writer
+            .add_bytes_with("secret.txt", b"secret", store())
+            .unwrap();
         writer.finish().unwrap();
     }
 
-    let report = rar_rs::reconstruct_archive_path_with_password(&src, &dst, "pw").unwrap();
+    let report =
+        rar_rs::reconstruct_archive_with(&src, &dst, rar_rs::RecoveryOptions::new().password("pw"))
+            .unwrap();
     assert_eq!(names(report.recovered()), ["secret.txt"]);
     let mut reader = ArchiveReader::open_with_password(&dst, "pw").unwrap();
     let id = reader.unique_entry("secret.txt").unwrap();
@@ -42,12 +46,12 @@ fn reconstruct_keeps_every_member_of_a_healthy_archive() {
     let dst = dir.path().join("rebuilt.a.rar");
     {
         let mut writer = ArchiveWriter::create(&src).unwrap();
-        writer.add_bytes("f1.txt", b"one", store()).unwrap();
-        writer.add_bytes("f2.txt", b"two", store()).unwrap();
+        writer.add_bytes_with("f1.txt", b"one", store()).unwrap();
+        writer.add_bytes_with("f2.txt", b"two", store()).unwrap();
         writer.finish().unwrap();
     }
 
-    let report = rar_rs::reconstruct_archive_path(&src, &dst).unwrap();
+    let report = rar_rs::reconstruct_archive(&src, &dst).unwrap();
     assert_eq!(names(report.recovered()), ["f1.txt", "f2.txt"]);
     assert!(report.dropped().is_empty());
 
@@ -66,10 +70,10 @@ fn reconstruct_drops_a_member_whose_payload_is_damaged() {
     {
         let mut writer = ArchiveWriter::create(&src).unwrap();
         writer
-            .add_bytes("good.txt", b"good payload", store())
+            .add_bytes_with("good.txt", b"good payload", store())
             .unwrap();
         writer
-            .add_bytes("bad.txt", b"bad payload!", store())
+            .add_bytes_with("bad.txt", b"bad payload!", store())
             .unwrap();
         writer.finish().unwrap();
     }
@@ -83,7 +87,7 @@ fn reconstruct_drops_a_member_whose_payload_is_damaged() {
     bytes[pos] ^= 0xFF;
     std::fs::write(&src, &bytes).unwrap();
 
-    let report = rar_rs::reconstruct_archive_path(&src, &dst).unwrap();
+    let report = rar_rs::reconstruct_archive(&src, &dst).unwrap();
     assert_eq!(names(report.recovered()), ["good.txt"]);
     assert_eq!(names(report.dropped()), ["bad.txt"]);
 
@@ -100,9 +104,9 @@ fn reconstruct_salvages_past_a_corrupt_header() {
     let dst = dir.path().join("rebuilt.c.rar");
     {
         let mut writer = ArchiveWriter::create(&src).unwrap();
-        writer.add_bytes("f1.txt", b"one", store()).unwrap();
-        writer.add_bytes("f2.txt", b"two", store()).unwrap();
-        writer.add_bytes("f3.txt", b"three", store()).unwrap();
+        writer.add_bytes_with("f1.txt", b"one", store()).unwrap();
+        writer.add_bytes_with("f2.txt", b"two", store()).unwrap();
+        writer.add_bytes_with("f3.txt", b"three", store()).unwrap();
         writer.finish().unwrap();
     }
     // Corrupt f2's FILE_HEADER (the bytes holding its name): the strict scan
@@ -115,7 +119,7 @@ fn reconstruct_salvages_past_a_corrupt_header() {
     bytes[pos] ^= 0xFF;
     std::fs::write(&src, &bytes).unwrap();
 
-    let report = rar_rs::reconstruct_archive_path(&src, &dst).unwrap();
+    let report = rar_rs::reconstruct_archive(&src, &dst).unwrap();
     assert!(report.skipped_damage(), "a corrupt header must be reported");
     assert_eq!(names(report.recovered()), ["f1.txt", "f3.txt"]);
 
@@ -134,8 +138,8 @@ fn reconstruct_salvages_past_a_corrupt_legacy_header() {
     {
         let options = rar_rs::WriterOptions::default().compression(ArchiveVersion::V29);
         let mut writer = ArchiveWriter::create_with(&src, options).unwrap();
-        writer.add_bytes("f1.txt", b"one", store()).unwrap();
-        writer.add_bytes("f2.txt", b"two", store()).unwrap();
+        writer.add_bytes_with("f1.txt", b"one", store()).unwrap();
+        writer.add_bytes_with("f2.txt", b"two", store()).unwrap();
         writer.finish().unwrap();
     }
     // Corrupt f2's FILE_HEAD (the bytes holding its name); the salvage scan
@@ -148,7 +152,7 @@ fn reconstruct_salvages_past_a_corrupt_legacy_header() {
     bytes[pos] ^= 0xFF;
     std::fs::write(&src, &bytes).unwrap();
 
-    let report = rar_rs::reconstruct_archive_path(&src, &dst).unwrap();
+    let report = rar_rs::reconstruct_archive(&src, &dst).unwrap();
     assert!(
         report.skipped_damage(),
         "a corrupt legacy header must be reported"
@@ -170,11 +174,13 @@ fn reconstruct_rebuilds_a_legacy_archive_as_rar4() {
     {
         let options = rar_rs::WriterOptions::default().compression(ArchiveVersion::V29);
         let mut writer = ArchiveWriter::create_with(&src, options).unwrap();
-        writer.add_bytes("f.txt", b"legacy bytes", store()).unwrap();
+        writer
+            .add_bytes_with("f.txt", b"legacy bytes", store())
+            .unwrap();
         writer.finish().unwrap();
     }
 
-    let report = rar_rs::reconstruct_archive_path(&src, &dst).unwrap();
+    let report = rar_rs::reconstruct_archive(&src, &dst).unwrap();
     assert_eq!(names(report.recovered()), ["f.txt"]);
     assert!(
         report.legacy(),

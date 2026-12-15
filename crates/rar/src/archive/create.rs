@@ -530,13 +530,13 @@ impl WriteOptionFlags {
     pub(super) fn from_writer(options: &super::writer::WriterOptions) -> Self {
         Self {
             quick_open: options.quick_open || options.quick_open_auto,
-            blake2: options.blake2,
+            blake2: options.meta.blake2,
             recovery_percent: options.recovery_percent,
             recovery_sectors: options.recovery_sectors.filter(|count| *count > 0),
             recovery_volumes_percent: options.recovery_volumes_percent,
             recovery_volume_count: options.recovery_volume_count,
-            save_owner: options.save_owner,
-            save_streams: options.save_streams,
+            save_owner: options.meta.save_owner,
+            save_streams: options.meta.save_streams,
             has_dictionary: options.dictionary_size.is_some(),
             rar4_dict_bits: options.rar4_dict_bits,
             encrypt_headers: options.encrypt_headers,
@@ -564,6 +564,42 @@ impl WriteOptionFlags {
             encrypt_headers: options.encrypt_headers,
         }
     }
+}
+
+/// Reject append metadata/filter options the archive's container cannot
+/// express, so an append never silently ignores a requested policy.
+pub(super) fn validate_append_settings(
+    version: crate::version::ArchiveVersion,
+    settings: &crate::options::AppendSettings,
+) -> RarResult<()> {
+    if let Some(channels) = settings.filters.delta_channels
+        && !(1..=31).contains(&channels)
+    {
+        return Err(RarError::invalid_option(format!(
+            "delta filter channels must be in 1..=31, got {channels}"
+        )));
+    }
+    if settings.save_archive_metadata && version.is_rar15_to40() {
+        return Err(RarError::invalid_option(
+            "archive-origin metadata (-ams) is only supported for RAR5 archives",
+        ));
+    }
+    validate_write_options(
+        version,
+        &WriteOptionFlags {
+            quick_open: false,
+            blake2: settings.blake2,
+            recovery_percent: None,
+            recovery_sectors: None,
+            recovery_volumes_percent: None,
+            recovery_volume_count: None,
+            save_owner: settings.save_owner,
+            save_streams: settings.save_streams,
+            has_dictionary: settings.dictionary_size.is_some(),
+            rar4_dict_bits: None,
+            encrypt_headers: false,
+        },
+    )
 }
 
 /// Family-specific policy for the option set `flags` describes. The rules

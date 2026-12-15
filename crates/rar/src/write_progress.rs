@@ -43,7 +43,7 @@ pub(crate) enum WriteProgressEvent {
 ///
 /// Reporting is one-way: the write pipeline never asks the sink whether to
 /// keep going. Cancellation travels on its own channel
-/// (`set_cancel_flag` → `Engine::check_cancel`), so a progress callback
+/// (`CancelToken` → `Engine::check_cancel`), so a progress callback
 /// cannot veto an operation that has already started.
 pub(crate) trait WriteProgress: Send + Sync {
     fn report(&self, event: WriteProgressEvent);
@@ -61,9 +61,9 @@ where
 /// Per-member write-progress callback: `(batch_index, done, total)`.
 ///
 /// Installed through
-/// [`ArchiveWriter::set_member_progress_callback`](crate::ArchiveWriter::set_member_progress_callback)
-/// or [`WriterOptions::with_member_progress`](crate::WriterOptions::with_member_progress).
-pub type WriteMemberProgressCallback = Box<dyn FnMut(usize, u64, u64) + Send>;
+/// [`WriterOptions::with_member_progress`](crate::WriterOptions::with_member_progress)
+/// or [`AppendOptions::with_member_progress`](crate::AppendOptions::with_member_progress).
+pub(crate) type WriteMemberProgressCallback = Box<dyn FnMut(usize, u64, u64) + Send>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ProgressReporter<'a>(pub(crate) &'a dyn WriteProgress);

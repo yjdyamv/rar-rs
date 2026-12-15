@@ -9,7 +9,7 @@ Seven targets covering the read and write attack surfaces of `rar-rs`:
 - **`recovery`** — inline `{RB}` chunk build/parse/repair, structured
   plan/geometry/shard mutations with CRC64-XZ recomputed, GF(2^16) parity +
   reconstruct, `.rev` serialization.
-- **`rev`** — streaming `repair_archive_path`; REV5 sets mutated at the header
+- **`rev`** — streaming `repair_archive`; REV5 sets mutated at the header
   (CRC32 recomputed) and rev3 sets built with the public API and mutated at the
   trailer, both through `rebuild_missing_volumes` / `collect_recovery_volumes`.
 - **`legacy`** — RAR 1.4 / 2.0 / 3.0 / RAR4 block envelopes with mutated headers

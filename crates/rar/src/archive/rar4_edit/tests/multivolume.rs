@@ -374,7 +374,9 @@ fn multivolume_append_stored_members() {
     let added = patterned(200_000, 241);
     {
         let mut writer = crate::archive::ArchiveWriter::append(&first).unwrap();
-        writer.add_bytes("c.bin", &added, entry_options(0)).unwrap();
+        writer
+            .add_bytes_with("c.bin", &added, entry_options(0))
+            .unwrap();
         writer.finish().unwrap();
     }
     let after = discover_volumes(&base);
@@ -431,7 +433,9 @@ fn multivolume_append_recompresses_compressed_members() {
     let first = discover_volumes(&base)[0].clone();
     {
         let mut writer = crate::archive::ArchiveWriter::append(&first).unwrap();
-        writer.add_bytes("c.bin", &added, entry_options(3)).unwrap();
+        writer
+            .add_bytes_with("c.bin", &added, entry_options(3))
+            .unwrap();
         writer.finish().unwrap();
     }
     let after = discover_volumes(&base);
@@ -476,7 +480,9 @@ fn multivolume_solid_append_repacks_the_chain() {
     let first = discover_volumes(&base)[0].clone();
     {
         let mut writer = crate::archive::ArchiveWriter::append(&first).unwrap();
-        writer.add_bytes("c.bin", &added, entry_options(1)).unwrap();
+        writer
+            .add_bytes_with("c.bin", &added, entry_options(1))
+            .unwrap();
         writer.finish().unwrap();
     }
     let after = discover_volumes(&base);
@@ -526,7 +532,9 @@ fn multivolume_append_keeps_header_encryption() {
             crate::AppendOptions::new().password("secret"),
         )
         .unwrap();
-        writer.add_bytes("c.bin", &added, entry_options(0)).unwrap();
+        writer
+            .add_bytes_with("c.bin", &added, entry_options(0))
+            .unwrap();
         writer.finish().unwrap();
     }
     let after = discover_volumes(&base);

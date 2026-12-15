@@ -343,6 +343,12 @@ fn emit_progress(
 fn progress_callback(
   progress: Option<ThreadsafeFunction<ProgressData, ()>>,
 ) -> impl FnMut(u64, u64) + Send {
+  progress_callback_arc(progress.map(Arc::new))
+}
+
+fn progress_callback_arc(
+  progress: Option<Arc<ThreadsafeFunction<ProgressData, ()>>>,
+) -> impl FnMut(u64, u64) + Send {
   move |done, total| {
     if let Some(tsfn) = progress.as_ref() {
       emit_progress(tsfn, done, total, ThreadsafeFunctionCallMode::NonBlocking);
@@ -360,31 +366,14 @@ fn add_entries_and_finish(
   batch: &[rar_rs::WriteEntry<'_>],
   redirects: &[PlannedRedirect],
   total_bytes: u64,
-  progress: Option<ThreadsafeFunction<ProgressData, ()>>,
+  terminal: Option<Arc<ThreadsafeFunction<ProgressData, ()>>>,
 ) -> Result<rar_rs::WriteReport> {
-  let terminal = progress.map(Arc::new);
-  if let Some(tsfn) = terminal.as_ref() {
-    let callback = tsfn.clone();
-    // rar-rs already aggregates every member's deltas (sequential and
-    // parallel-wave alike) into one monotonic, operation-global stream, so
-    // this side just forwards `(committed, total)`.
-    writer
-      .set_progress_callback(Some(Box::new(move |done, total| {
-        emit_progress(
-          &callback,
-          done,
-          total,
-          ThreadsafeFunctionCallMode::NonBlocking,
-        );
-      })))
-      .map_err(to_napi_error)?;
-  }
   writer.add_batch(batch).map_err(to_napi_error)?;
   // Redirect members are recorded after their data members (the reference
   // target name is what matters, not the archive order).
   for redirect in redirects {
     writer
-      .add_redirect_member(rar_rs::RedirectMember::new(
+      .add_redirect(rar_rs::RedirectMember::new(
         &redirect.name,
         redirect.kind,
         &redirect.target,
@@ -437,20 +426,17 @@ impl Task for CreateArchiveTask {
       // The typed writer stages everything and commits only in `finish()`:
       // a failed or cancelled add aborts the transaction and leaves nothing
       // at the output path.
-      let writer_opts = self.opts.to_writer_options(self.password.as_ref())?;
-      let mut writer =
-        rar_rs::ArchiveWriter::create_with(out, writer_opts).map_err(to_napi_error)?;
-      writer
-        .set_cancel_flag(self.cancel.take())
-        .map_err(to_napi_error)?;
+      let mut writer_opts = self.opts.to_writer_options(self.password.as_ref())?;
+      if let Some(flag) = self.cancel.take() {
+        writer_opts = writer_opts.with_cancel(flag);
+      }
+      let terminal = self.progress.take().map(Arc::new);
+      if let Some(tsfn) = terminal.as_ref() {
+        writer_opts = writer_opts.with_progress(progress_callback_arc(Some(tsfn.clone())));
+      }
+      let writer = rar_rs::ArchiveWriter::create_with(out, writer_opts).map_err(to_napi_error)?;
 
-      let report = add_entries_and_finish(
-        writer,
-        &batch,
-        &redirects,
-        total_bytes,
-        self.progress.take(),
-      )?;
+      let report = add_entries_and_finish(writer, &batch, &redirects, total_bytes, terminal)?;
 
       Ok(CreateResult {
         files: volume_path_strings(report),
@@ -503,14 +489,18 @@ impl Task for RepairArchiveTask {
 
   fn compute(&mut self) -> Result<Self::Output> {
     run_guarded(|| {
-      let mut report = progress_callback(self.progress.take());
-      rar_rs::repair_archive_path_with(
+      let mut options =
+        rar_rs::RecoveryOptions::new().with_progress(progress_callback(self.progress.take()));
+      if let Some(cancel) = self.cancel.take() {
+        options = options.with_cancel(cancel);
+      }
+      let report = rar_rs::repair_archive_with(
         Path::new(&self.input_path),
         Path::new(&self.output_path),
-        self.cancel.as_deref(),
-        Some(&mut report),
+        options,
       )
-      .map_err(to_napi_error)
+      .map_err(to_napi_error)?;
+      Ok(report.is_repaired())
     })
   }
 
@@ -554,13 +544,13 @@ impl Task for RebuildVolumesTask {
 
   fn compute(&mut self) -> Result<Self::Output> {
     run_guarded(|| {
-      let mut report = progress_callback(self.progress.take());
-      let paths = rar_rs::rebuild_missing_volumes_with(
-        Path::new(&self.first_volume),
-        self.cancel.as_deref(),
-        Some(&mut report),
-      )
-      .map_err(to_napi_error)?;
+      let mut options =
+        rar_rs::RecoveryOptions::new().with_progress(progress_callback(self.progress.take()));
+      if let Some(cancel) = self.cancel.take() {
+        options = options.with_cancel(cancel);
+      }
+      let paths = rar_rs::rebuild_missing_volumes_with(Path::new(&self.first_volume), options)
+        .map_err(to_napi_error)?;
       Ok(
         paths
           .into_iter()
@@ -607,19 +597,17 @@ impl Task for AppendArchiveTask {
           .expect("a present value stays present");
         append_opts = append_opts.thread_count(rar_rs::ThreadCount::from(threads));
       }
-      let mut writer = rar_rs::ArchiveWriter::append_with(&self.opts.archive_path, append_opts)
-        .map_err(to_napi_error)?;
-      writer
-        .set_cancel_flag(self.cancel.take())
+      if let Some(flag) = self.cancel.take() {
+        append_opts = append_opts.with_cancel(flag);
+      }
+      let terminal = self.progress.take().map(Arc::new);
+      if let Some(tsfn) = terminal.as_ref() {
+        append_opts = append_opts.with_progress(progress_callback_arc(Some(tsfn.clone())));
+      }
+      let writer = rar_rs::ArchiveWriter::append_with(&self.opts.archive_path, append_opts)
         .map_err(to_napi_error)?;
 
-      let report = add_entries_and_finish(
-        writer,
-        &batch,
-        &redirects,
-        total_bytes,
-        self.progress.take(),
-      )?;
+      let report = add_entries_and_finish(writer, &batch, &redirects, total_bytes, terminal)?;
 
       Ok(CreateResult {
         files: volume_path_strings(report),
@@ -702,8 +690,11 @@ impl Task for DeleteEntriesTask {
 
   fn compute(&mut self) -> Result<Self::Output> {
     run_guarded(|| {
-      let mut editor = open_editor(&self.archive_path, self.password.as_deref())?;
-      editor.set_cancel_flag(self.cancel.take());
+      let mut editor = open_editor_with_cancel(
+        &self.archive_path,
+        self.password.as_deref(),
+        self.cancel.take(),
+      )?;
       // Preserve the legacy name semantics: every name deletes the first
       // matching member not already selected, so repeated names delete
       // successive duplicates, and a missing name fails the whole plan
@@ -717,11 +708,14 @@ impl Task for DeleteEntriesTask {
           .ok_or_else(|| to_napi_error(rar_rs::RarError::member_not_found(name.clone())))?;
         ids.push(id);
       }
+      let mut plan = rar_rs::EditPlan::new();
+      for id in ids {
+        plan = plan.delete(id);
+      }
       let progress = self.progress.take();
-      let count = editor
-        .delete_entries_with_progress(&ids, Some(Box::new(progress_callback(progress))))
-        .map_err(to_napi_error)?;
-      Ok(count as u32)
+      let options = rar_rs::EditOptions::new().with_progress(progress_callback(progress));
+      let report = editor.apply_with(plan, options).map_err(to_napi_error)?;
+      Ok(report.deleted() as u32)
     })
   }
 
@@ -889,14 +883,18 @@ fn entry_infos(archive: &rar_rs::ArchiveReader) -> Vec<EntryInfo> {
     .entries()
     .map(|e| EntryInfo {
       name: e.name().to_string(),
-      size: e.size() as f64,
-      packed_size: e.compressed_size() as f64,
+      size: e.unpacked_size() as f64,
+      packed_size: e.packed_size() as f64,
       method: e.method(),
       is_dir: e.is_dir(),
-      mtime: e.mtime() as f64,
+      mtime: e.raw_mtime() as f64,
       crc32: e.crc32(),
-      ctime: e.ctime().map(|(secs, ns)| secs as f64 + ns as f64 / 1e9),
-      atime: e.atime().map(|(secs, ns)| secs as f64 + ns as f64 / 1e9),
+      ctime: e
+        .raw_ctime()
+        .map(|(secs, ns)| secs as f64 + ns as f64 / 1e9),
+      atime: e
+        .raw_atime()
+        .map(|(secs, ns)| secs as f64 + ns as f64 / 1e9),
       host_os: e.host_os() as f64,
       attributes: e.attributes() as f64,
       comp_version: e.comp_version(),
@@ -911,12 +909,22 @@ fn entry_infos(archive: &rar_rs::ArchiveReader) -> Vec<EntryInfo> {
 /// Open an [`rar_rs::ArchiveEditor`] with the given password, mirroring the
 /// other edit entry points (empty/absent password opens unencrypted).
 fn open_editor(archive_path: &str, password: Option<&str>) -> Result<rar_rs::ArchiveEditor> {
-  match password {
-    Some(pw) if !pw.is_empty() => {
-      rar_rs::ArchiveEditor::open_with_password(archive_path, pw).map_err(to_napi_error)
-    }
-    _ => rar_rs::ArchiveEditor::open(archive_path).map_err(to_napi_error),
+  open_editor_with_cancel(archive_path, password, None)
+}
+
+fn open_editor_with_cancel(
+  archive_path: &str,
+  password: Option<&str>,
+  cancel: Option<Arc<AtomicBool>>,
+) -> Result<rar_rs::ArchiveEditor> {
+  let mut options = rar_rs::OpenOptions::new();
+  if let Some(pw) = password.filter(|pw| !pw.is_empty()) {
+    options = options.password(pw);
   }
+  if let Some(flag) = cancel {
+    options = options.with_cancel(flag);
+  }
+  rar_rs::ArchiveEditor::open_with(archive_path, options).map_err(to_napi_error)
 }
 
 /// Rename members of an archive (like `rar rn`). Each `RenameEntry`
@@ -955,8 +963,11 @@ impl Task for RenameEntriesTask {
 
   fn compute(&mut self) -> Result<Self::Output> {
     run_guarded(|| {
-      let mut editor = open_editor(&self.archive_path, self.password.as_deref())?;
-      editor.set_cancel_flag(self.cancel.take());
+      let mut editor = open_editor_with_cancel(
+        &self.archive_path,
+        self.password.as_deref(),
+        self.cancel.take(),
+      )?;
       // Mirror the CLI `rar rn` name resolution: the first member matching
       // each `from`, with repeated names skipping already-chosen matches.
       let mut chosen: Vec<rar_rs::EntryId> = Vec::with_capacity(self.renames.len());
@@ -1167,7 +1178,9 @@ impl Task for ExtractArchiveTask {
       fs::create_dir_all(dest)
         .map_err(|err| Error::new(Status::GenericFailure, format!("mkdir: {err}")))?;
       let mut extract_options = self.opts.to_extract_options()?;
-      extract_options.cancel = self.cancel.take();
+      if let Some(cancel) = self.cancel.take() {
+        extract_options = extract_options.with_cancel(cancel);
+      }
       // The library's per-member events may not land on the final byte, so the
       // task also has to emit an exact terminal event. Remember the last
       // `(done, total)` the library reported and re-send it once the run is
@@ -1180,23 +1193,20 @@ impl Task for ExtractArchiveTask {
         let reading = terminal_reading.clone();
         // The library reports `(bytes written, catalog unpacked total)` for
         // the whole run, so this side only forwards the pair.
-        let sink: rar_rs::ExtractionProgress = Arc::new(std::sync::Mutex::new(Some(Box::new(
-          move |done: u64, total: u64| {
-            if let Ok(mut last) = reading.lock() {
-              *last = (done, total);
-            }
-            emit_progress(
-              &cb_tsfn,
-              done,
-              total,
-              ThreadsafeFunctionCallMode::NonBlocking,
-            );
-          },
-        ))));
-        extract_options.on_progress = Some(sink);
+        extract_options = extract_options.with_progress(move |done: u64, total: u64| {
+          if let Ok(mut last) = reading.lock() {
+            *last = (done, total);
+          }
+          emit_progress(
+            &cb_tsfn,
+            done,
+            total,
+            ThreadsafeFunctionCallMode::NonBlocking,
+          );
+        });
       }
       let report = archive
-        .extract_all_with_options(dest, extract_options)
+        .extract_all_with(dest, extract_options)
         .map_err(to_napi_error)?;
       if let Some(tsfn) = terminal {
         let total = terminal_reading.lock().map(|last| last.1).unwrap_or(0);
@@ -1294,15 +1304,14 @@ impl Task for ExtractMemberTask {
       }
       // Streaming extract: no per-member or total size caps (only the default
       // 4 GiB dictionary cap, matching extract_archive).
-      let extract_opts = rar_rs::ExtractOptions {
-        max_unpacked_bytes: None,
-        max_total_unpacked_bytes: None,
-        max_dict_size: Some(rar_rs::ExtractOptions::DEFAULT_MAX_DICT_SIZE),
-        cancel: self.cancel.take(),
-        ..Default::default()
-      };
+      let mut extract_opts = rar_rs::ExtractOptions::new()
+        .unlimited_unpacked_bytes()
+        .max_dict_size(Some(rar_rs::ExtractOptions::DEFAULT_MAX_DICT_SIZE));
+      if let Some(cancel) = self.cancel.take() {
+        extract_opts = extract_opts.with_cancel(cancel);
+      }
       let path = archive
-        .extract_entry_with_options(id, dest, extract_opts)
+        .extract_entry_with(id, dest, extract_opts)
         .map_err(to_napi_error)?;
       Ok(path.to_string_lossy().into_owned())
     })
