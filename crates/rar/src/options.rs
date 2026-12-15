@@ -22,11 +22,12 @@ pub(crate) use dictionary::{MAX_METADATA_BYTES, MAX_RAR7_DICTIONARY_BYTES, MIN_D
 pub use extract::*;
 pub(crate) use extract::{UnpackedLimitPhase, UnpackedSizeBudget};
 pub use password::*;
+pub(crate) use write::SolidReset;
 pub(crate) use write::{
     CombinationRules, CreateOptions, require_writable_version, validate_combinations,
     validate_dictionary, validate_locator_estimate, validate_solid_reset,
 };
-pub use write::{FilterMode, FilterOptions, SolidReset};
+pub use write::{FilterMode, FilterOptions};
 
 #[cfg(test)]
 mod tests {

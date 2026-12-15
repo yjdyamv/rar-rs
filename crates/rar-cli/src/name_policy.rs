@@ -158,7 +158,7 @@ fn normalize_path_prefix(prefix: &str) -> Option<String> {
     (!out.is_empty()).then(|| out.join("\\"))
 }
 
-/// One collected add target, ready to convert into a [`rar_rs::BatchEntry`].
+/// One collected add target, ready to convert into a [`rar_rs::WriteEntry`].
 #[derive(Debug, Clone)]
 pub struct Collected {
     pub path: PathBuf,

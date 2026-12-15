@@ -59,13 +59,6 @@ fn input_enums_are_exhaustively_matchable() {
             ExtractErrorPolicy::Collect => false,
         }
     }
-    fn reset(r: SolidReset) -> u8 {
-        match r {
-            SolidReset::Continuous => 0,
-            SolidReset::PerVolume => 1,
-            SolidReset::PerExtension => 2,
-        }
-    }
     fn solid(s: SolidMode) -> u8 {
         match s {
             SolidMode::Disabled => 0,
@@ -84,7 +77,6 @@ fn input_enums_are_exhaustively_matchable() {
 
     assert_eq!(version(ArchiveVersion::V50), "5.0");
     assert!(policy(ExtractErrorPolicy::Abort));
-    assert_eq!(reset(SolidReset::Continuous), 0);
     assert_eq!(solid(SolidMode::Disabled), 0);
     assert_eq!(scan(ScanStrategy::Full), 0);
 }

@@ -39,8 +39,9 @@ pub(crate) use crate::engine::{
     ArchiveStream, DecryptedPayload, Mode, PendingCommit, StreamRecord, cancel_requested,
 };
 
+pub(crate) use crate::engine::BatchEntry;
 pub use crate::engine::discover_volumes;
-pub use crate::engine::{ArchiveEntry, BatchEntry, StreamInfo};
+pub use crate::engine::{ArchiveEntry, StreamInfo};
 pub use crate::format::shared::extract::{ExtractionFailure, ExtractionReport};
 pub(crate) use crate::fs::volume::{
     volume_base_of, volume_path, volume_path_padded, volume_path_rar4,

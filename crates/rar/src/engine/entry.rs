@@ -31,7 +31,7 @@ pub struct ArchiveEntry {
 /// preparation, and file entries are read (up to the batch member cap)
 /// before compression.
 #[derive(Debug, Clone, Copy)]
-pub enum BatchEntry<'a> {
+pub(crate) enum BatchEntry<'a> {
     /// In-memory payload added under `name`.
     Bytes {
         /// Archive entry name.

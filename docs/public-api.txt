@@ -4,7 +4,6 @@ ArchiveEntry
 ArchiveReader
 ArchiveVersion
 ArchiveWriter
-BatchEntry
 CompressionLevel
 DictionarySize
 EditOp
@@ -43,7 +42,6 @@ RepairOutcome
 SalvageOptions
 ScanStrategy
 SolidMode
-SolidReset
 StreamInfo
 ThreadCount
 VerificationFailure
@@ -102,7 +100,6 @@ options::MarkOfTheWeb
 options::OverwriteChoice
 options::OverwritePrompt
 options::Password
-options::SolidReset
 options::parse_dict_bytes
 options::parse_dict_size
 options::parse_dict_size_rar4

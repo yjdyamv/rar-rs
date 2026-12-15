@@ -117,12 +117,12 @@ pub mod wire;
 mod write_progress;
 
 pub use archive::{
-    AppendOptions, ArchiveEditor, ArchiveEntry, ArchiveReader, ArchiveWriter, BatchEntry,
-    CompressionLevel, EditOp, EditPlan, EditReport, Entries, EntryId, EntryMatches, EntryRef,
-    EntryWriteOptions, ExtractionFailure, ExtractionReport, OpenOptions, ReconstructReport,
-    RecoveryRecord, RedirectMember, RedirectType, SalvageOptions, ScanStrategy, SolidMode,
-    StreamInfo, ThreadCount, VerificationFailure, VerificationReport, WriteEntry, WriteReport,
-    WriterOptions, discover_volumes, reconstruct_archive_path,
+    AppendOptions, ArchiveEditor, ArchiveEntry, ArchiveReader, ArchiveWriter, CompressionLevel,
+    EditOp, EditPlan, EditReport, Entries, EntryId, EntryMatches, EntryRef, EntryWriteOptions,
+    ExtractionFailure, ExtractionReport, OpenOptions, ReconstructReport, RecoveryRecord,
+    RedirectMember, RedirectType, SalvageOptions, ScanStrategy, SolidMode, StreamInfo, ThreadCount,
+    VerificationFailure, VerificationReport, WriteEntry, WriteReport, WriterOptions,
+    discover_volumes, reconstruct_archive_path,
 };
 // Root re-exports of the supported codec surface: pack one member, unpack one
 // member, the options that choose how, and the two format limits callers plan
@@ -141,7 +141,7 @@ pub use error::{ErrorCode, RarError, RarResult};
 pub use options::{
     DictionarySize, ExtractErrorPolicy, ExtractOptions, ExtractionCallback, ExtractionProgress,
     FilterMode, FilterOptions, MarkOfTheWeb, OverwriteChoice, OverwritePrompt, Password,
-    SolidReset, parse_dict_bytes, parse_dict_size, parse_dict_size_rar4,
+    parse_dict_bytes, parse_dict_size, parse_dict_size_rar4,
 };
 pub use parallel::{set_compression_threads, set_extraction_threads};
 pub use recovery::rev50::plan_recovery_volume_count;

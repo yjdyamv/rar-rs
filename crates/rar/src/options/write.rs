@@ -9,7 +9,7 @@ use super::*;
 /// this implementation's default (and WinRAR's `-sd`): the statistics are
 /// kept across the whole archive, including volume boundaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SolidReset {
+pub(crate) enum SolidReset {
     /// Keep the solid statistics across the whole archive (WinRAR `-sd`).
     #[default]
     Continuous,

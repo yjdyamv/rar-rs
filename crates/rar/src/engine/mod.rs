@@ -23,7 +23,8 @@ pub(crate) use ctx::{
     CatalogOps, Engine, EngineState, HeaderCryptoOps, Parts, StreamOps, VolumeOps, WriteServices,
 };
 pub use discovery::discover_volumes;
-pub use entry::{ArchiveEntry, BatchEntry, StreamInfo};
+pub(crate) use entry::BatchEntry;
+pub use entry::{ArchiveEntry, StreamInfo};
 #[cfg(feature = "parallel")]
 pub(crate) use entry::{BatchPrepareCtx, PreparedEntry};
 pub(crate) use plan::MemberPlan;
