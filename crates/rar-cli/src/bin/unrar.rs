@@ -215,6 +215,16 @@ fn size_limits(args: &ExtractArgs) -> Result<ops::ExtractLimits, String> {
     .validate()
 }
 
+/// Process-wide extraction settings shared by the `x` and `e` arms.
+struct ExtractContext<'a> {
+    password: Option<&'a str>,
+    ts: &'a time::TsSettings,
+    max_dict_size: Option<u64>,
+    motw: &'a Option<rar_rs::MarkOfTheWeb>,
+    misc: &'a common::MiscSwitches,
+    assume_yes: bool,
+}
+
 /// Archive path.
 #[derive(Clone, Args)]
 struct ArchiveArgs {
@@ -353,39 +363,50 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
         .map(common::parse_mdx_size)
         .transpose()?;
     let motw = common::mark_web(cli.misc.mark_web.as_deref())?;
+    let extract_ctx = ExtractContext {
+        password,
+        ts: &ts,
+        max_dict_size,
+        motw: &motw,
+        misc: &cli.misc,
+        assume_yes: cli.yes,
+    };
     match cli.command {
         Command::Extract(args) => ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
-            cmd_extract(
-                &args,
-                password,
-                ts,
-                max_dict_size,
-                motw.clone(),
-                &cli.misc,
-                cli.yes,
-            )
+            cmd_extract(&args, false, &extract_ctx)
         }),
         Command::ExtractFlat(args) => ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
-            cmd_extract_flat(
-                &args,
-                password,
-                ts,
-                max_dict_size,
-                motw.clone(),
-                &cli.misc,
-                cli.yes,
-            )
+            cmd_extract(&args, true, &extract_ctx)
         }),
         Command::List(args) => ops::for_each_matched_archive_lenient(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
-            cmd_list(&args, password, &cli.misc, ops::ServiceListing::default())
+            cmd_list(
+                &args,
+                password,
+                &cli.misc,
+                false,
+                ops::ServiceListing::default(),
+            )
         }),
-        Command::ListBare(args) => {
+        Command::VerboseList(args) => {
+            ops::for_each_matched_archive_lenient(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                cmd_list(
+                    &args,
+                    password,
+                    &cli.misc,
+                    true,
+                    ops::ServiceListing::default(),
+                )
+            })
+        }
+        Command::ListBare(args) | Command::VerboseListBare(args) => {
             ops::for_each_matched_archive_lenient(&args.archive, |archive| {
                 let mut args = args.clone();
                 args.archive = archive.to_string();
@@ -394,49 +415,7 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
         }
         // UnRAR shows NTFS streams only for `lta`/`vta` (its `lt`/`vt` and the
         // single-line modes stay stream-free, unlike Rar.exe).
-        Command::ListTechnical(args) => {
-            ops::for_each_matched_archive_lenient(&args.archive, |archive| {
-                let mut args = args.clone();
-                args.archive = archive.to_string();
-                cmd_list_technical(
-                    &args,
-                    password,
-                    &cli.misc,
-                    ops::ServiceListing {
-                        streams: has_a,
-                        eof_marker: has_a,
-                    },
-                )
-            })
-        }
-        Command::VerboseList(args) => {
-            ops::for_each_matched_archive_lenient(&args.archive, |archive| {
-                let mut args = args.clone();
-                args.archive = archive.to_string();
-                let names = listfile::expand(&args.names, cli.misc.list_files.as_deref())
-                    .map_err(error::CliError::from)?;
-                let mut rar = ops::open_reader_quick(&args.archive, password)?;
-                let mut damaged = ops::report_damage(&rar);
-                damaged += ops::report_truncated_service(&rar, true);
-                damaged += ops::report_truncated_catalog(&rar);
-                ops::list_entries(
-                    &mut rar,
-                    &args.archive,
-                    &names,
-                    true,
-                    ops::ServiceListing::default(),
-                );
-                ops::finish_read(damaged)
-            })
-        }
-        Command::VerboseListBare(args) => {
-            ops::for_each_matched_archive_lenient(&args.archive, |archive| {
-                let mut args = args.clone();
-                args.archive = archive.to_string();
-                cmd_list_bare(&args, password, &cli.misc, ops::ServiceListing::default())
-            })
-        }
-        Command::VerboseListTechnical(args) => {
+        Command::ListTechnical(args) | Command::VerboseListTechnical(args) => {
             ops::for_each_matched_archive_lenient(&args.archive, |archive| {
                 let mut args = args.clone();
                 args.archive = archive.to_string();
@@ -474,6 +453,22 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
     }
 }
 
+/// Expand `@listfiles`, open the archive quickly and report its header
+/// damage; shared by every listing variant.
+fn open_for_listing(
+    args: &ArchiveArgs,
+    password: Option<&str>,
+    misc: &common::MiscSwitches,
+) -> CliResult<(rar_rs::ArchiveReader, Vec<String>, usize)> {
+    let names =
+        listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
+    let rar = ops::open_reader_quick(&args.archive, password)?;
+    let mut damaged = ops::report_damage(&rar);
+    ops::report_truncated_service(&rar, true);
+    damaged += ops::report_truncated_catalog(&rar);
+    Ok((rar, names, damaged))
+}
+
 /// Bare list (`lb` / `vb`): member names only.
 fn cmd_list_bare(
     args: &ArchiveArgs,
@@ -481,12 +476,7 @@ fn cmd_list_bare(
     misc: &common::MiscSwitches,
     service: ops::ServiceListing,
 ) -> CliResult<()> {
-    let names =
-        listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
-    let rar = ops::open_reader_quick(&args.archive, password)?;
-    let mut damaged = ops::report_damage(&rar);
-    ops::report_truncated_service(&rar, true);
-    damaged += ops::report_truncated_catalog(&rar);
+    let (rar, names, damaged) = open_for_listing(args, password, misc)?;
     ops::list_bare(&rar, &args.archive, &names, service);
     ops::finish_read(damaged)
 }
@@ -499,12 +489,7 @@ fn cmd_list_technical(
     misc: &common::MiscSwitches,
     service: ops::ServiceListing,
 ) -> CliResult<()> {
-    let names =
-        listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
-    let mut rar = ops::open_reader_quick(&args.archive, password)?;
-    let mut damaged = ops::report_damage(&rar);
-    ops::report_truncated_service(&rar, true);
-    damaged += ops::report_truncated_catalog(&rar);
+    let (mut rar, names, damaged) = open_for_listing(args, password, misc)?;
     ops::list_technical(&mut rar, &args.archive, &names, service);
     ops::finish_read(damaged)
 }
@@ -529,49 +514,41 @@ fn resolve_target_for(
     )
 }
 
-fn cmd_extract(
-    args: &ExtractArgs,
-    password: Option<&str>,
-    ts: time::TsSettings,
-    max_dict_size: Option<u64>,
-    motw: Option<rar_rs::MarkOfTheWeb>,
-    misc: &common::MiscSwitches,
-    assume_yes: bool,
-) -> CliResult<()> {
+fn cmd_extract(args: &ExtractArgs, flat_command: bool, ctx: &ExtractContext<'_>) -> CliResult<()> {
     let limits = size_limits(args)?;
     // The archive is already concrete: the dispatch layer expanded any
     // archive-name mask (`ops::for_each_matched_archive`).
-    let (names, dest) = resolve_target_for(&args.archive, args, misc)?;
+    let (names, dest) = resolve_target_for(&args.archive, args, ctx.misc)?;
     let request = ops::ExtractRequest {
         names,
-        include_masks: misc.include_masks.clone(),
-        exclude_masks: misc.exclude_masks.clone(),
-        skip_encrypted: misc.skip_encrypted,
-        attr_filter: crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?,
-        ignore_attributes: misc.ignore_attr,
+        include_masks: ctx.misc.include_masks.clone(),
+        exclude_masks: ctx.misc.exclude_masks.clone(),
+        skip_encrypted: ctx.misc.skip_encrypted,
+        attr_filter: crate::attrs::AttrFilter::from_switches(&ctx.misc.exclude_attrs)?,
+        ignore_attributes: ctx.misc.ignore_attr,
         dest,
-        flat: args.flat,
+        flat: flat_command || args.flat,
         stdout: args.stdout,
         threads: args.threads,
-        max_dict_size,
+        max_dict_size: ctx.max_dict_size,
         max_unpacked_bytes: limits.max_unpacked_bytes,
         max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
-        mark_web: motw,
+        mark_web: ctx.motw.clone(),
         overwrite: args.overwrite.clone(),
         explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
-        assume_yes,
+        assume_yes: ctx.assume_yes,
         auto_rename: args.auto_rename,
-        freshen: misc.freshen,
-        update: misc.update_files,
+        freshen: ctx.misc.freshen,
+        update: ctx.misc.update_files,
         keep_broken: args.keep_broken,
-        set_mtime: ts.save_mtime,
-        set_creation_time: ts.save_ctime,
-        set_access_time: ts.save_atime,
-        skip_links: misc.skip_links,
-        allow_unsafe_links: misc.unsafe_links,
-        allow_names: misc.allow_names,
+        set_mtime: ctx.ts.save_mtime,
+        set_creation_time: ctx.ts.save_ctime,
+        set_access_time: ctx.ts.save_atime,
+        skip_links: ctx.misc.skip_links,
+        allow_unsafe_links: ctx.misc.unsafe_links,
+        allow_names: ctx.misc.allow_names,
         quiet_answers_yes: false,
-        version: common::version_selection(misc.version_control.as_deref())?,
+        version: common::version_selection(ctx.misc.version_control.as_deref())?,
         strip_path_prefix: args.archive_path.clone(),
     };
     let stdin_archive = if args.stdin_name.is_some() {
@@ -583,7 +560,7 @@ fn cmd_extract(
         || args.archive.clone(),
         |spool| spool.path().to_string_lossy().into_owned(),
     );
-    extract_one(&archive, &request, password, args, misc)
+    extract_one(&archive, &request, ctx.password, args, ctx.misc)
 }
 
 /// Extract one archive (the per-archive body of a wildcard expansion or the
@@ -685,76 +662,15 @@ fn extract_one(
     Ok(())
 }
 
-fn cmd_extract_flat(
-    args: &ExtractArgs,
-    password: Option<&str>,
-    ts: time::TsSettings,
-    max_dict_size: Option<u64>,
-    motw: Option<rar_rs::MarkOfTheWeb>,
-    misc: &common::MiscSwitches,
-    assume_yes: bool,
-) -> CliResult<()> {
-    let limits = size_limits(args)?;
-    // The archive is already concrete: the dispatch layer expanded any
-    // archive-name mask (`ops::for_each_matched_archive`).
-    let (names, dest) = resolve_target_for(&args.archive, args, misc)?;
-    let request = ops::ExtractRequest {
-        names,
-        include_masks: misc.include_masks.clone(),
-        exclude_masks: misc.exclude_masks.clone(),
-        skip_encrypted: misc.skip_encrypted,
-        attr_filter: crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?,
-        ignore_attributes: misc.ignore_attr,
-        dest,
-        flat: true,
-        stdout: args.stdout,
-        threads: args.threads,
-        max_dict_size,
-        max_unpacked_bytes: limits.max_unpacked_bytes,
-        max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
-        mark_web: motw,
-        overwrite: args.overwrite.clone(),
-        explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
-        assume_yes,
-        auto_rename: args.auto_rename,
-        freshen: misc.freshen,
-        update: misc.update_files,
-        keep_broken: args.keep_broken,
-        set_mtime: ts.save_mtime,
-        set_creation_time: ts.save_ctime,
-        set_access_time: ts.save_atime,
-        skip_links: misc.skip_links,
-        allow_unsafe_links: misc.unsafe_links,
-        allow_names: misc.allow_names,
-        quiet_answers_yes: false,
-        version: common::version_selection(misc.version_control.as_deref())?,
-        strip_path_prefix: args.archive_path.clone(),
-    };
-    let stdin_archive = if args.stdin_name.is_some() {
-        Some(ops::StdinArchive::read()?)
-    } else {
-        None
-    };
-    let archive = stdin_archive.as_ref().map_or_else(
-        || args.archive.clone(),
-        |spool| spool.path().to_string_lossy().into_owned(),
-    );
-    extract_one(&archive, &request, password, args, misc)
-}
-
 fn cmd_list(
     args: &ArchiveArgs,
     password: Option<&str>,
     misc: &common::MiscSwitches,
+    verbose: bool,
     service: ops::ServiceListing,
 ) -> CliResult<()> {
-    let names =
-        listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
-    let mut rar = ops::open_reader_quick(&args.archive, password)?;
-    let mut damaged = ops::report_damage(&rar);
-    ops::report_truncated_service(&rar, true);
-    damaged += ops::report_truncated_catalog(&rar);
-    ops::list_entries(&mut rar, &args.archive, &names, false, service);
+    let (mut rar, names, damaged) = open_for_listing(args, password, misc)?;
+    ops::list_entries(&mut rar, &args.archive, &names, verbose, service);
     ops::finish_read(damaged)
 }
 

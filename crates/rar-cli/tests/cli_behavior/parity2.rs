@@ -2912,7 +2912,7 @@ fn wrong_password_names_each_member_like_winrar() {
         .unwrap();
     assert!(status.success(), "create: {status:?}");
 
-    for command in ["t", "x"] {
+    for command in ["t", "x", "e"] {
         let output = std::process::Command::new(RAR_CLI)
             .current_dir(dir.path())
             .args([command, "-idq", "-pbad", "enc.rar"])
