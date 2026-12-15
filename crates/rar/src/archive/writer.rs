@@ -138,6 +138,18 @@ impl ArchiveWriter {
         self.apply(|archive| archive.add_directory_only(path, name))
     }
 
+    /// Add a directory header using the path's basename as its archive name,
+    /// without recursively adding its children.
+    pub fn add_directory_path(&mut self, path: impl AsRef<Path>) -> RarResult<()> {
+        let path = path.as_ref();
+        let name = path
+            .file_name()
+            .ok_or_else(|| RarError::invalid_option("directory path has no file name"))?
+            .to_string_lossy()
+            .into_owned();
+        self.apply(|archive| archive.add_directory_only(path, &name))
+    }
+
     /// Add a link/copy redirect member by raw wire type code. Prefer
     /// [`Self::add_redirect_member`], which names the kind.
     #[deprecated(note = "use `add_redirect_member(RedirectMember::new(...))`")]

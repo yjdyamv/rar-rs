@@ -933,6 +933,46 @@ fn archive_metadata_is_exposed_as_named_fields() {
     assert_eq!(editor.archive_metadata().unwrap(), Some(metadata));
 }
 
+#[test]
+fn editor_can_save_archive_metadata_with_explicit_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meta-time.rar");
+    let mut writer = ArchiveWriter::create(&path).unwrap();
+    writer.add_bytes("a.txt", b"a", stored()).unwrap();
+    writer.finish().unwrap();
+
+    let pinned = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let mut editor = rar_rs::ArchiveEditor::open(&path).unwrap();
+    let id = editor.entries().next().unwrap().id();
+    let name = editor.entries().next().unwrap().name().to_string();
+    editor.save_archive_metadata_with_time(true, pinned);
+    editor
+        .apply(rar_rs::EditPlan::new().rename(id, name))
+        .unwrap();
+    drop(editor);
+
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    let metadata = reader.archive_metadata().unwrap().expect("record saved");
+    assert_eq!(metadata.time, pinned);
+}
+
+#[test]
+fn add_directory_path_uses_the_basename() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dirs.rar");
+    let mut writer = ArchiveWriter::create(&path).unwrap();
+    writer.add_directory_path(dir.path()).unwrap();
+    writer.finish().unwrap();
+
+    let reader = ArchiveReader::open(&path).unwrap();
+    let entry = reader.entries().next().expect("directory member");
+    assert!(entry.is_dir());
+    assert_eq!(
+        entry.name(),
+        dir.path().file_name().unwrap().to_string_lossy()
+    );
+}
+
 /// Part number parsed out of a `....partN.rar` staging name.
 fn part_number(path: &std::path::Path) -> u64 {
     path.file_name()

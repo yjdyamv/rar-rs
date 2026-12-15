@@ -164,7 +164,17 @@ impl ArchiveEditor {
     /// Save the archive's original name and creation time on the next rewrite
     /// (`-ams`), or drop the existing record (`enabled == false`). Ignored by
     /// the RAR 1.3–4 editors, which have no record for it.
-    pub fn save_archive_metadata(&mut self, enabled: bool, time: Option<std::time::SystemTime>) {
+    pub fn save_archive_metadata(&mut self, enabled: bool) {
+        self.set_pending_archive_metadata(enabled, None);
+    }
+
+    /// Like [`Self::save_archive_metadata`], storing an explicit creation time
+    /// instead of the current time.
+    pub fn save_archive_metadata_with_time(&mut self, enabled: bool, time: std::time::SystemTime) {
+        self.set_pending_archive_metadata(enabled, Some(time));
+    }
+
+    fn set_pending_archive_metadata(&mut self, enabled: bool, time: Option<std::time::SystemTime>) {
         if self.is_rar50_plus() {
             self.pending_metadata = Some((enabled, time));
         }

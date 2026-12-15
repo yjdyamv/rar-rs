@@ -250,9 +250,15 @@ impl RarError {
         }
     }
 
-    /// Annotate an I/O failure with the path it happened on.
+    /// Annotate an I/O failure that happened while opening `path`.
     pub fn io_context(path: &std::path::Path, source: io::Error) -> Self {
-        Self::context(format!("open {}", path.display()), Self::Io(source))
+        Self::io_context_with("open", path, source)
+    }
+
+    /// Annotate an I/O failure that happened while performing `operation` on
+    /// `path` (for example `"open"`, `"create"` or `"remove"`).
+    pub fn io_context_with(operation: &str, path: &std::path::Path, source: io::Error) -> Self {
+        Self::context(format!("{operation} {}", path.display()), Self::Io(source))
     }
 
     /// A destination file could not be created (WinRAR's exit 9): a

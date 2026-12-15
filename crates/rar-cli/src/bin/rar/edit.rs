@@ -220,7 +220,7 @@ pub(crate) fn refresh_archive_metadata(
     if !keep && !had {
         return Ok(());
     }
-    editor.save_archive_metadata(keep, None);
+    editor.save_archive_metadata(keep);
     let Some((id, name)) = editor
         .entries()
         .next()
@@ -844,7 +844,7 @@ pub(crate) fn cmd_change(
             .map_err(|e| format!("set archive creation time: {e}"))?;
         return Ok(());
     }
-    editor.save_archive_metadata(misc.saves_archive_metadata(), None);
+    editor.save_archive_metadata(misc.saves_archive_metadata());
     let rar5 = editor.is_rar50_plus();
     // `-tl` uses the newest member time. RAR 1.5–4.x stores DOS local civil
     // time, which the catalog keeps as civil seconds; RAR5 already stores a
