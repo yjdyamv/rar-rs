@@ -575,21 +575,7 @@ pub(crate) fn encrypt_payload_with(
 
 /// The FILE_TIME (0x03) record from a RAR5 extra area, if present.
 pub(super) fn file_time_record(extra: &[u8]) -> Option<Vec<u8>> {
-    let mut offset = 0usize;
-    while offset < extra.len() {
-        let (size, n) = crate::vint::decode_from_slice(extra, offset).ok()?;
-        let record_start = offset;
-        offset += n;
-        let size = usize::try_from(size).ok()?;
-        let end = offset.checked_add(size)?;
-        if end > extra.len() {
-            return None;
-        }
-        let (rec_type, _) = crate::vint::decode_from_slice(extra, offset).ok()?;
-        if rec_type == crate::format::rar5::EXTRA_FILE_TIME {
-            return Some(extra[record_start..end].to_vec());
-        }
-        offset = end;
-    }
-    None
+    crate::format::rar5::headers::extra_records(extra)
+        .find(|record| record.record_type == crate::format::rar5::EXTRA_FILE_TIME)
+        .map(|record| record.raw.to_vec())
 }

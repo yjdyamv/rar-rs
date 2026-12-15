@@ -809,41 +809,70 @@ fn parse_extra_records(
     )
 }
 
+/// One well-formed record from a RAR5 extra area.
+pub(crate) struct ExtraRecord<'a> {
+    pub record_type: u64,
+    /// Exact record bytes: size vint + type vint + body.
+    pub raw: &'a [u8],
+    /// Payload after the type vint, up to the record end.
+    pub body: &'a [u8],
+}
+
+/// Iterator over the well-formed records in an extra area.
+///
+/// The walk is forgiving like the reference reader: a malformed or truncated
+/// trailing record stops the iterator. `record_size` counts the type vint and
+/// everything after it.
+pub(crate) struct ExtraRecordIter<'a> {
+    extra: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> Iterator for ExtraRecordIter<'a> {
+    type Item = ExtraRecord<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.offset >= self.extra.len() {
+            return None;
+        }
+        let record_start = self.offset;
+        let (rec_size, size_len) = vint::decode_from_slice(self.extra, record_start).ok()?;
+        let type_start = record_start.checked_add(size_len)?;
+        let rec_size = usize::try_from(rec_size).ok()?;
+        let rec_end = type_start.checked_add(rec_size)?;
+        if rec_end > self.extra.len() {
+            return None;
+        }
+        let (record_type, type_len) =
+            vint::decode_from_slice(&self.extra[..rec_end], type_start).ok()?;
+        let body_start = type_start.checked_add(type_len)?;
+        if body_start > rec_end {
+            return None;
+        }
+        self.offset = rec_end;
+        Some(ExtraRecord {
+            record_type,
+            raw: &self.extra[record_start..rec_end],
+            body: &self.extra[body_start..rec_end],
+        })
+    }
+}
+
+/// Walk the well-formed extra records in `extra`.
+pub(crate) fn extra_records(extra: &[u8]) -> ExtraRecordIter<'_> {
+    ExtraRecordIter { extra, offset: 0 }
+}
+
 /// Copy the extra-area records whose type is not in `skip`, preserving the
 /// original record bytes and order. The walk is the same forgiving one
 /// [`parse_extra_records`] uses: malformed trailing bytes are dropped, so a
 /// record the parser would not have seen is not copied either.
 pub(crate) fn retain_extra_records(extra_data: &[u8], skip: &[u64]) -> Vec<u8> {
     let mut kept = Vec::new();
-    let mut offset = 0usize;
-    while offset < extra_data.len() {
-        let record_start = offset;
-        let Ok((rec_size, n)) = vint::decode_from_slice(extra_data, offset) else {
-            break;
-        };
-        offset += n;
-        let Ok(rec_size) = usize::try_from(rec_size) else {
-            break;
-        };
-        let Some(rec_end) = offset.checked_add(rec_size) else {
-            break;
-        };
-        if rec_end > extra_data.len() {
-            break;
+    for record in extra_records(extra_data) {
+        if !skip.contains(&record.record_type) {
+            kept.extend_from_slice(record.raw);
         }
-        let Ok((rec_type, tn)) = vint::decode_from_slice(extra_data, offset) else {
-            break;
-        };
-        if offset
-            .checked_add(tn)
-            .is_none_or(|body_start| body_start > rec_end)
-        {
-            break;
-        }
-        if !skip.contains(&rec_type) {
-            kept.extend_from_slice(&extra_data[record_start..rec_end]);
-        }
-        offset = rec_end;
     }
     kept
 }
@@ -878,26 +907,9 @@ pub(crate) fn block_extra_area(body: &[u8]) -> RarResult<Vec<u8>> {
 /// `EXTRA_SERVICE_SUBDATA` (recovery percent for "RR", NTFS stream name
 /// for "STM"). `extra_data` is the block's extra area.
 pub(crate) fn parse_service_subdata(extra_data: &[u8]) -> Option<Vec<u8>> {
-    let mut offset = 0usize;
-    while offset + 2 <= extra_data.len() {
-        let (rec_size, n) = vint::decode_from_slice(extra_data, offset).ok()?;
-        offset += n;
-        let rec_size = usize::try_from(rec_size).ok()?;
-        let rec_end = offset.checked_add(rec_size)?;
-        if rec_end > extra_data.len() {
-            return None;
-        }
-        let (rec_type, tn) = vint::decode_from_slice(extra_data, offset).ok()?;
-        let body_start = offset.checked_add(tn)?;
-        if body_start > rec_end {
-            return None;
-        }
-        if rec_type == EXTRA_SERVICE_SUBDATA {
-            return Some(extra_data[body_start..rec_end].to_vec());
-        }
-        offset = rec_end;
-    }
-    None
+    extra_records(extra_data)
+        .find(|record| record.record_type == EXTRA_SERVICE_SUBDATA)
+        .map(|record| record.body.to_vec())
 }
 
 /// Recovery percentage carried by an "RR" service block's header body: the
@@ -1234,43 +1246,26 @@ pub(crate) fn split_main_extra(extra: &[u8]) -> RarResult<(bool, bool, Vec<u8>)>
 
 /// Parse the file redirection record out of an entry's extra area.
 pub(crate) fn parse_redirect_record(extra: &[u8]) -> Option<RedirectSpec> {
-    let mut offset = 0usize;
-    while offset < extra.len() {
-        let (rec_size, n) = vint::decode_from_slice(extra, offset).ok()?;
-        offset += n;
-        // The record size counts the type byte and everything after it.
-        let rec_size = usize::try_from(rec_size).ok()?;
-        let rec_end = offset.checked_add(rec_size)?;
-        if rec_end > extra.len() {
-            return None;
-        }
-        let (rec_type, tn) = vint::decode_from_slice(extra, offset).ok()?;
-        let mut p = offset.checked_add(tn)?;
-        if p > rec_end {
-            return None;
-        }
-        if rec_type == EXTRA_FILE_REDIRECT {
-            let (redir_type, rn) = vint::decode_from_slice(extra, p).ok()?;
-            p = p.checked_add(rn)?;
-            let (flags, fn_len) = vint::decode_from_slice(extra, p).ok()?;
-            p = p.checked_add(fn_len)?;
-            let (name_len, nn) = vint::decode_from_slice(extra, p).ok()?;
-            p = p.checked_add(nn)?;
-            let name_start = p;
-            let name_len = usize::try_from(name_len).ok()?;
-            let name_end = name_start.checked_add(name_len)?;
-            if name_end != rec_end {
-                return None;
-            }
-            let _ = flags;
-            return Some(RedirectSpec {
-                redir_type,
-                target: String::from_utf8_lossy(&extra[name_start..name_end]).into_owned(),
-            });
-        }
-        offset = rec_end;
+    let record = extra_records(extra).find(|record| record.record_type == EXTRA_FILE_REDIRECT)?;
+    let body = record.body;
+    let mut p = 0usize;
+    let (redir_type, rn) = vint::decode_from_slice(body, p).ok()?;
+    p = p.checked_add(rn)?;
+    let (flags, fn_len) = vint::decode_from_slice(body, p).ok()?;
+    p = p.checked_add(fn_len)?;
+    let (name_len, nn) = vint::decode_from_slice(body, p).ok()?;
+    p = p.checked_add(nn)?;
+    let name_start = p;
+    let name_len = usize::try_from(name_len).ok()?;
+    let name_end = name_start.checked_add(name_len)?;
+    if name_end != body.len() {
+        return None;
     }
-    None
+    let _ = flags;
+    Some(RedirectSpec {
+        redir_type,
+        target: String::from_utf8_lossy(&body[name_start..name_end]).into_owned(),
+    })
 }
 
 #[cfg(test)]

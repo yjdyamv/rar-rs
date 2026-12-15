@@ -409,79 +409,61 @@ pub(crate) fn archive_metadata_record(name: &str, time: std::time::SystemTime) -
 /// nanoseconds)`. Returns `(None, None)` when the record is absent or
 /// malformed; the archive is still readable in that case.
 pub(crate) fn parse_archive_metadata(extra: &[u8]) -> (Option<String>, Option<(u64, u32)>) {
-    let mut offset = 0usize;
-    while offset < extra.len() {
-        let Ok((rec_size, n)) = vint::decode_from_slice(extra, offset) else {
-            break;
+    let Some(record) = crate::format::rar5::headers::extra_records(extra)
+        .find(|record| record.record_type == EXTRA_ARCHIVE_METADATA)
+    else {
+        return (None, None);
+    };
+    let body = record.body;
+    let mut p = 0usize;
+    let Ok((flags, fl)) = vint::decode_from_slice(body, p) else {
+        return (None, None);
+    };
+    p += fl;
+    let mut name = None;
+    if flags & 0x0001 != 0 {
+        let Ok((len, ln)) = vint::decode_from_slice(body, p) else {
+            return (None, None);
         };
-        offset += n;
-        let Ok(rec_size) = usize::try_from(rec_size) else {
-            break;
+        p += ln;
+        let Ok(len) = usize::try_from(len) else {
+            return (None, None);
         };
-        let Some(rec_end) = offset.checked_add(rec_size) else {
-            break;
+        let Some(end) = p.checked_add(len).filter(|end| *end <= body.len()) else {
+            return (None, None);
         };
-        if rec_end > extra.len() {
-            break;
-        }
-        let Ok((rec_type, tn)) = vint::decode_from_slice(extra, offset) else {
-            break;
-        };
-        if rec_type != EXTRA_ARCHIVE_METADATA {
-            offset = rec_end;
-            continue;
-        }
-        let mut p = offset + tn;
-        let Ok((flags, fl)) = vint::decode_from_slice(extra, p) else {
-            break;
-        };
-        p += fl;
-        let mut name = None;
-        if flags & 0x0001 != 0 {
-            let Ok((len, ln)) = vint::decode_from_slice(extra, p) else {
-                break;
-            };
-            p += ln;
-            let Ok(len) = usize::try_from(len) else {
-                break;
-            };
-            let Some(end) = p.checked_add(len).filter(|end| *end <= rec_end) else {
-                break;
-            };
-            // WinRAR counts the C terminator in the name length but prints
-            // the name without it.
-            name = String::from_utf8(extra[p..end].to_vec())
-                .ok()
-                .map(|name| name.trim_end_matches('\0').to_string());
-            p = end;
-        }
-        let mut time = None;
-        if flags & 0x0002 != 0 {
-            if flags & 0x0004 != 0 {
-                // Unix format: seconds, optionally with a nanosecond field.
-                let Ok((secs, sn)) = vint::decode_from_slice(extra, p) else {
-                    break;
-                };
-                p += sn;
-                let mut ns = 0u32;
-                if flags & 0x0008 != 0 {
-                    let Ok((value, _)) = vint::decode_from_slice(extra, p) else {
-                        break;
-                    };
-                    ns = u32::try_from(value.min(u64::from(u32::MAX))).unwrap_or(0);
-                }
-                time = Some((secs, ns));
-            } else if p + 8 <= rec_end {
-                // Windows FILETIME: 100 ns units since 1601-01-01.
-                let ft = u64::from_le_bytes(extra[p..p + 8].try_into().unwrap());
-                let secs = (ft / 10_000_000).saturating_sub(11_644_473_600);
-                let ns = u32::try_from((ft % 10_000_000) * 100).unwrap_or(0);
-                time = Some((secs, ns));
-            }
-        }
-        return (name, time);
+        // WinRAR counts the C terminator in the name length but prints
+        // the name without it.
+        name = String::from_utf8(body[p..end].to_vec())
+            .ok()
+            .map(|name| name.trim_end_matches('\0').to_string());
+        p = end;
     }
-    (None, None)
+    let mut time = None;
+    if flags & 0x0002 != 0 {
+        if flags & 0x0004 != 0 {
+            // Unix format: seconds, optionally with a nanosecond field.
+            let Ok((secs, sn)) = vint::decode_from_slice(body, p) else {
+                return (None, None);
+            };
+            p += sn;
+            let mut ns = 0u32;
+            if flags & 0x0008 != 0 {
+                let Ok((value, _)) = vint::decode_from_slice(body, p) else {
+                    return (None, None);
+                };
+                ns = u32::try_from(value.min(u64::from(u32::MAX))).unwrap_or(0);
+            }
+            time = Some((secs, ns));
+        } else if p + 8 <= body.len() {
+            // Windows FILETIME: 100 ns units since 1601-01-01.
+            let ft = u64::from_le_bytes(body[p..p + 8].try_into().unwrap());
+            let secs = (ft / 10_000_000).saturating_sub(11_644_473_600);
+            let ns = u32::try_from((ft % 10_000_000) * 100).unwrap_or(0);
+            time = Some((secs, ns));
+        }
+    }
+    (name, time)
 }
 
 fn unix_to_filetime(secs: u64, ns: u32) -> u64 {

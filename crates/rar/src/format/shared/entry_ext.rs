@@ -78,28 +78,6 @@ pub(crate) fn redirect_of(entry: &ArchiveEntry) -> Option<RedirectSpec> {
 /// shows 1970 for it), unlike a member with no time information at all
 /// (`-ts-`, which WinRAR renders as `????-??-??`).
 fn has_file_time_extra(extra: &[u8]) -> bool {
-    let mut offset = 0usize;
-    while offset < extra.len() {
-        let Ok((size, n)) = crate::vint::decode_from_slice(extra, offset) else {
-            return false;
-        };
-        offset += n;
-        let Ok(size) = usize::try_from(size) else {
-            return false;
-        };
-        let Some(end) = offset.checked_add(size) else {
-            return false;
-        };
-        if end > extra.len() {
-            return false;
-        }
-        let Ok((rec_type, _)) = crate::vint::decode_from_slice(extra, offset) else {
-            return false;
-        };
-        if rec_type == crate::format::rar5::EXTRA_FILE_TIME {
-            return true;
-        }
-        offset = end;
-    }
-    false
+    crate::format::rar5::headers::extra_records(extra)
+        .any(|record| record.record_type == crate::format::rar5::EXTRA_FILE_TIME)
 }
