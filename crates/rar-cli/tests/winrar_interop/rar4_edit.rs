@@ -1,9 +1,8 @@
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use rar_rs::ArchiveReader;
 
-use crate::support::{rar4_623_bin, run, temp_dir, unrar_bin};
+use crate::support::{cached_tool, rar4_623_bin, run, temp_dir, unrar_bin};
 
 /// Official 6.23 creates a RAR4 volume set (`.partN.rar` naming, which is
 /// not what our writer emits); our rename rewrites each volume in place and
@@ -210,20 +209,6 @@ fn legacy_solid_repack_interop_with_winrar_623() {
     }
 }
 
-/// The cached official UnRAR of a `.cache/winrar/<version>` tool release,
-/// found relative to the CLI crate. `None` skips the official check.
-fn cached_unrar(version: &str) -> Option<PathBuf> {
-    let exe = if cfg!(windows) { "UnRAR.exe" } else { "unrar" };
-    [
-        format!("../../.cache/winrar/{version}/{exe}"),
-        format!("../.cache/winrar/{version}/{exe}"),
-        format!(".cache/winrar/{version}/{exe}"),
-    ]
-    .iter()
-    .map(|rel| Path::new(env!("CARGO_MANIFEST_DIR")).join(rel))
-    .find(|bin| bin.exists())
-}
-
 /// `rar cf` must write the member comment in the official standalone
 /// `COMM_HEAD` layout: official UnRAR 6.23 and 7.23 both test and extract
 /// the result cleanly, and our reader reads the comment back.
@@ -268,9 +253,9 @@ fn member_comment_is_accepted_by_official_unrar() {
 
     // Official UnRAR must both test and extract the archive; missing cached
     // tools just skip the official half (our read-back above already ran).
+    let exe = if cfg!(windows) { "UnRAR.exe" } else { "unrar" };
     for version in ["6-23", "7-23"] {
-        let Some(unrar) = cached_unrar(version) else {
-            eprintln!("skipped: official UnRAR {version} not found");
+        let Some(unrar) = cached_tool(version, exe) else {
             continue;
         };
         let mut test = Command::new(&unrar);

@@ -69,25 +69,44 @@ pub(crate) fn rar_bin() -> Option<PathBuf> {
     winrar_tool(if cfg!(windows) { "Rar.exe" } else { "rar" })
 }
 
+/// The project's tool cache directory, honouring `SA_WINRAR_CACHE` the same
+/// way the library-side generation suite does.
+fn cache_root() -> PathBuf {
+    match std::env::var_os("SA_WINRAR_CACHE") {
+        Some(root) => PathBuf::from(root),
+        None => Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("workspace root")
+            .join(".cache")
+            .join("winrar"),
+    }
+}
+
+/// A cached console tool for `version`, after probing that this host can
+/// actually execute it. Missing or unrunnable tools follow the skip policy
+/// (`SA_REQUIRE_WINRAR=1` turns either into a failure).
+pub(crate) fn cached_tool(version: &str, exe: &str) -> Option<PathBuf> {
+    let bin = cache_root().join(version).join(exe);
+    if !bin.exists() {
+        return skip_winrar(&format!(
+            "WinRAR {version} cache not found ({} missing)",
+            bin.display()
+        ));
+    }
+    match Command::new(&bin).arg("-?").output() {
+        Ok(_) => Some(bin),
+        Err(e) => skip_winrar(&format!("{} cannot be executed here: {e}", bin.display())),
+    }
+}
+
 /// The WinRAR 6.23 console writer from the project's tool cache — the last
 /// release whose `Rar.exe` can both create (`-ma4`) and REPAIR RAR4
 /// archives. The default-install 7.23 reads RAR4 but neither writes it nor
 /// repairs its recovery records, so RAR4 write/repair interop must drive
 /// 6.23 explicitly. `None` skips those tests (e.g. on CI without the cache).
 pub(crate) fn rar4_623_bin() -> Option<PathBuf> {
-    let exe = if cfg!(windows) { "Rar.exe" } else { "rar" };
-    let found = [
-        "../../.cache/winrar/6-23",
-        "../.cache/winrar/6-23",
-        ".cache/winrar/6-23",
-    ]
-    .iter()
-    .map(|dir| Path::new(env!("CARGO_MANIFEST_DIR")).join(dir).join(exe))
-    .find(|bin| bin.exists());
-    if found.is_none() {
-        return skip_winrar("WinRAR 6.23 cache not found (needed for RAR4 write/repair)");
-    }
-    found
+    cached_tool("6-23", if cfg!(windows) { "Rar.exe" } else { "rar" })
 }
 
 pub(crate) fn unrar_bin() -> Option<PathBuf> {
