@@ -1,6 +1,6 @@
 # 不变量与地雷（改代码前先看）
 
-> 最后核对：2026-12-13 @ `5225862e`；实现细节以源码为准。
+> 最后核对：2026-12-15 @ `a07a94c3`；实现细节以源码为准。
 
 本文件是**长期规则**的单一来源：所有「改回去就是 bug」「看着像 bug 其实是设计」
 「与官方有意不同」的结论都收在这里，**一条一行**。这里的每条都由源码或测试钉住
@@ -1007,6 +1007,17 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   在 `format` 之上）。这里只记规则：**下层不得反向命名上层**，逐行由
   `tests/architecture_boundaries.rs` 与 `docs/dependency-matrix.txt`
   钉住；发现边像违规是**评审事件**，不是更新快照。
+- **单次操作选项是局部计划，不是引擎状态**：读取/抽取的 `DecodeSpec` /
+  `ExtractPlan` 由调用点显式传给 `format`，`ReadState` 不得新增
+  `extract_options` 一类字段；`ExtractRun::finish_member` 是整档与按 id 两条
+  抽取路径唯一的结果决策点（`tests/architecture_boundaries.rs` 的
+  `per_call_extract_options_stay_out_of_engine_state_and_format`）。
+- **取消与回调槽只在 `hooks/`**：其他模块不得另造 `Arc<AtomicBool>` 取消字段
+  或 `Arc<Mutex<Option<Box<...>>>>` 回调别名，统一用 `CancelToken` 与
+  `CallbackSlot`（`architecture_boundaries.rs` 钉住）。
+- **`rar_rs::internal` 只是工作区接缝**：导出必须用 `docs/internal-api.txt`
+  快照过目（`tests/internal_api.rs`），新导出要有具名仓内消费者，不进入公开
+  API 或 semver 承诺。
 - **CLI 错误类别不得被字符串化吞掉**：transaction 闭包、`open_editor`、
   `apply_version_edits`、comment/recovery/move 路径用 `CliResult` +
   `CliError::context(..)`，否则 `u -pwrong` 会从 11 退化成 fatal 2。

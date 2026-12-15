@@ -21,9 +21,10 @@ error              -> (none)
 format             -> codec, crc32, crypto, detect, engine, error, fs, hooks, model, options, parallel, platform, time, tuning, version, vint
 fs                 -> error
 hooks              -> (none)
+internal           -> archive, codec, fs, recovery, time
 io_util            -> (none)
 model              -> error
-options            -> crypto, error, hooks, version
+options            -> crypto, error, hooks, values, version
 parallel           -> tuning
 platform           -> (none)
 recovery           -> crc32, crypto, detect, error, format, fs, hooks, io_util, options, platform, vint
@@ -34,4 +35,4 @@ values             -> error
 version            -> (none)
 vint               -> (none)
 wire               -> crypto, format, recovery, vint
-(crate root)       -> archive, codec, crypto, fs, recovery, time
+(crate root)       -> crypto

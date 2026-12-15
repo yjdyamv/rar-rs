@@ -736,3 +736,77 @@ fn serial_arm_is_a_block_in_one_function() {
         .collect();
     assert!(missing.is_empty(), "decision points not found: {missing:?}");
 }
+
+/// Per-call read/extract options are local plans (`DecodeSpec`/`ExtractPlan`),
+/// never ambient state written into the engine or read back by format code.
+#[test]
+fn per_call_extract_options_stay_out_of_engine_state_and_format() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = manifest_dir.join("src");
+    let mut sources = Vec::new();
+    rust_sources_below(&src, &mut sources);
+    let offenders: Vec<String> = sources
+        .into_iter()
+        .filter(|path| {
+            let rel = path
+                .strip_prefix(&src)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            !rel.ends_with("tests.rs") && !rel.contains("tests/")
+        })
+        .filter_map(|path| {
+            let text = std::fs::read_to_string(&path).expect("read source");
+            let ambient = text.contains(".extract_options") || text.contains("extract_options:");
+            ambient.then(|| {
+                path.strip_prefix(&src)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string()
+            })
+        })
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "per-call extraction options must be passed as DecodeSpec/ExtractPlan, \
+         not stored in ReadState or read through the engine: {offenders:?}"
+    );
+}
+
+/// Cancellation flags and callback slots have one owner (`hooks/`). No other
+/// module may add another `Arc<AtomicBool>` cancel field or
+/// `Arc<Mutex<Option<Box<...>>>>` callback alias.
+#[test]
+fn cancellation_and_callback_cells_live_only_in_hooks() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = manifest_dir.join("src");
+    let mut sources = Vec::new();
+    rust_sources_below(&src, &mut sources);
+    let offenders: Vec<String> = sources
+        .into_iter()
+        .filter_map(|path| {
+            let rel = path
+                .strip_prefix(&src)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel.starts_with("hooks/") || rel.ends_with("tests.rs") || rel.contains("tests/") {
+                return None;
+            }
+            let text = std::fs::read_to_string(&path).expect("read source");
+            let alias = text.contains("Arc<AtomicBool>")
+                || text.contains("Arc<Mutex<Option<Box")
+                || text.contains("Mutex<Option<Box");
+            alias.then(|| {
+                path.strip_prefix(&src)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string()
+            })
+        })
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "cancellation/callback storage must go through crate::hooks: {offenders:?}"
+    );
+}

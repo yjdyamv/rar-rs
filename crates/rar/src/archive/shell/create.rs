@@ -142,7 +142,18 @@ impl RarArchive {
             write: Some(WriteState {
                 solid: SolidChain {
                     mode: opts.solid.is_solid(),
-                    reset: opts.solid.reset(),
+                    reset: match opts.solid {
+                        crate::values::SolidMode::PerVolume => {
+                            crate::options::SolidReset::PerVolume
+                        }
+                        crate::values::SolidMode::PerExtension => {
+                            crate::options::SolidReset::PerExtension
+                        }
+                        crate::values::SolidMode::Disabled
+                        | crate::values::SolidMode::Continuous => {
+                            crate::options::SolidReset::Continuous
+                        }
+                    },
                     last_ext: None,
                     encoder_state: None,
                     chain_dict: None,

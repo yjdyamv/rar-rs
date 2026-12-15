@@ -1,6 +1,6 @@
 # ADR 0014: 内部接口的一致性、可扩展性与人体工学
 
-- Status: proposed（供评审，尚未实施）
+- Status: accepted（分批实施中）
 - Date: 2026-12-15
 - Related: [ADR 0006](0006-public-api-convergence.md)（公开面收敛到角色门面）、[ADR 0007](0007-raw-feature-retired.md)（低层边界）、[ADR 0008](0008-one-way-family-layering.md)（单向分层与 `Engine` 接缝）、[ADR 0013](0013-public-api-experience.md)（公开 API 体验）
 - Scope: `crates/rar` 的 `pub(crate)` 接口、`#[doc(hidden)] pub mod internal` 工作区接缝、`crates/rar-cli` 的共享模块接口；**不改**受支持的公开 API、CLI 开关、输出文案、退出码或归档字节

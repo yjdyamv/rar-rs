@@ -91,13 +91,4 @@ impl SolidMode {
     pub(crate) fn is_solid(self) -> bool {
         !matches!(self, Self::Disabled)
     }
-
-    /// Runtime chain-reset policy derived from this mode.
-    pub(crate) fn reset(self) -> crate::options::SolidReset {
-        match self {
-            Self::Disabled | Self::Continuous => crate::options::SolidReset::Continuous,
-            Self::PerVolume => crate::options::SolidReset::PerVolume,
-            Self::PerExtension => crate::options::SolidReset::PerExtension,
-        }
-    }
 }
