@@ -110,9 +110,14 @@ pub(crate) fn cmd_comment_write(args: &CommentWriteArgs) -> CliResult<()> {
                 salvage = salvage.with_cancel(token);
             }
             rar_rs::ArchiveReader::open_salvage_with(&args.archive, salvage)
-                .map_err(crate::error::open_error)?
+                .map_err(|error| CliError::from_rar(error, crate::error::FailureSite::OpenRead))?
         }
-        Err(error) => return Err(crate::error::open_error(error)),
+        Err(error) => {
+            return Err(CliError::from_rar(
+                error,
+                crate::error::FailureSite::OpenRead,
+            ));
+        }
     };
     let Some(comment) = rar.comment().map_err(|e| CliError::from(e).context("cw"))? else {
         info!("Comment is not present");

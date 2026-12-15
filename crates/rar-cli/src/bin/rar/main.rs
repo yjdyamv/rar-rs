@@ -57,7 +57,7 @@ use clap::CommandFactory;
 use std::process;
 
 use args::{Cli, Command, RecoveryArgs, RecoveryVolumesArgs, SfxArgs};
-use error::CliResult;
+use error::{CliResult, FailureSite};
 
 fn main() {
     let raw: Vec<String> = std::env::args_os()
@@ -167,23 +167,6 @@ fn main() {
     }
 }
 
-/// Map the "Open error" a create/update command hits onto WinRAR's create
-/// error: official 7.23 answers 9 for `a`/`u` on an archive it may not open
-/// for writing (a locked or ACL-blocked file), while `d`/`ch`/`rr` and the
-/// readers answer 6 for the same file.
-fn as_create_error(result: CliResult<()>) -> CliResult<()> {
-    result.map_err(|error| {
-        if error.exit_code() == crate::error::EXIT_OPEN {
-            crate::error::CliError::with_code(
-                error.message().to_string(),
-                crate::error::EXIT_CREATE,
-            )
-        } else {
-            error
-        }
-    })
-}
-
 fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
     let misc = &cli.misc;
     // WinRAR's `a` list modifier (`la`/`va`/`lba`/`vba`/`lta`/`vta`).
@@ -200,14 +183,13 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
             // `-f` / `-u` turn `a` into the freshen/update commands, like
             // WinRAR's "a -f is equivalent to f".
             if misc.freshen {
-                as_create_error(update::cmd_freshen(
-                    &crate::args::as_files_args(&args),
-                    misc,
-                ))
+                update::cmd_freshen(&crate::args::as_files_args(&args), misc)
+                    .map_err(|e| e.at_site(FailureSite::OpenCreate))
             } else if misc.update_files {
-                as_create_error(update::cmd_update(&crate::args::as_files_args(&args), misc))
+                update::cmd_update(&crate::args::as_files_args(&args), misc)
+                    .map_err(|e| e.at_site(FailureSite::OpenCreate))
             } else {
-                as_create_error(create::cmd_create(&args, misc))
+                create::cmd_create(&args, misc).map_err(|e| e.at_site(FailureSite::OpenCreate))
             }
         }
         Command::Update(args) => {
@@ -215,14 +197,14 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
             {
                 return refused;
             }
-            as_create_error(update::cmd_update(&args, misc))
+            update::cmd_update(&args, misc).map_err(|e| e.at_site(FailureSite::OpenCreate))
         }
         Command::Freshen(args) => {
             if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Create)
             {
                 return refused;
             }
-            as_create_error(update::cmd_freshen(&args, misc))
+            update::cmd_freshen(&args, misc).map_err(|e| e.at_site(FailureSite::OpenCreate))
         }
         Command::Move(args) => {
             if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Open) {

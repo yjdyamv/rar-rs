@@ -38,6 +38,16 @@ pub const EXIT_DELETE: i32 = 14;
 pub const EXIT_TIMEOUT: i32 = 15;
 pub const EXIT_USER_BREAK: i32 = 255;
 
+/// Where a failure happened; the one place that knows how the site changes
+/// WinRAR's exit code (a denied open is 6 for read/edit commands and 9 for
+/// create/update commands, an open-time non-archive is 13, ...).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FailureSite {
+    Default,
+    OpenRead,
+    OpenCreate,
+}
+
 /// A user-facing failure together with the process exit code it maps to.
 #[derive(Debug)]
 pub struct CliError {
@@ -140,31 +150,65 @@ impl From<std::io::Error> for CliError {
     }
 }
 
-impl From<RarError> for CliError {
-    fn from(error: RarError) -> Self {
+impl CliError {
+    /// Map a library error at a known command boundary. `OpenRead` applies the
+    /// archive-open table (missing file 10, denied 6, non-archive 13);
+    /// `OpenCreate` uses 9 for a denied/shared open; everything else keeps the
+    /// stable `ErrorCode` table.
+    pub(crate) fn from_rar(error: RarError, site: FailureSite) -> Self {
         if let Some(io) = error.io_error()
             && io.kind() == std::io::ErrorKind::BrokenPipe
         {
             return Self::silent(0);
         }
-        // An archive another program holds, or an ACL that denies access, is
-        // "Open error" (6) for the commands that rewrite or read an existing
-        // archive (`d`/`ch`/`rr`, reads); the create/update commands answer
-        // 9 for the same failure instead, see `run` in `main.rs`. Both were
-        // measured against 7.23 on a file held with share mode 0.
         let missing_volume_member = error.missing_volume_member().map(str::to_owned);
-        if let Some(io) = error.io_error()
-            && open_denied(io)
-        {
-            let mut out = Self::with_code(error.to_string(), EXIT_OPEN);
+        let mut out = match site {
+            FailureSite::OpenCreate
+                if error.io_error().is_some_and(open_denied)
+                    || error.code() == ErrorCode::MissingVolume =>
+            {
+                Self::with_code(error.to_string(), EXIT_CREATE)
+            }
+            FailureSite::OpenRead
+                if error
+                    .io_error()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Self::with_code(error.to_string(), EXIT_NO_FILES)
+            }
+            FailureSite::OpenRead if error.io_error().is_some_and(open_denied) => {
+                Self::with_code(error.to_string(), EXIT_OPEN)
+            }
+            FailureSite::OpenRead | FailureSite::OpenCreate
+                if matches!(error, RarError::Format(_)) =>
+            {
+                Self::with_code(error.to_string(), EXIT_BAD_ARCHIVE)
+            }
+            _ => Self {
+                exit_code: exit_code_for(error.code()),
+                message: error.to_string(),
+                missing_volume_member: None,
+            },
+        };
+        if out.missing_volume_member.is_none() {
             out.missing_volume_member = missing_volume_member;
-            return out;
         }
-        Self {
-            exit_code: exit_code_for(error.code()),
-            message: error.to_string(),
-            missing_volume_member,
+        out
+    }
+
+    /// Reclassify an already-mapped error for a create/update command: an
+    /// "Open error" (6) is WinRAR's create error (9) there.
+    pub(crate) fn at_site(mut self, site: FailureSite) -> Self {
+        if site == FailureSite::OpenCreate && self.exit_code == EXIT_OPEN {
+            self.exit_code = EXIT_CREATE;
         }
+        self
+    }
+}
+
+impl From<RarError> for CliError {
+    fn from(error: RarError) -> Self {
+        Self::from_rar(error, FailureSite::Default)
     }
 }
 
@@ -194,35 +238,6 @@ pub fn exit_code_for(code: ErrorCode) -> i32 {
         // generic fatal error until they get a dedicated code here.
         _ => EXIT_FATAL,
     }
-}
-
-/// Map a failed archive open onto WinRAR's exit codes: a genuinely missing
-/// archive (an I/O `NotFound`) is "no files found" (10); a file that is not
-/// a RAR archive at all is "Bad archive" (13); an archive this process may
-/// not open — read-only ACLs, or another program holding it without read
-/// sharing — is "Open error" (6); any other failure keeps its library
-/// category. Official 7.23 exits 10 for a missing archive, 13 for a
-/// non-archive, and 6 for a locked one (`x`/`t` on a file held with share
-/// mode 0, measured on all three); it reserves 9 for a failure to open the
-/// archive for *writing*, which append reaches through a different path.
-pub fn open_error(error: RarError) -> CliError {
-    let missing_volume_member = error.missing_volume_member().map(str::to_owned);
-    let mut out = if error
-        .io_error()
-        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
-    {
-        CliError::with_code(error.to_string(), EXIT_NO_FILES)
-    } else if error.io_error().is_some_and(open_denied) {
-        CliError::with_code(error.to_string(), EXIT_OPEN)
-    } else if matches!(error, RarError::Format(_)) {
-        CliError::with_code(error.to_string(), EXIT_BAD_ARCHIVE)
-    } else {
-        CliError::from(error)
-    };
-    if out.missing_volume_member.is_none() {
-        out.missing_volume_member = missing_volume_member;
-    }
-    out
 }
 
 /// Whether an open failed because this process may not touch the archive:
@@ -285,7 +300,10 @@ mod tests {
             std::io::ErrorKind::NotFound,
             "no such file",
         ));
-        assert_eq!(open_error(missing).exit_code(), EXIT_NO_FILES);
+        assert_eq!(
+            CliError::from_rar(missing, FailureSite::OpenRead).exit_code(),
+            EXIT_NO_FILES
+        );
 
         // A locked or ACL-blocked archive: official answers "Open error" (6)
         // for reads, so the generic fatal code would be wrong here. The
@@ -294,11 +312,31 @@ mod tests {
             std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
             std::io::Error::from_raw_os_error(32),
         ] {
-            assert_eq!(open_error(RarError::Io(denied)).exit_code(), EXIT_OPEN);
+            assert_eq!(
+                CliError::from_rar(RarError::Io(denied), FailureSite::OpenRead).exit_code(),
+                EXIT_OPEN
+            );
         }
 
         // Anything else keeps the generic fatal code.
         let other = RarError::Io(std::io::Error::other("boom"));
-        assert_eq!(open_error(other).exit_code(), EXIT_FATAL);
+        assert_eq!(
+            CliError::from_rar(other, FailureSite::OpenRead).exit_code(),
+            EXIT_FATAL
+        );
+    }
+
+    #[test]
+    fn create_site_retags_open_error_as_create_error() {
+        let denied = CliError::with_code("Cannot open", EXIT_OPEN);
+        assert_eq!(
+            denied.at_site(FailureSite::OpenCreate).exit_code(),
+            EXIT_CREATE
+        );
+        let missing_volume = RarError::missing_volume("a", "missing part");
+        assert_eq!(
+            CliError::from_rar(missing_volume, FailureSite::OpenCreate).exit_code(),
+            EXIT_CREATE
+        );
     }
 }

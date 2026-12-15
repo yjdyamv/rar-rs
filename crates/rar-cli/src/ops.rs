@@ -534,7 +534,10 @@ fn open_reader_with_strategy(
             }
         }
     }
-    Err(crate::error::open_error(first))
+    Err(crate::error::CliError::from_rar(
+        first,
+        crate::error::FailureSite::OpenRead,
+    ))
 }
 
 /// The archive names WinRAR infers for an extension-less read request:
