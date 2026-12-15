@@ -1,7 +1,9 @@
 # rar-rs
 
-> Last verified: 2026-12-13 @ `5225862e`; implementation details are
-> authoritative in the source.
+> Last verified: 2026-12-15; implementation details are authoritative in the
+> source. The public API cleanup follows
+> [ADR 0013](docs/adr/0013-public-api-experience.md); see
+> [docs/MIGRATION.md](docs/MIGRATION.md) for the old-to-new name table.
 
 **Pure-Rust RAR archive library and command-line tools.** Create, read, extract,
 and modify RAR5/RAR7 archives, read legacy RAR 1.3–4.x archives, and create RAR
@@ -103,15 +105,13 @@ Full command and switch reference: [docs/CLI.md](docs/CLI.md).
 ### Library
 
 ```rust
-use rar_rs::{ArchiveReader, ArchiveWriter, CompressionLevel, EntryWriteOptions};
+use rar_rs::{ArchiveReader, ArchiveWriter};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Create — `finish()` consumes the writer and commits the archive
     let mut writer = ArchiveWriter::create("backup.rar")?;
-    let opts = EntryWriteOptions::new()
-        .compression_level(CompressionLevel::NORMAL);
-    writer.add_path("src/", opts)?;
-    writer.add_bytes("notes.txt", b"Some notes", opts)?;
+    writer.add_path("src/")?;
+    writer.add_bytes("notes.txt", b"Some notes")?;
     writer.finish()?;
 
     // Extract
@@ -128,11 +128,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Per-archive and per-run tuning follows the same shape: `WriterOptions::thread_count`
-for the writer, `ExtractOptions::threads` for one extraction (both fall back to
-`set_compression_threads` / `set_extraction_threads`), and
-`ExtractOptions::with_cancel` / `with_progress` for one run. The long-lived
-`set_cancel_flag` (deprecated) and `ArchiveWriter::set_progress_callback` remain
-for whole-command use.
+/ `AppendOptions::thread_count` for writers, `ExtractOptions::thread_count` (or
+`ReadOptions::thread_count` for verify/reads) for one operation (all fall back to
+`set_compression_threads` / `set_extraction_threads`), and per-call
+`with_cancel` / `with_progress` for one run. For a whole command, create a
+`CancelToken` and pass it to `OpenOptions` / `WriterOptions` / `AppendOptions` /
+`EditOptions` / `RecoveryOptions`; handles no longer carry imperative
+`set_cancel_flag` or `set_progress_callback` setters. `ExtractOptions` and the
+other operation options are private-field builders; fixed value types such as
+`FilterOptions` and `MarkOfTheWeb` keep public fields with `..Default::default()`.
 
 Runnable examples (short and focused):
 `cargo run --example create_and_extract` (create, list, read, extract),
@@ -150,14 +154,15 @@ Index: **[docs/README.md](docs/README.md)**. Reading order:
 
 1. This file — build and quick start.
 2. [docs/CLI.md](docs/CLI.md) — commands, switches and exit codes.
-3. [docs/USAGE.md](docs/USAGE.md) — library recipes: selecting members, progress
-   and cancellation, errors, editing.
-4. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — module map and design notes.
-5. [CONTEXT.md](CONTEXT.md) — domain vocabulary.
-6. [PLAN.md](PLAN.md) — next steps and open issues.
-7. [docs/PITFALLS.md](docs/PITFALLS.md) — long-lived rules; read before changing
+3. [docs/USAGE.md](docs/USAGE.md) — library recipes: creating/appending, reading,
+   extracting, progress/cancellation, editing, recovery, codec.
+4. [docs/MIGRATION.md](docs/MIGRATION.md) — old-to-new public API table.
+5. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — module map and design notes.
+6. [CONTEXT.md](CONTEXT.md) — domain vocabulary.
+7. [PLAN.md](PLAN.md) — next steps and open issues.
+8. [docs/PITFALLS.md](docs/PITFALLS.md) — long-lived rules; read before changing
    behavior.
-8. [docs/rar4-creation-spec.md](docs/rar4-creation-spec.md) — RAR4 creation at
+9. [docs/rar4-creation-spec.md](docs/rar4-creation-spec.md) — RAR4 creation at
    byte level.
 
 ## Legal

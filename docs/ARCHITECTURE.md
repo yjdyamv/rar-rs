@@ -62,7 +62,7 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 - `archive/create.rs` — 写生命周期（创建/append/finalize）。
 - `archive/reconstruct.rs` — 无恢复记录时 `rar r` 的成员级重建：逐个成员解码 +
   校验，resync 越过损坏的明文头，产出 `rebuilt.<name>`；入口
-  `reconstruct_archive_path`，报告 `ReconstructReport`。放在 `archive` 层 （非
+  `reconstruct_archive` / `reconstruct_archive_with`，报告 `ReconstructReport`。放在 `archive` 层 （非
   `recovery`）因为重建编排 reader/writer 角色，而 `recovery` 不得依赖它。
 - `archive/ops.rs` — **方法形接缝**：角色门面与 crate 内测试仍按方法调用，
   这里逐条转发到 `format` 的自由函数。
@@ -99,7 +99,9 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
   /`impl`/`struct`（池专属，非并行构建里不存在），或标注调用处的那一条语句；
   两种写法都不拆文件。
   `parallel.rs` 只含池与调度原语，不含算法。
-- `detect.rs` — **签名表的唯一归属** （RAR5/RAR4/RAR13 签名）与 SFX 扫描。
+- `detect.rs` — **签名表的唯一归属** （RAR5/RAR4/RAR13 签名）与 SFX 扫描；
+  重新导出根级词汇 `version::ArchiveFamily` 供 `ArchiveStart`/`find_archive_start`
+  使用（故有一条向下的 `detect -> version` 边）。
 - `tuning.rs` — `RAR_RS_*` 调优旋钮的进程内冻结快照（`OnceLock` 缓存）：
   `codec`、`format`、`parallel` 只经它读环境变量，保证一次操作内策略不变；
   它不依赖任何上层模块，是 `std::env` 的唯一边界。
@@ -136,8 +138,9 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 - `engine/state.rs` — `ReadState`/`WriteState` 及其
   `solid`/`rar4`/`compression`/`meta`/`locator`/`output` 组，加
   `Mode`/`PendingCommit`/`StreamRecord`。
-- `engine/entry.rs` / `plan.rs` / `discovery.rs` — `ArchiveEntry`/`BatchEntry`、
-  `MemberPlan`（+ `parallel` 下的 `PreparedEntry`）与分卷发现。
+- `engine/entry.rs` / `plan.rs` / `discovery.rs` — 成员条目（公开名
+  `EntryMetadata`，引擎内部别名 `ArchiveEntry`）/ `BatchEntry`、`MemberPlan`
+  （+ `parallel` 下的 `PreparedEntry`）与分卷发现。
 - `EngineState::read_ctx` / `write_ctx` — 假定调用方已处于对应模式（读写在
   `open` / `create` 入口确定）；族代码在错误模式下取状态会 panic，这是引擎与
   族代码之间的内部契约，不来自用户输入。
@@ -177,7 +180,7 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
 `record_member_outcome` 是抽取循环仅剩的两个共享决策点：装进度 tracker（**借用**
 调用方的 sink，逐成员基线留在本轮 tracker）与解释单个成员的成败（推进进度 +
 `error_policy`）。整档路径与按 id
-路径（`ArchiveReader::extract_ids_with_options`， 经 `archive/ops.rs` 的
+路径（`ArchiveReader::extract_ids_with`， 经 `archive/ops.rs` 的
 `start_extraction_progress` / `record_extraction_outcome`
 接缝调用）都必须走它们——两条循环各自实现一遍， `Collect` 就会因为「id
 列表是否恰好覆盖整档」而给出两种行为，那正是 CLI 每一 次带选择器的 `x`/`e`
@@ -185,12 +188,13 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
 列表下标。
 
 - `codec/modern/lzss_huff/` — **公开**：RAR5 LZSS+Huffman 编解码器。
-  `codec/mod.rs` 重导出整个模块（`encode*` / `decode*` / `analyze_stream` /
-  `trace_stream` / `FilterSpec` / `EncodeOptions` / `DecoderState` 与 Huffman
-  常量），crate 根再重导出 `encode` / `decode` / `decode_standalone` /
-  `encode_chunked`（`parallel` 下 `EncoderState` / `encode_chunked_mt` 只在
-  `#[doc(hidden)] rar_rs::internal`）；`benches/` 两者都用。ADR 0003 决策 3
-  明确保留。
+  `codec/mod.rs` 重导出整个模块（`encode*` / `decode` / `DecodeOptions` /
+  `analyze_stream` / `trace_stream` / `FilterSpec` / `EncodeOptions` /
+  `DecoderState` 与 Huffman 常量），crate 根再重导出 `EncodeOptions` /
+  `DecodeOptions` / `DecoderState` / `encode` / `decode` / `encode_chunked`
+  （`parallel` 下 `EncoderState` / `encode_chunked_mt` 只在
+  `#[doc(hidden)] rar_rs::internal`）；`benches/` 两者都用。`decode_standalone`
+  已从公开面删除，内部保留为 crate 私有快捷路径。ADR 0003 决策 3 明确保留。
 - `codec/legacy/`、`codec/common/` — `pub(crate)`：老代编解码器与 PPMd；`lz.rs`
   （RAR20/RAR29 共享位读器、规范 Huffman、滑窗 history）、`encode_core.rs`
   （LENGTH/SHORT 表、槽查找、level 表 token）、bitstream / huffman / filters /
@@ -204,8 +208,11 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
   `rs8`）、`legacy`（PROTECT_HEAD / NEWSUB 修复）。插入内联 RR 到 `-hp` 卷时经
   `crypto` 重新封装主头与 RR 服务头（故 `recovery` 向 `crypto` 有一条
   向下边）；写 RAR4 RR 时按写入平台盖 `host_os`（`platform::rar4_host_os()`，
-  故另有一条 `recovery` 向 `platform` 的边）。受支持入口如
-  `repair_archive_path`、`rebuild_missing_volumes`；恢复卷构建
+  故另有一条 `recovery` 向 `platform` 的边）；`RecoveryOptions` 复用
+  `options` 的 `Password`、`CancelToken` 与内部进度投影（故有一条
+  `recovery -> options` 的向下边）。受支持入口如
+  `repair_archive` / `repair_archive_with`、`repair_archive_bytes`、
+  `rebuild_missing_volumes` / `_with`；恢复卷构建
   （`build_recovery_volumes_for_set`）与 inline RR
   插入（`insert_*_recovery_record`） 作为格式级操作经 `wire` 导出。
 
@@ -318,8 +325,9 @@ payload，结果与全扫一致；（c）全扫描若没走到 end-of-archive
 （退出码 0）。长任务通过共享 `AtomicBool` 协作取消，下一个检查点返回
 `RarError::Cancelled`。
 
-**流式修复。** `repair_archive_path` 在磁盘上修复受损归档，内存里只持有恢复数据
-（不是整个归档），因此能修远大于 RAM 的归档；完好时不写输出，失败时不留残留。
+**流式修复。** `repair_archive` / `repair_archive_with` 在磁盘上修复受损归档（自动
+分派 RAR4/RAR5），内存里只持有恢复数据（不是整个归档），因此能修远大于 RAM 的归档；
+完好时不写输出，失败时不留残留。RAR5 字节的内存修复是 `repair_archive_bytes`。
 
 **多卷提交是一个事务。** `fs::atomic::commit_files` 先把已存在的目标卷 park
 到隐藏旁路，再安装暂存的卷集；任一步失败就整体回滚（安装过的退回暂存名、park

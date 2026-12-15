@@ -11,16 +11,17 @@
   容器（8 字节签名）或 RAR4 老容器（7 字节签名）。
 - **ArchiveVersion（归档版本）** — 2026-09 收敛后的**单一版本表**
   （`version.rs`；废弃 `ArchiveFormat` 公共容器轴与 `CompressionVersion`，见 ADR
-  0004）：`V14/V15/V20/V26/V29/V36/V50/V70`。**容器由版本推导** （`is_rar13()` /
-  `is_rar15_to40()` / `is_rar50_plus()` 分别对应三个容器族，
-  `is_rar13_to40()` 覆盖 RAR 1.3–4.x；旧名 `is_legacy()` 仅指 RAR 1.5–4.x，
-  已弃用），不再有公共容器类型。写侧可写子集
+  0004）：`V14/V15/V20/V26/V29/V36/V50/V70`。**容器与 codec 由版本推导**：
+  `ArchiveVersion::family()` 返回 `ArchiveFamily::{Rar13To14, Rar15To40,
+  Rar5Plus}`，`codec()` 返回 `Codec`（ADR 0013；旧 `is_rar13` /
+  `is_rar5` / `is_legacy` / `uses_extra_dist` 等谓词已删除），不再有独立的公共容器
+  轴。写侧可写子集
   `{v14, v15, v20, v29, v50, v70}`（`is_writable()`）；**v26（同 v20 codec）与
   v36（同 v29 codec）只读**，validate 报 `InvalidOption`。**LegacyCodec**
   （`version.rs`，`pub(crate)`）是 legacy 成员 codec 的单一身份：`from_unp_ver`
   折叠只读别名（15→Rar15、20/26→Rar20、29/36→Rar29），读解码与密码、solid
   链判定与重建、写编码/加密/批处理、repack 都按它分派，不再各自匹配 raw
-  `unp_ver`。读侧经 `ArchiveEntry::version()` 报告。
+  `unp_ver`。读侧经 `EntryMetadata::version()` 报告。
 - **Member（成员）** — 归档中的一个条目（文件 / 目录 /
   重定向），对应一个文件头 + 数据区。
 - **Volume（分卷）** — 多卷归档的单个 `.partN.rar` 文件；成员数据按卷切成
@@ -113,7 +114,7 @@
 - **File version（VERSION extra 记录，`-ver`）** — RAR5 成员头里的 extra 记录
   `0x04`，体为 `[flags vint][version vint]`（flags 保留为
   0）；当前版本不带记录， `name;N` 是读取时对 `version=N` 的渲染。读侧
-  `ArchiveEntry::file_version()`；写侧
+  `EntryMetadata::file_version()`；写侧
   `EditOp::SetFileVersion`/`EditPlan::set_file_version`（重写头时刷新 extra
   区）。 RAR 1.5–4.x 无此记录，用名字里的 `;N`（两族由 CLI `version_edits`
   分派）。
@@ -121,7 +122,7 @@
   ADS；`-om` 把归档文件自身的该流传播到解出的成员（默认只保留 `ZoneTransfer`
   区与 `ZoneId=`，`1` 全字段，可按扩展名过滤；Windows only）。库侧
   `options::MarkOfTheWeb` 作为 `ExtractOptions::mark_web`（逐次抽取的策略数据，
-  与 `threads`/`skip_existing` 同处），`rar`/`unrar` 双侧接线（输出与 WinRAR
+  与 `thread_count`/`existing_files` 同处），`rar`/`unrar` 双侧接线（输出与 WinRAR
   逐字节一致）。
 - **CbcRangeEmitter** — `format/rar5/write/engine.rs` 中连续 CBC
   密文按任意字节区间发出的机制（read-ahead 到块边界 + ≤15B
@@ -169,7 +170,7 @@
   key MAC 保护（`format/rar5/blake2sp.rs`、`crypto/rar50.rs`）。
 - **Redirect（重定向）** — symlink / hardlink / file-copy 成员（无数据区，仅
   extra 记录）。写侧携带链接自身 mtime（秒 + 非零纳秒进 FILE_TIME
-  extra，`add_redirect_with_time`）；`-ol` 下目录 symlink/junction 也存为
+  extra，`RedirectMember::with_mtime` 经 `ArchiveWriter::add_redirect`）；`-ol` 下目录 symlink/junction 也存为
   redirect（不跟随目标），Windows 写 2/3 型（symlink/junction）与官方一致；官方
   `-sfx` 前置于 RAR 1.3/1.4 会被拒绝（官方只认 DOS stub）。
 - **SFX** — 归档前带 stub 的自解压文件；`detect::sfx_offset_of` 定位归档起点。
@@ -224,7 +225,7 @@
   新增**： `ExtractErrorPolicy::Collect` 下解码/校验/落盘失败的成员，带成员名、
   目录序号与原始 `RarError`；`into_failures()` 取所有权，因为报告不能
   `Clone`/`PartialEq`）；目录条目不记（创建无文件数据），`-ol-`
-  跳过的链接也不记。`extract_all_with_options`/`extract_ids_with_options`
+  跳过的链接也不记。`extract_all_with`/`extract_ids_with`
   返回它，写入循环自己记录，因此不可能与落盘不一致；CLI 的 `Skipping` 行与
   `Extracted N file(s)` 计数直接来自它（预测式
   `count_extracted`/`destination_key`/`taken` 已删）。按 id 抽取同样受
@@ -235,22 +236,24 @@
   接受部分结果由调用方看 `failed_count()`/`is_empty()` 自己决定）。**取消
   永远中止**，永不被当成成员失败。**两条抽取路径同一语义**：整档
   （`members.rs::record_member_outcome`）与按 id
-  （`ArchiveReader::extract_ids_with_options`）都经过这一个函数，所以 `Collect`
+  （`ArchiveReader::extract_ids_with`）都经过这一个函数，所以 `Collect`
   不会因为「CLI 带了选择器」而退化成 `Abort`（2026-09-30 修复）。
-- **ExtractionProgress（`options.rs` 的 `on_progress`）** — 一次整轮抽取的
-  写盘进度，形状 `(bytes_written, bytes_total)`（2026-09-30）：类型是
-  `Arc<Mutex<Option<Box<dyn FnMut>>>>`，**逐成员**推进（成员经临时兄弟文件
+- **进度（`options.rs` 的 `with_progress` / `with_member_progress`）** — 一次
+  整轮抽取/写入的进度，形状 `(bytes_written, bytes_total)` 或
+  `(member_index, bytes_written, bytes_total)`（2026-09-30）：公开面只暴露
+  `with_progress` / `with_member_progress` 闭包构造器，内部共享私有 sink 槽
+  （`Arc<Mutex<Option<Box<dyn FnMut>>>>`），**逐成员**推进（成员经临时兄弟文件
   原子安装，落盘前没有可发布的中间字节数，所以一个大成员会长时间不报）。
   两条不变量：①**sink 只借用不取走**——抽取把调用方的闭包**经 Arc 克隆**
   包进本轮的 tracker（`members.rs::start_progress`），逐成员基线留在本轮 tracker
   里，所以复用/克隆同一个 `ExtractOptions` 的第二轮仍会报告，且 两轮各自从 0
   走到自己的 `total`（曾经 `guard.take()` 取走闭包，第二轮
   静默无报告）；②`bytes_total` 是**本轮将写的成员**之和——按 id 抽取时
-  是被选中的那些，不是整档。回调 panic 被 `ProgressTracker` 的 `catch_unwind`
-  吞掉（因此也不会毒化 sink 的锁）。**装了这个回调的轮次一律
+  是被选中的那些，不是整档。回调 panic 被 `catch_unwind` 隔离并恢复锁，不会
+  中止操作或让后续进度静默停止。**装了这个回调的轮次一律
   走串行路径**（`extract_all_parallel` 的资格条件），因为进度需要串行顺序。
 - **ErrorCode（`error.rs` → `crates/rar-napi`）** — 库错误类别一路到消费者的
-  单一词汇：`RarError::code()` 给 16 个稳定 snake_case 值，CLI 映到退出码。
+  单一词汇：`RarError::code()` 给 19 个稳定 snake_case 值，CLI 映到退出码。
   N-API 无法给 `Error` 挂自定义属性（`napi_create_error` 只锁死 `code`），所以
   绑定把 code 塞进消息的 `[rar-rs:<code>]`
   标记（`napi/src/error.rs::CODE_MARKER`）， 手写入口 `rar-rs.js` 再水化成带
@@ -261,7 +264,7 @@
   自己的选项。 **磁盘抽取是流式的，尺寸上限默认不限**（与官方一致），但可用
   `--max-unpacked` / `--max-total-unpacked` 收紧；字典上限始终保留（WinRAR
   默认拒 >4 GiB 字典，`-mdx` 可抬）。`-f`/`-u` 映射为
-  `freshen`/`update`（按归档与目标 mtime 比较；freshen 跳过缺失目标、update
+  `ExistingFilePolicy::Freshen`/`Update`（按归档与目标 mtime 比较；freshen 跳过缺失目标、update
   解出它们；显式 `-o-` 仍优先），设置任一者即替代 CLI 的非交互 skip-existing
   默认。全部选中成员被跳过时报 `No files to extract` 并 exit 10。
 - **Catalog identity（EntryId / catalog token）** — `EntryId` 由
@@ -279,12 +282,17 @@
   source）走同一条 `scan_source`，continuation 合并、条目/chunk 上限、STM
   owner+volume、ENCR 每卷密钥重派生都只此一处；`rebuild_catalog(_capped)`
   负责定位与装配（2026-09）。
-- **Streaming repair（流式修复）** — `repair_archive_path(src, dst)`：文件版
+- **Streaming repair（流式修复）** — `repair_archive(src, dst)` /
+  `repair_archive_with(src, dst, RecoveryOptions)` 自动分派 RAR4/RAR5：文件版
   `{RB}` 扫描 + shard
-  级按需读取，只驻留恢复数据与损坏分片；完好不写输出、失败不残留。
-- **Cancel flag（取消钩子）** — `ExtractOptions::with_cancel`（按次，首选）与
-  `set_cancel_flag(Option<Arc<AtomicBool>>)`（整条命令用，已弃用）：长操作在
-  逐成员/逐块检查点返回 `RarError::Cancelled`；binding 映射 AbortSignal。
+  级按需读取，只驻留恢复数据与损坏分片；完好不写输出、失败不残留。内存里的
+  RAR5 字节用 `repair_archive_bytes`；无恢复记录时重建走 `reconstruct_archive`。
+- **CancelToken（取消令牌）** — 可克隆共享 `Arc<AtomicBool>`；整条命令用途传给
+  `OpenOptions` / `SalvageOptions` / `WriterOptions` / `AppendOptions` /
+  `EditOptions` / `RecoveryOptions` 的 `with_cancel`，按次覆盖用
+  `ExtractOptions` / `ReadOptions` 的 `with_cancel`。长操作在逐成员/逐块检查点
+  返回 `RarError::Cancelled`；binding 映射 AbortSignal。句柄上不再有
+  `set_cancel_flag`。
 - **Zero-padded volumes（零填充卷）** — WinRAR
   把卷号填充到总卷数位数（`part01..part15`）；发现/重建/.rev 命名均识别。
 - **Rar13 family（RAR 1.3/1.4，`RE~^`）** — 4 字节签名的 DOS 时代容器

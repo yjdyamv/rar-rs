@@ -637,26 +637,28 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `part1`、少一卷"一律：`t`/`x`/`p` 退出 6，打
   `Cannot find volume <缺失的那一卷>` 与 `<成员> - checksum error`；`l` 照常
   列出在场卷里能读到的成员、退出 0；`a`/`d` 退出 4 `Cannot modify volume`。所以
-  "缺卷"要在**严格**打开时就拒绝（`ops::open_reader` 走 `bad_archive_error`，用
-  `rar_rs::error::missing_volume_member` 认错），而 `l`/`p` 仍走容错目录（前者要
+  "缺卷"要在**严格**打开时就拒绝（`ops::open_reader` 走 `bad_archive_error`，
+  用结构化的 `RarError::MissingVolume` / `error.missing_volume_member()` 认错），而
+  `l`/`p` 仍走容错目录（前者要
   列出、后者要流出一段再报）。缺失卷名取**最后一个在场卷**的下一个（`discover_volumes`
   遇洞即停，丢最后一卷时它仍返回全部在场卷），用第一个会报成 `part2`。 `p`
   不能只靠容错**目录**：快速目录（QO）里每个成员只有一段"整段数据都在第 0 卷" 的
   chunk，缺卷时第一个 chunk 就短读，一个字节也流不出来。缺卷的 `p` 必须用
   `open_reader_for_print` 已经打开的容错
-  reader（`keep_broken: true`），它的目录发布 了截断成员、保留的是每卷真实的
+  reader（`ReadOptions::allow_truncated(true)`），它的目录发布了截断成员、保留的是每卷真实的
   chunk，`read_packed` 因此能读完在场卷的字节，再由 成员 CRC 报短缺（RAR4
   `SplitMerge::finish` / RAR5 `rebuild_catalog_capped` 都在
-  容错扫描里发布该成员）。"缺卷"只能由**严格打开失败的原因**（
-  `rar_rs::error::missing_volume_member`）判定，不能只看"最后一个在场卷之后没有文件"
+  容错扫描里发布该成员）。"缺卷"只能由**严格打开失败的原因**（结构化的
+  `RarError::MissingVolume` / `error.missing_volume_member()`）判定，不能只看"最后一个在场卷之后没有文件"
   ——完整的卷集最后一段之后同样没有文件，早先按文件名推断的写法让每个完整卷集的
   `p part1` 都流出全部字节后退 6 并打一行不存在的卷（回归：
   `crates/rar-cli/tests/cli_behavior/parity2.rs::printing_a_complete_volume_set_succeeds`）。
   头部加密（`-hp`）的成员是**一条**跨卷的 AES-CBC 密文流，缺卷时在场卷的字节数
   未必是 16 的倍数，而 `read_packed` 把整段收齐后一次 `decrypt_data`
   会因此直接拒绝
-  （`ciphertext length … is not a multiple of 16`）。允许截断时（`keep_broken`，缺卷的
-  `p` 正是这条）先按 16
+  （`ciphertext length … is not a multiple of 16`）。允许截断时（读侧的
+  `ReadOptions::allow_truncated`，落盘抽取的 `ExtractOptions::keep_broken`，缺卷的
+  `p` 走前者）先按 16
   字节向下取整再解密：完整块都能解出，缺的那半块本就没法解。 这样 `-hp` 缺卷的
   `p` 与官方逐字节相同（同一 fixture 204 368 B），不再需要把解密
   改造成跨卷流式。
@@ -759,11 +761,12 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   11 + `Incorrect password for <成员>`，校验失败 3 +
   `<成员> - checksum error`（截断时再 加 `Unexpected end of archive`）+
   `Total errors: n`）。改动任何一个二进制的报告 路径，都要回 `unrar.rs`
-  对照一遍。`p` 与 `x -so` 的 `ExtractOptions` 必须带
-  `keep_broken: true`：读路径用它放开 "载荷超出卷尾"的早期报错（`payload.rs` 的
-  `allow_truncated`），否则解码器连一个 字节都拿不到（曾出现 `p` 退 3、stdout
-  空，而官方先写 30079 B 残件再报 3）。两条 stdout
-  路径没有落盘文件，所以"残件"语义只会让字节到达消费者。诊断两行的先后也不同：官方
+  对照一遍。`p` 与 `x -so` 的 `ReadOptions` 必须带 `allow_truncated(true)`
+  （CLI 的 `stdout_read_options`）：读路径用它放开 "载荷超出卷尾"的早期报错
+  （`payload.rs` 的 `allow_truncated`），否则解码器连一个字节都拿不到（曾出现
+  `p` 退 3、stdout 空，而官方先写 30079 B 残件再报 3）。落盘抽取的对应选项仍是
+  `ExtractOptions::keep_broken`。两条 stdout 路径没有落盘文件，所以"残件"语义只会
+  让字节到达消费者。诊断两行的先后也不同：官方
   `Unexpected end of archive` 在前，我们 `<成员> - checksum error`
   在前（退出码一致）。
 - **ENDARC 的 CRC 也要校验**：容错读（`read_block_tolerant`）对坏 CRC 返回
@@ -827,7 +830,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   退出，只在 stderr 打 `Corrupt header is found` +
   `<name> - the file header is corrupt`（同一行无结尾换行；RAR5 才有前一句，RAR4
   只有后一句）。实现：RAR5 的 `read_block_tolerant` 让 `BlockMeta::damaged` 随
-  `ArchiveEntry::damaged` 一路传到 CLI 的
+  `EntryMetadata::damaged` 一路传到 CLI 的
   `ops::report_damage`/`finish_read`/`finish_test`/`refuse_damaged`；RAR4 走
   `EnvelopePolicy::SALVAGE`（`tolerate_crc`）把 `Rar4Block::damaged`
   同样标出来。三条硬规则：①
@@ -1017,15 +1020,19 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   管道/重定向就按一行读（官方 `rar -p texts.rar *.txt < psw.txt` 的形态）， 127
   字符按**字符**截断，EOF 等于用户中断（退出 255），绝不能退化成空密码。
   `rar-sfx` 复用同一个读取器，只是保留自己带档名的提示语。
-- **选项结构可加性契约**：`ExtractOptions` 字段是
-  `pub`，新加字段会打断穷举字面量的调用方——**用 `..Default::default()` 构造**；
-  只有两个有意逐字段列出的映射点（CLI `ExtractRequest::options`、绑定
-  `options.rs`）。完全体（私有字段 + builder）留待破坏性发布。所以**调用方
-  构造的类型（输入选项结构体、输入枚举）不能加 `#[non_exhaustive]`**：它会连
-  `..Default::default()` 一起禁掉（E0639），对输入枚举还逼下游写 `_` 分支、
-  吞掉“漏了新变体”的编译提醒。`#[non_exhaustive]` 只留给库返回的数据
-  （`FileHeader`、`StreamInfo`、`DerivedKeys`、`ArchiveMetadata`、`Redirect`、恢复计划/条目）和错误枚举
-  （`RarError`、`ErrorCode` 等）。`crates/rar/tests/option_literals.rs` 钉住这条。
+- **选项可加性契约**：所有操作选项（`OpenOptions` / `ReadOptions` /
+  `ExtractOptions` / `WriterOptions` / `AppendOptions` / `EditOptions` /
+  `RecoveryOptions`）是私有字段 builder，用 `Default`/`new()` 起步再链式设置；
+  新字段只加 setter，不破坏调用方。固定值类型（`FilterOptions`、`MarkOfTheWeb`、
+  `Password`、`CancelToken`、`DictionarySize` 等）可以保留公开字段，但加字段按 breaking 处理，文档示例用
+  `..Default::default()` 作为函数式更新。CLI `ExtractRequest::options` 与绑定
+  `options.rs` 是从策略值到 builder 的显式映射点。输入枚举保持可穷尽匹配，这样新变体
+  是调用方的编译错误；`#[non_exhaustive]` 只留给库返回的数据（`EntryMetadata`、
+  `ArchiveInfo`、`ArchiveOrigin`、`ArchiveStart`、`ExtractionReport`、
+  `VerificationReport`、`WriteReport`、`EditReport`、`ReconstructReport`、
+  `RepairReport`、各 `*Failure`、`StreamInfo`、`Redirect`、`RawTimes`、恢复计划/条目等）
+  和错误枚举（`RarError`、`ErrorCode` 等）。`crates/rar/tests/option_literals.rs`
+  钉住这条。
 - **错误构造集中化**：`RarError` 的构造一律经 `error.rs`
   的构造函数（文案风格单一来源：小写、无句点、家族前缀
   `RAR4:`/`RAR 1.3:`/`RAR5:`/`RARVM:`），匹配分支仍直接用变体。
@@ -1376,7 +1383,57 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 
 ## 公开 API 契约（库与绑定）
 
-- **错误类别必须一路传到消费者**：库的 `ErrorCode`（16
+- **一个动作一条主路径**：默认最短名字，完整控制用唯一的 `_with(Options)`；
+  公开面不保留 `_with_options` 或 `*_with_report` 这类同义变体，也不为同一能力
+  同时提供 `bool` 和 report 两种返回（`repair_archive*` 统一返回
+  `RepairReport`）。`_with_password` 只留给开门（`open_with_password` /
+  `open_salvage_with_password`）与卷注释这类高频快捷入口，且内部走与完整选项相同的
+  路径。
+- **取消与进度统一挂在选项上**：`CancelToken` 是唯一取消类型（`Clone`、共享
+  `Arc<AtomicBool>`、实现 `From<Arc<AtomicBool>>`）；整命令用途传给
+  `OpenOptions` / `SalvageOptions` / `WriterOptions` / `AppendOptions` /
+  `EditOptions` / `RecoveryOptions`，按次覆盖用 `ExtractOptions` / `ReadOptions`
+  的 `with_cancel`。句柄上不再有 `set_cancel_flag`、`set_overwrite_prompt` 或
+  `set_*_callback` 这类可变状态设置器。回调 panic 必须被隔离且不得毒化内部锁
+  （`write_progress`、`extract_progress` 与选项回调包装都用
+  `catch_unwind` + `unwrap_or_else(poisoned.into_inner())`，回归
+  `api_contract::panicking_progress_callback_does_not_poison_or_abort_extraction`）。
+- **读与抽取选项分离**：`ReadOptions` 只承载解码/内存上限、线程、取消与进度，供
+  `read_entry_with` / `copy_entry_to_with` / `verify_with` / `verify_ids_with`
+  复用；`ExtractOptions` 额外承载 `PathLayout`、`ExistingFilePolicy`、
+  `MarkOfTheWeb`、时间/属性恢复、链接与错误策略。两者共享 `pub(crate)` 的
+  `ReadLimits` / `ProgressHooks` 投影，默认安全上限保持一致（4 GiB 成员 / 32 GiB
+  总量 / 4 GiB 字典 / 64 MiB 元数据）；CLI 与 N-API 显式解除上限以保持流式行为。
+- **覆盖策略不可表达矛盾组合**：`ExistingFilePolicy { Overwrite, Skip, Rename,
+  Freshen, Update, Ask(Arc<OverwritePrompt>) }` 取代五个互斥 bool；`Ask` 的提示
+  语在选项里，`Quit` 是 `Cancelled`，没有回答覆盖时跳过。`PathLayout { Preserve,
+  Flat }` 取代 `flat_paths`；`TimePrecision { Nanoseconds, Seconds }` 取代
+  `time_precision_seconds`。
+- **成员与归档词汇**：`Entry<'a>` 是目录视图（带 `id()`），`EntryMetadata` 是
+  owned 元数据；`EntryKind { File, Directory, Redirect(RedirectType) }` 与
+  `is_dir()`（只对真实目录为 true，junction/symlink 归 `Redirect`）配对；
+  `Checksum` 区分 CRC32 / BLAKE2sp / RAR13；原始时间字段走 `raw_*` /
+  `RawTimes`，规范化时间走 `modified_time()` / `created_time()` /
+  `accessed_time()`；归档级状态一次扫描收进 `ArchiveInfo`（访问不做 I/O），
+  `-ams` 原名/时间叫 `ArchiveOrigin` / `archive_origin()`。
+- **恢复 API 自动分派**：`repair_archive` / `repair_archive_with` 同时处理
+  RAR4/RAR5（路径），内存 RAR5 字节用 `repair_archive_bytes`；
+  `reconstruct_archive` / `reconstruct_archive_with` 与
+  `rebuild_missing_volumes` / `_with` 共用 `RecoveryOptions`；无恢复记录是
+  `RarError::NoRecoveryRecord` / `ErrorCode::NoRecoveryRecord`，缺卷是结构化的
+  `RarError::MissingVolume { member, .. }`，不再以消息字符串解析作为公开契约。
+- **`ArchiveWriter` 写侧一致**：`add_path` / `add_bytes` / `add_directory` 有默认
+  选项短入口，`_with` 接 `EntryWriteOptions`；`add_directory_as` 与
+  `add_redirect(RedirectMember)` 对齐命名；`WriterOptions` / `AppendOptions` 共享
+  元数据投影并在打开追加时校验容器不支持的组合（`InvalidOption`）；RAR5 的
+  `set_archive_comment` 明确返回 `Unsupported`，走
+  `ArchiveEditor::apply(EditPlan::set_comment(..))` 或 `set_volume_comment`。
+  `EditOp::SetArchiveOrigin` 把 `-ams` 写入变成 plan 项，RAR4 不再静默忽略。
+- **低层 codec 与发现**：`DecodeOptions::new(method, unpacked_size, dictionary)`
+  + `decode(data, DecodeOptions)` 是唯一公开解码入口（`decode_standalone` 已删）；
+  `ArchiveFamily` 与 `ArchiveVersion::family()` / `codec()` 同住 `version`，
+  `detect::find_archive_start` 返回 `ArchiveStart { family, offset }`。
+- **错误类别必须一路传到消费者**：库的 `ErrorCode`（19
   类）是稳定分类，**不许**在某一层被压成"参数错/一般失败"两个桶——CLI 用它映射 11
   个退出码，绑定用它填 `RarError.rarCode`。napi-rs 只能经 `napi_create_error`
   抛错，而它唯一可配的字段 `code` 被锁死为 status 串，**Rust
@@ -1412,8 +1469,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   否则同一个 `ExtractOptions` 会因为「id 列表是否恰好覆盖整档」而给出两种行为
   ——CLI 的每一次带选择器的 `x`/`e` 都走按 id 那条，2026-09-30 修的就是它： 按 id
   路径曾经直接 `?` 抛出，`Collect` 静默退化成 `Abort`。
-- **进度 sink 只借用，绝不取走**：`ExtractionProgress` 是
-  `Arc<Mutex<Option<Box<dyn FnMut>>>>`，抽取**不得** `guard.take()` 把调用方的
+- **进度 sink 只借用，绝不取走**：私有的进度槽（`options/read.rs` 的
+  `ExtractionProgress` 类型别名）是 `Arc<Mutex<Option<Box<dyn FnMut>>>>`，抽取**不得** `guard.take()` 把调用方的
   闭包移进本轮 tracker——`ExtractOptions` 是 `Clone`
   且文档承诺「克隆体报告给同一个 回调」，取走之后第二轮静默无报告，而被清空的
   `Option` 看起来只是"没装回调"。 正确做法（`members.rs::start_progress`）：克隆
@@ -1661,11 +1718,13 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   在一个成员落盘后才前进（单个巨成员会长时间只报很少）。终态事件必须重发**库给出的真实总量**，写
   `done: 1, total: 1` 会让消费者看到进度从 80000/80000 倒退到
   1/1；库从未报告过总量时 **不发**终态事件（否则 1/1 会被读成字节数）。
-- **`ExtractionReport` / `ExtractOptions` 的派生是刻意的**：报告不能 `Clone`/
-  `PartialEq`（`failures` 里的 `RarError` 含 I/O
-  源，两者都不成立），要取出失败用 `into_failures()`；`ExtractOptions` 可
-  `Clone`（内部的进度 sink 是 `Arc<Mutex<..>>`），但 `PartialEq`
-  是手写的——**比较时忽略进度回调**，闭包不可比。
+- **报告与选项的派生是刻意的**：`ExtractionReport` 不能 `Clone`/`PartialEq`
+  （`failures` 里的 `RarError` 含 I/O 源），要取出失败用 `into_failures()`；
+  `ExtractOptions` / `ReadOptions` / `WriterOptions` / `AppendOptions` /
+  `EditOptions` / `RecoveryOptions` / `OpenOptions` / `SalvageOptions` 可 `Clone`
+  （共享回调槽），`PartialEq` 是手写的——**比较时忽略进度/取消/卷提示句柄**，
+  `same_policy_as()` 是同一语义的显式写法。所有报告类型都带
+  `#[non_exhaustive]`。
 - **生成物与手写物必须分名，别和生成器抢文件名**：`napi build --platform --js binding.js --dts binding.d.ts`
   决定生成物叫 `binding.*`；**手写入口是 `rar-rs.js`（错误再水化）+
   `rar-rs.d.ts`（公开类型）+ `wasi-path-map.cjs`**，它们必须跟踪、不能出现在

@@ -1,6 +1,6 @@
 # ADR 0013: 公开 API 的一致性、可扩展性与人体工学
 
-- Status: proposed
+- Status: accepted (implemented; version bump pending)
 - Date: 2026-12-15
 - Related: [ADR 0002](0002-format-neutral-model-and-api-v2.md)（角色 facades / 验证选项）、[ADR 0006](0006-public-api-convergence.md)（公开面收敛）、[ADR 0007](0007-raw-feature-retired.md)（低层面）、[ADR 0008](0008-one-way-family-layering.md)（单向分层）
 - Scope: `crates/rar` 的公开表面，以及 CLI / N-API / examples / tests 的迁移
@@ -11,7 +11,7 @@
 
 当前的人体工学问题主要有七类。
 
-1. **同一动作有太多入口和拼法。** `open_with` 接收选项，`read_entry_with_options` / `extract_all_with_options` 接收选项，恢复函数又有 `_with`、`_with_report`、`_report`、`_with_password`；用户需要记住哪一个是默认、哪一个是完整控制、哪一个是密码快捷方式。尤其 `repair_archive_path_with` 的 `_with` 后面没有说明 with 什么。
+1. **同一动作有太多入口和拼法。** `open_with` 接收选项，`read_entry_with` / `extract_all_with` 接收选项，恢复函数又有 `_with`、`_with_report`、`_report`、`_with_password`；用户需要记住哪一个是默认、哪一个是完整控制、哪一个是密码快捷方式。尤其 `repair_archive_path_with` 的 `_with` 后面没有说明 with 什么。
 2. **选项模型不统一。** `ExtractOptions` 是公开字段结构体，`WriterOptions` / `OpenOptions` / `AppendOptions` 是私有字段 builder，`FilterOptions` / `EncodeOptions` 又是公开字段；`AppendOptions` 还缺少 `WriterOptions` 的多个成员级选项，导致“同一个 -ow/-os/-ai/-mc/-htb 在新建和追加时行为不一致”这类沉默缺口。多个选项共用的限制、回调、取消、元数据策略没有共享类型，字段名和默认值开始漂移。
 3. **布尔开关表达互斥策略。** 抽取选项用 `skip_existing` / `auto_rename` / `prompt_overwrite` / `freshen` / `update` 五个独立 bool 表示彼此竞争的文件覆盖策略；`threads: Option<usize>` 与 `ThreadCount`、`set_compression_threads(usize)` 并存；`time_precision_seconds: bool` 与 `DictionarySize` 这样的命名/值类型风格不一致。调用方可以拼出语义矛盾或部分被忽略的组合。
 4. **领域类型泄漏到高层。** `ArchiveEntry` 的 `size()` / `compressed_size()` 与 `StreamInfo` 的 `unpacked_size` / `compressed_size` 不同；`is_dir()` 在 junction 上为 true，必须再和 `redirect()` 组合才安全；方法同时暴露 `method`、`method_name`、`crc32`、`blake2sp_hash` 以及原始时间字段；入口有 `ArchiveEntry` / `EntryRef` / `Entries` / `EntryMatches` 四层，新的使用者不容易判断该看哪一层。

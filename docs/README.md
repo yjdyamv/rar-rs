@@ -14,9 +14,10 @@
 6. [`../PLAN.md`](../PLAN.md) — 下一步、开放议题与当前判断。
 7. [`PITFALLS.md`](PITFALLS.md) —
    长期规则与「别改回去」的地雷，**改行为之前先读**。
-8. [`ci.md`](ci.md) — CI 的 job 图、每个 job 被允许证明什么、成本模型，以及
+8. [`MIGRATION.md`](MIGRATION.md) — 公开 API 破坏性整理的新旧名称与选项对照。
+9. [`ci.md`](ci.md) — CI 的 job 图、每个 job 被允许证明什么、成本模型，以及
    「刻意没有做什么」。改 `.github/workflows/` 之前先读。
-9. [`rar4-creation-spec.md`](rar4-creation-spec.md) — RAR4 创建的字节级行为。
+10. [`rar4-creation-spec.md`](rar4-creation-spec.md) — RAR4 创建的字节级行为。
 
 ## 单一来源（谁负责什么）
 
@@ -54,7 +55,7 @@ CI 的 job 图、每个 job 的职责与成本见 [`ci.md`](ci.md)（`.github/wo
   [0010 哈希环匹配器（已否决）](adr/0010-hash-ring-finder.md) ·
   [0011 按官方形状重做匹配器（已否决）](adr/0011-official-shaped-matcher.md) ·
   [0012 两段式解析：距离/rep 裁决后置（已落地，默认关闭）](adr/0012-deferred-distance-adjudication.md) ·
-  [0013 公开 API 的一致性、可扩展性与人体工学（提案）](adr/0013-public-api-experience.md)
+  [0013 公开 API 的一致性、可扩展性与人体工学](adr/0013-public-api-experience.md) · 迁移对照表见 [`MIGRATION.md`](MIGRATION.md)
 - **议题**（`docs/issues/<feature>/`，只留未关闭的）：判决留在议题文件里；议题**关闭时**把结论并进
   [`../PLAN.md`](../PLAN.md)（下一步 / 已知小差异）或
   [`PITFALLS.md`](PITFALLS.md)（长期规则）并删文件。当前没有未关闭议题

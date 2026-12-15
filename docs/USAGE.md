@@ -1,79 +1,186 @@
 # 库用法：常见任务
 
-面向 `rar-rs` crate 的使用者。命令行的开关与退出码见 [`CLI.md`](CLI.md)； 公开
-API 的稳定性约定见 [`PITFALLS.md`](PITFALLS.md)。
+面向 `rar-rs` crate 的使用者。命令行开关与退出码见 [`CLI.md`](CLI.md)；
+公开 API 的稳定性约定见 [`PITFALLS.md`](PITFALLS.md)，新旧名称对照见
+[`MIGRATION.md`](MIGRATION.md)。
 
 三个门面按角色分工，共享同一个引擎：
 
 - `ArchiveReader`：列举、读取、校验、解压。
 - `ArchiveWriter`：创建、追加。
-- `ArchiveEditor`：删除、改名、注释、恢复记录。
+- `ArchiveEditor`：删除、改名、注释、设置归档来源、恢复记录。
 
-解压与读取需要 `&mut`：一次读取会推进归档内的流位置。
+解压与读取需要 `&mut`：一次读取会推进归档内的流位置。所有需要完整控制的入口都是
+默认方法 + `_with(Options)`；`*Options` 都是私有字段 builder，用 `new()` /
+`Default` 起步再链式设置。
+
+## 创建
+
+```rust,no_run
+use rar_rs::{ArchiveWriter, EntryWriteOptions, WriterOptions};
+
+fn main() -> rar_rs::RarResult<()> {
+    let mut writer = ArchiveWriter::create("new.rar")?;
+    writer.add_bytes("hello.txt", b"hello")?;
+    writer.add_path("src/")?;
+
+    let stored = EntryWriteOptions::new();
+    writer.add_bytes_with("stored.bin", &[1, 2, 3], stored)?;
+    writer.finish()?;
+
+    // 完整选项：压缩版本、固实、恢复记录、卷大小、进度/取消等
+    let options = WriterOptions::new()
+        .compression("v70".parse()?)
+        .thread_count(rar_rs::ThreadCount::from(4));
+    let mut writer = ArchiveWriter::create_with("tuned.rar", options)?;
+    writer.add_bytes("payload.bin", b"data")?;
+    writer.finish()?;
+    Ok(())
+}
+```
+
+`WriterOptions` 控制容器版本、固实（`solid_mode`）、恢复记录、卷大小、字典大小、
+元数据/时间精度与线程数；默认值对应 CLI 默认行为。版本用 `ArchiveVersion` 的
+`FromStr`（如 `"v70".parse()?`），字典大小用 `DictionarySize::parse("32m")` 或
+`"32m".parse::<DictionarySize>()?`（v70 非 2 次幂用 `parse_bytes`），线程数用
+`ThreadCount::from(4)`（`0` / `ThreadCount::AUTOMATIC` 表示自动）。
+
+### 追加
+
+`ArchiveWriter::append` 默认使用 RAR5 单卷；`append_with` 接受 `AppendOptions`，
+与新建共享成员级元数据、过滤器与 BLAKE2 选项：
+
+```rust,no_run
+use rar_rs::{AppendOptions, ArchiveWriter};
+
+# fn main() -> rar_rs::RarResult<()> {
+let options = AppendOptions::new()
+    .save_mtime(true)
+    .time_precision(rar_rs::TimePrecision::Seconds)
+    .blake2(true);
+let mut writer = ArchiveWriter::append_with("existing.rar", options)?;
+writer.add_bytes("added.txt", b"more")?;
+writer.finish()?;
+# Ok(())
+# }
+```
+
+容器无法表达的选项组合（例如 RAR4 上的 `blake2` / `save_streams`）在打开追加事务时
+返回 `InvalidOption`，不会静默忽略。
+
+### 批量成员与目录
+
+```rust,no_run
+use std::path::Path;
+use rar_rs::{ArchiveWriter, CompressionLevel, EntryWriteOptions, WriteEntry};
+
+# fn main() -> rar_rs::RarResult<()> {
+let mut writer = ArchiveWriter::create("batch.rar")?;
+let stored = EntryWriteOptions::new().compression_level(CompressionLevel::STORE);
+writer.add_batch(&[
+    WriteEntry::bytes("hello.txt", b"hello"),
+    WriteEntry::bytes_with("stored.bin", b"zip", stored),
+    WriteEntry::path_as(Path::new("src/main.rs"), "src/main.rs"),
+    WriteEntry::directory(Path::new("empty")),
+])?;
+writer.finish()?;
+# Ok(())
+# }
+```
+
+`add_path` / `WriteEntry::path*` 对目录递归加入全部子项；`add_directory(path)` /
+`add_directory_as(path, name)` / `WriteEntry::directory*` 只写目录头。
+`WriteEntry` 的 `bytes_with` / `path_with` / `path_as` / `path_as_with` /
+`directory_as` 构造器避免记枚举字段顺序。
 
 ## 读取与解压
 
 ```rust,no_run
-use rar_rs::{ArchiveReader, ExtractOptions};
+use rar_rs::{ArchiveReader, ExtractOptions, ReadOptions};
 
 fn main() -> rar_rs::RarResult<()> {
     let mut rar = ArchiveReader::open("a.rar")?;
     for entry in rar.entries() {
-        println!("{} ({} bytes)", entry.name(), entry.size());
+        println!("{} ({} bytes, {:?})", entry.name(), entry.unpacked_size(), entry.kind());
     }
-    rar.extract_all_with_options("out", ExtractOptions::default())?;
+    rar.extract_all("out")?;
+    rar.extract_all_with("out", ExtractOptions::default())?;
+
+    // 读进内存用 ReadOptions（解码限制/取消/进度），不涉及落盘策略。
+    let id = rar.unique_entry("docs/readme.md")?;
+    let data = rar.read_entry_with(id, ReadOptions::new())?;
+    println!("{} bytes", data.len());
     Ok(())
 }
 ```
 
 加密归档用 `ArchiveReader::open_with_password`，或
-`OpenOptions::new().password(...)`。密码参数接受 `Password`、`String` 或 `&str`，
-建议调用方持有 `Password`，避免把明文散落在多个 `String` 中。损坏的文件头可以走
-`open_salvage` / `open_salvage_with_password`，它们尽量列出还能解析的成员。
+`OpenOptions::new().password(...)`。密码参数接受 `Password`、`String` 或 `&str`；
+建议调用方持有 `Password`，避免把明文散落在多个 `String` 中。空密码等同于未设置。
+损坏的文件头可以走 `open_salvage` / `open_salvage_with_password` /
+`open_salvage_with(path, SalvageOptions::new()...)`。
 
-## 只解压指定的成员
+`ArchiveReader::info()` 返回打开时一次填充的 `ArchiveInfo`（`family`、`version`、
+`solid`、`volume_set`、`headers_encrypted`、`quick_open`、`health`），读取不做 I/O。
+需要重读磁盘的详情才用 `comment()`、`archive_origin()`、`recovery_record()`。
 
-`extract_names` 按名字选成员；名字缺失返回 `RarError::MemberNotFound`， 重名返回
-`RarError::AmbiguousMember`，两者都在写文件之前失败：
+### 抽取策略与成员选择
+
+`ExtractOptions` 的覆盖、布局、链接、时间恢复和错误策略都是独立 builder 或枚举：
 
 ```rust,no_run
-# use rar_rs::ArchiveReader;
+use rar_rs::{ArchiveReader, ExistingFilePolicy, ExtractOptions, PathLayout};
+
 # fn main() -> rar_rs::RarResult<()> {
 let mut rar = ArchiveReader::open("a.rar")?;
+let options = ExtractOptions::new()
+    .path_layout(PathLayout::Flat)
+    .existing_files(ExistingFilePolicy::Skip)
+    .set_mtime(true)
+    .skip_links(true);
+rar.extract_all_with("out", options)?;
+
+// 按名字：名字缺失 -> MemberNotFound，重名 -> AmbiguousMember，都在写盘前失败。
 let report = rar.extract_names(["docs/readme.md"], "out")?;
-println!("wrote {}", report.written_count());
+println!("wrote {} skipped {}", report.written_count(), report.skipped_count());
 # Ok(())
 # }
 ```
 
-已经持有 `EntryId` 时用 `extract_ids_with_options`；只想读进内存用
-`read_entry`，写到任意 `Write` 用 `copy_entry_to`。
+已经持有 `EntryId` 时用 `extract_ids` / `extract_ids_with`；只想读进内存用
+`read_entry` / `read_entry_with`，写到任意 `Write` 用 `copy_entry_to` /
+`copy_entry_to_with`。`ExistingFilePolicy::Ask(prompt)` 把交互提交流程留给前端：
+提示返回 `OverwriteChoice`；没有回答覆盖/全部覆盖时目标保持不动，`Quit` 以
+`RarError::Cancelled` 中止。
+
+`ArchiveReader::verify()` / `verify_with(ReadOptions)` 和
+`verify_ids_with(ids, ReadOptions)` 校验成员并返回 `VerificationReport`（失败成员
+保留在 `failures()`；取消直接中止而不是被收集）。
 
 ## 进度与取消
 
-进度和取消都挂在一次调用的 `ExtractOptions` 上，可复用、可并发：
+`CancelToken` 是可克隆的共享标志，可传给打开/创建/编辑/恢复选项；按次调用用
+`ExtractOptions` / `ReadOptions` 的 `with_cancel` 覆盖。句柄上没有
+`set_cancel_flag`：需要整条命令共用取消时，把同一个 token 传给
+`OpenOptions` / `WriterOptions` / `AppendOptions` / `EditOptions` /
+`RecoveryOptions`。
 
 ```rust,no_run
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-
-use rar_rs::{ArchiveReader, ExtractOptions};
+use rar_rs::{ArchiveReader, CancelToken, ExtractOptions};
 
 # fn main() -> rar_rs::RarResult<()> {
-let flag = Arc::new(AtomicBool::new(false));
-let stop = flag.clone();
+let token = CancelToken::new();
+let trigger = token.clone();
 let options = ExtractOptions::default()
     .with_progress(move |done, total| {
         if done * 2 > total {
-            stop.store(true, Ordering::Relaxed);
+            trigger.cancel();
         }
     })
-    .with_cancel(flag);
+    .with_cancel(token);
 
 let mut rar = ArchiveReader::open("a.rar")?;
-let result = rar.extract_all_with_options("out", options);
+let result = rar.extract_all_with("out", options);
 // 取消返回 RarError::Cancelled；已经写出的成员留在磁盘上。
 match result {
     Err(rar_rs::RarError::Cancelled) => {}
@@ -85,70 +192,116 @@ match result {
 # }
 ```
 
-`with_member_progress` 额外给出成员序号。门面上的 `set_cancel_flag`
-已弃用（仍保留给整条命令级别的取消），按次调用请优先用 `with_cancel`。
+`with_member_progress` 额外给出 `(成员序号, done, member_total)`。进度/取消选项
+`Clone` 后共享同一回调槽，可复用同一份 options；用户回调 panic 会被隔离并恢复锁，
+不会中止操作，也不会让后续进度静默停止。写侧的进度/取消/卷提示钩子都通过
+`WriterOptions` / `AppendOptions` 的 `with_*` 在创建前安装。
 
 ## 错误
 
 所有入口返回 `RarError`：
 
-- `code()` 给出稳定的 `ErrorCode`，适合分支和日志字段。
-- `io_error()` 取出底层 `std::io::Error`（若有），可看 `kind()`。
-- 打开/创建失败会带路径前缀，例如
-  `open a.rar: I/O error: 系统找不到指定的文件。 (os error 2)`。
-- 对外的错误信息是给人读的；不要按字符串匹配，匹配用 `code()`。
+- `code()` 给出稳定的 `ErrorCode`，适合分支和日志字段；无恢复记录是
+  `ErrorCode::NoRecoveryRecord`，缺卷是 `ErrorCode::MissingVolume`，不要按消息
+  字符串判类。
+- `io_error()` 取出底层 `std::io::Error`（若有），可看 `kind()`；路径型失败会带
+  操作与路径上下文（如 `open a.rar: I/O error: ...`）。
+- 缺卷错误是 `RarError::MissingVolume { member, .. }`；`error.missing_volume_member()`
+  可穿过 `Context` 取成员名。
 
 ## 修改已有归档
 
-编辑按事务提交：`delete_entries` / `rename_entries` 成功返回数量，
-失败时归档保持原样，之前发出的 `EntryId` 全部失效。
+编辑按事务提交：`delete_entries` / `rename_entries` 成功返回数量，失败时归档保持
+原样，之前发出的 `EntryId` 全部失效。
 
 ```rust,no_run
-# use rar_rs::ArchiveEditor;
+use rar_rs::{ArchiveEditor, EditOptions, EditPlan};
+
 # fn main() -> rar_rs::RarResult<()> {
 let mut editor = ArchiveEditor::open("a.rar")?;
 let id = editor.entries().next().expect("non-empty").id();
 editor.rename_entries(&[(id, "new-name.txt".into())])?;
-// 改名后旧 id 失效；按新名字重新取 id 再删。
 let new_id = editor
     .entries_named("new-name.txt")
     .next()
     .expect("renamed")
     .id();
 editor.delete_entries(&[new_id])?;
+
+// 批量/需要进度或取消时用 EditPlan + apply_with。
+let id = editor.entries().next().expect("non-empty").id();
+let plan = EditPlan::new().set_comment(b"new comment".to_vec());
+editor.apply_with(
+    plan,
+    EditOptions::new()
+        .with_cancel(rar_rs::CancelToken::new())
+        .with_progress(|_, _| {}),
+)?;
 # Ok(())
 # }
 ```
 
-批量操作可以用 `EditPlan` 先攒计划再一次提交（`delete` / `rename` /
-`set_comment`），适合需要原子性的多步修改。
+- `EditPlan` 支持 `delete` / `rename` / `set_file_version` / `replace`（接
+  `SystemTime`）/ `replace_raw`（原始秒/纳秒）/ `set_comment` /
+  `set_member_comment` / `set_recovery` / `set_recovery_sectors` /
+  `set_archive_origin` / `set_archive_origin_with_time`。
+- 归档来源（`-ams`）的写入是 plan 项：`set_archive_origin(true)`（或
+  `EditOptions::archive_origin` / `archive_origin_with_time`），不再有
+  `ArchiveEditor::save_archive_metadata` 这种调用后副作用；RAR 1.5–4.x 上会明确报
+  `Unsupported`。
 
-## 创建
+## 元数据、时间与链接
+
+`EntryMetadata` 提供成员元数据；`Entry<'a>` 是带 `EntryId` 的目录视图：
 
 ```rust,no_run
-use rar_rs::{ArchiveWriter, EntryWriteOptions};
+use rar_rs::ArchiveReader;
 
 # fn main() -> rar_rs::RarResult<()> {
-let mut writer = ArchiveWriter::create("new.rar")?;
-writer.add_bytes("hello.txt", b"hello", EntryWriteOptions::new())?;
-writer.finish()?;
+let mut reader = ArchiveReader::open("a.rar")?;
+if let Some(origin) = reader.archive_origin()? {
+    println!("original: {} at {:?}", origin.name, origin.time);
+}
+for entry in reader.entries() {
+    println!(
+        "{}: {} bytes, kind {:?}, modified {:?}",
+        entry.name(),
+        entry.unpacked_size(),
+        entry.kind(),
+        entry.modified_time()
+    );
+    if let Some(checksum) = entry.checksum() {
+        println!("  checksum {checksum:?}");
+    }
+    if let Some(redirect) = entry.redirect() {
+        println!("  {:?} -> {}", redirect.kind, redirect.target);
+    }
+}
 # Ok(())
 # }
 ```
 
-`WriterOptions` 控制容器版本、固实、恢复记录、卷大小等；默认值对应 CLI
-的默认行为。版本字符串可用 `ArchiveVersion` 的 `FromStr` 解析（如
-`"v70".parse::<ArchiveVersion>()?`），字典大小用 `DictionarySize::parse("32m")`
-或 `"32m".parse::<DictionarySize>()?`（v70 的非 2 次幂大小用
-`DictionarySize::parse_bytes("6m")`），线程数通过
-`ThreadCount::from(4)`（`0` / `ThreadCount::AUTOMATIC` 表示自动）。
+- `EntryKind { File, Directory, Redirect(RedirectType) }`；`is_dir()` 只对真实目录
+  为 true，junction/symlink 不算目录，用 `kind()` / `redirect()` 判断。
+- `Checksum { Crc32(u32), Blake2sp([u8; 32]), Rar13(u16) }`；`crc32()` /
+  `blake2sp_hash()` 仍是便捷读取，不把 RAR 1.3 的 16 位滚动校验冒充 CRC32。
+- 时间：规范化的 `modified_time()` / `created_time()` / `accessed_time()` 返回
+  `Option<SystemTime>`，自动归一化 RAR 1.3–4.x 本地民用时间；原始头字段用
+  `raw_mtime()` / `raw_mtime_ns()` / `raw_ctime()` / `raw_atime()` 或
+  `entry.raw_times() -> RawTimes`。
+- 成员还提供 `owner()` / `group()`、`is_encrypted()`；归档级
+  `headers_encrypted()` 覆盖 RAR4/RAR5 的 `-hp`，`info().headers_encrypted`
+  是扫描缓存。
+- 链接/副本成员用 `Redirect { kind, target }` 表示；写入用
+  `RedirectMember::new(name, kind, target).with_size(...).with_mtime(...)`
+  加 `ArchiveWriter::add_redirect`。
 
 ## 加密归档
 
 写侧设置密码；`encrypt_headers(true)` 会连文件名和目录结构一起加密：
 
 ```rust,no_run
-use rar_rs::{ArchiveReader, ArchiveWriter, EntryWriteOptions, Password, WriterOptions};
+use rar_rs::{ArchiveReader, ArchiveWriter, Password, WriterOptions};
 
 # fn main() -> rar_rs::RarResult<()> {
 let password = Password::from("correct horse battery staple");
@@ -156,7 +309,7 @@ let options = WriterOptions::new()
     .password(&password)
     .encrypt_headers(true);
 let mut writer = ArchiveWriter::create_with("secret.rar", options)?;
-writer.add_bytes("secret.txt", b"private", EntryWriteOptions::new())?;
+writer.add_bytes("secret.txt", b"private")?;
 writer.finish()?;
 
 let mut reader = ArchiveReader::open_with_password("secret.rar", &password)?;
@@ -167,93 +320,68 @@ assert_eq!(data, b"private");
 # }
 ```
 
-空密码等同于未设置密码：`WriterOptions` / `AppendOptions` / `OpenOptions` /
-`SalvageOptions` 的 `password(...)` 会丢弃空字符串，可用 `Password::is_empty()`
-自行判断一个已持有的密码值。
+`Password` 是唯一密码类型（自擦、`Debug` 打码、不可 `Display`、常时比较）；空密码
+在 `OpenOptions` / `SalvageOptions` / `WriterOptions` / `AppendOptions` /
+`RecoveryOptions` 的 `password(...)` 中统一折叠为未设置。读不受信任的归档时可在
+`OpenOptions` 设 `max_kdf_strength`，或在 `ExtractOptions` / `ReadOptions` 设
+读取上限。
 
-读不受信任的归档时可以给 `OpenOptions` / `ExtractOptions` 设
-`max_kdf_strength` 上限，避免恶意头字段把 CPU 拖在密钥派生上。
+## 归档注释
 
-## 元数据、时间与链接
-
-`ArchiveMetadata` 是归档头里 `-ams` 保存的原名与创建时间；
-`ArchiveEntry` 提供成员元数据及规范化后的时间访问器：
+RAR 1.3/1.4 与 RAR 1.5/2.x 的注释写在主头内，创建时通过
+`ArchiveWriter::set_archive_comment` 排队；RAR5/RAR4 3.0+ 的注释推荐在完成后通过
+编辑器写入：
 
 ```rust,no_run
-use rar_rs::ArchiveReader;
-
+# use rar_rs::{ArchiveEditor, EditPlan};
 # fn main() -> rar_rs::RarResult<()> {
-let mut reader = ArchiveReader::open("a.rar")?;
-if let Some(metadata) = reader.archive_metadata()? {
-    println!("original: {} at {:?}", metadata.name, metadata.time);
-}
-for entry in reader.entries() {
-    println!(
-        "{}: {} bytes, modified {:?}",
-        entry.name(),
-        entry.size(),
-        entry.modified_time()
-    );
-    if let Some(redirect) = entry.redirect() {
-        println!("  {:?} -> {}", redirect.kind, redirect.target);
-    }
-}
+let mut editor = ArchiveEditor::open("a.rar")?;
+editor
+    .apply(EditPlan::new().set_comment(b"archive comment\n".to_vec()))?;
 # Ok(())
 # }
 ```
 
-- 时间：`modified_time` / `created_time` / `accessed_time` 返回
-  `Option<SystemTime>`，自动归一化 RAR 1.3–4.x 的本地民用时间；需要原始字段时
-  仍可用 `mtime()` / `ctime()` / `atime()`。
-- 成员还提供 `owner()` / `group()`、`blake2sp_hash()`（`-htb` 归档）和
-  `is_encrypted()`（覆盖 RAR 1.3–4.x 与 RAR5 成员载荷）；归档级
-  `headers_encrypted()` 覆盖 RAR4/RAR5 的 `-hp`。
-- 编辑已有归档时可调用
-  `ArchiveEditor::save_archive_metadata(true)`（或
-  `save_archive_metadata_with_time(true, time)`）在下次重写时保存/轮换 `-ams`
-  记录。
-- 链接/副本成员用 `Redirect { kind, target }` 表示；写入用
-  `RedirectMember::new(name, kind, target)` 加
-  `ArchiveWriter::add_redirect_member`。
-
-## 批量创建与目录成员
-
-一次准备多个成员时用 `add_batch`；`WriteEntry` 显式区分路径、字节和目录头：
-
-```rust,no_run
-use std::path::Path;
-
-use rar_rs::{ArchiveWriter, CompressionLevel, EntryWriteOptions, WriteEntry};
-
-# fn main() -> rar_rs::RarResult<()> {
-let mut writer = ArchiveWriter::create("batch.rar")?;
-let stored = EntryWriteOptions::new().compression_level(CompressionLevel::STORE);
-writer.add_batch(&[
-    WriteEntry::bytes("hello.txt", b"hello"),
-    WriteEntry::Path {
-        path: Path::new("src/main.rs"),
-        name: Some("src/main.rs"),
-        options: stored,
-    },
-    WriteEntry::directory(Path::new("empty")),
-])?;
-writer.finish()?;
-# Ok(())
-# }
-```
-
-`WriteEntry::Path` 对目录递归加入全部子项；`WriteEntry::directory` /
-`ArchiveWriter::add_directory` 只写目录头。`add_directory_path(path)` 用路径的
-basename 作为归档内名字。
+`ArchiveWriter::set_archive_comment` 在 RAR5 上返回 `Unsupported`（不会半生效）；
+单个已有卷可用 `set_volume_comment(path, comment)`（带密码用
+`set_volume_comment_with_password`）。
 
 ## 校验、修复与重建
 
-- `ArchiveReader::verify` / `verify_ids` 校验成员并返回
-  `VerificationReport`（失败成员保留在 `failures()` 中）。
-- `repair_archive_path(src, dst)` 使用内联恢复记录修复 RAR5 单卷；RAR4 用
-  `repair_legacy_archive_path`，带密码时用
-  `repair_legacy_archive_path_with_password`。
-- 没有恢复记录时，`reconstruct_archive_path(src, dst)` 解码并校验可读成员重建
-  新档，`*_with_password` 处理加密归档。
-- 分卷缺失时，`rebuild_missing_volumes(first_volume)` 从 `.rev` 恢复卷重建缺失
-  卷；`discover_volumes(path)` 可先取得卷列表。
+- `repair_archive(src, dst)` 自动识别 RAR 1.5–4.x 与 RAR5/RAR7，返回统一的
+  `RepairReport`（`outcome`、`damaged_sectors`、`is_repaired()` / `is_intact()`）。
+  `repair_archive_with(src, dst, RecoveryOptions)` 支持密码、取消与进度；例如
+  `RecoveryOptions::new().password(pw).with_progress(...)`。
+- 内存里的 RAR5 字节修复用 `repair_archive_bytes(input)`。
+- 没有恢复记录时，`reconstruct_archive(src, dst)` /
+  `reconstruct_archive_with(src, dst, RecoveryOptions)` 解码并校验可读成员重建
+  新档。
+- 分卷缺失时，`rebuild_missing_volumes(first_volume)` /
+  `rebuild_missing_volumes_with(first_volume, RecoveryOptions)` 从 `.rev` 恢复卷
+  重建缺失卷；`discover_volumes(path)` 可先取得卷列表。重建卷不接受密码（非空
+  `password` 返回 `InvalidOption`）。
+- 无恢复记录返回 `RarError::NoRecoveryRecord`；需要区分时可匹配
+  `ErrorCode::NoRecoveryRecord`。
+
+## 低层 codec
+
+单个 RAR5/RAR7 成员的压缩/解压是对称的选项类型：
+
+```rust,no_run
+use rar_rs::{DecodeOptions, DictionarySize, EncodeOptions, decode, encode};
+
+# fn main() -> rar_rs::RarResult<()> {
+let data = b"repeat repeat repeat repeat";
+let dict = DictionarySize::from_rar5_log(3)?;
+let packed = encode(data, EncodeOptions::new(3, dict.rar5_log().unwrap()))?;
+let unpacked = decode(&packed, DecodeOptions::new(3, data.len() as u64, dict))?;
+assert_eq!(unpacked, data);
+# Ok(())
+# }
+```
+
+`DecodeOptions` 的另两个字段 `variant`（`ArchiveVersion::V50` / `V70`）与
+`state`（固实链的 `&mut DecoderState`）用结构更新设置；旧五参数 `decode` 与
+`decode_standalone` 已删除。`detect::find_archive_start` 返回
+`ArchiveStart { family, offset }`，`ArchiveVersion::family()` / `codec()` 是容器与
+编解码族的查询入口。
