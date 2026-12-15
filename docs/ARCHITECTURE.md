@@ -71,7 +71,7 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
   `-hp`；`layout`/`headers`/`comment`/`engine`/`repack` 角色模块）。
 - `archive/rename.rs` — RAR4/RAR5 编辑共用的 rename-map 构建：目录重命名展开到
   全部后代、名字规范化（尾斜杠约定），陈旧索引报 `StaleEntryId`。
-- `model/` — 格式中立模型（`entry.rs` / `chunk.rs`）。
+- `model/` — 格式中立模型（`entry.rs` / `chunk.rs` / `redirect.rs`）；`RedirectType` 的线码校验在模型内直接构造 `RarError`，因此 `model` 向根级叶子 `error` 有一条向下边（不是向上依赖），记录在 `docs/dependency-matrix.txt`。
 - `version.rs` — `ArchiveVersion` 单一版本表（v14–v70）；`LegacyCodec`
   （`pub(crate)`）折叠 legacy 别名并做读/写/repack/密码分派。
 - `options.rs` / `error.rs` / `write_progress.rs` — 选项、错误、进度。

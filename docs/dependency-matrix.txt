@@ -22,7 +22,7 @@ extract_progress   -> options
 format             -> codec, crc32, crypto, detect, engine, error, extract_progress, fs, model, options, parallel, platform, time, tuning, version, vint, write_progress
 fs                 -> error
 io_util            -> (none)
-model              -> (none)
+model              -> error
 options            -> crypto, error, version
 parallel           -> tuning
 platform           -> (none)

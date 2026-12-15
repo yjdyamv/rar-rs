@@ -145,7 +145,7 @@ impl ArchiveWriter {
         self.apply(|archive| archive.add_redirect(name, redir_type, target))
     }
 
-    /// Add a link/copy redirect member using a named [`RedirectType`] and
+    /// Add a link/copy redirect member using a named [`crate::RedirectType`] and
     /// optional metadata.
     pub fn add_redirect_member(&mut self, member: RedirectMember<'_>) -> RarResult<()> {
         self.apply(|archive| {
