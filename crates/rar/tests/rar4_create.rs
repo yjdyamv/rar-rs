@@ -2403,13 +2403,13 @@ fn rar4_batch_matches_sequential_bytes() {
         )
         .expect("create");
         let mut entries: Vec<rar_rs::WriteEntry<'_>> = Vec::new();
-        entries.push(rar_rs::WriteEntry::File {
+        entries.push(rar_rs::WriteEntry::Path {
             path: &bin,
             name: None,
             options: ewo(3),
         });
         for (p, _) in &paths {
-            entries.push(rar_rs::WriteEntry::File {
+            entries.push(rar_rs::WriteEntry::Path {
                 path: p,
                 name: None,
                 options: ewo(5),
@@ -2428,13 +2428,13 @@ fn rar4_batch_matches_sequential_bytes() {
             .thread_count(rar_rs::ThreadCount::try_from(2).unwrap());
         let mut archive = ArchiveWriter::create_with(&mt2_arc, opts).expect("create");
         let mut entries: Vec<rar_rs::WriteEntry<'_>> = Vec::new();
-        entries.push(rar_rs::WriteEntry::File {
+        entries.push(rar_rs::WriteEntry::Path {
             path: &bin,
             name: None,
             options: ewo(3),
         });
         for (p, _) in &paths {
-            entries.push(rar_rs::WriteEntry::File {
+            entries.push(rar_rs::WriteEntry::Path {
                 path: p,
                 name: None,
                 options: ewo(5),
@@ -2520,7 +2520,7 @@ fn rar4_batch_multivolume_volumes_do_not_exceed_the_requested_size() {
     .expect("create");
     let entries: Vec<rar_rs::WriteEntry<'_>> = paths
         .iter()
-        .map(|p| rar_rs::WriteEntry::File {
+        .map(|p| rar_rs::WriteEntry::Path {
             path: p,
             name: None,
             options: ewo(0),

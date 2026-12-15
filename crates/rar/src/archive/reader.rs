@@ -274,7 +274,7 @@ impl ArchiveReader {
             .map(|stream| crate::StreamInfo {
                 owner_index: stream.owner_index,
                 name: stream.name.clone(),
-                data_size: stream.data_size,
+                compressed_size: stream.data_size,
                 unpacked_size: stream.unpacked_size,
                 method: stream.method,
                 dict_size_log: stream.dict_size_log,

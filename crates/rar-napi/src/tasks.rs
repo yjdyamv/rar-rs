@@ -144,7 +144,7 @@ impl PreparedEntries {
     for entry in &self.entries {
       match entry {
         PlannedEntry::File { path, name } => {
-          batch.push(rar_rs::WriteEntry::File {
+          batch.push(rar_rs::WriteEntry::Path {
             path,
             name: if name.is_empty() { None } else { Some(name) },
             options,

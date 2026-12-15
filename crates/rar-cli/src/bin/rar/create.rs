@@ -614,7 +614,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                 name: Some(&c.name),
             });
         } else {
-            write_entries.push(rar_rs::WriteEntry::File {
+            write_entries.push(rar_rs::WriteEntry::Path {
                 path: &c.path,
                 name: Some(&c.name),
                 options,

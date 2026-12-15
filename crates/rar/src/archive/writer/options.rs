@@ -15,7 +15,7 @@ use crate::version::ArchiveVersion;
 /// Shared progress slot so a [`WriterOptions`] value stays reusable and
 /// cloneable; the engine consumes a plain `FnMut`.
 type ProgressSlot = Arc<Mutex<Option<Box<dyn FnMut(u64, u64) + Send>>>>;
-type MemberProgressSlot = Arc<Mutex<Option<crate::write_progress::MemberProgressCallback>>>;
+type MemberProgressSlot = Arc<Mutex<Option<crate::WriteMemberProgressCallback>>>;
 type VolumeStartSlot = Arc<Mutex<Option<Box<dyn FnMut(u64) -> bool + Send>>>>;
 
 /// Display/cancel hooks shared by [`WriterOptions`] and [`AppendOptions`],
@@ -175,7 +175,7 @@ pub enum SolidMode {
     PerExtension,
 }
 
-/// Options used by [`ArchiveWriter::create_with`](crate::ArchiveWriter::create_with)(crate::ArchiveWriter::create_with).
+/// Options used by [`ArchiveWriter::create_with`](crate::ArchiveWriter::create_with).
 ///
 /// Fields are private to keep this additive API extensible. Builder calls do
 /// not perform I/O; all cross-field validation runs before staging is opened,

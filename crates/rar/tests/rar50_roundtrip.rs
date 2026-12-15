@@ -777,7 +777,7 @@ fn progress_callback_reports_exact_deltas_across_batch_files() {
         });
         let _ = rar.set_progress_callback(Some(cb));
         rar.add_batch(&[
-            rar_rs::WriteEntry::File {
+            rar_rs::WriteEntry::Path {
                 path: &small,
                 name: Some("small.bin"),
                 options: opts(5),
@@ -787,7 +787,7 @@ fn progress_callback_reports_exact_deltas_across_batch_files() {
                 data: &bytes,
                 options: opts(5),
             },
-            rar_rs::WriteEntry::File {
+            rar_rs::WriteEntry::Path {
                 path: &big,
                 name: Some("big.bin"),
                 options: opts(5),
@@ -1079,17 +1079,17 @@ fn batch_archive_matches_sequential_bytes() {
             path: &src_dir,
             name: Some("folder"),
         },
-        rar_rs::WriteEntry::File {
+        rar_rs::WriteEntry::Path {
             path: &small,
             name: None,
             options: opts(3),
         },
-        rar_rs::WriteEntry::File {
+        rar_rs::WriteEntry::Path {
             path: &big,
             name: Some("renamed.bin"),
             options: opts(3),
         },
-        rar_rs::WriteEntry::File {
+        rar_rs::WriteEntry::Path {
             path: &small,
             name: Some("copy.bin"),
             options: opts(1),
@@ -1224,7 +1224,7 @@ fn batch_large_member_uses_sequential_path() {
             data: &small,
             options: opts(3),
         },
-        rar_rs::WriteEntry::File {
+        rar_rs::WriteEntry::Path {
             path: &big,
             name: None,
             options: opts(3),
@@ -1282,7 +1282,7 @@ fn batch_large_file_matches_sequential_bytes() {
     let batch_path = dir.path().join("batch.rar");
     {
         let mut ar = ArchiveWriter::create(&batch_path).unwrap();
-        ar.add_batch(&[rar_rs::WriteEntry::File {
+        ar.add_batch(&[rar_rs::WriteEntry::Path {
             path: &big,
             name: None,
             options: opts(3),
@@ -1315,12 +1315,12 @@ fn batch_solid_falls_back_to_sequential() {
     std::fs::write(&a_path, &a).unwrap();
     std::fs::write(&b_path, &b).unwrap();
     let entries: Vec<rar_rs::WriteEntry<'_>> = vec![
-        rar_rs::WriteEntry::File {
+        rar_rs::WriteEntry::Path {
             path: &a_path,
             name: None,
             options: opts(3),
         },
-        rar_rs::WriteEntry::File {
+        rar_rs::WriteEntry::Path {
             path: &b_path,
             name: None,
             options: opts(3),

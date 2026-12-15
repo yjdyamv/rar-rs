@@ -58,8 +58,12 @@ where
     }
 }
 
-/// Per-member display callback: `(member, written, total)`.
-pub(crate) type MemberProgressCallback = Box<dyn FnMut(usize, u64, u64) + Send>;
+/// Per-member write-progress callback: `(batch_index, done, total)`.
+///
+/// Installed through
+/// [`ArchiveWriter::set_member_progress_callback`](crate::ArchiveWriter::set_member_progress_callback)
+/// or [`WriterOptions::with_member_progress`](crate::WriterOptions::with_member_progress).
+pub type WriteMemberProgressCallback = Box<dyn FnMut(usize, u64, u64) + Send>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ProgressReporter<'a>(pub(crate) &'a dyn WriteProgress);
@@ -90,7 +94,7 @@ impl ProgressReporter<'_> {
 /// compress a wave and by the single-threaded write-back loop.
 pub(crate) struct ProgressTracker {
     callback: Option<Box<dyn FnMut(u64, u64) + Send>>,
-    member_callback: Option<MemberProgressCallback>,
+    member_callback: Option<WriteMemberProgressCallback>,
     total: u64,
     /// A caller-supplied denominator wins over the automatic batch sum.
     total_fixed: bool,
@@ -122,14 +126,14 @@ impl ProgressTracker {
     /// batch position the writer uses for the aggregate stream. It is a
     /// display hook: the aggregate contract stays monotonic and
     /// operation-global.
-    pub(crate) fn set_member_callback(&mut self, callback: Option<MemberProgressCallback>) {
+    pub(crate) fn set_member_callback(&mut self, callback: Option<WriteMemberProgressCallback>) {
         self.member_callback = callback;
     }
 
     /// Take the installed display callback (used when the aggregate callback
     /// is replaced: the two hooks are independent, so the new tracker must
     /// inherit the display one).
-    pub(crate) fn take_member_callback(&mut self) -> Option<MemberProgressCallback> {
+    pub(crate) fn take_member_callback(&mut self) -> Option<WriteMemberProgressCallback> {
         self.member_callback.take()
     }
 

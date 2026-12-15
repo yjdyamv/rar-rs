@@ -319,8 +319,8 @@ pub struct StreamInfo {
     pub owner_index: usize,
     /// Stream name including the leading `:` (e.g. `:stream1`).
     pub name: String,
-    /// Packed (stored) size in bytes.
-    pub data_size: u64,
+    /// Packed (stored) size in bytes, matching [`ArchiveEntry::compressed_size`].
+    pub compressed_size: u64,
     /// Unpacked stream size in bytes.
     pub unpacked_size: u64,
     /// Compression method code (`0` = STORE).

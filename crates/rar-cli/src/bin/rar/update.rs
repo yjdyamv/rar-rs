@@ -498,7 +498,7 @@ fn cmd_update_freshen(
                         name: Some(&item.name),
                     });
                 } else {
-                    write_entries.push(rar_rs::WriteEntry::File {
+                    write_entries.push(rar_rs::WriteEntry::Path {
                         path: &item.path,
                         name: Some(&item.name),
                         options,

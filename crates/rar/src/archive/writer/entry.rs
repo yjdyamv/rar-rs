@@ -43,8 +43,9 @@ pub enum WriteEntry<'a> {
         /// Per-entry write options.
         options: EntryWriteOptions,
     },
-    /// A file or recursively traversed directory from disk.
-    File {
+    /// A filesystem file or directory from disk; directories are traversed
+    /// recursively.
+    Path {
         /// Source filesystem path.
         path: &'a Path,
         /// Optional archive member name override.
@@ -59,6 +60,31 @@ pub enum WriteEntry<'a> {
         /// Optional archive name override; the basename is used when omitted.
         name: Option<&'a str>,
     },
+}
+
+impl<'a> WriteEntry<'a> {
+    /// In-memory bytes with default options.
+    pub fn bytes(name: &'a str, data: &'a [u8]) -> Self {
+        Self::Bytes {
+            name,
+            data,
+            options: EntryWriteOptions::new(),
+        }
+    }
+
+    /// A filesystem path with default options and no name override.
+    pub fn path(path: &'a Path) -> Self {
+        Self::Path {
+            path,
+            name: None,
+            options: EntryWriteOptions::new(),
+        }
+    }
+
+    /// A directory header using the basename as its archive name.
+    pub fn directory(path: &'a Path) -> Self {
+        Self::Directory { path, name: None }
+    }
 }
 
 /// A link/copy redirect member to add with

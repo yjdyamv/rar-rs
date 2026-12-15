@@ -628,6 +628,47 @@ pub struct MarkOfTheWeb {
     /// (`ZoneId=`) is propagated, matching `-om` without the `1` modifier.
     pub all_fields: bool,
     /// Restrict propagation to these file extensions (lowercase, no
-    /// leading dot); `None` propagates to every extracted file.
+    /// leading dot); `None` propagates to every extracted file. Prefer
+    /// [`MarkOfTheWeb::extensions`], which normalizes names.
     pub extensions: Option<Vec<String>>,
+}
+
+impl MarkOfTheWeb {
+    /// Create the default policy: propagate only the security zone value to
+    /// every extracted file.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Select whether every Mark-of-the-Web field is copied.
+    #[must_use]
+    pub fn all_fields(mut self, all_fields: bool) -> Self {
+        self.all_fields = all_fields;
+        self
+    }
+
+    /// Restrict propagation to `extensions`, normalizing each entry by
+    /// trimming whitespace, stripping leading dots and lowercasing. Empty
+    /// entries are ignored.
+    #[must_use]
+    pub fn extensions<I, S>(mut self, extensions: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.extensions = Some(
+            extensions
+                .into_iter()
+                .map(|extension| {
+                    extension
+                        .as_ref()
+                        .trim()
+                        .trim_start_matches('.')
+                        .to_ascii_lowercase()
+                })
+                .filter(|extension| !extension.is_empty())
+                .collect(),
+        );
+        self
+    }
 }

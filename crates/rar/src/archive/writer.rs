@@ -226,7 +226,7 @@ impl ArchiveWriter {
                     data,
                     level: options.level().get(),
                 },
-                WriteEntry::File {
+                WriteEntry::Path {
                     path,
                     name,
                     options,
@@ -268,12 +268,12 @@ impl ArchiveWriter {
         self.with_archive(|archive| archive.set_progress_total(total))
     }
 
-    /// Install or clear the per-member write-progress callback.
-    ///
-    /// See [`rar_rs::ArchiveWriter::set_member_progress_callback`](crate::ArchiveWriter::set_member_progress_callback).
+    /// Install or clear the per-member write-progress callback:
+    /// `(batch_index, done, total)`. Fires out of order for parallel
+    /// compression and for zero-byte members.
     pub fn set_member_progress_callback(
         &mut self,
-        callback: Option<crate::write_progress::MemberProgressCallback>,
+        callback: Option<crate::WriteMemberProgressCallback>,
     ) -> RarResult<()> {
         self.with_archive(|archive| archive.set_member_progress_callback(callback))
     }

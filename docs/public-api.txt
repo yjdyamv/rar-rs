@@ -48,6 +48,7 @@ ThreadCount
 VerificationFailure
 VerificationReport
 WriteEntry
+WriteMemberProgressCallback
 WriteReport
 WriterOptions
 codec

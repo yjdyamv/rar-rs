@@ -1202,11 +1202,11 @@ pub fn list_technical(
             println!("{:>12}: {}", "Type", "NTFS alternate data stream");
             println!("{:>12}: {}", "Target", stream.name);
             println!("{:>12}: {}", "Size", stream.unpacked_size);
-            println!("{:>12}: {}", "Packed size", stream.data_size);
+            println!("{:>12}: {}", "Packed size", stream.compressed_size);
             println!(
                 "{:>12}: {}",
                 "Ratio",
-                ratio_percent(stream.unpacked_size, stream.data_size)
+                ratio_percent(stream.unpacked_size, stream.compressed_size)
             );
             println!("{:>12}: {}", "Attributes", ".B");
             if let Some(crc) = stream.crc32 {

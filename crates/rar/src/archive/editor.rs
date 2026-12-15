@@ -88,6 +88,11 @@ impl ArchiveEditor {
         }
     }
 
+    /// Path the archive was opened from.
+    pub fn path(&self) -> &Path {
+        &self.archive.path
+    }
+
     /// Iterate over all members in archive order.
     pub fn entries(&self) -> Entries<'_> {
         Entries::new(self.archive.catalog_token(), &self.archive.entries)

@@ -299,7 +299,7 @@ fn typed_batch_preserves_duplicates_and_order() {
             data: b"first",
             options: stored(),
         },
-        WriteEntry::File {
+        WriteEntry::Path {
             path: &source,
             name: Some("middle.txt"),
             options: stored(),

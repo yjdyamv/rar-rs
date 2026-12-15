@@ -36,7 +36,7 @@ fn main() {
         );
         let mut w =
             rar_rs::ArchiveWriter::create_with(&out, opts).map_err(|e| format!("create: {e}"))?;
-        w.add_batch(&[rar_rs::WriteEntry::File {
+        w.add_batch(&[rar_rs::WriteEntry::Path {
             path: Path::new(file),
             name: None,
             options: entry_opt,

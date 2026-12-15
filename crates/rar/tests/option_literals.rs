@@ -43,6 +43,15 @@ fn input_options_use_functional_update() {
         4,
         "thread count converts to the raw usize"
     );
+
+    let motw = MarkOfTheWeb::new()
+        .all_fields(true)
+        .extensions([" .JPG ", "png", ""]);
+    assert!(motw.all_fields);
+    assert_eq!(
+        motw.extensions,
+        Some(vec!["jpg".to_string(), "png".to_string()])
+    );
 }
 
 #[test]

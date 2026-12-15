@@ -153,6 +153,7 @@ pub use recovery::{
     repair_legacy_archive_path_with_password,
 };
 pub use version::ArchiveVersion;
+pub use write_progress::WriteMemberProgressCallback;
 
 /// Cross-crate plumbing for this repository's own front ends.
 ///

@@ -349,7 +349,7 @@ impl RarArchive {
     /// callback, it is a display hook rather than a monotonic total).
     pub fn set_member_progress_callback(
         &mut self,
-        callback: Option<crate::write_progress::MemberProgressCallback>,
+        callback: Option<crate::WriteMemberProgressCallback>,
     ) {
         let progress = self.progress.get_or_insert_with(|| {
             std::sync::Arc::new(std::sync::Mutex::new(ProgressTracker::new(None)))
