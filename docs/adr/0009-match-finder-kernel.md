@@ -92,7 +92,7 @@ syms=2238852  parse=918ms  huffman=44ms
 
 ## 原型测量（2026-11-14）
 
-`crates/rar/examples/matchspeed.rs` 的平表（2^20 桶，单候选 + 8 字节比较）
+`crates/rar/benches/matchspeed.rs` 的平表（2^20 桶，单候选 + 8 字节比较）
 纯匹配吞吐：d2d1.dll 18 ms / 360 MB/s，directml.dll 16 ms / 659 MB/s——匹配
 本身可以做到官方整条管线的 3–6×。
 

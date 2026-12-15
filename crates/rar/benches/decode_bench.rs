@@ -13,8 +13,8 @@
 //!
 //! Run:
 //! ```text
-//! cargo run --release --example decode_bench
-//! cargo run --release --example decode_bench -- --reps 20
+//! cargo bench --bench decode_bench
+//! cargo bench --bench decode_bench -- --reps 20
 //! ```
 use std::time::Instant;
 

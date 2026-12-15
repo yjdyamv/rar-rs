@@ -1,6 +1,6 @@
-//! Requires the `parallel` feature: cargo run --release --features parallel --example mtbench ...
+//! Requires the `parallel` feature: cargo bench --features parallel --bench mtbench ...
 //! MT (encode_chunked_mt) vs sequential (compress) — speed + ratio.
-//! Run:  cargo run --release --features parallel --example mtbench <kind> <size_mb> <level>
+//! Run:  cargo bench --features parallel --bench mtbench <kind> <size_mb> <level>
 use std::time::Instant;
 
 fn text_data(size: usize) -> Vec<u8> {

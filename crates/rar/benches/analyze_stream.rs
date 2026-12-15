@@ -1,6 +1,6 @@
 //! Dissect the symbol stream of a RAR5 archive member (WinRAR or ours).
 //!
-//! Usage: cargo run --release --features parallel --example analyze_stream -- <file.rar>...
+//! Usage: cargo bench --bench analyze_stream -- <file.rar>...
 //!
 //! Prints, per member: container info (method, dict, sizes), then a per-block
 //! table (block bytes, table symbols, literal/match/repeat/filter counts) and

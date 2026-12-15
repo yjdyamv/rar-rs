@@ -4,7 +4,7 @@
 //! to time only the encode; pass `writer` (default) for the full
 //! create + add_batch + finish.
 //!
-//! Run:  cargo run --release --features parallel --example clioverhead -- writer <file> <level> <threads> <out.rar>
+//! Run:  cargo bench --features parallel --bench clioverhead -- writer <file> <level> <threads> <out.rar>
 
 use std::path::Path;
 use std::time::Instant;

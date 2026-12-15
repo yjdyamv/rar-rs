@@ -9,7 +9,7 @@
 //! how the low-step MT output diverges from the sequential bytes at each
 //! thread count.
 //!
-//! Run: cargo run --release --features parallel --example mtwin [size_mb]
+//! Run: cargo bench --features parallel --bench mtwin [size_mb]
 use std::time::Instant;
 
 fn lcg(seed: &mut u64) -> u8 {

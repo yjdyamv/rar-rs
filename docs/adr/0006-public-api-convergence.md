@@ -31,7 +31,7 @@ An inventory of the current consumers:
 | ------------------------------------------------------ | ------------------------ |
 | `crates/rar-cli` (`rar r` verification, `rar cw`)      | 4                        |
 | `crates/rar-napi` (`test_archive`, `extract_archive`)  | 4                        |
-| `crates/rar/examples/bench.rs`                         | 2                        |
+| `crates/rar/benches/bench.rs`                          | 2                        |
 | `fuzz/`                                                | 2                        |
 | `crates/rar/tests/**` (byte-parity corpus)             | 23                       |
 | `crates/rar/src/**` (internal engine, role delegation) | 215                      |

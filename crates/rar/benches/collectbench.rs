@@ -5,7 +5,7 @@
 //! `PLAN.md` performance section).
 //!
 //! Requires the `parallel` feature.
-//! Run: cargo run --release --features parallel --example collectbench -- <file> <level> <threads>
+//! Run: cargo bench --features parallel --bench collectbench -- <file> <level> <threads>
 
 use std::time::Instant;
 

@@ -134,9 +134,13 @@ for the writer, `ExtractOptions::threads` for one extraction (both fall back to
 `set_cancel_flag` (deprecated) and `ArchiveWriter::set_progress_callback` remain
 for whole-command use.
 
-Runnable examples: `cargo run --example create_and_extract` (the ordinary create
-/ list / read / extract / verify flow) and `cargo run --example edit_and_repair`
-(editing, a recovery record, then repair and rebuild after damage).
+Runnable examples (short and focused):
+`cargo run --example create_and_extract` (create, list, read, extract),
+`cargo run --example edit_archive` (rename, delete, comment),
+`cargo run --example encrypted_archive` (password-protected archive), and
+`cargo run --example repair_archive` (recovery record and repair).
+Developer benchmark/probe harnesses live under `crates/rar/benches/` and run
+with `cargo bench --bench <name>`.
 
 Module map and design invariants: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

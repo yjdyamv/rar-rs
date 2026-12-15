@@ -1466,7 +1466,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   个单元测试中的往返类（`mt_tests::*`、`member_larger_than_shared_window_decodes`、`split_filter_records_decode_across_staging_boundaries`）覆盖正确性；性能对比必须用
   `--release` 且**交替跑两个二进制取最小值**，同机上单次运行抖动可达
   ±30%；仓库里能复现的解压基线是
-  `cargo run --release --example decode_bench`（自建语料、固定种子、打印 CRC32
+  `cargo bench --bench decode_bench`（自建语料、固定种子、打印 CRC32
   与 packed 比例，`--keep` 会把归档留在临时目录好交给官方 `UnRAR`
   对拍——官方的进程启动约 0.10 s，端到端比 `t`/`x`
   必须扣掉这个常数，否则会得出「官方更慢」的假结论）。
@@ -1563,7 +1563,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `V50: left (161, Some(14)) right (156, Some(14))`。同理**不许动步数预算记账**：
   `MAX_PARSE_STEPS_PER_POSITION` 只数非最长者的步，reach
   序列一变预算就变、字节就变。 实测：packed 字节逐位相同（4 语料 × 3 档的 packed
-  流 FNV 全等，`examples/ratiocheck.rs` 的 hash 列）， DP 阶段 −9.4%（wordtext
+  流 FNV 全等，`benches/ratiocheck.rs` 的 hash 列）， DP 阶段 −9.4%（wordtext
   m3）/ −9.6%（m5），端到端 wordtext m3 −8%、xml −6.4%、 dll-like −6.3%、x86syn
   −3.0%、text −1.4%、mixed/random 持平。
 - **并行提取必须给逐成员语义让路**：开了进度回调、或策略不是 `Abort` 时，

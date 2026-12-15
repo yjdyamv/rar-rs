@@ -189,7 +189,7 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
   `trace_stream` / `FilterSpec` / `EncodeOptions` / `DecoderState` 与 Huffman
   常量），crate 根再重导出 `encode` / `decode` / `decode_standalone` /
   `encode_chunked`（`parallel` 下 `EncoderState` / `encode_chunked_mt` 只在
-  `#[doc(hidden)] rar_rs::internal`）；`examples/` 两者都用。ADR 0003 决策 3
+  `#[doc(hidden)] rar_rs::internal`）；`benches/` 两者都用。ADR 0003 决策 3
   明确保留。
 - `codec/legacy/`、`codec/common/` — `pub(crate)`：老代编解码器与 PPMd；`lz.rs`
   （RAR20/RAR29 共享位读器、规范 Huffman、滑窗 history）、`encode_core.rs`

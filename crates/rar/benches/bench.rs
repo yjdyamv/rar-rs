@@ -1,6 +1,6 @@
 //! Compression benchmark — full archive-creation path (sample-probe + codec).
 //!
-//! Run:  cargo run --release --example bench [size_mb]
+//! Run:  cargo bench --bench bench [size_mb]
 
 use std::time::Instant;
 

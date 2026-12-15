@@ -47,29 +47,66 @@ libc = { workspace = true }
 [lints]
 workspace = true
 
-[[example]]
-name = "mtbench"
-required-features = ["parallel"]
+# Developer benchmarks and diagnostic probes. `examples/` is kept for short
+# user-facing examples; these harnesses are standalone (`harness = false`) and
+# run with `cargo bench --bench <name>`.
+[[bench]]
+name = "analyze_stream"
+harness = false
 
-[[example]]
-name = "ratiocheck"
-required-features = ["parallel"]
+[[bench]]
+name = "bench"
+harness = false
 
-[[example]]
-name = "mtprobe"
-required-features = ["parallel"]
-
-[[example]]
+[[bench]]
 name = "clioverhead"
+harness = false
 required-features = ["parallel"]
 
-[[example]]
+[[bench]]
 name = "collectbench"
+harness = false
+required-features = ["parallel"]
+
+[[bench]]
+name = "decode_bench"
+harness = false
+
+[[bench]]
+name = "hashprobe"
+harness = false
+
+[[bench]]
+name = "matchspeed"
+harness = false
+
+[[bench]]
+name = "mtbench"
+harness = false
+required-features = ["parallel"]
+
+[[bench]]
+name = "mtprobe"
+harness = false
 required-features = ["parallel"]
 
 # Uses `EncoderState` / `encode_chunked_mt`, both `parallel`-gated.
-[[example]]
+[[bench]]
 name = "mtwin"
+harness = false
 required-features = ["parallel"]
+
+[[bench]]
+name = "perfbench"
+harness = false
+
+[[bench]]
+name = "ratiocheck"
+harness = false
+required-features = ["parallel"]
+
+[[bench]]
+name = "solidcheck"
+harness = false
 
 

@@ -8,7 +8,7 @@
 //! path and the collector's fast mode (both must keep this near the
 //! baseline, not at the old full-parse cost).
 //!
-//! Run: cargo run --release --features parallel --example mtprobe <size_mb> <level>
+//! Run: cargo bench --features parallel --bench mtprobe <size_mb> <level>
 use std::time::Instant;
 
 fn random_data(size: usize) -> Vec<u8> {

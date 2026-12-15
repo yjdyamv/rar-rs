@@ -4,7 +4,7 @@
 //! with 8-byte compares can walk a file, to bound what a kernel rewrite can
 //! buy before we touch the production path.
 //!
-//! Usage: `cargo run --release --example matchspeed -- <file>`
+//! Usage: `cargo bench --bench matchspeed -- <file>`
 
 use std::time::Instant;
 

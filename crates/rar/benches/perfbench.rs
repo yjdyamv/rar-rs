@@ -22,7 +22,7 @@
 //! is the same data split into 4 members with `WriterOptions::solid_mode`.
 //!
 //! Run:
-//!   cargo run --release --example perfbench [--size-mb N] [--level L]
+//!   cargo bench --bench perfbench [--size-mb N] [--level L]
 //!        [--repeats R] [--only KIND[,KIND]] [--file PATH] [--no-solid]
 
 use std::path::{Path, PathBuf};

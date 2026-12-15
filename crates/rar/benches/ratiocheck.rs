@@ -3,7 +3,7 @@
 //! compression levels — the regression guard for collector/parse changes: ratios
 //! and hashes must stay put while speed may only improve.
 //!
-//! Run: cargo run --release --features parallel --example ratiocheck [mt_threads]
+//! Run: cargo bench --features parallel --bench ratiocheck [mt_threads]
 use std::time::Instant;
 
 fn lcg(seed: &mut u64) -> u8 {
