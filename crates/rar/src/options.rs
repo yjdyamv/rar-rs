@@ -129,6 +129,29 @@ mod tests {
     }
 
     #[test]
+    fn dictionary_size_parses_and_validates_winrar_specs() {
+        use super::DictionarySize;
+
+        assert_eq!(
+            DictionarySize::parse("64m").map(DictionarySize::bytes),
+            Some(64 * 1024 * 1024)
+        );
+        // RAR4's 64 KiB request clamps up to the RAR5 floor.
+        assert_eq!(
+            DictionarySize::parse("64k").map(DictionarySize::bytes),
+            Some(128 * 1024)
+        );
+        assert_eq!(DictionarySize::parse("3m"), None);
+        assert_eq!(DictionarySize::parse("abc"), None);
+        let parsed: DictionarySize = "4g".parse().unwrap();
+        assert_eq!(
+            parsed,
+            DictionarySize::try_from(4 * 1024 * 1024 * 1024).unwrap()
+        );
+        assert!("3m".parse::<DictionarySize>().is_err());
+    }
+
+    #[test]
     fn unpacked_size_budget_checks_total_and_overflow() {
         use super::{UnpackedLimitPhase, UnpackedSizeBudget};
 

@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use rar_rs::{
     AppendOptions, ArchiveReader, ArchiveVersion, ArchiveWriter, CompressionLevel, DictionarySize,
-    EntryWriteOptions, OpenOptions, RarError, ThreadCount, WriteEntry, WriterOptions,
+    EntryWriteOptions, OpenOptions, RarError, RedirectMember, RedirectType, ThreadCount,
+    WriteEntry, WriterOptions,
 };
 
 fn stored() -> EntryWriteOptions {
@@ -832,6 +833,32 @@ fn header_encrypted_volumes_roundtrip_a_member_wider_than_a_size_tier() {
     let mut reader = ArchiveReader::open_with(&path, OpenOptions::new().password("pw")).unwrap();
     let entry = reader.unique_entry("wide.bin").unwrap();
     assert_eq!(reader.read_entry(entry).unwrap(), payload);
+}
+
+#[test]
+fn redirect_member_builder_roundtrips_named_kind_and_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("link.rar");
+    let mut writer = ArchiveWriter::create(&path).unwrap();
+    writer
+        .add_redirect_member(
+            RedirectMember::new("lnk.txt", RedirectType::UnixSymlink, "target.txt")
+                .with_mtime(1_700_000_000, Some(123_000_000)),
+        )
+        .unwrap();
+    writer.finish().unwrap();
+
+    let reader = ArchiveReader::open(&path).unwrap();
+    let entry = reader
+        .entries()
+        .find(|entry| entry.name() == "lnk.txt")
+        .unwrap();
+    assert_eq!(
+        entry.redirect_type(),
+        Some((RedirectType::UnixSymlink, "target.txt".to_string()))
+    );
+    assert_eq!(entry.mtime(), 1_700_000_000);
+    assert_eq!(entry.mtime_ns(), Some(123_000_000));
 }
 
 /// Part number parsed out of a `....partN.rar` staging name.

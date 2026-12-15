@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use super::options::CompressionLevel;
+use crate::model::RedirectType;
 
 /// Per-entry options used by typed writer add methods.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,6 +59,52 @@ pub enum WriteEntry<'a> {
         /// Optional archive name override; the basename is used when omitted.
         name: Option<&'a str>,
     },
+}
+
+/// A link/copy redirect member to add with
+/// [`ArchiveWriter::add_redirect_member`](crate::ArchiveWriter::add_redirect_member).
+///
+/// The builder methods keep the optional metadata (declared size, mtime)
+/// self-describing instead of relying on positional `u64`/`u32` arguments.
+#[derive(Clone, Copy, Debug)]
+pub struct RedirectMember<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) kind: RedirectType,
+    pub(crate) target: &'a str,
+    pub(crate) size: u64,
+    pub(crate) mtime: u32,
+    pub(crate) mtime_ns: Option<u32>,
+}
+
+impl<'a> RedirectMember<'a> {
+    /// Create a redirect member with zero declared size and no timestamp.
+    pub fn new(name: &'a str, kind: RedirectType, target: &'a str) -> Self {
+        Self {
+            name,
+            kind,
+            target,
+            size: 0,
+            mtime: 0,
+            mtime_ns: None,
+        }
+    }
+
+    /// Set the declared unpacked size (the target file size for hard links;
+    /// 0 for symlinks and junctions).
+    #[must_use]
+    pub const fn with_size(mut self, size: u64) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Set the link's modification time (seconds since Unix epoch and
+    /// optional nanoseconds).
+    #[must_use]
+    pub const fn with_mtime(mut self, mtime: u32, mtime_ns: Option<u32>) -> Self {
+        self.mtime = mtime;
+        self.mtime_ns = mtime_ns;
+        self
+    }
 }
 
 /// Paths produced by a successfully committed writer transaction.

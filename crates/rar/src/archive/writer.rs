@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use super::{BatchEntry, RarArchive};
 use crate::error::{RarError, RarResult};
-pub use entry::{EntryWriteOptions, WriteEntry, WriteReport};
+pub use entry::{EntryWriteOptions, RedirectMember, WriteEntry, WriteReport};
 pub use options::{AppendOptions, CompressionLevel, SolidMode, ThreadCount, WriterOptions};
 
 /// A role-specific archive writer with explicit transactional commit.
@@ -144,6 +144,21 @@ impl ArchiveWriter {
     /// redirects after their data members, preserving archive order.
     pub fn add_redirect(&mut self, name: &str, redir_type: u64, target: &str) -> RarResult<()> {
         self.apply(|archive| archive.add_redirect(name, redir_type, target))
+    }
+
+    /// Add a link/copy redirect member using a named [`RedirectType`] and
+    /// optional metadata.
+    pub fn add_redirect_member(&mut self, member: RedirectMember<'_>) -> RarResult<()> {
+        self.apply(|archive| {
+            archive.add_redirect_with_time_and_size(
+                member.name,
+                member.kind.code(),
+                member.target,
+                member.size,
+                member.mtime,
+                member.mtime_ns,
+            )
+        })
     }
 
     /// Add a redirect member carrying the link's modification time (WinRAR

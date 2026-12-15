@@ -253,9 +253,33 @@ impl EditPlan {
     /// and a fresh CRC. RAR5 single-volume only; the member must not be part
     /// of a solid chain (see [`ArchiveEditor::member_is_replaceable`]).
     #[must_use]
-    pub fn replace(mut self, id: EntryId, data: Vec<u8>, mtime: u32, mtime_ns: u64) -> Self {
-        self.ops.push(EditOp::Replace(id, data, mtime, mtime_ns));
+    pub fn replace(
+        mut self,
+        id: EntryId,
+        data: impl Into<Vec<u8>>,
+        mtime: u32,
+        mtime_ns: u64,
+    ) -> Self {
+        self.ops
+            .push(EditOp::Replace(id, data.into(), mtime, mtime_ns));
         self
+    }
+
+    /// Queue an in-place content replacement whose modification time comes
+    /// from a [`std::time::SystemTime`] (converted to Unix seconds and
+    /// nanoseconds).
+    #[must_use]
+    pub fn replace_with_time(
+        self,
+        id: EntryId,
+        data: impl Into<Vec<u8>>,
+        mtime: std::time::SystemTime,
+    ) -> Self {
+        let duration = mtime
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = u32::try_from(duration.as_secs()).unwrap_or(u32::MAX);
+        self.replace(id, data, secs, u64::from(duration.subsec_nanos()))
     }
 
     /// Queue an archive-comment replacement; empty bytes remove the

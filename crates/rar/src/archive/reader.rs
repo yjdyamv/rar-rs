@@ -504,6 +504,11 @@ impl ArchiveReader {
         self.verify_ids_with_options(&ids, options)
     }
 
+    /// Verify only the listed member IDs with safe default limits.
+    pub fn verify_ids(&mut self, ids: &[EntryId]) -> RarResult<VerificationReport> {
+        self.verify_ids_with_options(ids, ExtractOptions::default())
+    }
+
     /// Verify only the listed member IDs (used by filtered `t` runs).
     pub fn verify_ids_with_options(
         &mut self,
@@ -637,6 +642,16 @@ impl ArchiveReader {
     /// the summed size of the **listed** members (so a filtered run still
     /// reaches 100%), and `Collect` records a failing member in
     /// [`ExtractionReport::failures`] instead of ending the run.
+    pub fn extract_ids(
+        &mut self,
+        ids: &[EntryId],
+        destination: impl AsRef<Path>,
+    ) -> RarResult<ExtractionReport> {
+        self.extract_ids_with_options(ids, destination, ExtractOptions::default())
+    }
+
+    /// Extract the listed member IDs with explicit options, returning what
+    /// was written and what the skip-existing policy left untouched.
     pub fn extract_ids_with_options(
         &mut self,
         ids: &[EntryId],

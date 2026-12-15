@@ -37,6 +37,8 @@ RarError
 RarResult
 ReconstructReport
 RecoveryRecord
+RedirectMember
+RedirectType
 RepairOutcome
 SalvageOptions
 ScanStrategy

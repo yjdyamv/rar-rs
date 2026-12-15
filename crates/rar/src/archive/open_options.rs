@@ -137,6 +137,13 @@ impl SalvageOptions {
         self
     }
 
+    /// Remove a previously configured password.
+    #[must_use]
+    pub fn without_password(mut self) -> Self {
+        self.password = None;
+        self
+    }
+
     /// Refuse an archive whose header key-derivation strength exceeds `max`.
     /// The ceiling is installed before the first header is decrypted, exactly
     /// like [`ArchiveReader::open_with`](crate::ArchiveReader::open_with).

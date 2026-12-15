@@ -1117,7 +1117,7 @@ pub fn list_technical(
         let (position, packed, fragment_crc) = view.fragment(&entry).expect("included above");
         println!("{:>12}: {}", "Name", entry_display_name(&entry));
         println!("{:>12}: {}", "Type", member_type_cell(&entry));
-        if let Some((_, target)) = entry.redirect() {
+        if let Some((_, target)) = entry.redirect_type() {
             println!("{:>12}: {target}", "Target");
         }
         if !entry.is_dir() {
@@ -1222,12 +1222,12 @@ pub fn list_technical(
 /// WinRAR's `Type:` cell: redirect members carry their link kind, other
 /// entries are files or directories.
 fn member_type_cell(entry: &EntryRef<'_>) -> &'static str {
-    match entry.redirect().map(|(redir_type, _)| redir_type) {
-        Some(1) => "Unix symbolic link",
-        Some(2) => "Windows symbolic link",
-        Some(3) => "NTFS junction point",
-        Some(4) => "Hard link",
-        Some(5) => "File copy",
+    match entry.redirect_type().map(|(kind, _)| kind) {
+        Some(rar_rs::RedirectType::UnixSymlink) => "Unix symbolic link",
+        Some(rar_rs::RedirectType::WindowsSymlink) => "Windows symbolic link",
+        Some(rar_rs::RedirectType::WindowsJunction) => "NTFS junction point",
+        Some(rar_rs::RedirectType::Hardlink) => "Hard link",
+        Some(rar_rs::RedirectType::FileCopy) => "File copy",
         _ if entry.is_dir() => "Directory",
         _ => "File",
     }

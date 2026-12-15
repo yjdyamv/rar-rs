@@ -58,6 +58,16 @@ impl DictionarySize {
         Ok(Self(MIN_DICTIONARY_BYTES << log))
     }
 
+    /// Parse a WinRAR `-md<size>[k|m|g]` size specification (no unit = MiB).
+    ///
+    /// Accepts the same range and power-of-two rule as [`parse_dict_size`],
+    /// including clamping `64k` up to the RAR5 128 KiB floor.
+    pub fn parse(spec: &str) -> Option<Self> {
+        let (log, bytes) = parse_dict_size(spec)?;
+        let bytes = bytes.or_else(|| log.map(|log| MIN_DICTIONARY_BYTES << log))?;
+        Self::try_from(bytes).ok()
+    }
+
     /// Return the dictionary size in bytes.
     pub const fn bytes(self) -> u64 {
         self.0
@@ -85,6 +95,15 @@ impl TryFrom<u64> for DictionarySize {
             )));
         }
         Ok(Self(value))
+    }
+}
+
+impl std::str::FromStr for DictionarySize {
+    type Err = RarError;
+
+    fn from_str(spec: &str) -> Result<Self, Self::Err> {
+        Self::parse(spec)
+            .ok_or_else(|| RarError::invalid_option(format!("invalid dictionary size: {spec}")))
     }
 }
 

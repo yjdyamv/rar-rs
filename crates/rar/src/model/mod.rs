@@ -6,9 +6,11 @@
 
 mod chunk;
 mod entry;
+mod redirect;
 
 pub use chunk::DataChunk;
 pub use entry::FileHeader;
+pub use redirect::RedirectType;
 // Only the unix/windows extraction paths interpret host attributes; a wasm
 // build drops the enum, the accessor and this re-export together.
 #[cfg(any(unix, windows))]
