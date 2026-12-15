@@ -901,6 +901,6 @@ impl ArchiveEditor {
     }
 
     fn resolve_id(&self, id: EntryId) -> RarResult<usize> {
-        id.resolve(&self.archive.entries, self.archive.catalog_token())
+        self.archive.entries.resolve(id)
     }
 }

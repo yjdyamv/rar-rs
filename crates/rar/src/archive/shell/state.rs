@@ -17,7 +17,7 @@ impl RarArchive {
             path,
             mode,
             finalize_started: false,
-            entries: Vec::new(),
+            entries: crate::engine::Catalog::new(),
             sfx_offset: 0,
             family: crate::detect::ArchiveFamily::Rar5Plus,
             archive_solid: false,
@@ -136,10 +136,9 @@ impl RarArchive {
     }
 
     /// Identity token of the current entry catalog (`0` until a catalog has
-    /// been built). [`EntryId`]s embed this token; see
-    /// [`ReadState::catalog_token`].
+    /// been built). [`EntryId`]s embed this token.
     pub(crate) fn catalog_token(&self) -> u64 {
-        self.read_ctx().catalog_token
+        self.entries.token()
     }
 
     /// Immutable access to the write-side state. Panics if not opened for writing.

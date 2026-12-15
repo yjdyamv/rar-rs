@@ -55,7 +55,7 @@ pub struct RarArchive {
     /// recovery record or patch the wrong offset): `RarArchive::close` and
     /// [`Drop`] both refuse to re-enter it.
     pub(crate) finalize_started: bool,
-    pub(crate) entries: Vec<EntryMetadata>,
+    pub(crate) entries: crate::engine::Catalog,
     /// The archive stream: a file, or any caller-provided seekable
     /// read/write sink (in-memory `Cursor` in tests, stdin/stdout for
     /// future `-si` support).

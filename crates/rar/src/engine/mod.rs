@@ -13,12 +13,15 @@
 
 use std::io::{Read, Seek, Write};
 
+mod catalog;
 mod ctx;
 mod discovery;
 mod entry;
 mod plan;
 mod state;
 
+pub(crate) use catalog::Catalog;
+pub use catalog::EntryId;
 pub(crate) use ctx::{
     CatalogOps, Engine, EngineState, HeaderCryptoOps, Parts, StreamOps, VolumeOps, WriteServices,
 };

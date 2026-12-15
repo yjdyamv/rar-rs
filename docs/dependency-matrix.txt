@@ -34,4 +34,4 @@ values             -> error
 version            -> (none)
 vint               -> (none)
 wire               -> crypto, format, recovery, vint
-(crate root)       -> codec, crypto, fs, recovery, time
+(crate root)       -> archive, codec, crypto, fs, recovery, time

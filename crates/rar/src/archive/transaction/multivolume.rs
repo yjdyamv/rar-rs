@@ -389,7 +389,8 @@ impl RarArchive {
             .map(|(_, e)| e.header.packed_size)
             .sum();
         let mut processed = 0u64;
-        for (idx, entry) in self.entries.clone().iter().enumerate() {
+        let entries = self.entries.to_vec();
+        for (idx, entry) in entries.iter().enumerate() {
             self.check_cancel()?;
             if self.progress.is_some() {
                 self.report_rewrite_progress(processed, total_bytes);

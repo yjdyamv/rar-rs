@@ -41,7 +41,7 @@ impl EngineState for RarArchive {
     fn parts(&mut self) -> Parts<'_> {
         Parts {
             read: &mut self.read,
-            entries: &mut self.entries,
+            entries: self.entries.as_slice(),
             stream: &mut self.stream,
             volume_paths: &self.volume_paths,
             password: self.password.as_deref(),
@@ -64,19 +64,19 @@ impl EngineState for RarArchive {
 
 impl CatalogOps for RarArchive {
     fn entries(&self) -> &[EntryMetadata] {
-        &self.entries
+        self.entries.as_slice()
     }
 
     fn clear_catalog(&mut self) {
-        self.entries.clear();
+        self.entries.clear_entries_preserving_ids();
     }
 
     fn replace_catalog(&mut self, entries: Vec<EntryMetadata>) {
-        self.entries = entries;
+        self.entries.replace_entries_preserving_ids(entries);
     }
 
     fn reset_catalog_token(&mut self) -> RarResult<()> {
-        RarArchive::reset_catalog_token(self)
+        self.entries.rotate_token()
     }
 
     fn push_entry(&mut self, entry: EntryMetadata) {

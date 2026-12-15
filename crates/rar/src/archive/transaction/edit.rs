@@ -142,7 +142,7 @@ impl RarArchive {
             }
             self.erase_archive_files()?;
             self.stream = None;
-            self.entries.clear();
+            self.entries.clear_entries_preserving_ids();
             self.read_ctx_mut().solid_state = None;
             self.read_ctx_mut().solid_decoded_through = -1;
             return Ok(EditSummary {

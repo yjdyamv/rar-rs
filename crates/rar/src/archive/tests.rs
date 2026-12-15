@@ -1097,7 +1097,7 @@ fn multivolume_create_store_roundtrip() {
     // Read back
     {
         let mut ar = RarArchive::open(&vols[0]).unwrap();
-        let entries = ar.entries.clone();
+        let entries = ar.entries.to_vec();
         assert_eq!(entries.len(), 2);
 
         assert_eq!(

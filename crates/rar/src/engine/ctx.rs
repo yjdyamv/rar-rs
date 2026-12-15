@@ -60,8 +60,9 @@ use super::{ArchiveStream, EntryMetadata, Mode, ReadState, WriteState};
 pub(crate) struct Parts<'a> {
     /// Read-side state; `None` when the archive is not open for reading.
     pub read: &'a mut Option<Box<ReadState>>,
-    /// The member catalog, in archive order.
-    pub entries: &'a mut Vec<EntryMetadata>,
+    /// The member catalog, in archive order (read-only through `Parts`; all
+    /// mutations go through `CatalogOps`).
+    pub entries: &'a [EntryMetadata],
     /// The underlying stream; `None` before one is opened.
     pub stream: &'a mut Option<Box<dyn ArchiveStream>>,
     /// Every volume of the set, in order.
@@ -120,7 +121,7 @@ pub(crate) trait CatalogOps {
     /// Replace the whole catalog (a scan publishes its result at once).
     fn replace_catalog(&mut self, entries: Vec<EntryMetadata>);
     /// Rotate the catalog identity token so previously issued [`EntryId`]s
-    /// are rejected (see [`ReadState::catalog_token`]).
+    /// are rejected (see [`Catalog`](crate::engine::Catalog)).
     ///
     /// [`EntryId`]: crate::EntryId
     fn reset_catalog_token(&mut self) -> RarResult<()>;

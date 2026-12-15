@@ -108,7 +108,7 @@ impl RarArchive {
             path,
             mode: Mode::Write,
             finalize_started: false,
-            entries: Vec::new(),
+            entries: crate::engine::Catalog::new(),
             sfx_offset: 0,
             family: if is_rar13 {
                 crate::detect::ArchiveFamily::Rar13To14

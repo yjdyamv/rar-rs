@@ -151,15 +151,6 @@ pub(crate) struct ReadState {
     /// simply stops. WinRAR prints `Unexpected end of archive` for it on `l`
     /// and exits 1, where exit 0 would read as a complete listing.
     pub catalog_truncated: bool,
-    /// Identity token of the current entry catalog (`0` until the first
-    /// catalog is built). [`EntryId`](crate::EntryId) values embed this
-    /// token plus the member's payload offset; each `open` mints a fresh
-    /// token and every successful edit rotates it again, so IDs from another
-    /// reader (or issued before the member set changed) are rejected as
-    /// stale. A quick-open catalog and the full scan of the same member set
-    /// keep the token: the payload offset resolves the entry across the
-    /// rescan reorder.
-    pub catalog_token: u64,
     /// Set by a salvage scan when it had to resync past a corrupt block. The
     /// damaged member never enters the catalog, so this is how `rar r` still
     /// reports the loss (and exits 3).
@@ -198,7 +189,6 @@ impl Default for ReadState {
             header_encrypted: false,
             catalog_complete: false,
             catalog_truncated: false,
-            catalog_token: 0,
             salvage_damaged: false,
             main_header_damaged: false,
             end_header_damaged: false,

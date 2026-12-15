@@ -383,7 +383,7 @@ fn erase_rar4_archive(archive: &mut RarArchive, deleted: usize) -> RarResult<Edi
         )));
     }
     commit_files(&parent, &base, &[], &retire)?;
-    archive.entries.clear();
+    archive.entries.clear_entries_preserving_ids();
     Ok(EditSummary {
         deleted,
         renamed: 0,
