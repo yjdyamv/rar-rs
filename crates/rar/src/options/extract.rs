@@ -37,11 +37,13 @@ use super::*;
 ///
 /// # Equality
 ///
-/// [`PartialEq`] compares every policy field but deliberately ignores
-/// [`on_progress`](Self::on_progress): closures are not comparable, and two
-/// runs configured identically except for their progress sink are the same
-/// policy. Use [`same_policy_as`](Self::same_policy_as) when the intent needs
-/// to be explicit in a test.
+/// [`PartialEq`] compares every policy field but deliberately ignores the
+/// execution hooks — [`on_progress`](Self::on_progress),
+/// [`on_member_bytes`](Self::on_member_bytes) and [`cancel`](Self::cancel):
+/// closures and cancellation flags are not part of the extraction policy, and
+/// two runs configured identically except for their sinks are the same policy.
+/// Use [`same_policy_as`](Self::same_policy_as) when the intent needs to be
+/// explicit in a test.
 #[derive(Clone)]
 pub struct ExtractOptions {
     /// Reject member names that could escape the destination directory
@@ -296,6 +298,11 @@ impl UnpackedSizeBudget {
 }
 
 impl ExtractOptions {
+    /// Create options with the safe defaults.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Default dictionary cap (`Some(4 GiB)`), like WinRAR, which refuses
     /// archives whose dictionary exceeds 4 GiB (RAR7) unless `-mdx<size>`
     /// raises the cap.
@@ -373,9 +380,10 @@ impl ExtractOptions {
 
     /// Whether `other` carries the same extraction policy as `self`.
     ///
-    /// Equivalent to `==` except that it says out loud that the progress
-    /// callback is not part of the comparison (see the type's notes on
-    /// equality).
+    /// Equivalent to `==`: the progress, member-bytes and cancellation hooks
+    /// are not part of the policy comparison (see the type's notes on
+    /// equality). This alias exists so that intent reads explicitly at the
+    /// call site.
     pub fn same_policy_as(&self, other: &Self) -> bool {
         self == other
     }

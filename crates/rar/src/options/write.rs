@@ -55,6 +55,13 @@ pub struct FilterOptions {
     pub delta_channels: Option<u8>,
 }
 
+impl FilterOptions {
+    /// Create the default policy: both filters in automatic mode.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
 /// Options controlling RAR archive creation.
 ///
 /// All fields default to the plain unencrypted single-volume create

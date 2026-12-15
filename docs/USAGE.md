@@ -139,7 +139,8 @@ writer.finish()?;
 `WriterOptions` 控制容器版本、固实、恢复记录、卷大小等；默认值对应 CLI
 的默认行为。版本字符串可用 `ArchiveVersion` 的 `FromStr` 解析（如
 `"v70".parse::<ArchiveVersion>()?`），字典大小用 `DictionarySize::parse("32m")`
-或 `"32m".parse::<DictionarySize>()?`，线程数通过
+或 `"32m".parse::<DictionarySize>()?`（v70 的非 2 次幂大小用
+`DictionarySize::parse_bytes("6m")`），线程数通过
 `ThreadCount::from(4)`（`0` / `ThreadCount::AUTOMATIC` 表示自动）。
 
 ## 加密归档
@@ -165,6 +166,10 @@ assert_eq!(data, b"private");
 # Ok(())
 # }
 ```
+
+空密码等同于未设置密码：`WriterOptions` / `AppendOptions` / `OpenOptions` /
+`SalvageOptions` 的 `password(...)` 会丢弃空字符串，可用 `Password::is_empty()`
+自行判断一个已持有的密码值。
 
 读不受信任的归档时可以给 `OpenOptions` / `ExtractOptions` 设
 `max_kdf_strength` 上限，避免恶意头字段把 CPU 拖在密钥派生上。
@@ -200,6 +205,9 @@ for entry in reader.entries() {
 - 时间：`modified_time` / `created_time` / `accessed_time` 返回
   `Option<SystemTime>`，自动归一化 RAR 1.3–4.x 的本地民用时间；需要原始字段时
   仍可用 `mtime()` / `ctime()` / `atime()`。
+- 成员还提供 `owner()` / `group()`、`blake2sp_hash()`（`-htb` 归档）和
+  `is_encrypted()`（覆盖 RAR 1.3–4.x 与 RAR5 成员载荷）；归档级
+  `headers_encrypted()` 覆盖 RAR4/RAR5 的 `-hp`。
 - 编辑已有归档时可调用
   `ArchiveEditor::save_archive_metadata(true)`（或
   `save_archive_metadata_with_time(true, time)`）在下次重写时保存/轮换 `-ams`

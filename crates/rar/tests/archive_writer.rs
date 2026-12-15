@@ -11,6 +11,54 @@ fn stored() -> EntryWriteOptions {
 }
 
 #[test]
+fn empty_password_options_mean_no_password() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, version) in [
+        ("rar5.rar", ArchiveVersion::V50),
+        ("rar4.rar", ArchiveVersion::V29),
+        ("rar13.rar", ArchiveVersion::V14),
+    ] {
+        let path = dir.path().join(name);
+        let options = WriterOptions::new().compression(version).password("");
+        let mut writer = ArchiveWriter::create_with(&path, options).unwrap();
+        writer.add_bytes("plain.txt", b"plain", stored()).unwrap();
+        writer.finish().unwrap();
+
+        let mut reader = ArchiveReader::open(&path).unwrap();
+        let id = reader.unique_entry("plain.txt").unwrap();
+        assert!(!reader.entry(id).unwrap().is_encrypted(), "{version}");
+        assert_eq!(reader.read_entry(id).unwrap(), b"plain", "{version}");
+    }
+
+    // Header encryption still refuses an empty password, not treating it as
+    // a one-byte key.
+    assert!(matches!(
+        ArchiveWriter::create_with(
+            dir.path().join("invalid.rar"),
+            WriterOptions::new().password("").encrypt_headers(true)
+        ),
+        Err(RarError::InvalidOption(_))
+    ));
+
+    // `OpenOptions::password("")` behaves exactly like no password on an
+    // encrypted archive (both report the missing-password category).
+    let secret = dir.path().join("secret.rar");
+    let mut writer = ArchiveWriter::create_with(
+        &secret,
+        WriterOptions::new().password("pw").encrypt_headers(true),
+    )
+    .unwrap();
+    writer.add_bytes("a.txt", b"a", stored()).unwrap();
+    writer.finish().unwrap();
+    let empty = ArchiveReader::open_with(&secret, OpenOptions::new().password(""))
+        .unwrap_err()
+        .code();
+    let none = ArchiveReader::open(&secret).unwrap_err().code();
+    assert_eq!(empty, none);
+    assert_eq!(empty, rar_rs::ErrorCode::Encrypted);
+}
+
+#[test]
 fn validated_value_types_enforce_boundaries_and_mappings() {
     assert_eq!(CompressionLevel::STORE.get(), 0);
     assert_eq!(CompressionLevel::NORMAL.get(), 3);

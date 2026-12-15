@@ -39,7 +39,7 @@ pub fn set_volume_comment_with_password(
     set_volume_comment_impl(
         path.as_ref(),
         comment,
-        (!password.expose().is_empty()).then_some(password.expose()),
+        (!password.is_empty()).then_some(password.expose()),
     )
 }
 

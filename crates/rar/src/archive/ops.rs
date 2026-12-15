@@ -99,9 +99,8 @@ impl RarArchive {
     /// Whether the archive's headers are encrypted (`-hp`).
     ///
     /// The catalog scan clears the cached flag after reading, so this falls
-    /// back to the format layer probing the container start: an `-hp` RAR5
-    /// archive always begins with a plaintext `ENCR` block. Legacy archives
-    /// report `false`.
+    /// back to the format layer's per-family signal: RAR 1.5–4.x from the
+    /// recorded main-header flag, RAR5 by probing the leading `ENCR` block.
     pub(crate) fn headers_encrypted(&self) -> bool {
         crate::format::shared::extract::open::probe_header_encryption(self)
     }

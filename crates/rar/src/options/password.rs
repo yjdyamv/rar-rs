@@ -23,9 +23,10 @@ use super::*;
 /// Equality is constant-time (`crypto::constant_time_eq`), so comparing options
 /// does not leak where two passwords first differ.
 ///
-/// There is no `Default`: an empty password is `None` everywhere in this
-/// crate, so a password value is only ever created from something a caller
-/// actually supplied.
+/// There is no `Default`. Options builders treat an empty password as no
+/// password (the same convention as WinRAR), so a [`Password`] stored in an
+/// option is always non-empty; a bare value may still be empty if constructed
+/// directly, which [`Password::is_empty`] reports.
 #[derive(Clone)]
 pub struct Password(Zeroizing<String>);
 
@@ -37,6 +38,14 @@ impl Password {
     #[must_use]
     pub fn expose(&self) -> &str {
         self.0.as_str()
+    }
+
+    /// Whether the password contains no bytes. Options builders treat an
+    /// empty value as "no password"; this accessor lets callers apply the same
+    /// rule to a value they already hold.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 

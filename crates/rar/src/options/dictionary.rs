@@ -61,11 +61,20 @@ impl DictionarySize {
     /// Parse a WinRAR `-md<size>[k|m|g]` size specification (no unit = MiB).
     ///
     /// Accepts the same range and power-of-two rule as [`parse_dict_size`],
-    /// including clamping `64k` up to the RAR5 128 KiB floor.
+    /// including clamping `64k` up to the RAR5 128 KiB floor. Use
+    /// [`Self::parse_bytes`] for the RAR7/v70 escape hatch that accepts a
+    /// non-power-of-two size such as `6m`.
     pub fn parse(spec: &str) -> Option<Self> {
         let (log, bytes) = parse_dict_size(spec)?;
         let bytes = bytes.or_else(|| log.map(|log| MIN_DICTIONARY_BYTES << log))?;
         Self::try_from(bytes).ok()
+    }
+
+    /// Parse a WinRAR-style size specification accepting any supported byte
+    /// count, including the non-power-of-two values only a RAR7/v70 byte
+    /// dictionary can carry (for example `6m`).
+    pub fn parse_bytes(spec: &str) -> Option<Self> {
+        parse_dict_bytes(spec).and_then(|bytes| Self::try_from(bytes).ok())
     }
 
     /// Return the dictionary size in bytes.
@@ -137,6 +146,10 @@ fn split_size_unit(s: &str) -> (&str, u64) {
 /// supported range for the v70 byte-dictionary header field.
 ///
 /// Returns `None` for empty, unparsable or out-of-range values.
+///
+/// Prefer [`DictionarySize::parse`] (or [`DictionarySize::parse_bytes`] for
+/// RAR7/v70) in application code; this raw tuple form is for callers mapping
+/// directly onto wire-level dictionary fields.
 pub fn parse_dict_size(s: &str) -> Option<(Option<u8>, Option<u64>)> {
     let s = s.trim();
     if s.is_empty() {

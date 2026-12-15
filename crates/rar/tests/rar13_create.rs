@@ -179,6 +179,10 @@ fn rar13_create_encrypted_members_require_the_password() {
     writer.finish().unwrap();
 
     let mut reader = ArchiveReader::open_with(&path, OpenOptions::new().password("pw")).unwrap();
+    assert!(
+        reader.entries().all(|entry| entry.is_encrypted()),
+        "RAR13 LHD_PASSWORD members must report is_encrypted()"
+    );
     let id = reader.unique_entry("secret.txt").unwrap();
     assert_eq!(reader.read_entry(id).unwrap(), text);
     let id = reader.unique_entry("stored.txt").unwrap();

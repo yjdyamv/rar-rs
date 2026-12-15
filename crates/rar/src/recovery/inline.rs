@@ -46,7 +46,7 @@ pub fn insert_volume_recovery_record_with_password(
     insert_volume_recovery_record_impl(
         path.as_ref(),
         percent,
-        (!password.expose().is_empty()).then_some(password.expose()),
+        (!password.is_empty()).then_some(password.expose()),
     )
 }
 

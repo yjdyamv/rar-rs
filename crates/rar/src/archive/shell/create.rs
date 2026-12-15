@@ -70,6 +70,7 @@ impl RarArchive {
         // (option validation, the record itself, the volume budget) agrees.
         opts.recovery_percent = opts.recovery_percent.filter(|percent| *percent > 0);
         opts.recovery_sectors = opts.recovery_sectors.filter(|sectors| *sectors > 0);
+        opts.password = opts.password.filter(|password| !password.is_empty());
         opts.validate()?;
         let is_rar4 = opts.compression.is_rar15_to40();
         let is_rar13 = opts.compression.is_rar13();

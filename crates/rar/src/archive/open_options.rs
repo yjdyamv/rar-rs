@@ -50,7 +50,7 @@ pub enum ScanStrategy {
 ///
 /// Fields are private so new options can be added without breaking struct
 /// literals. Configure values through the builder methods.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct OpenOptions {
     pub(crate) password: Option<Password>,
     pub(crate) scan_strategy: ScanStrategy,
@@ -69,9 +69,11 @@ impl OpenOptions {
     }
 
     /// Supply the password used to decrypt archive headers or member data.
+    /// An empty password clears the password (same as no password).
     #[must_use]
     pub fn password(mut self, password: impl Into<Password>) -> Self {
-        self.password = Some(password.into());
+        let password = password.into();
+        self.password = (!password.is_empty()).then_some(password);
         self
     }
 
@@ -131,9 +133,11 @@ impl SalvageOptions {
     }
 
     /// Supply the password used to decrypt archive headers or member data.
+    /// An empty password clears the password (same as no password).
     #[must_use]
     pub fn password(mut self, password: impl Into<Password>) -> Self {
-        self.password = Some(password.into());
+        let password = password.into();
+        self.password = (!password.is_empty()).then_some(password);
         self
     }
 

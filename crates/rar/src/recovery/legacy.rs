@@ -556,7 +556,7 @@ pub fn repair_legacy_archive_path_with_password(
     repair_legacy_archive_path_impl(
         src.as_ref(),
         dst.as_ref(),
-        (!password.expose().is_empty()).then_some(password.expose()),
+        (!password.is_empty()).then_some(password.expose()),
     )
 }
 

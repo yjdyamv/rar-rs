@@ -97,15 +97,19 @@ pub(crate) fn open_read_complete(cx: &mut dyn Engine) -> RarResult<()> {
 /// Whether the archive's headers are encrypted (`-hp`).
 ///
 /// The cached flag is authoritative when present, but a catalog scan clears
-/// it after reading, so this falls back to probing the container start: an
-/// `-hp` RAR5 archive always begins with a plaintext `ENCR` block. Legacy
-/// archives report `false`.
+/// it after reading, so this falls back to the per-family signal: RAR
+/// 1.5–4.x records `MHD_PASSWORD` from its main header, and an `-hp` RAR5
+/// archive always begins with a plaintext `ENCR` block (probed here). RAR
+/// 1.3/1.4 has no header encryption and reports `false`.
 pub(crate) fn probe_header_encryption(cx: &dyn Engine) -> bool {
     if cx.header_encryption() {
         return true;
     }
-    if cx.is_rar13_to40() {
+    if cx.is_rar13() {
         return false;
+    }
+    if cx.is_rar15_to40() {
+        return cx.read_ctx().legacy.header_encrypted;
     }
     let Ok(mut file) = File::open(cx.path()) else {
         return false;

@@ -127,13 +127,13 @@ impl ArchiveEntry {
 
     /// Whether this member's packed payload is encrypted.
     ///
-    /// RAR 1.5–4.x flags encrypted members with `FHD_PASSWORD` (0x0004) and
-    /// RAR 3+ also stores a per-file salt; RAR5 marks them with a per-file
-    /// encryption record in the extra area instead. Header-encrypted archives
-    /// (`-hp`) encrypt every header, but a member can still be unencrypted,
-    /// so this asks about the payload only.
+    /// RAR 1.3–4.x flags encrypted members with `LHD_PASSWORD`/`FHD_PASSWORD`
+    /// (0x0004), and RAR 3+ also stores a per-file salt; RAR5 marks them with a
+    /// per-file encryption record in the extra area instead. Header-encrypted
+    /// archives (`-hp`) encrypt every header, but a member can still be
+    /// unencrypted, so this asks about the payload only.
     pub fn is_encrypted(&self) -> bool {
-        if self.header.format_version == 4 {
+        if self.header.format_version == 3 || self.header.format_version == 4 {
             return self.header.flags & 0x0004 != 0;
         }
         crate::crypto::parse_encryption_extra(&self.header.extra_data)
@@ -152,9 +152,18 @@ impl ArchiveEntry {
         self.damaged
     }
 
-    /// CRC32 of the uncompressed content, if present.
+    /// Stored content checksum, if present: CRC32 for RAR5 and RAR 1.5–4.x,
+    /// the 16-bit rolling checksum in the low half for RAR 1.3/1.4.
     pub fn crc32(&self) -> Option<u32> {
         self.header.crc32_val
+    }
+
+    /// Stored BLAKE2sp content hash (writer `blake2(true)` / WinRAR `-htb`),
+    /// when the member header carries a hash record.
+    pub fn blake2sp_hash(&self) -> Option<[u8; 32]> {
+        (self.header.hash_type == 0)
+            .then_some(self.header.hash_value)
+            .flatten()
     }
 
     /// Human-readable compression method name ("Store", "Normal", etc.).
@@ -285,6 +294,11 @@ impl ArchiveEntry {
         self.header.owner.as_deref()
     }
 
+    /// Group record (OWNER extra) from the file header, when present.
+    pub fn group(&self) -> Option<&str> {
+        self.header.group.as_deref()
+    }
+
     /// Whether this member is part of a solid chain (shares the LZ window
     /// with its neighbours).
     pub fn comp_solid(&self) -> bool {
@@ -331,4 +345,58 @@ pub struct StreamInfo {
     pub dict_size_log: u8,
     /// Stored CRC32 over the decoded stream payload.
     pub crc32: Option<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ArchiveEntry;
+    use crate::model::FileHeader;
+
+    fn entry(header: FileHeader) -> ArchiveEntry {
+        ArchiveEntry {
+            header,
+            chunks: Vec::new(),
+            damaged: false,
+        }
+    }
+
+    #[test]
+    fn encryption_flag_covers_rar13_and_rar4_members() {
+        for format_version in [3, 4] {
+            let plain = entry(FileHeader {
+                format_version,
+                ..Default::default()
+            });
+            assert!(!plain.is_encrypted(), "format {format_version} plain");
+            let encrypted = entry(FileHeader {
+                format_version,
+                flags: 0x0004,
+                ..Default::default()
+            });
+            assert!(
+                encrypted.is_encrypted(),
+                "format {format_version} encrypted"
+            );
+        }
+    }
+
+    #[test]
+    fn owner_group_and_blake2sp_hash_are_exposed() {
+        let hash = [0x5a; 32];
+        let owned = entry(FileHeader {
+            owner: Some("alice".into()),
+            group: Some("staff".into()),
+            hash_type: 0,
+            hash_value: Some(hash),
+            ..Default::default()
+        });
+        assert_eq!(owned.owner(), Some("alice"));
+        assert_eq!(owned.group(), Some("staff"));
+        assert_eq!(owned.blake2sp_hash(), Some(hash));
+
+        let crc_only = entry(FileHeader::default());
+        assert_eq!(crc_only.owner(), None);
+        assert_eq!(crc_only.group(), None);
+        assert_eq!(crc_only.blake2sp_hash(), None);
+    }
 }

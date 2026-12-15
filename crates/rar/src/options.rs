@@ -144,12 +144,38 @@ mod tests {
         );
         assert_eq!(DictionarySize::parse("3m"), None);
         assert_eq!(DictionarySize::parse("abc"), None);
+        assert_eq!(
+            DictionarySize::parse_bytes("6m").map(DictionarySize::bytes),
+            Some(6 * 1024 * 1024)
+        );
+        assert_eq!(DictionarySize::parse_bytes("1k"), None);
         let parsed: DictionarySize = "4g".parse().unwrap();
         assert_eq!(
             parsed,
             DictionarySize::try_from(4 * 1024 * 1024 * 1024).unwrap()
         );
         assert!("3m".parse::<DictionarySize>().is_err());
+    }
+
+    #[test]
+    fn extract_options_equality_ignores_execution_hooks() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        let base = super::ExtractOptions::default();
+        let hooked = super::ExtractOptions::default()
+            .with_progress(|_, _| {})
+            .with_member_progress(|_, _, _| {})
+            .with_cancel(Arc::new(AtomicBool::new(false)));
+        assert_eq!(base, hooked);
+        assert!(base.same_policy_as(&hooked));
+        assert_ne!(
+            base,
+            super::ExtractOptions {
+                keep_broken: true,
+                ..base.clone()
+            }
+        );
     }
 
     #[test]
@@ -222,6 +248,8 @@ mod password_tests {
     #[test]
     fn empty_is_a_value_not_a_default() {
         assert_eq!(Password::from("").expose(), "");
+        assert!(Password::from("").is_empty());
+        assert!(!Password::from("x").is_empty());
         assert_ne!(Password::from(""), Password::from("x"));
     }
 }

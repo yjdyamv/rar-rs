@@ -181,12 +181,9 @@ impl ArchiveReader {
         path: impl AsRef<Path>,
         password: impl Into<crate::Password>,
     ) -> RarResult<Self> {
-        let password = password.into();
-        if password.expose().is_empty() {
-            Self::open(path)
-        } else {
-            Self::open_with(path, OpenOptions::new().password(password))
-        }
+        // `OpenOptions::password` treats an empty password as no password,
+        // matching `open`.
+        Self::open_with(path, OpenOptions::new().password(password))
     }
 
     /// Open a damaged archive without a password, tolerating corrupt
@@ -213,12 +210,8 @@ impl ArchiveReader {
         path: impl AsRef<Path>,
         password: impl Into<crate::Password>,
     ) -> RarResult<Self> {
-        let password = password.into();
-        if password.expose().is_empty() {
-            Self::open_salvage(path)
-        } else {
-            Self::open_salvage_with(path, SalvageOptions::new().password(password))
-        }
+        // An empty password is no password (`SalvageOptions::password`).
+        Self::open_salvage_with(path, SalvageOptions::new().password(password))
     }
 
     /// [`ArchiveReader::open_salvage`] with [`SalvageOptions`].
@@ -371,8 +364,8 @@ impl ArchiveReader {
 
     /// Cached scan-state view of header encryption (`-hp`).
     ///
-    /// Prefer [`Self::headers_encrypted`], which falls back to probing the
-    /// container when the scan has cleared this cache.
+    /// Prefer [`Self::headers_encrypted`], which also covers scans that
+    /// cleared this cache and legacy archives' main-header flag.
     #[deprecated(note = "use `headers_encrypted()` for the reliable check")]
     pub fn has_encrypted_headers(&self) -> bool {
         self.archive.header_encryption
@@ -612,10 +605,10 @@ impl ArchiveReader {
 
     /// Whether the archive's headers are encrypted (`-hp`).
     ///
-    /// The catalog scan clears the cached encryption state after reading, so
-    /// the engine falls back to probing the container start: an `-hp` RAR5
-    /// archive always begins with a plaintext `ENCR` block. Legacy archives
-    /// report `false`.
+    /// RAR 1.5–4.x reports the main-header `MHD_PASSWORD` flag recorded by
+    /// the scan; RAR5 probes for the leading plaintext `ENCR` block when the
+    /// scan has cleared its cached encryption state. RAR 1.3/1.4 has no
+    /// header encryption and reports `false`.
     pub fn headers_encrypted(&self) -> bool {
         self.archive.headers_encrypted()
     }

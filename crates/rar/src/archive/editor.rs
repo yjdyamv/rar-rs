@@ -85,12 +85,9 @@ impl ArchiveEditor {
         path: impl AsRef<Path>,
         password: impl Into<crate::Password>,
     ) -> RarResult<Self> {
-        let password = password.into();
-        if password.expose().is_empty() {
-            Self::open(path)
-        } else {
-            Self::open_with(path, OpenOptions::new().password(password))
-        }
+        // `OpenOptions::password` treats an empty password as no password,
+        // matching `open`.
+        Self::open_with(path, OpenOptions::new().password(password))
     }
 
     /// Path the archive was opened from.
@@ -190,40 +187,75 @@ impl ArchiveEditor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditOp {
     /// Delete the member identified by the ID (like `rar d`).
-    Delete(EntryId),
+    Delete {
+        /// Member to delete.
+        id: EntryId,
+    },
     /// Rename the member identified by the ID (like `rar rn`); a directory
     /// rename is expanded to its descendants.
-    Rename(EntryId, String),
+    Rename {
+        /// Member to rename.
+        id: EntryId,
+        /// New archive member name.
+        new_name: String,
+    },
     /// Mark the member identified by the ID as an old file version (WinRAR
     /// `-ver`): its RAR5 header gets a VERSION extra record with this number.
     /// RAR 1.5–4.x has no such record and rejects the op.
-    SetFileVersion(EntryId, u64),
+    SetFileVersion {
+        /// Member to mark.
+        id: EntryId,
+        /// Version number stored in the VERSION extra record.
+        version: u64,
+    },
     /// Replace the member's content in place (`Vec<u8>` plaintext, mtime
     /// seconds, mtime nanoseconds), like WinRAR's `u`/`f`: the member keeps
     /// its slot and name and its header is rebuilt with the new size and
     /// CRC. RAR5 only and single-volume; a member of a solid chain is
     /// repacked together with its chain.
-    Replace(EntryId, Vec<u8>, u32, u64),
+    Replace {
+        /// Member to replace.
+        id: EntryId,
+        /// New plaintext content.
+        data: Vec<u8>,
+        /// Modification time in Unix seconds.
+        mtime: u32,
+        /// Modification time nanoseconds.
+        mtime_ns: u64,
+    },
     /// Replace the archive comment (like `rar c`); empty bytes remove the
     /// existing comment. Only valid on single-volume archives.
-    SetComment(Vec<u8>),
+    SetComment {
+        /// New comment bytes; empty removes the existing comment.
+        comment: Vec<u8>,
+    },
     /// Set or clear the per-member (file) comment of the member identified by
     /// the ID (like `rar cf`). Empty bytes remove the member's existing
     /// comment. RAR 3.x/4.x only: the comment is a `CMT` sub-block carrying
     /// the member bit in its attributes, placed after the member data (RAR
     /// 1.5–2.9 nested it in the header instead).
-    SetMemberComment(EntryId, Vec<u8>),
+    SetMemberComment {
+        /// Member whose comment changes.
+        id: EntryId,
+        /// New comment bytes; empty removes the existing comment.
+        comment: Vec<u8>,
+    },
     /// Rebuild the inline recovery record protecting this percent of the
     /// archive (like `rar rr`; on RAR5 the strength is capped at 100). Only
-    /// valid on single-volume
-    /// archives. Without this op the record is rebuilt at its original
-    /// percentage when the archive had one.
-    SetRecovery(u8),
+    /// valid on single-volume archives. Without this op the record is rebuilt
+    /// at its original percentage when the archive had one.
+    SetRecovery {
+        /// Percentage of the protected prefix covered by parity (1–100).
+        percent: u8,
+    },
     /// Rebuild the inline recovery record with exactly this many parity
     /// sectors (like a legacy RAR4 `-rr<N>`; the record's native unit).
     /// Mutually exclusive with [`EditOp::SetRecovery`], and rejected for the
     /// formats whose record is sized by percent only (RAR5).
-    SetRecoverySectors(u32),
+    SetRecoverySectors {
+        /// Number of 512-byte parity sectors.
+        count: u32,
+    },
 }
 
 /// A sequence of structural edits applied to an [`ArchiveEditor`] in one
@@ -247,14 +279,17 @@ impl EditPlan {
     /// Queue a delete of the member identified by `id`.
     #[must_use]
     pub fn delete(mut self, id: EntryId) -> Self {
-        self.ops.push(EditOp::Delete(id));
+        self.ops.push(EditOp::Delete { id });
         self
     }
 
     /// Queue a rename of the member identified by `id`.
     #[must_use]
     pub fn rename(mut self, id: EntryId, new_name: impl Into<String>) -> Self {
-        self.ops.push(EditOp::Rename(id, new_name.into()));
+        self.ops.push(EditOp::Rename {
+            id,
+            new_name: new_name.into(),
+        });
         self
     }
 
@@ -264,7 +299,7 @@ impl EditPlan {
     /// editor rejects the op.
     #[must_use]
     pub fn set_file_version(mut self, id: EntryId, version: u64) -> Self {
-        self.ops.push(EditOp::SetFileVersion(id, version));
+        self.ops.push(EditOp::SetFileVersion { id, version });
         self
     }
 
@@ -281,8 +316,12 @@ impl EditPlan {
         mtime: u32,
         mtime_ns: u64,
     ) -> Self {
-        self.ops
-            .push(EditOp::Replace(id, data.into(), mtime, mtime_ns));
+        self.ops.push(EditOp::Replace {
+            id,
+            data: data.into(),
+            mtime,
+            mtime_ns,
+        });
         self
     }
 
@@ -305,7 +344,9 @@ impl EditPlan {
     /// existing comment (like `rar c`).
     #[must_use]
     pub fn set_comment(mut self, comment: impl Into<Vec<u8>>) -> Self {
-        self.ops.push(EditOp::SetComment(comment.into()));
+        self.ops.push(EditOp::SetComment {
+            comment: comment.into(),
+        });
         self
     }
 
@@ -313,7 +354,10 @@ impl EditPlan {
     /// (like `rar cf`); empty bytes remove the member's comment.
     #[must_use]
     pub fn set_member_comment(mut self, id: EntryId, comment: impl Into<Vec<u8>>) -> Self {
-        self.ops.push(EditOp::SetMemberComment(id, comment.into()));
+        self.ops.push(EditOp::SetMemberComment {
+            id,
+            comment: comment.into(),
+        });
         self
     }
 
@@ -321,7 +365,7 @@ impl EditPlan {
     /// on RAR5 the strength is capped at 100).
     #[must_use]
     pub fn set_recovery(mut self, percent: u8) -> Self {
-        self.ops.push(EditOp::SetRecovery(percent));
+        self.ops.push(EditOp::SetRecovery { percent });
         self
     }
 
@@ -331,7 +375,7 @@ impl EditPlan {
     /// percent only and reject it.
     #[must_use]
     pub fn set_recovery_sectors(mut self, count: u32) -> Self {
-        self.ops.push(EditOp::SetRecoverySectors(count));
+        self.ops.push(EditOp::SetRecoverySectors { count });
         self
     }
 
@@ -415,14 +459,19 @@ impl ArchiveEditor {
             std::collections::HashMap::new();
         for op in &plan.ops {
             match op {
-                EditOp::Delete(id) => deletes.push(self.resolve_id(*id)?),
-                EditOp::Rename(id, new_name) => {
+                EditOp::Delete { id } => deletes.push(self.resolve_id(*id)?),
+                EditOp::Rename { id, new_name } => {
                     renames.push((self.resolve_id(*id)?, new_name.clone()))
                 }
-                EditOp::SetFileVersion(id, version) => {
+                EditOp::SetFileVersion { id, version } => {
                     versions.push((self.resolve_id(*id)?, *version))
                 }
-                EditOp::Replace(id, data, mtime, mtime_ns) => {
+                EditOp::Replace {
+                    id,
+                    data,
+                    mtime,
+                    mtime_ns,
+                } => {
                     let idx = self.resolve_id(*id)?;
                     replacements.insert(
                         idx,
@@ -433,7 +482,7 @@ impl ArchiveEditor {
                         },
                     );
                 }
-                EditOp::SetComment(bytes) => {
+                EditOp::SetComment { comment: bytes } => {
                     if comment.is_some() {
                         return Err(RarError::invalid_option(
                             "an edit plan can carry only one comment change",
@@ -441,12 +490,12 @@ impl ArchiveEditor {
                     }
                     comment = Some(bytes.clone());
                 }
-                EditOp::SetMemberComment(_, _) => {
+                EditOp::SetMemberComment { .. } => {
                     return Err(RarError::unsupported(
                         "per-member comments are only supported for RAR 1.5-4.x archives",
                     ));
                 }
-                EditOp::SetRecovery(percent) => {
+                EditOp::SetRecovery { percent } => {
                     if force_rr.is_some() {
                         return Err(RarError::invalid_option(
                             "an edit plan can carry only one recovery-record change",
@@ -463,7 +512,7 @@ impl ArchiveEditor {
                     }
                     force_rr = Some(*percent);
                 }
-                EditOp::SetRecoverySectors(_) => {
+                EditOp::SetRecoverySectors { .. } => {
                     // Parity sectors are the legacy RAR4 record's native unit;
                     // a RAR5 record is sized by percent, so an exact count
                     // would otherwise be dropped silently.
@@ -509,25 +558,25 @@ impl ArchiveEditor {
         let mut member_comments: Vec<(usize, Option<Vec<u8>>)> = Vec::new();
         for op in plan.ops() {
             match op {
-                EditOp::Delete(id) => deletes.push(self.resolve_id(*id)?),
-                EditOp::Rename(id, new_name) => {
+                EditOp::Delete { id } => deletes.push(self.resolve_id(*id)?),
+                EditOp::Rename { id, new_name } => {
                     // Resolve against the catalog like the RAR5 path: a
                     // stale ID fails the whole plan before any rewrite.
                     renames.push((self.resolve_id(*id)?, new_name.clone()));
                 }
-                EditOp::SetFileVersion(_, _) => {
+                EditOp::SetFileVersion { .. } => {
                     // RAR 1.5–4.x has no VERSION extra record: WinRAR keeps
                     // versions in the member name there.
                     return Err(RarError::unsupported(
                         "file versions are only supported for RAR5 archives; RAR 1.5-4.x keeps ;N in the name",
                     ));
                 }
-                EditOp::Replace(_, _, _, _) => {
+                EditOp::Replace { .. } => {
                     return Err(RarError::unsupported(
                         "in-place member replacement is only supported for RAR5 archives",
                     ));
                 }
-                EditOp::SetComment(bytes) => {
+                EditOp::SetComment { comment: bytes } => {
                     if comment.is_some() {
                         return Err(RarError::invalid_option(
                             "an edit plan can carry only one comment change",
@@ -535,7 +584,7 @@ impl ArchiveEditor {
                     }
                     comment = Some(bytes.clone());
                 }
-                EditOp::SetMemberComment(id, bytes) => {
+                EditOp::SetMemberComment { id, comment: bytes } => {
                     // Empty bytes clear the member's comment; both the
                     // non-solid rebuild and the solid repack honour the
                     // override (see `edit_rar4`).
@@ -547,7 +596,7 @@ impl ArchiveEditor {
                     };
                     member_comments.push((idx, value));
                 }
-                EditOp::SetRecovery(percent) => {
+                EditOp::SetRecovery { percent } => {
                     if force_rr.is_some() || force_sectors.is_some() {
                         return Err(RarError::invalid_option(
                             "an edit plan can carry only one recovery-record change",
@@ -560,7 +609,7 @@ impl ArchiveEditor {
                     }
                     force_rr = Some(*percent);
                 }
-                EditOp::SetRecoverySectors(count) => {
+                EditOp::SetRecoverySectors { count } => {
                     if force_rr.is_some() || force_sectors.is_some() {
                         return Err(RarError::invalid_option(
                             "an edit plan can carry only one recovery-record change",

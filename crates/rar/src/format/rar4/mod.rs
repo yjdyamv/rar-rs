@@ -144,6 +144,9 @@ pub(crate) struct Rar4VolumeScan {
     /// The main header of the first volume carried MHD_NEWNUMBERING (a
     /// `.partN.rar` legacy set).
     pub new_numbering: bool,
+    /// A volume main header carried MHD_PASSWORD: every later block header is
+    /// encrypted (`-hp`).
+    pub header_encrypted: bool,
     /// The main header of the first volume carried MHD_VOLUME: the container
     /// is a volume set, whether or not every part is on disk.
     pub volume_set: bool,
@@ -278,6 +281,7 @@ impl Rar4VolumeScan {
                         && !block.damaged
                     {
                         header_encrypted = true;
+                        self.header_encrypted = true;
                         let Some(password) = password else {
                             return Err(RarError::encrypted(
                                 "RAR4: header-encrypted archive, a password is required to list it",

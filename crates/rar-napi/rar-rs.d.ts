@@ -136,8 +136,8 @@ export declare function createArchive(
 /**
  * Append entries to an existing archive.
  *
- * Single-volume only: appending to a multi-volume set is refused, like the
- * official tool. Rejects with {@link RarError}.
+ * Works for RAR5 and legacy RAR 1.5–4.x archives; a multi-volume set is
+ * rebuilt as a whole. Rejects with {@link RarError}.
  */
 export declare function appendEntries(
   opts: AppendArchiveOptions,

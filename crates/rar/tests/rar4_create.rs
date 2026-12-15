@@ -1287,6 +1287,10 @@ fn create_rar4_header_encrypted_roundtrip() {
     // Read back with the correct password.
     let mut archive =
         ArchiveReader::open_with(&arc, OpenOptions::new().password("hunter2")).expect("reopen");
+    assert!(
+        archive.headers_encrypted(),
+        "RAR4 -hp must report encrypted headers"
+    );
     assert_eq!(
         archive
             .read_entry(archive.unique_entry("top-secret.txt").unwrap())

@@ -1393,7 +1393,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   也擦、`Drop` 也擦；`Debug` 打印 `<redacted>`，**故意不实现
   `Display`**；`Deref<Target = str>` 只为让 `options.password.as_deref()`
   这类既有调用点继续编译，真要正文走 `expose()`（好 grep）。`PartialEq` 用
-  `crypto::constant_time_eq`。**新增字段或新入口时别再退回
+  `crypto::constant_time_eq`。空密码在选项 builder / shell 入口统一折叠为
+  `None`（`Password::is_empty`），绝不能让 `Some("")` 进入加密分支。
+  **新增字段或新入口时别再退回
   `String`**：那等于把「随手 clone 一份、`{:?}` 打进日志、drop
   后堆里还留着」重新引进来。 argv（`-p<值>`）、调用方自己的 `String`、绑定侧 JS
   堆里的副本都在本类型之外， 文档不许承诺擦掉它们。

@@ -22,7 +22,9 @@ impl RarArchive {
             family: crate::detect::ArchiveFamily::Rar50Plus,
             archive_solid: false,
             stream: None,
-            password,
+            // Empty is no password everywhere: keep that invariant on the
+            // shell so read/write paths never see `Some("")` as encryption.
+            password: password.filter(|password| !password.is_empty()),
             header_encryption: false,
             kdf_strength: crate::options::DEFAULT_KDF_STRENGTH,
             archive_encr: None,
@@ -318,7 +320,6 @@ impl RarArchive {
         self.progress_member = 0;
     }
 
-    /// Save (\(-ams\)) or drop the archive metadata record while appending.
     /// Install the `-vp` hook: called with the 1-based number of the next
     /// volume right before a multi-volume write starts it.
     pub(crate) fn set_volume_start_callback(

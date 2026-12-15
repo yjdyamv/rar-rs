@@ -91,7 +91,7 @@ pub fn reconstruct_archive_path_with_password(
     reconstruct_archive_path_impl(
         src.as_ref(),
         dst.as_ref(),
-        (!password.expose().is_empty()).then_some(password.expose()),
+        (!password.is_empty()).then_some(password.expose()),
     )
 }
 

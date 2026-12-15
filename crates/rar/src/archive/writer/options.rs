@@ -353,9 +353,11 @@ impl WriterOptions {
     }
 
     /// Set the password used for member and optional header encryption.
+    /// An empty password clears the password (same as no password).
     #[must_use]
     pub fn password(mut self, password: impl Into<Password>) -> Self {
-        self.password = Some(password.into());
+        let password = password.into();
+        self.password = (!password.is_empty()).then_some(password);
         self
     }
 
@@ -799,9 +801,11 @@ impl AppendOptions {
     }
 
     /// Set the password used to open and append encrypted archives.
+    /// An empty password clears the password (same as no password).
     #[must_use]
     pub fn password(mut self, password: impl Into<Password>) -> Self {
-        self.password = Some(password.into());
+        let password = password.into();
+        self.password = (!password.is_empty()).then_some(password);
         self
     }
 
