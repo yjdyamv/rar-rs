@@ -48,6 +48,19 @@ pub(crate) fn checked_optional_js_usize(value: Option<f64>, field: &str) -> Resu
   )
 }
 
+/// Fill one optional builder field without repeating a five-line `if let`
+/// for every option.
+trait WriterOptionsExt: Sized {
+  fn apply_if_some<T>(self, value: Option<T>, apply: impl FnOnce(Self, T) -> Self) -> Self {
+    match value {
+      Some(value) => apply(self, value),
+      None => self,
+    }
+  }
+}
+
+impl WriterOptionsExt for rar_rs::WriterOptions {}
+
 impl CreateArchiveOptions {
   pub(crate) fn level(&self) -> Result<u8> {
     checked_js_integer(self.level.unwrap_or(3.0), "level", 0, 5).map(|value| value as u8)
@@ -178,58 +191,27 @@ impl CreateArchiveOptions {
       .time_precision_seconds(self.time_precision_seconds.unwrap_or(false))
       .save_owner(self.save_owner.unwrap_or(false))
       .save_streams(self.save_streams.unwrap_or(false));
-    let opts = if let Some(pw) = password.filter(|pw| !pw.is_empty()) {
+    let opts = opts.apply_if_some(password.filter(|pw| !pw.is_empty()), |opts, pw| {
       opts.password(pw)
-    } else {
-      opts
-    };
-    let opts = if let Some(strength) = kdf_strength {
-      opts.kdf_strength(strength)
-    } else {
-      opts
-    };
-    let opts = if let Some(percent) = recovery_percent {
-      opts.recovery_percent(percent)
-    } else {
-      opts
-    };
-    let opts = if let Some(sectors) = recovery_sectors {
-      opts.recovery_sectors(sectors)
-    } else {
-      opts
-    };
-    let opts = if let Some(count) = recovery_volume_count {
-      opts.recovery_volume_count(count)
-    } else {
-      opts
-    };
-    let opts = if let Some(percent) = recovery_volumes_percent {
-      opts.recovery_volumes_percent(percent)
-    } else {
-      opts
-    };
-    let opts = if let Some(size) = volume_size {
-      opts.volume_size(size)
-    } else {
-      opts
-    };
-    let opts = if let Some(size) = dictionary {
-      opts.dictionary_size(size)
-    } else {
-      opts
-    };
-    let opts = if let Some(version) = compression {
-      opts.compression(version)
-    } else {
-      opts
-    };
-    let opts = if let Some(threads) = threads {
-      opts.thread_count(
+    });
+    let opts = opts.apply_if_some(kdf_strength, |opts, value| opts.kdf_strength(value));
+    let opts = opts.apply_if_some(recovery_percent, |opts, value| opts.recovery_percent(value));
+    let opts = opts.apply_if_some(recovery_sectors, |opts, value| opts.recovery_sectors(value));
+    let opts = opts.apply_if_some(recovery_volume_count, |opts, value| {
+      opts.recovery_volume_count(value)
+    });
+    let opts = opts.apply_if_some(recovery_volumes_percent, |opts, value| {
+      opts.recovery_volumes_percent(value)
+    });
+    let opts = opts.apply_if_some(volume_size, |opts, value| opts.volume_size(value));
+    let opts = opts.apply_if_some(dictionary, |opts, value| opts.dictionary_size(value));
+    let opts = opts.apply_if_some(compression, |opts, value| opts.compression(value));
+    let opts = match threads {
+      Some(threads) => opts.thread_count(
         rar_rs::ThreadCount::try_from(threads)
           .map_err(|err| Error::new(Status::InvalidArg, format!("{err}")))?,
-      )
-    } else {
-      opts
+      ),
+      None => opts,
     };
     Ok(opts)
   }
