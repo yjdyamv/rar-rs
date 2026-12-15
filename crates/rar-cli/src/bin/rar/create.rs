@@ -258,10 +258,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         opts
     };
     let opts = if let Some(threads) = args.threads {
-        opts.thread_count(
-            rar_rs::ThreadCount::try_from(threads)
-                .map_err(|e| CliError::from(e).context("threads"))?,
-        )
+        opts.thread_count(rar_rs::ThreadCount::from(threads))
     } else {
         opts
     };

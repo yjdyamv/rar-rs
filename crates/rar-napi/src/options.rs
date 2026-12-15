@@ -206,13 +206,9 @@ impl CreateArchiveOptions {
     let opts = opts.apply_if_some(volume_size, |opts, value| opts.volume_size(value));
     let opts = opts.apply_if_some(dictionary, |opts, value| opts.dictionary_size(value));
     let opts = opts.apply_if_some(compression, |opts, value| opts.compression(value));
-    let opts = match threads {
-      Some(threads) => opts.thread_count(
-        rar_rs::ThreadCount::try_from(threads)
-          .map_err(|err| Error::new(Status::InvalidArg, format!("{err}")))?,
-      ),
-      None => opts,
-    };
+    let opts = opts.apply_if_some(threads, |opts, threads| {
+      opts.thread_count(rar_rs::ThreadCount::from(threads))
+    });
     Ok(opts)
   }
 }

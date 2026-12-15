@@ -33,12 +33,13 @@ pub fn set_volume_comment(path: impl AsRef<Path>, comment: &[u8]) -> RarResult<(
 pub fn set_volume_comment_with_password(
     path: impl AsRef<Path>,
     comment: &[u8],
-    password: &str,
+    password: impl Into<crate::Password>,
 ) -> RarResult<()> {
+    let password = password.into();
     set_volume_comment_impl(
         path.as_ref(),
         comment,
-        (!password.is_empty()).then_some(password),
+        (!password.expose().is_empty()).then_some(password.expose()),
     )
 }
 

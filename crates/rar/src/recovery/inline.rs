@@ -40,12 +40,13 @@ pub fn insert_volume_recovery_record(path: impl AsRef<Path>, percent: u8) -> Rar
 pub fn insert_volume_recovery_record_with_password(
     path: impl AsRef<Path>,
     percent: u8,
-    password: &str,
+    password: impl Into<crate::Password>,
 ) -> RarResult<()> {
+    let password = password.into();
     insert_volume_recovery_record_impl(
         path.as_ref(),
         percent,
-        (!password.is_empty()).then_some(password),
+        (!password.expose().is_empty()).then_some(password.expose()),
     )
 }
 

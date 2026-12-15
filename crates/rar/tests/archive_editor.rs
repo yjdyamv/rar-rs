@@ -1699,4 +1699,8 @@ fn reader_password_shortcut_matches_open_with() {
 
     assert!(ArchiveReader::open_with_password(&path, "").is_ok());
     assert!(ArchiveReader::open_with_password(&path, "unused").is_ok());
+    assert!(
+        ArchiveReader::open_with_password(&path, rar_rs::Password::from("unused")).is_ok(),
+        "a Password value is accepted directly"
+    );
 }

@@ -144,14 +144,12 @@ impl ThreadCount {
     }
 }
 
-impl TryFrom<usize> for ThreadCount {
-    type Error = RarError;
-
-    fn try_from(value: usize) -> Result<Self, Self::Error> {
+impl From<usize> for ThreadCount {
+    fn from(value: usize) -> Self {
         // No upper cap: the worker pool clamps to the host's available
         // parallelism (see `parallel::build_pool`), so a count above the core
         // count is harmless rather than invalid.
-        Ok(Self(value))
+        Self(value)
     }
 }
 

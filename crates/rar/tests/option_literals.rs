@@ -39,7 +39,7 @@ fn input_options_use_functional_update() {
     assert_eq!(entry.level(), CompressionLevel::GOOD);
     assert_eq!(u8::from(CompressionLevel::GOOD), 4);
     assert_eq!(
-        usize::from(ThreadCount::try_from(4).unwrap()),
+        usize::from(ThreadCount::from(4)),
         4,
         "thread count converts to the raw usize"
     );

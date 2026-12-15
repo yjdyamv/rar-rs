@@ -85,12 +85,13 @@ pub fn reconstruct_archive_path(
 pub fn reconstruct_archive_path_with_password(
     src: impl AsRef<Path>,
     dst: impl AsRef<Path>,
-    password: &str,
+    password: impl Into<crate::Password>,
 ) -> RarResult<ReconstructReport> {
+    let password = password.into();
     reconstruct_archive_path_impl(
         src.as_ref(),
         dst.as_ref(),
-        (!password.is_empty()).then_some(password),
+        (!password.expose().is_empty()).then_some(password.expose()),
     )
 }
 

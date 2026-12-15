@@ -70,10 +70,10 @@ fn validated_value_types_enforce_boundaries_and_mappings() {
     assert!(DictionarySize::try_from(max + 1).is_err());
 
     assert_eq!(ThreadCount::AUTOMATIC.get(), 0);
-    assert_eq!(ThreadCount::try_from(64).unwrap().get(), 64);
+    assert_eq!(ThreadCount::from(64).get(), 64);
     // No upper cap: a count above the core count is clamped by the worker pool,
     // not refused here.
-    assert_eq!(ThreadCount::try_from(1000).unwrap().get(), 1000);
+    assert_eq!(ThreadCount::from(1000).get(), 1000);
 }
 
 #[test]

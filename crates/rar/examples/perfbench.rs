@@ -325,7 +325,7 @@ fn time_archive(
         };
         let mut opts = rar_rs::WriterOptions::default().solid_mode(mode);
         if let Some(n) = threads {
-            opts = opts.thread_count(rar_rs::ThreadCount::try_from(n).expect("threads"));
+            opts = opts.thread_count(rar_rs::ThreadCount::from(n));
         }
         let mut ar = rar_rs::ArchiveWriter::create_with(&path, opts).expect("create");
         let entry_opts = rar_rs::EntryWriteOptions::new()

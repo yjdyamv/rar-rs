@@ -215,7 +215,7 @@ fn large_streamed_delta_filter_roundtrips() {
             &arc,
             WriterOptions::default()
                 .solid_mode(rar_rs::SolidMode::Continuous)
-                .thread_count(rar_rs::ThreadCount::try_from(2usize).unwrap()),
+                .thread_count(rar_rs::ThreadCount::from(2usize)),
         )
         .unwrap();
         rar.add_path(&a, opts).unwrap();
@@ -282,7 +282,7 @@ fn large_streamed_x86_filter_roundtrips() {
             &arc,
             WriterOptions::default()
                 .solid_mode(rar_rs::SolidMode::Continuous)
-                .thread_count(rar_rs::ThreadCount::try_from(2usize).unwrap()),
+                .thread_count(rar_rs::ThreadCount::from(2usize)),
         )
         .unwrap();
         rar.add_path(&a, opts).unwrap();
@@ -363,7 +363,7 @@ fn large_streamed_delta_x86_combined_roundtrips() {
             &arc,
             WriterOptions::default()
                 .solid_mode(rar_rs::SolidMode::Continuous)
-                .thread_count(rar_rs::ThreadCount::try_from(2usize).unwrap()),
+                .thread_count(rar_rs::ThreadCount::from(2usize)),
         )
         .unwrap();
         rar.add_path(&a, opts).unwrap();

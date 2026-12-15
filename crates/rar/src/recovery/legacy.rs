@@ -550,12 +550,13 @@ pub fn repair_legacy_archive_path(
 pub fn repair_legacy_archive_path_with_password(
     src: impl AsRef<std::path::Path>,
     dst: impl AsRef<std::path::Path>,
-    password: &str,
+    password: impl Into<crate::Password>,
 ) -> RarResult<LegacyRepair> {
+    let password = password.into();
     repair_legacy_archive_path_impl(
         src.as_ref(),
         dst.as_ref(),
-        (!password.is_empty()).then_some(password),
+        (!password.expose().is_empty()).then_some(password.expose()),
     )
 }
 

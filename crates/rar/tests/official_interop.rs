@@ -2720,7 +2720,7 @@ fn official_unrar_validates_rar5_multi_window_large_member() {
     std::fs::write(&source, &payload).unwrap();
     let path = dir.path().join("multi-window.rar");
     {
-        let threads = rar_rs::ThreadCount::try_from(4usize).unwrap();
+        let threads = rar_rs::ThreadCount::from(4usize);
         let mut writer = rar_rs::ArchiveWriter::create_with(
             &path,
             rar_rs::WriterOptions::new().thread_count(threads),

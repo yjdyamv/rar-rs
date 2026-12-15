@@ -2425,7 +2425,7 @@ fn rar4_batch_matches_sequential_bytes() {
     {
         let opts = WriterOptions::default()
             .compression(ArchiveVersion::V29)
-            .thread_count(rar_rs::ThreadCount::try_from(2).unwrap());
+            .thread_count(rar_rs::ThreadCount::from(2));
         let mut archive = ArchiveWriter::create_with(&mt2_arc, opts).expect("create");
         let mut entries: Vec<rar_rs::WriteEntry<'_>> = Vec::new();
         entries.push(rar_rs::WriteEntry::Path {

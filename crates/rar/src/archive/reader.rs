@@ -172,12 +172,17 @@ impl ArchiveReader {
     }
 
     /// Open an archive with a password, a shortcut for
-    /// [`ArchiveReader::open_with`] with only a password set.
+    /// [`ArchiveReader::open_with`] with only a password set. Accepts `&str`,
+    /// `String` or [`Password`](crate::Password).
     ///
     /// An empty password opens the archive as if none were supplied, matching
     /// [`ArchiveEditor::open_with_password`](crate::ArchiveEditor::open_with_password).
-    pub fn open_with_password(path: impl AsRef<Path>, password: &str) -> RarResult<Self> {
-        if password.is_empty() {
+    pub fn open_with_password(
+        path: impl AsRef<Path>,
+        password: impl Into<crate::Password>,
+    ) -> RarResult<Self> {
+        let password = password.into();
+        if password.expose().is_empty() {
             Self::open(path)
         } else {
             Self::open_with(path, OpenOptions::new().password(password))
@@ -204,8 +209,12 @@ impl ArchiveReader {
     ///
     /// An empty password opens the archive as if none were supplied, matching
     /// [`ArchiveReader::open_with_password`].
-    pub fn open_salvage_with_password(path: impl AsRef<Path>, password: &str) -> RarResult<Self> {
-        if password.is_empty() {
+    pub fn open_salvage_with_password(
+        path: impl AsRef<Path>,
+        password: impl Into<crate::Password>,
+    ) -> RarResult<Self> {
+        let password = password.into();
+        if password.expose().is_empty() {
             Self::open_salvage(path)
         } else {
             Self::open_salvage_with(path, SalvageOptions::new().password(password))
@@ -465,7 +474,8 @@ impl ArchiveReader {
         })
     }
 
-    /// Extract one member to `destination` with safe default options.
+    /// Extract one member into the `destination` directory, returning the
+    /// path written, with safe default options.
     pub fn extract_entry(
         &mut self,
         id: EntryId,
@@ -474,7 +484,8 @@ impl ArchiveReader {
         self.extract_entry_with_options(id, destination, ExtractOptions::default())
     }
 
-    /// Extract one member to `destination` with explicit options.
+    /// Extract one member into the `destination` directory, returning the
+    /// path written, with explicit options.
     pub fn extract_entry_with_options(
         &mut self,
         id: EntryId,

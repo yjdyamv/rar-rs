@@ -72,8 +72,7 @@ mod streamed_x86_regions {
             // several windows regardless of the host.
             let mut ar = ArchiveWriter::create_with(
                 &arc,
-                WriterOptions::default()
-                    .thread_count(rar_rs::ThreadCount::try_from(2usize).unwrap()),
+                WriterOptions::default().thread_count(rar_rs::ThreadCount::from(2usize)),
             )
             .unwrap();
             ar.add_path(

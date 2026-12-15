@@ -1465,8 +1465,7 @@ fn create_options_threads_produces_valid_archive() {
     {
         let mut ar = ArchiveWriter::create_with(
             &path,
-            rar_rs::WriterOptions::default()
-                .thread_count(rar_rs::ThreadCount::try_from(4).unwrap()),
+            rar_rs::WriterOptions::default().thread_count(rar_rs::ThreadCount::from(4)),
         )
         .unwrap();
         ar.add_bytes("m.bin", &payload, opts(3)).unwrap();
@@ -1507,7 +1506,7 @@ fn concurrent_creates_with_different_threads_are_isolated() {
                     let mut ar = ArchiveWriter::create_with(
                         &path,
                         rar_rs::WriterOptions::default()
-                            .thread_count(rar_rs::ThreadCount::try_from(threads).unwrap()),
+                            .thread_count(rar_rs::ThreadCount::from(threads)),
                     )
                     .unwrap();
                     ar.add_bytes("m.bin", &payload, opts(3)).unwrap();

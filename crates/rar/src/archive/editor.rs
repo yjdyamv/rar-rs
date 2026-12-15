@@ -79,9 +79,14 @@ impl ArchiveEditor {
     }
 
     /// Open an archive for editing with a password (needed for header-
-    /// encrypted archives; unused for plain ones).
-    pub fn open_with_password(path: impl AsRef<Path>, password: &str) -> RarResult<Self> {
-        if password.is_empty() {
+    /// encrypted archives; unused for plain ones). Accepts `&str`, `String`
+    /// or [`Password`](crate::Password).
+    pub fn open_with_password(
+        path: impl AsRef<Path>,
+        password: impl Into<crate::Password>,
+    ) -> RarResult<Self> {
+        let password = password.into();
+        if password.expose().is_empty() {
             Self::open(path)
         } else {
             Self::open_with(path, OpenOptions::new().password(password))

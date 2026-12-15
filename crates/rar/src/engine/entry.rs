@@ -118,7 +118,9 @@ impl ArchiveEntry {
         self.header.packed_size
     }
 
-    /// Whether this entry is a directory.
+    /// Whether this entry carries the directory flag. RAR5 junction redirects
+    /// carry that flag too; combine with [`Self::redirect_type`] when only
+    /// real directories should match.
     pub fn is_dir(&self) -> bool {
         self.header.is_directory
     }

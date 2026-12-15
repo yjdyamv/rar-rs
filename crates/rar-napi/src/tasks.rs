@@ -605,10 +605,7 @@ impl Task for AppendArchiveTask {
       if let Some(threads) = self.opts.thread_count {
         let threads = checked_optional_js_usize(Some(threads), "threadCount")?
           .expect("a present value stays present");
-        append_opts = append_opts.thread_count(
-          rar_rs::ThreadCount::try_from(threads)
-            .map_err(|err| Error::new(Status::InvalidArg, format!("{err}")))?,
-        );
+        append_opts = append_opts.thread_count(rar_rs::ThreadCount::from(threads));
       }
       let mut writer = rar_rs::ArchiveWriter::append_with(&self.opts.archive_path, append_opts)
         .map_err(to_napi_error)?;
