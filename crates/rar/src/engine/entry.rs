@@ -182,14 +182,16 @@ impl ArchiveEntry {
         self.header.mtime_ns
     }
 
-    /// Creation time (seconds, nanoseconds) from the FILE_TIME extra
-    /// record (`None` when absent).
+    /// Raw creation/change time `(seconds, nanoseconds)` from the header
+    /// (`None` when absent). Prefer [`Self::created_time`] for a normalized
+    /// [`std::time::SystemTime`].
     pub fn ctime(&self) -> Option<(u64, u32)> {
         self.header.ctime
     }
 
-    /// Last access time (seconds, nanoseconds) from the FILE_TIME extra
-    /// record (`None` when absent).
+    /// Raw last access time `(seconds, nanoseconds)` from the header (`None`
+    /// when absent). Prefer [`Self::accessed_time`] for a normalized
+    /// [`std::time::SystemTime`].
     pub fn atime(&self) -> Option<(u64, u32)> {
         self.header.atime
     }

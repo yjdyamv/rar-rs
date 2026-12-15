@@ -167,7 +167,7 @@ impl StagedVolumeSet {
         // The operation may have repacked the set, which can rename the first
         // volume (padding, `.rar` vs `.partNN`); re-discover from the base
         // name instead of trusting the path handed out by `path()`.
-        let staged = crate::discover_volumes(&self.dir.join(format!("{}.rar", self.base)));
+        let staged = crate::discover_volumes(self.dir.join(format!("{}.rar", self.base)));
         if staged.is_empty() {
             return Err(RarError::format("staged volume set has no volumes"));
         }

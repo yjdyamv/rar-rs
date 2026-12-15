@@ -310,7 +310,7 @@ pub struct EncodeOptions {
     pub lazy_lookahead: usize,
     pub max_match_distance: usize,
     pub block_size: Option<usize>,
-    /// Worker count this member may use (`-mt` / `WriterOptions::threads`).
+    /// Worker count this member may use (`-mt` / `WriterOptions::thread_count`).
     /// `0` means the writer has no archive-local override and the
     /// process-global compression setting applies; any other value bounds the
     /// block waves and the solid candidate search to that archive's pool.

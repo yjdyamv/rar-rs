@@ -61,26 +61,6 @@ fn is_directory_entry(entry: &ArchiveEntry) -> bool {
     entry.is_dir() && entry.redirect_type().is_none()
 }
 
-/// The member's stored modification time as an instant, when the header
-/// carries one (legacy local-civil converted, like `apply_member_times`).
-fn member_mtime(hdr: &crate::model::FileHeader) -> Option<std::time::SystemTime> {
-    use std::time::{Duration, UNIX_EPOCH};
-
-    if !crate::format::shared::entry_ext::file_header_has_mtime(hdr) {
-        return None;
-    }
-    let secs = if hdr.uses_local_civil_time() {
-        crate::format::shared::legacy_time::local_civil_to_epoch(hdr.mtime)
-    } else {
-        hdr.mtime
-    };
-    Some(
-        UNIX_EPOCH
-            + Duration::from_secs(u64::from(secs))
-            + Duration::from_nanos(u64::from(hdr.mtime_ns.unwrap_or(0))),
-    )
-}
-
 /// Clear the read-only attribute of a destination being overwritten.
 ///
 /// `ReplaceFileW` refuses a read-only destination with
@@ -890,7 +870,10 @@ pub(crate) fn resolve_dest_path_with(
     if !is_directory_entry(entry) && (options.freshen || options.update) {
         match fs::metadata(&dest_path) {
             Ok(meta) => {
-                let newer = match (member_mtime(&entry.header), meta.modified().ok()) {
+                let newer = match (
+                    crate::format::shared::entry_ext::file_header_modified_time(&entry.header),
+                    meta.modified().ok(),
+                ) {
                     (Some(archived), Some(dest_time)) => archived > dest_time,
                     _ => false,
                 };

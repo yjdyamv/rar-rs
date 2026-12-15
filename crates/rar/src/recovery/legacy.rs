@@ -535,17 +535,31 @@ pub(crate) fn repair_protect_head(
 /// intact archive from damage the record cannot reach. An error means the
 /// archive has no usable recovery record.
 pub fn repair_legacy_archive_path(
-    src: &std::path::Path,
-    dst: &std::path::Path,
+    src: impl AsRef<std::path::Path>,
+    dst: impl AsRef<std::path::Path>,
 ) -> RarResult<LegacyRepair> {
-    repair_legacy_archive_path_with_password(src, dst, None)
+    repair_legacy_archive_path_impl(src.as_ref(), dst.as_ref(), None)
 }
 
 /// [`repair_legacy_archive_path`] for a `-hp` header-encrypted archive: the
 /// recovery record's own header is encrypted like every other block, so
 /// locating it needs the archive password (the protected data — including
 /// the record's tag table and parity — is never encrypted).
+///
+/// An empty password is treated as no password.
 pub fn repair_legacy_archive_path_with_password(
+    src: impl AsRef<std::path::Path>,
+    dst: impl AsRef<std::path::Path>,
+    password: &str,
+) -> RarResult<LegacyRepair> {
+    repair_legacy_archive_path_impl(
+        src.as_ref(),
+        dst.as_ref(),
+        (!password.is_empty()).then_some(password),
+    )
+}
+
+fn repair_legacy_archive_path_impl(
     src: &std::path::Path,
     dst: &std::path::Path,
     password: Option<&str>,

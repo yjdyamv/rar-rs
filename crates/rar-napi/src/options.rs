@@ -271,7 +271,7 @@ impl ExtractArchiveOptions {
     )?
     .filter(|&value| value != 0);
     // Per-run worker count (`-mt<N>`), scoped to this extraction like
-    // `WriterOptions::threads` is scoped to one archive; unset falls back
+    // `WriterOptions::thread_count` is scoped to one archive; unset falls back
     // to the process-global default.
     options.threads = checked_optional_js_usize(self.threads, "threads")?;
     // Mark of the Web is not exposed through the JS API.

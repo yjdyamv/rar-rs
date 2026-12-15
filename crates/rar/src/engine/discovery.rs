@@ -194,7 +194,8 @@ fn legacy_volume_path(parent: &Path, base: &OsStr, letter: u8, number: u8) -> Pa
 /// ASCII-case-insensitively so upper-case sets open on case-sensitive
 /// filesystems too, and on Unix they are matched as raw bytes so a base
 /// that is not valid UTF-8 is discovered.
-pub fn discover_volumes(path: &Path) -> Vec<PathBuf> {
+pub fn discover_volumes(path: impl AsRef<Path>) -> Vec<PathBuf> {
+    let path = path.as_ref();
     let Some(file_name) = path.file_name() else {
         return vec![path.to_path_buf()];
     };

@@ -169,12 +169,15 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs) -> CliResult<()> {
         if is_rar4_file(std::path::Path::new(archive_path)) {
             // `-hp`: the recovery record's header is encrypted, so locating it
             // needs the archive password (the protected bytes are not).
-            rar_rs::repair_legacy_archive_path_with_password(
-                std::path::Path::new(archive_path),
-                std::path::Path::new(&fixed_path),
-                password,
-            )
-            .map(|report| {
+            let report = match password {
+                Some(password) => rar_rs::repair_legacy_archive_path_with_password(
+                    archive_path,
+                    &fixed_path,
+                    password,
+                ),
+                None => rar_rs::repair_legacy_archive_path(archive_path, &fixed_path),
+            };
+            report.map(|report| {
                 let outcome = if report.repaired {
                     rar_rs::RepairOutcome::Repaired
                 } else {
@@ -289,9 +292,13 @@ fn reconstruct(
     }
     info!("Reconstructing {}", archive.display());
     info!("Building {rebuilt}");
-    let report =
-        rar_rs::reconstruct_archive_path(archive, std::path::Path::new(&rebuilt), password)
-            .map_err(|e| error::CliError::from(e).context("reconstruct"))?;
+    let report = match password {
+        Some(password) => {
+            rar_rs::reconstruct_archive_path_with_password(archive, &rebuilt, password)
+        }
+        None => rar_rs::reconstruct_archive_path(archive, &rebuilt),
+    }
+    .map_err(|e| error::CliError::from(e).context("reconstruct"))?;
     for member in report.recovered() {
         info!("Found  {member}");
     }

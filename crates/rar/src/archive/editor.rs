@@ -161,7 +161,7 @@ impl ArchiveEditor {
     }
 
     /// Original archive name and creation time saved by `-ams`.
-    pub fn archive_metadata(&mut self) -> RarResult<Option<(String, std::time::SystemTime)>> {
+    pub fn archive_metadata(&mut self) -> RarResult<Option<super::ArchiveMetadata>> {
         self.archive.archive_metadata()
     }
 }
@@ -181,7 +181,8 @@ pub enum EditOp {
     /// Replace the member's content in place (`Vec<u8>` plaintext, mtime
     /// seconds, mtime nanoseconds), like WinRAR's `u`/`f`: the member keeps
     /// its slot and name and its header is rebuilt with the new size and
-    /// CRC. RAR5 only, single-volume, and never a member of a solid chain.
+    /// CRC. RAR5 only and single-volume; a member of a solid chain is
+    /// repacked together with its chain.
     Replace(EntryId, Vec<u8>, u32, u64),
     /// Replace the archive comment (like `rar c`); empty bytes remove the
     /// existing comment. Only valid on single-volume archives.
@@ -250,8 +251,8 @@ impl EditPlan {
     /// Queue an in-place content replacement of the member identified by
     /// `id` (like WinRAR's `u`/`f`): the member keeps its slot and name, its
     /// header is rebuilt from the new `data`, the `mtime`/`mtime_ns` stamp,
-    /// and a fresh CRC. RAR5 single-volume only; the member must not be part
-    /// of a solid chain (see [`ArchiveEditor::member_is_replaceable`]).
+    /// and a fresh CRC. RAR5 single-volume only; a solid-chain member is
+    /// repacked with its chain (see [`ArchiveEditor::member_is_replaceable`]).
     #[must_use]
     pub fn replace(
         mut self,
@@ -267,7 +268,8 @@ impl EditPlan {
 
     /// Queue an in-place content replacement whose modification time comes
     /// from a [`std::time::SystemTime`] (converted to Unix seconds and
-    /// nanoseconds).
+    /// nanoseconds; pre-epoch instants clamp to the epoch and seconds beyond
+    /// the 32-bit RAR field clamp to `u32::MAX`).
     #[must_use]
     pub fn replace_with_time(
         self,
@@ -275,11 +277,8 @@ impl EditPlan {
         data: impl Into<Vec<u8>>,
         mtime: std::time::SystemTime,
     ) -> Self {
-        let duration = mtime
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let secs = u32::try_from(duration.as_secs()).unwrap_or(u32::MAX);
-        self.replace(id, data, secs, u64::from(duration.subsec_nanos()))
+        let (secs, subsec_nanos) = super::system_time_to_unix_parts(mtime);
+        self.replace(id, data, secs, u64::from(subsec_nanos))
     }
 
     /// Queue an archive-comment replacement; empty bytes remove the

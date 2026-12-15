@@ -184,7 +184,8 @@ impl ArchiveReader {
         }
     }
 
-    /// Open a damaged archive, tolerating corrupt plaintext block headers.
+    /// Open a damaged archive without a password, tolerating corrupt
+    /// plaintext block headers.
     ///
     /// The RAR5 scan resyncs past a header whose CRC does not match and keeps
     /// the members that still parse, which is what WinRAR does for every read
@@ -194,12 +195,21 @@ impl ArchiveReader {
     /// [`ArchiveReader::open`]. [`ArchiveReader::salvage_damaged`] reports
     /// whether the scan actually had to resync, so a caller can decide between
     /// a warning and a clean result.
-    pub fn open_salvage(path: impl AsRef<Path>, password: Option<&str>) -> RarResult<Self> {
-        let mut options = SalvageOptions::new();
-        if let Some(password) = password {
-            options = options.password(password);
+    pub fn open_salvage(path: impl AsRef<Path>) -> RarResult<Self> {
+        Self::open_salvage_with(path, SalvageOptions::new())
+    }
+
+    /// Open a damaged archive with a password, a shortcut for
+    /// [`ArchiveReader::open_salvage_with`] with only a password set.
+    ///
+    /// An empty password opens the archive as if none were supplied, matching
+    /// [`ArchiveReader::open_with_password`].
+    pub fn open_salvage_with_password(path: impl AsRef<Path>, password: &str) -> RarResult<Self> {
+        if password.is_empty() {
+            Self::open_salvage(path)
+        } else {
+            Self::open_salvage_with(path, SalvageOptions::new().password(password))
         }
-        Self::open_salvage_with(path, options)
     }
 
     /// [`ArchiveReader::open_salvage`] with [`SalvageOptions`].
@@ -229,14 +239,16 @@ impl ArchiveReader {
     }
 
     /// The container version a rewrite should target when re-emitting this
-    /// archive's members (RAR 1.5–4 only; RAR5 returns `V50`).
+    /// archive's members. Legacy RAR 1.5–4.x archives report their effective
+    /// member version (v15/v20/v29/v36); RAR5/RAR7 archives report `V50` or
+    /// `V70` according to the member codec generation.
     pub fn container_version(&self) -> crate::version::ArchiveVersion {
         self.archive.container_version()
     }
 
     /// Original archive name and creation time saved by `-ams`, if the
     /// archive carries the main-header metadata record.
-    pub fn archive_metadata(&mut self) -> RarResult<Option<(String, std::time::SystemTime)>> {
+    pub fn archive_metadata(&mut self) -> RarResult<Option<super::ArchiveMetadata>> {
         self.archive.archive_metadata()
     }
 

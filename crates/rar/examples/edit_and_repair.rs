@@ -82,7 +82,7 @@ fn main() -> rar_rs::RarResult<()> {
     // to). Header damage is skipped past; members that fail to verify are
     // dropped and reported.
     let rebuilt = dir.join("rebuilt.rar");
-    let reconstruct = rar_rs::reconstruct_archive_path(&damaged, &rebuilt, None)?;
+    let reconstruct = rar_rs::reconstruct_archive_path(&damaged, &rebuilt)?;
     println!(
         "rebuilt {} member(s), dropped {:?}, header damage skipped: {}",
         reconstruct.recovered().len(),

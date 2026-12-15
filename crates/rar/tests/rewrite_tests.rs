@@ -1966,7 +1966,7 @@ fn zero_padded_volume_sets_discover_and_rebuild() {
         parent.join("pad.part01.rev").exists(),
         ".rev names must follow the set's zero-padding"
     );
-    let volumes = rar_rs::discover_volumes(&parent.join("pad.part01.rar"));
+    let volumes = rar_rs::discover_volumes(parent.join("pad.part01.rar"));
     assert!(volumes.len() >= 10, "precondition: >= 10 volumes");
     assert_eq!(
         volumes[0].file_name().unwrap().to_string_lossy(),

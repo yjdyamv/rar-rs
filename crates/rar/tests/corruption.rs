@@ -679,7 +679,7 @@ fn check_operations(
         verify_known_members(&repaired, original);
     }
     let rebuilt = dir.join(format!("{name}-rebuilt.rar"));
-    if rar_rs::reconstruct_archive_path(path, &rebuilt, None).is_ok() {
+    if rar_rs::reconstruct_archive_path(path, &rebuilt).is_ok() {
         verify_known_members(&rebuilt, original);
     }
     if legacy {
@@ -823,7 +823,7 @@ fn multivolume_damage_survives_edits() {
     let reference = root.path().join("reference");
     std::fs::create_dir(&reference).unwrap();
     build_rar5_set_with_rev(&reference.join("set.rar"));
-    let reference_volumes = rar_rs::discover_volumes(&reference.join("set.rar"));
+    let reference_volumes = rar_rs::discover_volumes(reference.join("set.rar"));
     assert!(
         reference_volumes.len() >= 2,
         "precondition: multi-volume set"

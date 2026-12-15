@@ -27,10 +27,29 @@ use crate::vint;
 /// companion stay as they are, matching `Rar.exe ch -rr` on a set. Refuses
 /// archives that already carry a record (the caller rebuilds those instead).
 ///
-/// Header-encrypted archives are handled too: the main header and the record's
-/// service header are re-sealed with the archive key, and locator offsets are
-/// anchored at the main header block (which sits behind the `ENCR` block).
-pub fn insert_volume_recovery_record(
+/// Header-encrypted archives are not handled by this plaintext entrance; use
+/// [`insert_volume_recovery_record_with_password`] for those.
+pub fn insert_volume_recovery_record(path: impl AsRef<Path>, percent: u8) -> RarResult<()> {
+    insert_volume_recovery_record_impl(path.as_ref(), percent, None)
+}
+
+/// [`insert_volume_recovery_record`] for a header-encrypted archive: the main
+/// header and the record's service header are re-sealed with the archive key,
+/// and locator offsets are anchored at the main header block (which sits
+/// behind the `ENCR` block). An empty password is treated as no password.
+pub fn insert_volume_recovery_record_with_password(
+    path: impl AsRef<Path>,
+    percent: u8,
+    password: &str,
+) -> RarResult<()> {
+    insert_volume_recovery_record_impl(
+        path.as_ref(),
+        percent,
+        (!password.is_empty()).then_some(password),
+    )
+}
+
+fn insert_volume_recovery_record_impl(
     path: &Path,
     percent: u8,
     password: Option<&str>,
@@ -237,7 +256,8 @@ fn locator_width(extra: &[u8]) -> Option<usize> {
 /// RAR4 has no locator, so the only header change is the main header's
 /// `MHD_RECOVERY` flag and its 16-bit header CRC; the NEWSUB record lands
 /// between the member data and the end block.
-pub fn insert_legacy_volume_recovery_record(path: &Path, percent: u8) -> RarResult<()> {
+pub fn insert_legacy_volume_recovery_record(path: impl AsRef<Path>, percent: u8) -> RarResult<()> {
+    let path = path.as_ref();
     use crate::format::rar4::{ENDARC_HEAD, MHD_RECOVERY};
     use crate::format::shared::checksum::header_crc16;
 

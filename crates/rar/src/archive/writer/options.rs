@@ -118,6 +118,12 @@ impl TryFrom<u8> for CompressionLevel {
     }
 }
 
+impl From<CompressionLevel> for u8 {
+    fn from(level: CompressionLevel) -> Self {
+        level.get()
+    }
+}
+
 /// A per-archive compression thread count (`0` means automatic).
 ///
 /// There is no fixed upper cap: the worker pool clamps to the host's
@@ -146,6 +152,12 @@ impl TryFrom<usize> for ThreadCount {
         // parallelism (see `parallel::build_pool`), so a count above the core
         // count is harmless rather than invalid.
         Ok(Self(value))
+    }
+}
+
+impl From<ThreadCount> for usize {
+    fn from(count: ThreadCount) -> Self {
+        count.get()
     }
 }
 

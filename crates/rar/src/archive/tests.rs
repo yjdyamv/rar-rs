@@ -1223,11 +1223,11 @@ fn multivolume_discover_volumes() {
     }
 
     // Discover from part1
-    let vols = discover_volumes(&dir.path().join("disc.part1.rar"));
+    let vols = discover_volumes(dir.path().join("disc.part1.rar"));
     assert!(vols.len() > 1);
 
     // Discover from part2
-    let vols2 = discover_volumes(&dir.path().join("disc.part2.rar"));
+    let vols2 = discover_volumes(dir.path().join("disc.part2.rar"));
     assert_eq!(vols2.len(), vols.len());
     assert_eq!(
         vols2[0].file_name().unwrap().to_str().unwrap(),

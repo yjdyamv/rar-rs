@@ -17,6 +17,7 @@ pub use crate::format::rar5::headers::{BlockMeta, DataChunk, FileHeader, RawBloc
 pub use crate::format::rar5::sfx::reserialize_for_sfx;
 pub use crate::recovery::inline::{
     insert_legacy_volume_recovery_record, insert_volume_recovery_record,
+    insert_volume_recovery_record_with_password,
 };
 pub use crate::recovery::rar50::{
     build_structural_inline_recovery_data, crc64_rar_state, crc64_xz,

@@ -47,7 +47,7 @@ impl RarArchive {
     /// Header-encrypted archives are read with the password already set on
     /// this handle (the main header sits behind the encryption block). RAR
     /// 1.3–4 archives have no such record and return `Ok(None)`.
-    pub fn archive_metadata(&mut self) -> RarResult<Option<(String, std::time::SystemTime)>> {
+    pub fn archive_metadata(&mut self) -> RarResult<Option<super::ArchiveMetadata>> {
         if self.is_rar13_to40() {
             return Ok(None);
         }
@@ -57,8 +57,10 @@ impl RarArchive {
             return Ok(None);
         };
         let name = main.parsed.original_name.unwrap_or_default();
-        let time = std::time::UNIX_EPOCH + std::time::Duration::new(secs, ns);
-        Ok((!name.is_empty()).then_some((name, time)))
+        let Some(time) = crate::format::shared::entry_ext::unix_time(secs, ns) else {
+            return Ok(None);
+        };
+        Ok((!name.is_empty()).then_some(super::ArchiveMetadata { name, time }))
     }
 
     /// Inline recovery-record strength of the opened archive, for the

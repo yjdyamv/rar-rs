@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use crate::engine::Engine;
 use crate::error::{RarError, RarResult};
@@ -196,32 +195,20 @@ pub(crate) fn apply_member_times(
 ) {
     let mut times = std::fs::FileTimes::new();
     let mut any = false;
-    // RAR 1.3–4.x store local wall-clock time; the catalog holds it as
-    // civil-as-UTC seconds, so convert back to an instant here. RAR5
-    // regular members default to the Unix epoch when no time record
+    // The shared entry-time helpers normalize legacy local civil seconds;
+    // RAR5 regular members default to the Unix epoch when no time record
     // exists (like WinRAR); link redirects without one stay untouched.
-    let time_known = cx.read_ctx().extract_options.set_mtime
-        && crate::format::shared::entry_ext::file_header_has_mtime(hdr);
-    if time_known {
-        let secs = if hdr.uses_local_civil_time() {
-            crate::format::shared::legacy_time::local_civil_to_epoch(hdr.mtime)
-        } else {
-            hdr.mtime
-        };
-        let mut mtime = UNIX_EPOCH + std::time::Duration::from_secs(u64::from(secs));
-        if let Some(ns) = hdr.mtime_ns {
-            mtime += std::time::Duration::from_nanos(ns as u64);
-        }
+    if cx.read_ctx().extract_options.set_mtime
+        && crate::format::shared::entry_ext::file_header_has_mtime(hdr)
+        && let Some(mtime) = crate::format::shared::entry_ext::file_header_modified_time(hdr)
+    {
         times = times.set_modified(mtime);
         any = true;
     }
     if cx.read_ctx().extract_options.set_access_time
-        && let Some((secs, ns)) = hdr.atime
+        && let Some(accessed) = crate::format::shared::entry_ext::file_header_accessed_time(hdr)
     {
-        let t = UNIX_EPOCH
-            + std::time::Duration::from_secs(secs)
-            + std::time::Duration::from_nanos(ns as u64);
-        times = times.set_accessed(t);
+        times = times.set_accessed(accessed);
         any = true;
     }
     if any {

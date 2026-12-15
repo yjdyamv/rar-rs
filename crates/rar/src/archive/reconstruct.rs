@@ -74,6 +74,27 @@ impl ReconstructReport {
 /// An archive whose *headers* cannot be parsed at all fails to open and is
 /// reported as an error: only payload damage is salvaged here.
 pub fn reconstruct_archive_path(
+    src: impl AsRef<Path>,
+    dst: impl AsRef<Path>,
+) -> RarResult<ReconstructReport> {
+    reconstruct_archive_path_impl(src.as_ref(), dst.as_ref(), None)
+}
+
+/// [`reconstruct_archive_path`] for a password-protected archive (an empty
+/// password is treated as no password, matching `open_with_password`).
+pub fn reconstruct_archive_path_with_password(
+    src: impl AsRef<Path>,
+    dst: impl AsRef<Path>,
+    password: &str,
+) -> RarResult<ReconstructReport> {
+    reconstruct_archive_path_impl(
+        src.as_ref(),
+        dst.as_ref(),
+        (!password.is_empty()).then_some(password),
+    )
+}
+
+fn reconstruct_archive_path_impl(
     src: &Path,
     dst: &Path,
     password: Option<&str>,
@@ -88,7 +109,13 @@ pub fn reconstruct_archive_path(
     // archive start), the original strict error is reported.
     let mut reader = match ArchiveReader::open_with(src, open) {
         Ok(reader) => reader,
-        Err(strict) => ArchiveReader::open_salvage(src, password).map_err(|_| strict)?,
+        Err(strict) => {
+            let salvaged = match password {
+                Some(password) => ArchiveReader::open_salvage_with_password(src, password),
+                None => ArchiveReader::open_salvage(src),
+            };
+            salvaged.map_err(|_| strict)?
+        }
     };
     // A salvage scan silently loses members whose header was corrupt; carry
     // that up so the caller can report the damage.
@@ -326,7 +353,7 @@ mod tests {
         let packed = std::fs::metadata(&src).unwrap().len();
         assert!(packed < data.len() as u64 / 4, "the fixture must compress");
 
-        let report = reconstruct_archive_path(&src, &dst, None).unwrap();
+        let report = reconstruct_archive_path(&src, &dst).unwrap();
         assert_eq!(report.recovered(), ["text.txt"]);
         assert!(report.dropped().is_empty());
 

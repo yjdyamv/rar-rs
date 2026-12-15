@@ -108,7 +108,7 @@ fn drive(path: &Path, out: &Path) {
         let _ = rar_rs::repair_archive(&bytes);
     }
     let rebuilt = path.with_extension("rebuilt.rar");
-    let _ = rar_rs::reconstruct_archive_path(path, &rebuilt, None);
+    let _ = rar_rs::reconstruct_archive_path(path, &rebuilt);
     let _ = std::fs::remove_file(&rebuilt);
 }
 

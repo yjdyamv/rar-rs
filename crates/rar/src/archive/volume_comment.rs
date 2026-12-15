@@ -24,7 +24,25 @@ use crate::format::rar5::RAR5_SIGNATURE;
 /// conversion before calling in. The volume must belong to a RAR 4.x/5.x
 /// archive; header-encrypted RAR5 volumes are refused (the caller rebuilds
 /// those instead).
-pub fn set_volume_comment(path: &Path, comment: &[u8], password: Option<&str>) -> RarResult<()> {
+pub fn set_volume_comment(path: impl AsRef<Path>, comment: &[u8]) -> RarResult<()> {
+    set_volume_comment_impl(path.as_ref(), comment, None)
+}
+
+/// [`set_volume_comment`] for a password-protected archive (an empty password
+/// is treated as no password).
+pub fn set_volume_comment_with_password(
+    path: impl AsRef<Path>,
+    comment: &[u8],
+    password: &str,
+) -> RarResult<()> {
+    set_volume_comment_impl(
+        path.as_ref(),
+        comment,
+        (!password.is_empty()).then_some(password),
+    )
+}
+
+fn set_volume_comment_impl(path: &Path, comment: &[u8], password: Option<&str>) -> RarResult<()> {
     let head = std::fs::read(path)?;
     let sfx =
         crate::detect::sfx_offset_of(&head).ok_or_else(|| RarError::format("not a RAR archive"))?;
@@ -70,7 +88,38 @@ mod tests {
     fn missing_volume_is_an_io_error() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("absent.rar");
-        let error = set_volume_comment(&path, b"x", None).unwrap_err();
+        let error = set_volume_comment(&path, b"x").unwrap_err();
         assert!(matches!(error, RarError::Io(_)));
+    }
+
+    #[test]
+    fn password_comment_update_roundtrips() {
+        use crate::version::ArchiveVersion;
+        use crate::{
+            ArchiveReader, ArchiveWriter, CompressionLevel, EntryWriteOptions, WriterOptions,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("enc.rar");
+        let mut writer = ArchiveWriter::create_with(
+            &path,
+            WriterOptions::new()
+                .compression(ArchiveVersion::V29)
+                .password("pw")
+                .encrypt_headers(true),
+        )
+        .unwrap();
+        writer
+            .add_bytes(
+                "a.txt",
+                b"data",
+                EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
+            )
+            .unwrap();
+        writer.finish().unwrap();
+
+        set_volume_comment_with_password(&path, b"hello", "pw").unwrap();
+        let mut reader = ArchiveReader::open_with_password(&path, "pw").unwrap();
+        assert_eq!(reader.comment().unwrap().as_deref(), Some(&b"hello"[..]));
     }
 }

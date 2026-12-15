@@ -72,7 +72,10 @@ pub fn repair_archive(input: &[u8]) -> RarResult<Vec<u8>> {
 /// [`repair_archive_path_report`] is the same run with the record's own state
 /// reported too, for callers that must tell a healthy archive from one whose
 /// members are fine but whose protection is gone.
-pub fn repair_archive_path(src: &std::path::Path, dst: &std::path::Path) -> RarResult<bool> {
+pub fn repair_archive_path(
+    src: impl AsRef<std::path::Path>,
+    dst: impl AsRef<std::path::Path>,
+) -> RarResult<bool> {
     Ok(repair_archive_path_report(src, dst)? == RepairOutcome::Repaired)
 }
 
@@ -94,8 +97,8 @@ pub enum RepairOutcome {
 /// [`repair_archive_path`] with the record's state reported: `RecordDamaged`
 /// means the archive's own bytes are fine but its recovery record is not.
 pub fn repair_archive_path_report(
-    src: &std::path::Path,
-    dst: &std::path::Path,
+    src: impl AsRef<std::path::Path>,
+    dst: impl AsRef<std::path::Path>,
 ) -> RarResult<RepairOutcome> {
     repair_archive_path_with_report(src, dst, None, None)
 }
@@ -103,11 +106,13 @@ pub fn repair_archive_path_report(
 /// [`repair_archive_path_report`] with a cancellation flag and progress
 /// reporting.
 pub fn repair_archive_path_with_report(
-    src: &std::path::Path,
-    dst: &std::path::Path,
+    src: impl AsRef<std::path::Path>,
+    dst: impl AsRef<std::path::Path>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
     progress: Option<&mut dyn FnMut(u64, u64)>,
 ) -> RarResult<RepairOutcome> {
+    let src = src.as_ref();
+    let dst = dst.as_ref();
     let mut input = std::fs::File::open(src).map_err(RarError::Io)?;
     // Stage into a temp sibling and rename on success, so a failed
     // repair never leaves a partial file at `dst`.
@@ -135,8 +140,8 @@ pub fn repair_archive_path_with_report(
 /// `progress` receives `(done_bytes, total_bytes)` — non-decreasing
 /// during the copy phase, reaching `total` on success.
 pub fn repair_archive_path_with(
-    src: &std::path::Path,
-    dst: &std::path::Path,
+    src: impl AsRef<std::path::Path>,
+    dst: impl AsRef<std::path::Path>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
     progress: Option<&mut dyn FnMut(u64, u64)>,
 ) -> RarResult<bool> {
@@ -146,7 +151,7 @@ pub fn repair_archive_path_with(
 /// Rebuild missing volumes of a multi-volume set from its `.rev` recovery
 /// volumes (like `rar rc`).
 pub fn rebuild_missing_volumes(
-    first_volume: &std::path::Path,
+    first_volume: impl AsRef<std::path::Path>,
 ) -> RarResult<Vec<std::path::PathBuf>> {
     rebuild_missing_volumes_with(first_volume, None, None)
 }
@@ -154,9 +159,9 @@ pub fn rebuild_missing_volumes(
 /// [`rebuild_missing_volumes`] with a cancellation flag and progress
 /// reporting (`rebuilt_bytes, total_bytes`, non-decreasing).
 pub fn rebuild_missing_volumes_with(
-    first_volume: &std::path::Path,
+    first_volume: impl AsRef<std::path::Path>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
     progress: Option<&mut dyn FnMut(u64, u64)>,
 ) -> RarResult<Vec<std::path::PathBuf>> {
-    rev50::rebuild_missing_volumes_with(first_volume, cancel, progress)
+    rev50::rebuild_missing_volumes_with(first_volume.as_ref(), cancel, progress)
 }

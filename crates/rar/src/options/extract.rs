@@ -62,7 +62,7 @@ pub struct ExtractOptions {
     /// (`None` = unlimited).
     pub max_total_unpacked_bytes: Option<u64>,
     /// Extraction worker threads for this run (like `-mt<N>`), mirroring
-    /// [`WriterOptions::threads`](crate::WriterOptions). `None` falls back to
+    /// [`WriterOptions::thread_count`](crate::WriterOptions::thread_count). `None` falls back to
     /// [`set_extraction_threads`](crate::set_extraction_threads) and then to
     /// automatic sizing; `Some(0)` selects automatic sizing without consulting
     /// the global setting. Scoped to the run, so concurrent extractions with

@@ -64,7 +64,7 @@ fn prefixed_volume_mask_extracts_the_set_once() {
         "create the set: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let volumes = rar_rs::discover_volumes(&sub.join("set.part1.rar"));
+    let volumes = rar_rs::discover_volumes(sub.join("set.part1.rar"));
     assert!(
         volumes.len() > 1,
         "expected a multi-volume set: {volumes:?}"

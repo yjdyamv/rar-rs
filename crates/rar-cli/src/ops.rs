@@ -299,7 +299,10 @@ fn open_reader_salvage(
     path: &Path,
     password: Option<&str>,
 ) -> Result<ArchiveReader, rar_rs::RarError> {
-    let mut reader = ArchiveReader::open_salvage(path, password)?;
+    let mut reader = match password {
+        Some(password) => ArchiveReader::open_salvage_with_password(path, password)?,
+        None => ArchiveReader::open_salvage(path)?,
+    };
     // The `-limt` flag covers the whole command, so it is installed on the
     // reader rather than threaded through every per-call `ExtractOptions`.
     #[allow(deprecated)]
@@ -672,9 +675,12 @@ impl VolumeView {
 fn list_preamble(rar: &mut ArchiveReader, archive: &str, view: &VolumeView, technical: bool) {
     println!("Archive: {archive}");
     println!("Details: {}", archive_details(rar, view));
-    if let Ok(Some((name, time))) = rar.archive_metadata() {
-        println!("Original name: {name}");
-        println!("Original time: {}", archive_metadata_time(time, technical));
+    if let Ok(Some(metadata)) = rar.archive_metadata() {
+        println!("Original name: {}", metadata.name);
+        println!(
+            "Original time: {}",
+            archive_metadata_time(metadata.time, technical)
+        );
     }
     println!();
 }

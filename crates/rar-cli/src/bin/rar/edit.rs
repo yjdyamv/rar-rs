@@ -68,6 +68,27 @@ fn try_open_editor(
     }
 }
 
+/// Insert an inline recovery record into one volume, choosing the family and
+/// password-aware entry point in one place.
+fn insert_volume_recovery_record(
+    archive_path: impl AsRef<std::path::Path>,
+    percent: u8,
+    password: Option<&str>,
+    rar5: bool,
+) -> rar_rs::RarResult<()> {
+    if !rar5 {
+        return rar_rs::wire::insert_legacy_volume_recovery_record(archive_path, percent);
+    }
+    match password {
+        Some(password) => rar_rs::wire::insert_volume_recovery_record_with_password(
+            archive_path,
+            percent,
+            password,
+        ),
+        None => rar_rs::wire::insert_volume_recovery_record(archive_path, percent),
+    }
+}
+
 /// Read the `-z` comment input: a bare `-z` reads stdin, `-z<file>` reads the
 /// named file (the same rule `rar c` follows). The bytes stay unencoded; the
 /// caller runs WinRAR's charset conversion.
@@ -730,12 +751,13 @@ pub(crate) fn cmd_change(
             if comment_only && crate::ops::missing_volume_member(&error.to_string()).is_some() =>
         {
             info!("Processing archive {}", args.archive);
-            let comment = read_comment_switch(misc)?;
-            rar_rs::set_volume_comment(
-                archive_path,
-                &crate::charset::comment_input(comment),
-                args.password.password.as_deref(),
-            )
+            let comment = crate::charset::comment_input(read_comment_switch(misc)?);
+            match args.password.password.as_deref() {
+                Some(password) => {
+                    rar_rs::set_volume_comment_with_password(archive_path, &comment, password)
+                }
+                None => rar_rs::set_volume_comment(archive_path, &comment),
+            }
             .map_err(|error| match error {
                 rar_rs::RarError::Unsupported(_) => crate::ops::cannot_modify_volume(),
                 other => CliError::from(other).context("ch"),
@@ -748,15 +770,12 @@ pub(crate) fn cmd_change(
         {
             info!("Processing archive {}", args.archive);
             let percent = args.recovery_percent.unwrap_or(0);
-            let inserted = if crate::ops::volume_is_rar5(archive_path) {
-                rar_rs::wire::insert_volume_recovery_record(
-                    archive_path,
-                    percent,
-                    args.password.password.as_deref(),
-                )
-            } else {
-                rar_rs::wire::insert_legacy_volume_recovery_record(archive_path, percent)
-            };
+            let inserted = insert_volume_recovery_record(
+                archive_path,
+                percent,
+                args.password.password.as_deref(),
+                crate::ops::volume_is_rar5(archive_path),
+            );
             match inserted {
                 Ok(()) => info!("Done"),
                 Err(_) => return Err(crate::ops::cannot_modify_volume()),
@@ -775,9 +794,11 @@ pub(crate) fn cmd_change(
             .archive_metadata()
             .map_err(|e| CliError::from(e).context("ch"))?;
         drop(editor);
-        let Some((saved_name, time)) = saved else {
+        let Some(metadata) = saved else {
             return Ok(());
         };
+        let saved_name = metadata.name;
+        let time = metadata.time;
         let target = archive_path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -860,15 +881,12 @@ pub(crate) fn cmd_change(
     {
         // Header-encrypted archives (and anything the surgery cannot parse
         // yet) fall through to the rebuild path, which re-encrypts headers.
-        let inserted = if rar5 {
-            rar_rs::wire::insert_volume_recovery_record(
-                archive_path,
-                percent,
-                args.password.password.as_deref(),
-            )
-        } else {
-            rar_rs::wire::insert_legacy_volume_recovery_record(archive_path, percent)
-        };
+        let inserted = insert_volume_recovery_record(
+            archive_path,
+            percent,
+            args.password.password.as_deref(),
+            rar5,
+        );
         if inserted.is_ok() {
             drop(editor);
             info!("Done");

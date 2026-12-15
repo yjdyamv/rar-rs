@@ -20,8 +20,9 @@ pub struct FileHeader {
     /// Host attributes: RAR5 Unix mode bits or Windows DOS attributes,
     /// RAR4 the legacy 32-bit attribute word.
     pub attributes: u64,
-    /// Modification time: Unix seconds for RAR5, DOS local wall-clock
-    /// seconds for RAR 1.5–4.x (see [`ArchiveEntry::mtime`](crate::ArchiveEntry::mtime)).
+    /// Raw modification time: Unix seconds for RAR5, DOS local wall-clock
+    /// seconds for RAR 1.5–4.x (see [`ArchiveEntry::mtime`](crate::ArchiveEntry::mtime)
+    /// and [`ArchiveEntry::modified_time`](crate::ArchiveEntry::modified_time)).
     pub mtime: u32,
     /// Member checksum. CRC-32 for RAR4/RAR5 members, except RAR 1.3/1.4
     /// members (`format_version == 3`) where it holds the 16-bit rolling
@@ -71,12 +72,14 @@ pub struct FileHeader {
     /// Nanosecond fraction of the modification time (FILE_TIME extra
     /// record); `None` when only the second-precision header time exists.
     pub mtime_ns: Option<u32>,
-    /// Creation/change time from the FILE_TIME extra record (seconds,
-    /// nanoseconds); `None` when absent. Windows creation time, or ctime
-    /// (inode change time) on Unix, matching WinRAR's `-tsc`.
+    /// Raw creation/change time `(seconds, nanoseconds)`; `None` when
+    /// absent. Windows creation time, or ctime (inode change time) on Unix,
+    /// matching WinRAR's `-tsc`. Legacy RAR 1.5–4.x stores local civil
+    /// seconds, like [`mtime`](Self::mtime).
     pub ctime: Option<(u64, u32)>,
-    /// Last access time from the FILE_TIME extra record (seconds,
-    /// nanoseconds); `None` when absent (WinRAR `-tsa`).
+    /// Raw last access time `(seconds, nanoseconds)`; `None` when absent
+    /// (WinRAR `-tsa`). Legacy RAR 1.5–4.x stores local civil seconds, like
+    /// [`mtime`](Self::mtime).
     pub atime: Option<(u64, u32)>,
     /// Owner and group names (OWNER extra record).
     pub owner: Option<String>,

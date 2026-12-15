@@ -105,6 +105,17 @@ impl<'a> RedirectMember<'a> {
         self.mtime_ns = mtime_ns;
         self
     }
+
+    /// Set the link's modification time from a [`std::time::SystemTime`].
+    /// Pre-epoch instants clamp to the Unix epoch and seconds beyond the
+    /// 32-bit RAR field clamp to `u32::MAX`.
+    #[must_use]
+    pub fn with_modified_time(mut self, time: std::time::SystemTime) -> Self {
+        let (mtime, mtime_ns) = super::super::system_time_to_unix_parts(time);
+        self.mtime = mtime;
+        self.mtime_ns = Some(mtime_ns);
+        self
+    }
 }
 
 /// Paths produced by a successfully committed writer transaction.

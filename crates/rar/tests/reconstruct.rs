@@ -8,6 +8,25 @@ use support::*;
 
 use rar_rs::{ArchiveReader, ArchiveVersion, ArchiveWriter, CompressionLevel, EntryWriteOptions};
 
+#[test]
+fn reconstruct_reads_password_protected_archives() {
+    let dir = make_temp_dir();
+    let src = dir.path().join("secret.rar");
+    let dst = dir.path().join("rebuilt.secret.rar");
+    {
+        let mut writer =
+            ArchiveWriter::create_with(&src, rar_rs::WriterOptions::new().password("pw")).unwrap();
+        writer.add_bytes("secret.txt", b"secret", store()).unwrap();
+        writer.finish().unwrap();
+    }
+
+    let report = rar_rs::reconstruct_archive_path_with_password(&src, &dst, "pw").unwrap();
+    assert_eq!(names(report.recovered()), ["secret.txt"]);
+    let mut reader = ArchiveReader::open_with_password(&dst, "pw").unwrap();
+    let id = reader.unique_entry("secret.txt").unwrap();
+    assert_eq!(reader.read_entry(id).unwrap(), b"secret");
+}
+
 fn store() -> EntryWriteOptions {
     EntryWriteOptions::new().compression_level(CompressionLevel::STORE)
 }
@@ -28,7 +47,7 @@ fn reconstruct_keeps_every_member_of_a_healthy_archive() {
         writer.finish().unwrap();
     }
 
-    let report = rar_rs::reconstruct_archive_path(&src, &dst, None).unwrap();
+    let report = rar_rs::reconstruct_archive_path(&src, &dst).unwrap();
     assert_eq!(names(report.recovered()), ["f1.txt", "f2.txt"]);
     assert!(report.dropped().is_empty());
 
@@ -64,7 +83,7 @@ fn reconstruct_drops_a_member_whose_payload_is_damaged() {
     bytes[pos] ^= 0xFF;
     std::fs::write(&src, &bytes).unwrap();
 
-    let report = rar_rs::reconstruct_archive_path(&src, &dst, None).unwrap();
+    let report = rar_rs::reconstruct_archive_path(&src, &dst).unwrap();
     assert_eq!(names(report.recovered()), ["good.txt"]);
     assert_eq!(names(report.dropped()), ["bad.txt"]);
 
@@ -96,7 +115,7 @@ fn reconstruct_salvages_past_a_corrupt_header() {
     bytes[pos] ^= 0xFF;
     std::fs::write(&src, &bytes).unwrap();
 
-    let report = rar_rs::reconstruct_archive_path(&src, &dst, None).unwrap();
+    let report = rar_rs::reconstruct_archive_path(&src, &dst).unwrap();
     assert!(report.skipped_damage(), "a corrupt header must be reported");
     assert_eq!(names(report.recovered()), ["f1.txt", "f3.txt"]);
 
@@ -129,7 +148,7 @@ fn reconstruct_salvages_past_a_corrupt_legacy_header() {
     bytes[pos] ^= 0xFF;
     std::fs::write(&src, &bytes).unwrap();
 
-    let report = rar_rs::reconstruct_archive_path(&src, &dst, None).unwrap();
+    let report = rar_rs::reconstruct_archive_path(&src, &dst).unwrap();
     assert!(
         report.skipped_damage(),
         "a corrupt legacy header must be reported"
@@ -155,7 +174,7 @@ fn reconstruct_rebuilds_a_legacy_archive_as_rar4() {
         writer.finish().unwrap();
     }
 
-    let report = rar_rs::reconstruct_archive_path(&src, &dst, None).unwrap();
+    let report = rar_rs::reconstruct_archive_path(&src, &dst).unwrap();
     assert_eq!(names(report.recovered()), ["f.txt"]);
     assert!(
         report.legacy(),

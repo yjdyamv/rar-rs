@@ -662,6 +662,8 @@ fn salvage_with_honours_the_kdf_ceiling() {
     let reader = ArchiveReader::open_salvage_with(&path, SalvageOptions::new().password("pw"))
         .expect("full salvage");
     assert_eq!(reader.entries().count(), 1);
+    let reader = ArchiveReader::open_salvage_with_password(&path, "pw").expect("password shortcut");
+    assert_eq!(reader.entries().count(), 1);
 
     // A lower ceiling refuses before the header key is derived.
     let error = ArchiveReader::open_salvage_with(

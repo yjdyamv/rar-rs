@@ -18,6 +18,7 @@ mod ctx;
 mod editor;
 mod engine;
 mod entries;
+mod metadata;
 mod open_options;
 mod ops;
 pub(crate) mod rar4_edit;
@@ -49,10 +50,13 @@ pub(crate) use crate::fs::volume::{
 pub use crate::model::RedirectType;
 pub use editor::{ArchiveEditor, EditOp, EditPlan, EditReport};
 pub use entries::{Entries, EntryId, EntryMatches, EntryRef};
+pub use metadata::ArchiveMetadata;
 pub use open_options::{OpenOptions, RecoveryRecord, SalvageOptions, ScanStrategy};
 pub use reader::{ArchiveReader, VerificationFailure, VerificationReport};
-pub use reconstruct::{ReconstructReport, reconstruct_archive_path};
-pub use volume_comment::set_volume_comment;
+pub use reconstruct::{
+    ReconstructReport, reconstruct_archive_path, reconstruct_archive_path_with_password,
+};
+pub use volume_comment::{set_volume_comment, set_volume_comment_with_password};
 pub use writer::{
     AppendOptions, ArchiveWriter, CompressionLevel, EntryWriteOptions, RedirectMember, SolidMode,
     ThreadCount, WriteEntry, WriteReport, WriterOptions,
@@ -66,3 +70,15 @@ pub use writer::{
 pub(crate) use shell::RarArchive;
 #[cfg(test)]
 pub(crate) use shell::stage_file;
+
+/// Convert a wall-clock instant to the archive timestamp pair `(unixtime
+/// seconds, nanoseconds)`. Pre-epoch instants clamp to the epoch and seconds
+/// beyond the 32-bit RAR field clamp to `u32::MAX`, matching the legacy
+/// timestamp fields.
+pub(crate) fn system_time_to_unix_parts(time: std::time::SystemTime) -> (u32, u32) {
+    let duration = time
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = u32::try_from(duration.as_secs()).unwrap_or(u32::MAX);
+    (secs, duration.subsec_nanos())
+}

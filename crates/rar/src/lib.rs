@@ -117,12 +117,13 @@ pub mod wire;
 mod write_progress;
 
 pub use archive::{
-    AppendOptions, ArchiveEditor, ArchiveEntry, ArchiveReader, ArchiveWriter, CompressionLevel,
-    EditOp, EditPlan, EditReport, Entries, EntryId, EntryMatches, EntryRef, EntryWriteOptions,
-    ExtractionFailure, ExtractionReport, OpenOptions, ReconstructReport, RecoveryRecord,
-    RedirectMember, RedirectType, SalvageOptions, ScanStrategy, SolidMode, StreamInfo, ThreadCount,
-    VerificationFailure, VerificationReport, WriteEntry, WriteReport, WriterOptions,
-    discover_volumes, reconstruct_archive_path,
+    AppendOptions, ArchiveEditor, ArchiveEntry, ArchiveMetadata, ArchiveReader, ArchiveWriter,
+    CompressionLevel, EditOp, EditPlan, EditReport, Entries, EntryId, EntryMatches, EntryRef,
+    EntryWriteOptions, ExtractionFailure, ExtractionReport, OpenOptions, ReconstructReport,
+    RecoveryRecord, RedirectMember, RedirectType, SalvageOptions, ScanStrategy, SolidMode,
+    StreamInfo, ThreadCount, VerificationFailure, VerificationReport, WriteEntry, WriteReport,
+    WriterOptions, discover_volumes, reconstruct_archive_path,
+    reconstruct_archive_path_with_password,
 };
 // Root re-exports of the supported codec surface: pack one member, unpack one
 // member, the options that choose how, and the two format limits callers plan
@@ -134,7 +135,7 @@ pub use archive::{
 /// `WriterOptions::kdf_strength` accepts; also the default of
 /// [`ExtractOptions::max_kdf_strength`].
 pub use crate::crypto::MAX_KDF_COUNT_LOG as MAX_KDF_STRENGTH;
-pub use archive::set_volume_comment;
+pub use archive::{set_volume_comment, set_volume_comment_with_password};
 pub use codec::lzss_huff::{EncodeOptions, decode, decode_standalone, encode, encode_chunked};
 pub use detect::sfx_offset_of;
 pub use error::{ErrorCode, RarError, RarResult};

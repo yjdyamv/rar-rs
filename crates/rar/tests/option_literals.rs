@@ -37,6 +37,12 @@ fn input_options_use_functional_update() {
     assert!(motw.all_fields);
     assert_eq!(encode.method, 3);
     assert_eq!(entry.level(), CompressionLevel::GOOD);
+    assert_eq!(u8::from(CompressionLevel::GOOD), 4);
+    assert_eq!(
+        usize::from(ThreadCount::try_from(4).unwrap()),
+        4,
+        "thread count converts to the raw usize"
+    );
 }
 
 #[test]

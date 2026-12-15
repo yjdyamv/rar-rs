@@ -847,11 +847,19 @@ fn header_encrypted_volumes_roundtrip_a_member_wider_than_a_size_tier() {
 fn redirect_member_builder_roundtrips_named_kind_and_time() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("link.rar");
+    let modified = std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, 123_000_000);
     let mut writer = ArchiveWriter::create(&path).unwrap();
     writer
         .add_redirect_member(
             RedirectMember::new("lnk.txt", RedirectType::UnixSymlink, "target.txt")
                 .with_mtime(1_700_000_000, Some(123_000_000)),
+        )
+        .unwrap();
+    writer
+        .add_redirect_member(
+            RedirectMember::new("hard.txt", RedirectType::Hardlink, "target.txt")
+                .with_size(42)
+                .with_modified_time(modified),
         )
         .unwrap();
     writer.finish().unwrap();
@@ -867,10 +875,64 @@ fn redirect_member_builder_roundtrips_named_kind_and_time() {
     );
     assert_eq!(entry.mtime(), 1_700_000_000);
     assert_eq!(entry.mtime_ns(), Some(123_000_000));
+    assert_eq!(entry.modified_time(), Some(modified));
+
+    let hardlink = reader
+        .entries()
+        .find(|entry| entry.name() == "hard.txt")
+        .unwrap();
     assert_eq!(
-        entry.modified_time(),
-        Some(std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, 123_000_000))
+        hardlink.redirect_type(),
+        Some((RedirectType::Hardlink, "target.txt".to_string()))
     );
+    assert_eq!(hardlink.size(), 42);
+    assert_eq!(hardlink.modified_time(), Some(modified));
+}
+
+#[test]
+fn entry_time_accessors_match_normalized_components() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("timed.bin");
+    std::fs::write(&source, b"timestamped").unwrap();
+    let path = dir.path().join("timed.rar");
+    let mut writer = ArchiveWriter::create_with(
+        &path,
+        WriterOptions::new().save_ctime(true).save_atime(true),
+    )
+    .unwrap();
+    writer.add_path_as(&source, "timed.bin", stored()).unwrap();
+    writer.finish().unwrap();
+
+    let reader = ArchiveReader::open(&path).unwrap();
+    let entry = reader.entries().next().expect("one member");
+    let ctime = entry.ctime().expect("ctime recorded");
+    let atime = entry.atime().expect("atime recorded");
+    assert_eq!(
+        entry.created_time(),
+        Some(std::time::UNIX_EPOCH + std::time::Duration::new(ctime.0, ctime.1))
+    );
+    assert_eq!(
+        entry.accessed_time(),
+        Some(std::time::UNIX_EPOCH + std::time::Duration::new(atime.0, atime.1))
+    );
+    assert!(entry.modified_time().is_some());
+}
+
+#[test]
+fn archive_metadata_is_exposed_as_named_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meta.rar");
+    let mut writer =
+        ArchiveWriter::create_with(&path, WriterOptions::new().save_archive_metadata(true))
+            .unwrap();
+    writer.add_bytes("a.txt", b"a", stored()).unwrap();
+    writer.finish().unwrap();
+
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    let metadata = reader.archive_metadata().unwrap().expect("metadata saved");
+    assert_eq!(metadata.name, "meta.rar");
+    let mut editor = rar_rs::ArchiveEditor::open(&path).unwrap();
+    assert_eq!(editor.archive_metadata().unwrap(), Some(metadata));
 }
 
 /// Part number parsed out of a `....partN.rar` staging name.

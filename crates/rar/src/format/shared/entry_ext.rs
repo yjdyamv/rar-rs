@@ -66,17 +66,67 @@ impl ArchiveEntry {
     /// nanosecond component. Returns `None` when the header carries no usable
     /// modification time.
     pub fn modified_time(&self) -> Option<std::time::SystemTime> {
-        if !self.has_mtime() {
-            return None;
-        }
-        let secs = if self.header.uses_local_civil_time() {
-            crate::time::local_civil_to_epoch(self.header.mtime)
-        } else {
-            self.header.mtime
-        };
-        let nanos = self.header.mtime_ns.unwrap_or(0);
-        Some(std::time::UNIX_EPOCH + std::time::Duration::new(u64::from(secs), nanos))
+        file_header_modified_time(&self.header)
     }
+
+    /// The member's creation/change time as a [`std::time::SystemTime`].
+    ///
+    /// Unlike [`Self::ctime`], this normalizes legacy local civil time like
+    /// [`Self::modified_time`] and returns `None` when the header carries no
+    /// creation/change time or it is outside `SystemTime`'s range.
+    pub fn created_time(&self) -> Option<std::time::SystemTime> {
+        file_header_created_time(&self.header)
+    }
+
+    /// The member's last access time as a [`std::time::SystemTime`].
+    ///
+    /// Unlike [`Self::atime`], this normalizes legacy local civil time like
+    /// [`Self::modified_time`] and returns `None` when the header carries no
+    /// access time or it is outside `SystemTime`'s range.
+    pub fn accessed_time(&self) -> Option<std::time::SystemTime> {
+        file_header_accessed_time(&self.header)
+    }
+}
+
+/// Convert Unix seconds and nanoseconds to a [`std::time::SystemTime`], or
+/// `None` when the instant is outside the platform's representable range.
+pub(crate) fn unix_time(secs: u64, nanos: u32) -> Option<std::time::SystemTime> {
+    let duration = std::time::Duration::from_secs(secs)
+        .checked_add(std::time::Duration::from_nanos(u64::from(nanos)))?;
+    std::time::UNIX_EPOCH.checked_add(duration)
+}
+
+/// Normalize a stored timestamp's seconds field: legacy RAR 1.3–4.x headers
+/// store local civil seconds rather than a Unix instant.
+fn normalized_unix_secs(header: &FileHeader, secs: u64) -> u64 {
+    if header.uses_local_civil_time() {
+        let civil = u32::try_from(secs).unwrap_or(u32::MAX);
+        u64::from(crate::time::local_civil_to_epoch(civil))
+    } else {
+        secs
+    }
+}
+
+/// Header-level view of [`ArchiveEntry::modified_time`], for the decode paths
+/// that only hold a [`FileHeader`].
+pub(crate) fn file_header_modified_time(header: &FileHeader) -> Option<std::time::SystemTime> {
+    if !file_header_has_mtime(header) {
+        return None;
+    }
+    let secs = normalized_unix_secs(header, u64::from(header.mtime));
+    unix_time(secs, header.mtime_ns.unwrap_or(0))
+}
+
+/// Header-level view of [`ArchiveEntry::created_time`].
+pub(crate) fn file_header_created_time(header: &FileHeader) -> Option<std::time::SystemTime> {
+    let (secs, nanos) = header.ctime?;
+    unix_time(normalized_unix_secs(header, secs), nanos)
+}
+
+/// Header-level view of [`ArchiveEntry::accessed_time`].
+pub(crate) fn file_header_accessed_time(header: &FileHeader) -> Option<std::time::SystemTime> {
+    let (secs, nanos) = header.atime?;
+    unix_time(normalized_unix_secs(header, secs), nanos)
 }
 
 /// Header-level view of [`ArchiveEntry::has_mtime`], for the decode paths

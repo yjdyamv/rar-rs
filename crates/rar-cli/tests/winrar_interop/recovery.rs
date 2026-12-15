@@ -477,7 +477,7 @@ fn rar4_recovery_volumes_match_winrar_byte_for_byte() {
         .arg("big.bin")
         .current_dir(dir.path()));
     assert!(ok, "our -ma4 creation failed:\n{out}");
-    let volumes = rar_rs::discover_volumes(&dir.path().join("r4.rar"));
+    let volumes = rar_rs::discover_volumes(dir.path().join("r4.rar"));
     assert!(volumes.len() >= 4, "expected several volumes");
     let first = volumes[0].clone();
 
@@ -629,7 +629,7 @@ fn rar4_create_rv_winrar_rc_rebuilds() {
         .arg("big.bin")
         .current_dir(dir.path()));
     assert!(ok, "our -ma4 -rv2 creation failed:\n{out}");
-    let volumes = rar_rs::discover_volumes(&dir.path().join("cr.rar"));
+    let volumes = rar_rs::discover_volumes(dir.path().join("cr.rar"));
     assert!(volumes.len() >= 4, "expected several volumes");
     let first = volumes[0].clone();
     assert!(dir.path().join("cr.part1.rev").exists());
@@ -663,7 +663,7 @@ fn rar5_recovery_volumes_match_winrar_byte_for_byte() {
         .arg("big.bin")
         .current_dir(dir.path()));
     assert!(ok, "our RAR5 creation failed:\n{out}");
-    let volumes = rar_rs::discover_volumes(&dir.path().join("r5.rar"));
+    let volumes = rar_rs::discover_volumes(dir.path().join("r5.rar"));
     assert!(volumes.len() >= 4, "expected several volumes");
     let first = volumes[0].clone();
 

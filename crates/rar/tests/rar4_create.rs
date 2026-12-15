@@ -1540,6 +1540,17 @@ fn create_rar4_carries_ctime_and_atime() {
         atime.0.abs_diff(expected_atime) <= 14 * 3600,
         "atime {atime:?} vs file {expected_atime}"
     );
+    assert!(entry.created_time().is_some(), "normalized ctime");
+    let accessed = entry
+        .accessed_time()
+        .expect("normalized atime")
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(
+        accessed.abs_diff(expected_atime) <= 14 * 3600,
+        "normalized access time {accessed} vs file {expected_atime}"
+    );
 
     // Without the options the area stays empty.
     let plain = dir.path().join("plain.rar");
@@ -1554,6 +1565,8 @@ fn create_rar4_carries_ctime_and_atime() {
     let entry = reader.entries().next().expect("one member");
     assert!(entry.ctime().is_none(), "ctime is off by default");
     assert!(entry.atime().is_none(), "atime is off by default");
+    assert!(entry.created_time().is_none());
+    assert!(entry.accessed_time().is_none());
 }
 
 /// A RAR29 solid run never stores and never breaks (WinRAR 6.23 `-ma4 -s`): an

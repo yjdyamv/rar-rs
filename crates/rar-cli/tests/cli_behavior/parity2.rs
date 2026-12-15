@@ -2133,8 +2133,8 @@ fn archive_metadata_saved_refreshed_and_restored() {
     let out = run(&["a", "-idq", "-y", "-ams", "meta.rar", "a.txt"]);
     assert!(out.status.success(), "{out:?}");
     let mut rar = rar_rs::ArchiveReader::open(dir.path().join("meta.rar")).unwrap();
-    let (name, _) = rar.archive_metadata().unwrap().expect("record saved");
-    assert_eq!(name, "meta.rar");
+    let metadata = rar.archive_metadata().unwrap().expect("record saved");
+    assert_eq!(metadata.name, "meta.rar");
 
     // `lt` prints both fields, the time with a ninth-digit nanosecond field.
     let out = run(&["lt", "meta.rar"]);
@@ -2164,7 +2164,7 @@ fn archive_metadata_saved_refreshed_and_restored() {
     let out = run(&["a", "-idq", "-y", "-ams", "meta.rar", "a.txt"]);
     assert!(out.status.success(), "{out:?}");
     let mut rar = rar_rs::ArchiveReader::open(dir.path().join("meta.rar")).unwrap();
-    assert_eq!(rar.archive_metadata().unwrap().unwrap().0, "meta.rar");
+    assert_eq!(rar.archive_metadata().unwrap().unwrap().name, "meta.rar");
 
     // `ch -amr` renames the archive back to the saved name and sets its time.
     std::fs::copy(dir.path().join("meta.rar"), dir.path().join("renamed.rar")).unwrap();
@@ -3451,11 +3451,17 @@ fn update_rebuild_records_each_volume_name_with_ams() {
     let mut part1 = rar_rs::ArchiveReader::open(dir.path().join("v.part1.rar")).unwrap();
     let mut part2 = rar_rs::ArchiveReader::open(dir.path().join("v.part2.rar")).unwrap();
     assert_eq!(
-        part1.archive_metadata().unwrap().map(|(name, _)| name),
+        part1
+            .archive_metadata()
+            .unwrap()
+            .map(|metadata| metadata.name),
         Some("v.rar".to_string())
     );
     assert_eq!(
-        part2.archive_metadata().unwrap().map(|(name, _)| name),
+        part2
+            .archive_metadata()
+            .unwrap()
+            .map(|metadata| metadata.name),
         Some("v.part2.rar".to_string())
     );
 }

@@ -154,7 +154,7 @@ pub(crate) fn compression_pool() -> std::sync::Arc<rayon::ThreadPool> {
 }
 
 /// The pool for one archive's encode step: `threads` is that archive's
-/// effective worker count (`-mt` / `WriterOptions::threads`), and `0` means
+/// effective worker count (`-mt` / `WriterOptions::thread_count`), and `0` means
 /// "no archive-local override", so the process-global default applies.
 ///
 /// Every member-level MT path resolves its pool through this instead of
