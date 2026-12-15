@@ -1,11 +1,5 @@
 //! Time/size/mask filters shared by update, list and test.
 
-/// Normalize a path argument into an archive name: relative paths stay as
-/// given, absolute paths drop the leading slash (like `rar`).
-pub(crate) fn arg_to_name(arg: &str) -> String {
-    crate::name_policy::arg_to_name(arg)
-}
-
 /// Read one mask per line from a filter list file (like `-x@listfile`);
 /// blank lines are skipped. Uses the shared list-file decoder, so UTF-8
 /// BOMs, UTF-16 lists and legacy single-byte encodings behave like `@`

@@ -27,7 +27,8 @@ pub(crate) fn cmd_print(args: &PrintArgs) -> CliResult<()> {
 
 /// `-mdx`: extraction dictionary cap; no unit means GiB (WinRAR).
 fn dict_cap(spec: Option<&str>) -> Result<Option<u64>, String> {
-    spec.map(common::parse_mdx_size).transpose()
+    spec.map(|s| common::parse_size(s, common::SizeSyntax::ExtractionDict))
+        .transpose()
 }
 
 /// `--max-unpacked` / `--max-total-unpacked` as library extract limits.

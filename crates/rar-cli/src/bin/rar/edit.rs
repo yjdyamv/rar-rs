@@ -7,8 +7,8 @@ use crate::args::{ChangeArgs, DeleteArgs, RenameArgs};
 use crate::common;
 use crate::error::CliError;
 use crate::error::CliResult;
-use crate::filters::arg_to_name;
 use crate::info;
+use crate::name_policy::arg_to_name;
 use crate::time;
 /// Open a [`rar_rs::ArchiveEditor`] for the CLI, honoring the password switch.
 /// Errors keep their library category, so a wrong password or a locked

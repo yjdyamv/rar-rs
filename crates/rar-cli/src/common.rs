@@ -107,9 +107,33 @@ fn dedupe_last_wins(
         .collect()
 }
 
-/// Parse a WinRAR `-mdx<size>[k|m|g]` extraction dictionary cap: unlike
-/// `-md`, no unit means **GiB** (`-mdx8` = 8 GiB, per the WinRAR docs).
-pub fn parse_mdx_size(s: &str) -> Result<u64, String> {
+/// Unit grammar for a CLI size switch. The three syntaxes are intentionally
+/// different because WinRAR's switches are: making the grammar explicit stops
+/// `-v100` (thousands of bytes), `-mdx8` (GiB) and `--max-unpacked 8`
+/// (bytes) from being confused at a call site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // each binary uses its own subset of the shared grammars
+pub enum SizeSyntax {
+    /// Optional binary `k`/`m`/`g`/`t` suffix; no suffix means bytes.
+    ByteSuffix,
+    /// WinRAR `-v` size: fractions allowed; lowercase binary, uppercase
+    /// decimal thousands; `b` bytes; no suffix means thousands of bytes.
+    WinRarVolume,
+    /// WinRAR `-mdx` extraction dictionary cap: optional binary suffix; no
+    /// suffix means GiB.
+    ExtractionDict,
+}
+
+/// Parse a CLI size using the explicit unit grammar for its switch.
+pub fn parse_size(spec: &str, syntax: SizeSyntax) -> Result<u64, String> {
+    match syntax {
+        SizeSyntax::ByteSuffix => parse_byte_suffix(spec),
+        SizeSyntax::WinRarVolume => parse_winrar_volume(spec),
+        SizeSyntax::ExtractionDict => parse_extraction_dict(spec),
+    }
+}
+
+fn parse_extraction_dict(s: &str) -> Result<u64, String> {
     let (num, mult) = match s.chars().last() {
         Some('k') | Some('K') => (&s[..s.len() - 1], 1024u64),
         Some('m') | Some('M') => (&s[..s.len() - 1], 1024 * 1024),
@@ -137,16 +161,7 @@ pub fn parse_threads(s: &str) -> Result<usize, String> {
     Ok(n)
 }
 
-/// Parse a byte size with an optional binary `k`/`m`/`g`/`t` suffix
-/// (case-insensitive; `t` is 2^40). No suffix means bytes. A `0` is accepted
-/// here — callers that need a positive size reject it themselves.
-///
-/// Backs the `-v` / `--size-less` / `--size-more` switches and the extraction
-/// size guards (`--max-unpacked` / `--max-total-unpacked`). The official
-/// command-line tools have no equivalent of those guards, so they are
-/// long-option only rather than WinRAR `-` switches.
-#[allow(dead_code)]
-pub fn parse_byte_size(s: &str) -> Result<u64, String> {
+fn parse_byte_suffix(s: &str) -> Result<u64, String> {
     let s = s.trim();
     // Slicing off the last byte is sound because every suffix arm matched an
     // ASCII character, so `s.len() - 1` is a char boundary in those arms.
@@ -163,12 +178,7 @@ pub fn parse_byte_size(s: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("size is too large: {s}"))
 }
 
-/// Parse a WinRAR `-v` size: decimal fractions are allowed, a suffix may be
-/// binary (`k`/`m`/`g`/`t`) or decimal thousands (`K`/`M`/`G`/`T`), `b`/`B`
-/// means bytes, and no suffix means thousands of bytes — the official reading
-/// (`-v100000` is 100 MB, not 100 kB).
-#[allow(dead_code)]
-pub fn parse_winrar_size(s: &str) -> Result<u64, String> {
+fn parse_winrar_volume(s: &str) -> Result<u64, String> {
     let s = s.trim();
     let (num, mult) = match s.chars().last() {
         Some('b') | Some('B') => (&s[..s.len() - 1], 1f64),
@@ -1236,23 +1246,24 @@ fn volume_base(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        command_name, merge_default_switches, normalize_switch, parse_mdx_size, parse_threads,
-        parse_winrar_size, switches_after_command, value_options,
+        SizeSyntax, command_name, merge_default_switches, normalize_switch, parse_size,
+        parse_threads, switches_after_command, value_options,
     };
     use std::collections::HashSet;
 
     #[test]
     fn winrar_volume_sizes_use_their_own_units_and_fractions() {
-        assert_eq!(parse_winrar_size("100k"), Ok(102_400));
-        assert_eq!(parse_winrar_size("100K"), Ok(100_000));
-        assert_eq!(parse_winrar_size("1m"), Ok(1_048_576));
-        assert_eq!(parse_winrar_size("1M"), Ok(1_000_000));
-        assert_eq!(parse_winrar_size("1.5m"), Ok(1_572_864));
-        assert_eq!(parse_winrar_size("1.5k"), Ok(1_536));
-        assert_eq!(parse_winrar_size("100000"), Ok(100_000_000));
-        assert_eq!(parse_winrar_size("512b"), Ok(512));
-        assert!(parse_winrar_size("1.5x").is_err());
-        assert!(parse_winrar_size("-1m").is_err());
+        let parse = |s| parse_size(s, SizeSyntax::WinRarVolume);
+        assert_eq!(parse("100k"), Ok(102_400));
+        assert_eq!(parse("100K"), Ok(100_000));
+        assert_eq!(parse("1m"), Ok(1_048_576));
+        assert_eq!(parse("1M"), Ok(1_000_000));
+        assert_eq!(parse("1.5m"), Ok(1_572_864));
+        assert_eq!(parse("1.5k"), Ok(1_536));
+        assert_eq!(parse("100000"), Ok(100_000_000));
+        assert_eq!(parse("512b"), Ok(512));
+        assert!(parse("1.5x").is_err());
+        assert!(parse("-1m").is_err());
     }
 
     #[test]
@@ -1271,8 +1282,9 @@ mod tests {
 
     #[test]
     fn mdx_size_parsing_checks_multiplication_overflow() {
-        assert_eq!(parse_mdx_size("2k"), Ok(2 * 1024));
-        assert!(parse_mdx_size("18446744073709551615g").is_err());
+        let parse = |s| parse_size(s, SizeSyntax::ExtractionDict);
+        assert_eq!(parse("2k"), Ok(2 * 1024));
+        assert!(parse("18446744073709551615g").is_err());
     }
 
     /// Any positive count, no upper cap (deliberate divergence from official,

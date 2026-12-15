@@ -776,7 +776,7 @@ fn parse_recovery_volumes(s: &str) -> Result<RecoveryVolumes, String> {
 }
 
 pub(crate) fn parse_size(s: &str) -> Result<u64, String> {
-    common::parse_winrar_size(s)
+    common::parse_size(s, common::SizeSyntax::WinRarVolume)
 }
 
 /// Resolve a `-ma<ver>` archive-format request into the single version

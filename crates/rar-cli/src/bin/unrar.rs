@@ -197,12 +197,12 @@ struct ExtractArgs {
     /// by default, like official UnRAR, so this is the opt-in guard against
     /// a decompression bomb. It bounds the files written to disk; the `-so`
     /// stdout stream writes no files and is not bounded.
-    #[arg(long = "max-unpacked", value_name = "SIZE", value_parser = common::parse_byte_size)]
+    #[arg(long = "max-unpacked", value_name = "SIZE", value_parser = |s: &str| common::parse_size(s, common::SizeSyntax::ByteSuffix))]
     max_unpacked: Option<u64>,
     /// Reject an extraction whose total uncompressed size would exceed SIZE
     /// (e.g. `--max-total-unpacked 20g`), the whole-run companion to
     /// `--max-unpacked` (disk extraction only, like it).
-    #[arg(long = "max-total-unpacked", value_name = "SIZE", value_parser = common::parse_byte_size)]
+    #[arg(long = "max-total-unpacked", value_name = "SIZE", value_parser = |s: &str| common::parse_size(s, common::SizeSyntax::ByteSuffix))]
     max_total_unpacked: Option<u64>,
 }
 
@@ -360,7 +360,7 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
     let max_dict_size = cli
         .dict_extract
         .as_deref()
-        .map(common::parse_mdx_size)
+        .map(|s| common::parse_size(s, common::SizeSyntax::ExtractionDict))
         .transpose()?;
     let motw = common::mark_web(cli.misc.mark_web.as_deref())?;
     let extract_ctx = ExtractContext {
