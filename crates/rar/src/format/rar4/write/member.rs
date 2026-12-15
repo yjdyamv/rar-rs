@@ -607,7 +607,7 @@ pub(crate) fn add_rar4_data(
     // (0x30 = store, 0x31–0x35 = m1–m5); `packed` is what the write
     // pipeline emits; `file_size` is always the original size.
     if cx.write_ctx().solid.mode {
-        crate::format::shared::write_ops::maybe_reset_solid_for_extension(cx, &name);
+        crate::format::shared::write_ops::reset_solid_chain_on_extension_change(cx, &name);
     }
     let (packed, method) = if !rar4_solid_never_stores(cx, level)
         && crate::format::shared::write_ops::whole_member_is_incompressible(&data, level)

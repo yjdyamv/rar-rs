@@ -649,7 +649,7 @@ impl WriterOptions {
             SolidMode::Disabled | SolidMode::Continuous => SolidReset::Continuous,
         };
         crate::options::validate_solid_reset(self.compression, solid_reset)?;
-        if self.compression.is_legacy() || self.compression.is_rar13() {
+        if self.compression.is_rar13_to40() {
             crate::archive::create::validate_write_options(
                 self.compression,
                 &crate::archive::create::WriteOptionFlags::from_writer(self),
@@ -672,7 +672,7 @@ impl WriterOptions {
         // Dictionary mapping is owned by the RAR5 format module (the legacy
         // v29 pipeline takes no dictionary; validation above refuses one).
         let v70 = self.compression == ArchiveVersion::V70;
-        let (dictionary_log, dictionary_bytes) = if self.compression.is_legacy() {
+        let (dictionary_log, dictionary_bytes) = if self.compression.is_rar13_to40() {
             (None, None)
         } else {
             crate::archive::create::rar5_dictionary_fields(v70, self.dictionary_size)

@@ -87,7 +87,7 @@ pub(super) fn try_auto_filters(
     dsl: u8,
     dict_bytes: Option<u64>,
 ) -> RarResult<Option<Vec<u8>>> {
-    let variant = crate::version::ArchiveVersion::from_v70(dict_bytes.is_some());
+    let variant = crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some());
     let threads = cx.effective_threads();
     let cancel = cx.cancel_token();
     filter_policy::encode_with_filter_policy(
@@ -131,7 +131,7 @@ pub(super) fn try_solid_filters(
     threads: usize,
 ) -> RarResult<Option<Vec<u8>>> {
     use crate::options::FilterMode;
-    let variant = crate::version::ArchiveVersion::from_v70(dict_bytes.is_some());
+    let variant = crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some());
     let filters = cx.write_ctx().compression.filters;
     let scan = crate::tuning::var("RAR_RS_FILTER_SCAN")
         .map(|value| value != "0")

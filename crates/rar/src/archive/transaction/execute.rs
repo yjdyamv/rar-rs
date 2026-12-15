@@ -183,7 +183,7 @@ impl RarArchive {
         for op in &plan.ops {
             self.check_cancel()?;
             if self.progress.is_some() {
-                self.report_progress(processed, total_bytes);
+                self.report_rewrite_progress(processed, total_bytes);
             }
             match op {
                 RewriteOp::CopyBlock {
@@ -309,7 +309,7 @@ impl RarArchive {
         }
 
         if self.progress.is_some() {
-            self.report_progress(processed, total_bytes);
+            self.report_rewrite_progress(processed, total_bytes);
         }
 
         // Quick-open record (rebuilt from the kept headers), locator patch

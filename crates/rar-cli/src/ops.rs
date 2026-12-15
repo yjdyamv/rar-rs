@@ -704,7 +704,7 @@ fn archive_details(rar: &mut ArchiveReader, view: &VolumeView) -> String {
         // The whole legacy RAR 1.5–4.x container reports as one family
         // (`RAR 4`), whatever the member `unp_ver`: verified against UnRAR
         // 6.23, which labels `-ma15`/`-ma2`/`-ma4` archives alike.
-        Some(rc) if rc.is_legacy() => "RAR 4",
+        Some(rc) if rc.is_rar15_to40() => "RAR 4",
         Some(ArchiveVersion::V70)
             if first
                 .and_then(|entry| entry.dict_size_bytes())
@@ -722,12 +722,12 @@ fn archive_details(rar: &mut ArchiveReader, view: &VolumeView) -> String {
     if has_recovery {
         details.push_str(", recovery record");
     }
-    if rar.has_encrypted_headers() {
+    if rar.headers_encrypted() {
         details.push_str(", encrypted headers");
     }
     // A set that lost a part still is a volume set: WinRAR keeps the label.
     if view.count > 1 || rar.is_volume_set() {
-        let rar5 = matches!(version, Some(rc) if !rc.is_rar13() && !rc.is_legacy());
+        let rar5 = matches!(version, Some(rc) if rc.is_rar50_plus());
         if rar5 {
             details.push_str(&format!(", volume {}", view.number));
         } else {
@@ -800,7 +800,7 @@ fn unix_attributes(attrs: u64) -> String {
 fn attributes_cell(entry: &EntryRef<'_>) -> String {
     let unix_host = if entry.version().is_rar13() {
         false
-    } else if entry.version().is_legacy() {
+    } else if entry.version().is_rar15_to40() {
         // Raw RAR4 host table: 3 = Unix, 4 = Mac.
         matches!(entry.host_os_raw(), 3 | 4)
     } else {
@@ -846,7 +846,7 @@ fn dictionary_size(entry: &EntryRef<'_>) -> Option<String> {
     if version.is_rar13() {
         return Some("64k".to_string());
     }
-    if version.is_legacy() {
+    if version.is_rar15_to40() {
         // Window-bits field (7 marks a directory, handled above).
         let bits = entry.comp_dict_size();
         if bits > 6 {
@@ -866,7 +866,7 @@ fn compression_cell(entry: &EntryRef<'_>) -> String {
     let (family, tag) = if version.is_rar13() {
         // WinRAR labels the RAR 1.3/1.4 codec "RAR 5.0(v13)".
         ("RAR 5.0", "v13")
-    } else if version.is_legacy() {
+    } else if version.is_rar15_to40() {
         ("RAR 1.5", version.as_str())
     } else if version == ArchiveVersion::V70
         && entry.dict_size_bytes().is_some_and(|size| size > 4 << 30)
@@ -903,7 +903,7 @@ fn member_stamp(entry: &EntryRef<'_>) -> String {
 /// [`member_stamp`]); used for `Created:`/`Accessed:` too.
 fn member_stamp_at(entry: &EntryRef<'_>, secs: u32) -> String {
     let version = entry.version();
-    if version.is_rar13() || version.is_legacy() {
+    if version.is_rar13_to40() {
         crate::time::format_civil_time(secs)
     } else {
         crate::time::format_local_time(secs)

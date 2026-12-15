@@ -391,7 +391,7 @@ impl RarArchive {
         if self.is_rar13() {
             return crate::format::rar13::extract::rar13_archive_comment(self);
         }
-        if self.is_rar4() {
+        if self.is_rar15_to40() {
             return super::super::rar4_edit::read_comment(self);
         }
         // The scan below borrows `self` mutably, so the two archive-level

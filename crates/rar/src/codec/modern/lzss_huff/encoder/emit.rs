@@ -20,7 +20,7 @@ use crate::version::ArchiveVersion;
 
 pub(super) fn encode_block(symbols: &[Symbol], is_last: bool, variant: ArchiveVersion) -> Vec<u8> {
     // Collect frequencies
-    let dc_count = if variant.uses_extra_dist() {
+    let dc_count = if variant.uses_rar7_distance_table() {
         HUFF_DCX
     } else {
         HUFF_DC
@@ -181,7 +181,7 @@ fn encode_literal_block(
     is_last: bool,
     variant: ArchiveVersion,
 ) -> Vec<u8> {
-    let dc_count = if variant.uses_extra_dist() {
+    let dc_count = if variant.uses_rar7_distance_table() {
         HUFF_DCX
     } else {
         HUFF_DC
@@ -257,7 +257,7 @@ pub(super) fn encode_empty_block(variant: ArchiveVersion) -> Vec<u8> {
     let dc_lengths = {
         let mut v = vec![
             0u8;
-            if variant.uses_extra_dist() {
+            if variant.uses_rar7_distance_table() {
                 HUFF_DCX
             } else {
                 HUFF_DC
@@ -560,7 +560,7 @@ pub(super) fn encode_distance_slot(dist: u32, variant: ArchiveVersion) -> (usize
     let slot = 2 * (dbits + 1) + sub as usize;
     let base = (2 | sub) << dbits;
     let extra = val - base;
-    let max_slot = if variant.uses_extra_dist() {
+    let max_slot = if variant.uses_rar7_distance_table() {
         HUFF_DCX - 1
     } else {
         HUFF_DC - 1

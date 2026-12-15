@@ -38,6 +38,39 @@ pub(crate) fn archive_name_from_path(path: &Path) -> RarResult<String> {
         })
 }
 
+/// Reject a missing input path with the same `NotFound` error the add
+/// pipelines have always reported.
+fn require_existing_path(path: &Path) -> RarResult<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    Err(RarError::Io(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!("path not found: {}", path.display()),
+    )))
+}
+
+/// Split a filesystem timestamp into the `(seconds, nanoseconds)` fields
+/// the archive writers take. A failed `modified()` call falls back to the
+/// current time, like the old per-writer code did.
+fn mtime_secs_nanos(meta: &fs::Metadata) -> (u32, u32) {
+    let duration = meta
+        .modified()
+        .unwrap_or_else(|_| SystemTime::now())
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    (duration.as_secs() as u32, duration.subsec_nanos())
+}
+
+/// The current Unix time as the `(seconds, nanoseconds)` pair used by the
+/// `add_bytes` pipelines.
+fn now_unix_secs_nanos() -> (u32, u32) {
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    (duration.as_secs() as u32, duration.subsec_nanos())
+}
+
 /// Add a file from the filesystem to the archive.
 pub(crate) fn add(
     cx: &mut dyn Engine,
@@ -46,12 +79,7 @@ pub(crate) fn add(
 ) -> RarResult<()> {
     cx.check_cancel()?;
     let path = path.as_ref();
-    if !path.exists() {
-        return Err(RarError::Io(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("path not found: {}", path.display()),
-        )));
-    }
+    require_existing_path(path)?;
 
     if path.is_dir() {
         add_directory(cx, path, None, true, compression_level)
@@ -72,12 +100,7 @@ pub(crate) fn add_as(
 ) -> RarResult<()> {
     cx.check_cancel()?;
     let path = path.as_ref();
-    if !path.exists() {
-        return Err(RarError::Io(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("path not found: {}", path.display()),
-        )));
-    }
+    require_existing_path(path)?;
 
     let arcname = arcname.replace('\\', "/");
     let arcname = arcname.trim_start_matches('/').to_string();
@@ -99,7 +122,7 @@ pub(crate) fn add_file(
 ) -> RarResult<()> {
     if cx.is_rar13() {
         crate::format::rar13::write::add_file_rar13(cx, path, arcname, level)
-    } else if cx.is_rar4() {
+    } else if cx.is_rar15_to40() {
         crate::format::rar4::write::member::add_file_rar4(cx, path, arcname, level)
     } else {
         crate::format::rar5::write::add::add_file_rar5(cx, path, arcname, level)
@@ -116,35 +139,31 @@ pub(crate) fn add_bytes(
     cx.check_cancel()?;
     if cx.is_rar13() {
         let name = arcname.replace('\\', "/");
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
+        let (mtime, mtime_ns) = now_unix_secs_nanos();
         return crate::format::rar13::write::add_rar13_data(
             cx,
             name,
             data.to_vec(),
             compression_level,
-            now.as_secs() as u32,
-            now.subsec_nanos(),
+            mtime,
+            mtime_ns,
             None,
         );
     }
-    if cx.is_rar4() {
+    if cx.is_rar15_to40() {
         // RAR4 members are encoded through the same pipeline as
         // `add_file_rar4` (CRC, LZ/PPMd/filter/STORE candidates,
         // per-member encryption, volume splitting) with the current
         // time as the timestamp.
         let name = arcname.replace('\\', "/");
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
+        let (mtime, mtime_ns) = now_unix_secs_nanos();
         return crate::format::rar4::write::member::add_rar4_data(
             cx,
             name,
             data.to_vec(),
             compression_level,
-            now.as_secs() as u32,
-            now.subsec_nanos(),
+            mtime,
+            mtime_ns,
             None,
             None,
             None,
@@ -182,23 +201,12 @@ pub(crate) fn add_directory_only(
     let name = arcname.replace('\\', "/").trim_end_matches('/').to_string();
 
     let meta = fs::metadata(path)?;
-    let mtime = meta
-        .modified()
-        .unwrap_or(SystemTime::now())
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as u32;
-    let mtime_ns = meta
-        .modified()
-        .unwrap_or(SystemTime::now())
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos();
+    let (mtime, mtime_ns) = mtime_secs_nanos(&meta);
 
     if cx.is_rar13() {
         return crate::format::rar13::write::write_rar13_dir_entry(cx, &name, mtime, mtime_ns);
     }
-    if cx.is_rar4() {
+    if cx.is_rar15_to40() {
         return crate::format::rar4::write::member::write_rar4_dir_entry(
             cx, &name, &meta, mtime, mtime_ns, path,
         );
@@ -259,22 +267,10 @@ fn add_directory_inner(
     let name = name.replace('\\', "/").trim_end_matches('/').to_string();
 
     let meta = fs::metadata(path)?;
-    let mtime = meta
-        .modified()
-        .unwrap_or(SystemTime::now())
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as u32;
-
-    let mtime_ns = meta
-        .modified()
-        .unwrap_or(SystemTime::now())
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos();
+    let (mtime, mtime_ns) = mtime_secs_nanos(&meta);
     if cx.is_rar13() {
         crate::format::rar13::write::write_rar13_dir_entry(cx, &name, mtime, mtime_ns)?;
-    } else if cx.is_rar4() {
+    } else if cx.is_rar15_to40() {
         crate::format::rar4::write::member::write_rar4_dir_entry(
             cx, &name, &meta, mtime, mtime_ns, path,
         )?;
@@ -315,7 +311,7 @@ fn add_directory_inner(
 /// the whole path otherwise and this fn does not exist there.
 #[cfg(feature = "parallel")]
 fn add_batch_parallel(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarResult<Option<()>> {
-    if !cx.is_legacy()
+    if cx.is_rar50_plus()
         && !cx.write_ctx().solid.mode
         && !cx.write_ctx().meta.streams
         && !entries.is_empty()
@@ -326,7 +322,7 @@ fn add_batch_parallel(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarRes
     // (solid runs stay sequential - shared window; a deferred solid append
     // buffers its additions for the close-time repack and must never
     // stream-write).
-    if cx.is_rar4()
+    if cx.is_rar15_to40()
         && !cx.write_ctx().solid.mode
         && !cx.write_ctx().rar4.solid_append
         && !entries.is_empty()
@@ -363,7 +359,7 @@ pub(crate) fn add_batch(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarR
 /// member header carries the same value. Single-add streaming has no known
 /// member set; emission then falls back to a per-member safe value.
 fn set_rar4_dict_bits(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarResult<()> {
-    if !cx.is_rar4() {
+    if !cx.is_rar15_to40() {
         return Ok(());
     }
     let solid = cx.write_ctx().solid.mode;
@@ -414,7 +410,7 @@ fn set_rar4_dict_bits(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarRes
 /// for the legacy families (they have their own dictionary rules) and for
 /// non-solid archives.
 fn set_rar5_solid_dict_basis(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarResult<()> {
-    if cx.is_legacy() || !cx.write_ctx().solid.mode || entries.is_empty() {
+    if cx.is_rar13_to40() || !cx.write_ctx().solid.mode || entries.is_empty() {
         return Ok(());
     }
     let mut max = 0u64;
@@ -493,7 +489,7 @@ pub(crate) fn add_batch_entry_sequential(
 /// later member of the run).
 pub(crate) fn solid_chain_is_position_derived(cx: &dyn Engine) -> bool {
     cx.is_rar13()
-        || (cx.is_rar4()
+        || (cx.is_rar15_to40()
             && crate::version::LegacyCodec::from_unp_ver(cx.write_ctx().solid.rar4_unp_ver)
                 != Some(crate::version::LegacyCodec::Rar29))
 }
@@ -504,12 +500,19 @@ pub(crate) fn solid_chain_is_position_derived(cx: &dyn Engine) -> bool {
 /// chains call this only when the container can flag the break
 /// (`v29` FHD_SOLID, RAR5): see [`solid_chain_is_position_derived`].
 pub(crate) fn reset_solid_chain(cx: &mut dyn Engine) {
-    cx.write_ctx_mut().solid.encoder_state = None;
-    cx.write_ctx_mut().solid.chain_dict = None;
-    cx.write_ctx_mut().solid.rar4_encoder = None;
-    cx.write_ctx_mut().solid.legacy_encoder = None;
-    cx.write_ctx_mut().solid.rar4_run_has_member = false;
+    clear_solid_chain_state(cx);
     cx.write_ctx_mut().solid.last_ext = None;
+}
+
+/// Drop every carried encoder/chain field without touching `last_ext`, for
+/// callers that are about to record a new extension.
+fn clear_solid_chain_state(cx: &mut dyn Engine) {
+    let solid = &mut cx.write_ctx_mut().solid;
+    solid.encoder_state = None;
+    solid.chain_dict = None;
+    solid.rar4_encoder = None;
+    solid.legacy_encoder = None;
+    solid.rar4_run_has_member = false;
 }
 
 /// Reset the solid chain when the next member's file extension differs
@@ -517,7 +520,7 @@ pub(crate) fn reset_solid_chain(cx: &mut dyn Engine) {
 /// and `solid_reset` is `PerExtension`. Directories and STORE members
 /// break the chain through `reset_solid_chain`, which also clears
 /// `last_solid_ext`, so this only needs to run for compressed members.
-pub(crate) fn maybe_reset_solid_for_extension(cx: &mut dyn Engine, name: &str) {
+pub(crate) fn reset_solid_chain_on_extension_change(cx: &mut dyn Engine, name: &str) {
     if !cx.write_ctx().solid.mode
         || cx.write_ctx().solid.reset != crate::options::SolidReset::PerExtension
     {
@@ -528,11 +531,7 @@ pub(crate) fn maybe_reset_solid_for_extension(cx: &mut dyn Engine, name: &str) {
     match &cx.write_ctx().solid.last_ext {
         Some(prev) if prev == ext => {}
         _ => {
-            cx.write_ctx_mut().solid.encoder_state = None;
-            cx.write_ctx_mut().solid.chain_dict = None;
-            cx.write_ctx_mut().solid.rar4_encoder = None;
-            cx.write_ctx_mut().solid.legacy_encoder = None;
-            cx.write_ctx_mut().solid.rar4_run_has_member = false;
+            clear_solid_chain_state(cx);
             cx.write_ctx_mut().solid.last_ext = Some(ext.to_string());
         }
     }

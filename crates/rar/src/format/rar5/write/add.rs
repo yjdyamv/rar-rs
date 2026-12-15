@@ -241,7 +241,7 @@ pub(crate) fn add_file_rar5(
         // The streaming path also applies the `-se` extension reset;
         // run it before clamping so a fresh chain head keeps its own
         // dictionary (the later call inside is then a no-op).
-        crate::format::shared::write_ops::maybe_reset_solid_for_extension(cx, &name);
+        crate::format::shared::write_ops::reset_solid_chain_on_extension_change(cx, &name);
         let (dsl, dict_bytes) = solid_dict_params(cx, dsl, dict_bytes);
         return super::stream::add_file_streaming(
             cx,
@@ -303,7 +303,7 @@ pub(crate) fn add_file_rar5(
     };
 
     // WinRAR `-se`: reset the solid statistics when the extension changes.
-    crate::format::shared::write_ops::maybe_reset_solid_for_extension(cx, &name);
+    crate::format::shared::write_ops::reset_solid_chain_on_extension_change(cx, &name);
     let (dsl, dict_bytes) = solid_dict_params(cx, dsl, dict_bytes);
     let chain_solid = cx.begin_solid_member();
     let threads = member_threads(cx);
@@ -391,7 +391,7 @@ pub(crate) fn add_file_rar5(
             state,
             threads,
             true,
-            crate::version::ArchiveVersion::from_v70(dict_bytes.is_some()),
+            crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some()),
         );
         cx.report_progress(file_size, file_size);
     } else {
@@ -406,7 +406,7 @@ pub(crate) fn add_file_rar5(
                     chunk_size: crate::codec::DEFAULT_CHUNK_SIZE,
                     state,
                     is_final: bytes_read >= whole.len() as u64,
-                    variant: crate::version::ArchiveVersion::from_v70(dict_bytes.is_some()),
+                    variant: crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some()),
                     // `add_path` already probed the file before reading
                     // it; re-probing here would sample-encode every
                     // member twice.
@@ -506,7 +506,7 @@ pub(crate) fn add_redirect_with_time(
     mtime: u32,
     mtime_ns: Option<u32>,
 ) -> RarResult<()> {
-    if cx.is_rar4() {
+    if cx.is_rar15_to40() {
         return Err(RarError::unsupported(
             "redirect members are not supported for RAR4 archives",
         ));
@@ -693,7 +693,7 @@ pub(crate) fn add_bytes_rar5(
             DICT_BASE_FLOOR,
         );
         // WinRAR `-se`: reset the solid statistics when the extension changes.
-        crate::format::shared::write_ops::maybe_reset_solid_for_extension(cx, &name);
+        crate::format::shared::write_ops::reset_solid_chain_on_extension_change(cx, &name);
         let (dsl, dict_bytes) = solid_dict_params(cx, dsl, dict_bytes);
         let chain_solid = cx.write_ctx().solid.mode && cx.write_ctx().solid.encoder_state.is_some();
         if cx.write_ctx().solid.mode {
@@ -721,7 +721,7 @@ pub(crate) fn add_bytes_rar5(
                 chunk_size: crate::codec::DEFAULT_CHUNK_SIZE,
                 state: cx.write_ctx_mut().solid.encoder_state.as_mut(),
                 is_final: true,
-                variant: crate::version::ArchiveVersion::from_v70(dict_bytes.is_some()),
+                variant: crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some()),
                 progress,
                 // Already probed above (`sample_is_incompressible`).
                 skip_incompressible_probe: true,

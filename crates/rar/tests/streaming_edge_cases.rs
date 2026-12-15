@@ -99,7 +99,7 @@ mod streamed_x86_regions {
                 &buf,
                 entry.size(),
                 entry.comp_dict_size(),
-                rar_rs::ArchiveVersion::from_v70(entry.comp_version() == 1),
+                rar_rs::ArchiveVersion::v50_or_v70(entry.comp_version() == 1),
             )
             .unwrap();
             analysis.filter_regions

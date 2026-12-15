@@ -108,12 +108,16 @@ pub(crate) trait EngineState {
     fn mode(&self) -> Mode;
 
     /// Whether the container is the RAR 1.5–4.x family.
-    fn is_rar4(&self) -> bool;
+    fn is_rar15_to40(&self) -> bool;
     /// Whether the container is the RAR 1.3/1.4 family.
     fn is_rar13(&self) -> bool;
     /// Whether the container is any legacy family (RAR 1.3–4.x).
-    fn is_legacy(&self) -> bool {
-        self.is_rar4() || self.is_rar13()
+    fn is_rar13_to40(&self) -> bool {
+        self.is_rar15_to40() || self.is_rar13()
+    }
+    /// Whether the container is the modern RAR5/RAR7 family (`Rar50Plus`).
+    fn is_rar50_plus(&self) -> bool {
+        self.family() == ArchiveFamily::Rar50Plus
     }
 }
 

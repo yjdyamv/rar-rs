@@ -142,7 +142,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
     // The `-md` dictionary in bytes. The legacy v29 pipeline never
     // receives one: its writer picks the per-member window internally,
     // and the legacy CLI silently ignored `-md` there.
-    let dictionary = if version.is_legacy() || version.is_rar13() {
+    let dictionary = if version.is_rar13_to40() {
         None
     } else {
         v70_dict_bytes
@@ -187,8 +187,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                 || (!args.no_quick_open
                     && !args.quick_open
                     && !header_encrypt
-                    && !version.is_legacy()
-                    && !version.is_rar13()),
+                    && version.is_rar50_plus()),
         )
         .blake2(args.blake2)
         .encrypt_headers(header_encrypt)
@@ -208,7 +207,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         // record is sized by percent only, and WinRAR reads the same number
         // there as that percent (`-rr10` and `-rr10%` write identical RAR5
         // records), so it maps onto the percent option.
-        (None, Some(sectors)) if version.is_legacy() => opts.recovery_sectors(sectors),
+        (None, Some(sectors)) if version.is_rar15_to40() => opts.recovery_sectors(sectors),
         (None, Some(sectors)) => {
             let percent = u8::try_from(sectors)
                 .ok()
@@ -472,7 +471,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
     let (mut collected, mut redirects) = crate::links::split_link_redirects(
         collected,
         args.store_links,
-        args.store_hardlinks && !version.is_legacy(),
+        args.store_hardlinks && !version.is_rar15_to40(),
         misc.skip_links,
     );
     // -oi: identical-file references. The listing modes (-oi3/-oi4) print
@@ -488,7 +487,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
             crate::links::print_identical_groups(&collected, spec);
             return Ok(());
         }
-        if !version.is_legacy() {
+        if !version.is_rar15_to40() {
             let (kept, mut copies) = crate::links::apply_identical_redirects(collected, spec);
             collected = kept;
             redirects.append(&mut copies);
@@ -518,7 +517,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         .sum();
     // `estimated_size` must be positive, but a directory-only or empty input
     // (0 bytes) still picks WinRAR's smallest locator width, so clamp to 1.
-    let opts = if !version.is_legacy() && !version.is_rar13() {
+    let opts = if version.is_rar50_plus() {
         opts.estimated_size(input_total.max(1))
     } else {
         opts
@@ -550,7 +549,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         collected.into_iter().partition(|c| !c.is_dir);
     let mut collected: Vec<_> = file_entries;
     // `-se` (reset the solid chain on a file-extension change) is handled
-    // per-member inside the writer via `maybe_reset_solid_for_extension`, so
+    // per-member inside the writer via `reset_solid_chain_on_extension_change`, so
     // WinRAR's input order is preserved (we do NOT reorder by extension here
     // — WinRAR keeps order and resets only when the extension changes).
     // rarfiles.lst: user-defined add order for solid archives (mask list
@@ -887,7 +886,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                     // dictionaries, Blake2) that `opts` carries when the CLI
                     // defaulted to a RAR5 format, so build a minimal option
                     // set from what actually applies.
-                    Some(version) if version.is_legacy() || version.is_rar13() => {
+                    Some(version) if version.is_rar13_to40() => {
                         let mut minimal = rar_rs::WriterOptions::new().compression(version);
                         if let Some(pw) = &password {
                             minimal = minimal.password(pw.clone());
@@ -900,7 +899,8 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                 if !set_volume_sizes.is_empty() {
                     recreate = recreate.volume_sizes(set_volume_sizes.clone());
                 }
-                if old_numbering && original_version.is_some_and(|version| version.is_legacy()) {
+                if old_numbering && original_version.is_some_and(|version| version.is_rar15_to40())
+                {
                     recreate = recreate.old_numbering(true);
                 }
                 if original_solid && solid_mode == rar_rs::SolidMode::Disabled {

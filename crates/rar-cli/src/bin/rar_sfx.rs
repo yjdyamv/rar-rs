@@ -516,7 +516,7 @@ fn first_name(reader: &ArchiveReader) -> String {
 fn version_label(version: rar_rs::ArchiveVersion) -> &'static str {
     if version.is_rar13() {
         "RAR 1.4"
-    } else if version.is_legacy() {
+    } else if version.is_rar15_to40() {
         "RAR 4"
     } else if version == rar_rs::ArchiveVersion::V70 {
         "RAR 7"

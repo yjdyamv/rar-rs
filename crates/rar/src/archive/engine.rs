@@ -5,8 +5,8 @@
 //! inherent method (`handle_archive_encrypt_header`, `on_disk_header_len`,
 //! `write_block_header`, `start_next_volume`, `start_next_volume_rar13`,
 //! `effective_threads`, `reset_catalog_token`), and the engine's own code
-//! calls a handful more (`is_rar4`/`is_rar13`/`is_legacy`, `check_cancel`,
-//! `ensure_write_ctx`, `report_progress`). Those live here, next to each
+//! calls a handful more (`is_rar15_to40`/`is_rar13`/`is_rar13_to40`,
+//! `check_cancel`, `ensure_write_ctx`, `report_rewrite_progress`). Those live here, next to each
 //! other, instead of being scattered between `mod.rs` (struct, lifecycle,
 //! constructors) and `create.rs` (write finalization).
 //!
@@ -29,7 +29,7 @@ use super::{PendingCommit, RarArchive, cancel_requested};
 
 impl RarArchive {
     /// Whether the container is the legacy RAR 1.5–4.x family.
-    pub(crate) fn is_rar4(&self) -> bool {
+    pub(crate) fn is_rar15_to40(&self) -> bool {
         self.family == ArchiveFamily::Rar15To40
     }
 
@@ -39,8 +39,13 @@ impl RarArchive {
     }
 
     /// Whether the container is any legacy family (RAR 1.3–4.x).
-    pub(crate) fn is_legacy(&self) -> bool {
-        self.is_rar4() || self.is_rar13()
+    pub(crate) fn is_rar13_to40(&self) -> bool {
+        self.is_rar15_to40() || self.is_rar13()
+    }
+
+    /// Whether the container is the modern RAR5/RAR7 family (`Rar50Plus`).
+    pub(crate) fn is_rar50_plus(&self) -> bool {
+        self.family == ArchiveFamily::Rar50Plus
     }
 
     /// Verify the password against a parsed archive-encryption (header
@@ -104,7 +109,7 @@ impl RarArchive {
     }
 
     pub(crate) fn start_next_volume(&mut self) -> RarResult<()> {
-        if self.is_rar4() {
+        if self.is_rar15_to40() {
             return self.start_next_volume_rar4();
         }
         // WinRAR `-sv`: always reset the solid statistics at the start of a
@@ -236,16 +241,19 @@ impl RarArchive {
         self.write.get_or_insert_with(WriteState::default);
     }
 
-    /// Report `done` bytes of the current member (identified by
-    /// `progress_member`) against `member_total` through the shared tracker.
-    /// Safe to call from the single-threaded write paths.
-    pub(crate) fn report_progress(&mut self, done: u64, member_total: u64) {
+    /// Report rewrite progress `(processed_input_bytes, total_bytes)` for an
+    /// in-place edit transaction. Unlike the per-member [`WriteServices`
+    /// report_progress](crate::engine::WriteServices::report_progress) hook,
+    /// transaction progress is not tied to a catalog member or the
+    /// per-member display callback, so it goes straight to the aggregate
+    /// tracker.
+    pub(crate) fn report_rewrite_progress(&mut self, processed: u64, total: u64) {
         if let Some(progress) = self.progress.clone() {
             let member = self.progress_member;
             progress
                 .lock()
                 .expect("progress lock")
-                .report(member, done, member_total);
+                .report(member, processed, total);
         }
     }
 }

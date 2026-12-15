@@ -21,7 +21,7 @@ pub(super) fn read_tables(
     variant: ArchiveVersion,
 ) -> RarResult<(DecodeTable, DecodeTable, DecodeTable, DecodeTable)> {
     // RAR7 (v70) extends the distance code table from 64 to 80 codes.
-    let dc_count = if variant.uses_extra_dist() {
+    let dc_count = if variant.uses_rar7_distance_table() {
         HUFF_DCX
     } else {
         HUFF_DC

@@ -392,7 +392,7 @@ impl RarArchive {
         for (idx, entry) in self.entries.clone().iter().enumerate() {
             self.check_cancel()?;
             if self.progress.is_some() {
-                self.report_progress(processed, total_bytes);
+                self.report_rewrite_progress(processed, total_bytes);
             }
             if !in_chain
                 && let Some(&(s, e)) = chains.get(chain_cursor)
@@ -485,7 +485,7 @@ impl RarArchive {
             self.rewrite_surviving_streams(&mut readers, idx)?;
         }
         if self.progress.is_some() {
-            self.report_progress(processed, total_bytes);
+            self.report_rewrite_progress(processed, total_bytes);
         }
         if defer_close {
             // Deferred multi-volume append: keep the staged last volume open

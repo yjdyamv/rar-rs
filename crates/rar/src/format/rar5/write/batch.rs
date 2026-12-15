@@ -312,7 +312,7 @@ fn prepare_data_entry(
         // the member is compressed in bounded chunks with one shared
         // encoder state across chunks.
         let cancel_ref = ctx.cancel.as_deref();
-        let variant = crate::version::ArchiveVersion::from_v70(dict_bytes.is_some());
+        let variant = crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some());
         match super::filter_policy::encode_with_filter_policy(
             data,
             method,
@@ -357,7 +357,9 @@ fn prepare_data_entry(
                             dict_size_log: dsl,
                             chunk_size: crate::codec::DEFAULT_CHUNK_SIZE,
                             is_final: true,
-                            variant: crate::version::ArchiveVersion::from_v70(dict_bytes.is_some()),
+                            variant: crate::version::ArchiveVersion::v50_or_v70(
+                                dict_bytes.is_some(),
+                            ),
                             filter_records: &[],
                         },
                         &mut state,
@@ -405,7 +407,7 @@ fn prepare_data_entry(
                                 chunk_size: crate::codec::DEFAULT_CHUNK_SIZE,
                                 state: Some(&mut state),
                                 is_final,
-                                variant: crate::version::ArchiveVersion::from_v70(
+                                variant: crate::version::ArchiveVersion::v50_or_v70(
                                     dict_bytes.is_some(),
                                 ),
                                 progress: Some(&mut cb),
@@ -445,7 +447,7 @@ fn prepare_data_entry(
                     dict_size_log: dsl,
                     chunk_size: crate::codec::DEFAULT_CHUNK_SIZE,
                     is_final: true,
-                    variant: crate::version::ArchiveVersion::from_v70(dict_bytes.is_some()),
+                    variant: crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some()),
                     filter_records: &[],
                 },
                 &mut state,
@@ -460,7 +462,7 @@ fn prepare_data_entry(
                     chunk_size: crate::codec::DEFAULT_CHUNK_SIZE,
                     state: Some(&mut state),
                     is_final: true,
-                    variant: crate::version::ArchiveVersion::from_v70(dict_bytes.is_some()),
+                    variant: crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some()),
                     ..lzss_huff::EncodeOptions::new(method, dsl)
                 },
             )?

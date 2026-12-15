@@ -318,7 +318,7 @@ pub(crate) fn version_edits(
     };
     let legacy = editor.entries().next().is_some_and(|entry| {
         let version = entry.version();
-        version.is_legacy() || version.is_rar13()
+        version.is_rar13_to40()
     });
     let mut plan = rar_rs::EditPlan::new();
     let mut renames: Vec<(String, String)> = Vec::new();
@@ -525,7 +525,7 @@ pub(crate) fn cmd_move(
     )?;
     let rar4_dict_bits =
         crate::args::rar4_dict_bits(args.archive_format.as_deref(), args.dict_size.as_deref())?;
-    let dictionary = if version.is_legacy() {
+    let dictionary = if version.is_rar15_to40() {
         None
     } else {
         v70_dict_bytes
@@ -594,7 +594,7 @@ pub(crate) fn cmd_move(
             .iter()
             .map(|file| source_size(std::path::Path::new(file)))
             .sum();
-        if !version.is_legacy() && !version.is_rar13() {
+        if version.is_rar50_plus() {
             writer_opts = writer_opts.estimated_size(input_total.max(1));
         }
         crate::ops::create_writer(archive_path, writer_opts)
@@ -824,7 +824,7 @@ pub(crate) fn cmd_change(
         return Ok(());
     }
     editor.save_archive_metadata(misc.saves_archive_metadata(), None);
-    let rar5 = editor.is_rar5();
+    let rar5 = editor.is_rar50_plus();
     // `-tl` uses the newest member time. RAR 1.5–4.x stores DOS local civil
     // time, which the catalog keeps as civil seconds; RAR5 already stores a
     // Unix timestamp.

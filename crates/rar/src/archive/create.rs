@@ -80,7 +80,7 @@ impl RarArchive {
         if self.is_rar13() {
             return self.open_write_rar13();
         }
-        if self.is_rar4() {
+        if self.is_rar15_to40() {
             return self.open_write_rar4();
         }
         if let Some(volume_size) = self.write_ctx().output.volume_size {
@@ -192,7 +192,7 @@ impl RarArchive {
         if self.is_rar13() {
             return self.finish_writing_rar13();
         }
-        if self.is_rar4() {
+        if self.is_rar15_to40() {
             return self.finish_writing_rar4();
         }
         if self.stream.is_some() && (self.mode == Mode::Write || self.mode == Mode::Append) {
@@ -575,12 +575,12 @@ pub(super) fn validate_write_options(
 ) -> RarResult<()> {
     // The RAR4 dictionary window is a fixed-width `-ma4` field; reject it for
     // every other family instead of silently ignoring it.
-    if flags.rar4_dict_bits.is_some() && (!version.is_legacy() || version.is_rar13()) {
+    if flags.rar4_dict_bits.is_some() && !version.is_rar15_to40() {
         return Err(RarError::invalid_option(
             "RAR4 dictionary bits are only supported for -ma4 archives",
         ));
     }
-    if version.is_legacy() {
+    if version.is_rar15_to40() {
         crate::format::rar4::create::validate_rar4_only(
             crate::format::rar4::create::Rar4WriteOptions {
                 quick_open: flags.quick_open,
@@ -610,10 +610,7 @@ pub(super) fn validate_write_options(
     }
     // Parity sectors are the legacy RAR4 record's native unit; a RAR5 record is
     // sized by percent, so an exact count would otherwise be dropped silently.
-    if flags.recovery_sectors.is_some_and(|count| count > 0)
-        && !version.is_legacy()
-        && !version.is_rar13()
-    {
+    if flags.recovery_sectors.is_some_and(|count| count > 0) && version.is_rar50_plus() {
         return Err(RarError::invalid_option(
             "an exact recovery-sector count is a legacy RAR4 option; a RAR5 recovery record is sized by percent",
         ));

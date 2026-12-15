@@ -74,7 +74,7 @@ fn encode_window(
             dict_size_log: dsl,
             chunk_size: crate::codec::DEFAULT_CHUNK_SIZE,
             is_final,
-            variant: crate::version::ArchiveVersion::from_v70(dict_bytes.is_some()),
+            variant: crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some()),
             filter_records: window_records,
         },
         state.get_or_insert_with(Default::default),
@@ -403,7 +403,7 @@ pub(super) fn add_file_streaming(
     // This is what makes >64 KiB match distances (WinRAR `-mcl`
     // long range search) work for large files.
     // WinRAR `-se`: reset the solid statistics when the extension changes.
-    crate::format::shared::write_ops::maybe_reset_solid_for_extension(cx, name);
+    crate::format::shared::write_ops::reset_solid_chain_on_extension_change(cx, name);
 
     // Automatic delta and x86 (E8/E8E9) filters for large members: the
     // scanners pick candidates from the head sample, and each candidate
@@ -435,7 +435,7 @@ pub(super) fn add_file_streaming(
             sf.read(&mut sample)?
         };
         sample.truncate(got);
-        let variant = crate::version::ArchiveVersion::from_v70(dict_bytes.is_some());
+        let variant = crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some());
         if got > 0 {
             // -mcd+ forces the delta filter; the switch's channel count
             // wins, then the sample pick, then a single lane.
@@ -561,7 +561,7 @@ pub(super) fn add_file_streaming(
     // detection-based decision, exactly as before.
     if delta_used && filter_policy.delta != FilterMode::Forced {
         let channels = delta_channels.expect("checked above");
-        let variant = crate::version::ArchiveVersion::from_v70(dict_bytes.is_some());
+        let variant = crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some());
         let probed =
             probe_filter_candidate(path, file_size, method, dsl, variant, |bytes, offset| {
                 lzss_huff::delta_stream_window(bytes, offset, channels).0
@@ -683,7 +683,9 @@ pub(super) fn add_file_streaming(
                             dict_size_log: dsl,
                             chunk_size: crate::codec::DEFAULT_CHUNK_SIZE,
                             is_final: is_final && end >= work.len(),
-                            variant: crate::version::ArchiveVersion::from_v70(dict_bytes.is_some()),
+                            variant: crate::version::ArchiveVersion::v50_or_v70(
+                                dict_bytes.is_some(),
+                            ),
                             filter_records: &chunk_records,
                         },
                         state.as_mut(),
@@ -696,7 +698,9 @@ pub(super) fn add_file_streaming(
                             chunk_size: crate::codec::DEFAULT_CHUNK_SIZE,
                             state: state.as_mut(),
                             is_final: is_final && end >= work.len(),
-                            variant: crate::version::ArchiveVersion::from_v70(dict_bytes.is_some()),
+                            variant: crate::version::ArchiveVersion::v50_or_v70(
+                                dict_bytes.is_some(),
+                            ),
                             skip_incompressible_probe: true,
                             ..lzss_huff::EncodeOptions::new(method, dsl)
                         },
@@ -753,7 +757,7 @@ pub(super) fn add_file_streaming(
                 // composition is correct regardless of overlap.
                 let mut window_specs: Option<Vec<lzss_huff::FilterSpec>> = None;
                 if let Some(x86_type) = forced_combined {
-                    let variant = crate::version::ArchiveVersion::from_v70(dict_bytes.is_some());
+                    let variant = crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some());
                     let (transformed, specs) = lzss_huff::forced_combined_stream_window(
                         &work,
                         member_offset,

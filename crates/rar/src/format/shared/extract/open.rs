@@ -94,6 +94,32 @@ pub(crate) fn open_read_complete(cx: &mut dyn Engine) -> RarResult<()> {
     Ok(())
 }
 
+/// Whether the archive's headers are encrypted (`-hp`).
+///
+/// The cached flag is authoritative when present, but a catalog scan clears
+/// it after reading, so this falls back to probing the container start: an
+/// `-hp` RAR5 archive always begins with a plaintext `ENCR` block. Legacy
+/// archives report `false`.
+pub(crate) fn probe_header_encryption(cx: &dyn Engine) -> bool {
+    if cx.header_encryption() {
+        return true;
+    }
+    if cx.is_rar13_to40() {
+        return false;
+    }
+    let Ok(mut file) = File::open(cx.path()) else {
+        return false;
+    };
+    let start = cx.sfx_offset() + RAR5_SIGNATURE.len() as u64;
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return false;
+    }
+    matches!(
+        crate::format::rar5::headers::read_block(&mut file, None),
+        Ok(Some(meta)) if meta.block_type == crate::format::rar5::BLOCK_TYPE_ENCRYPT_HEADER
+    )
+}
+
 /// Discover the volume set, open the primary stream and verify the
 /// signature (setting the container family and SFX offset).
 fn open_common(cx: &mut dyn Engine) -> RarResult<()> {

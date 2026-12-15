@@ -63,12 +63,16 @@ impl EngineState for RarArchive {
         self.mode
     }
 
-    fn is_rar4(&self) -> bool {
-        self.family == ArchiveFamily::Rar15To40
+    fn is_rar15_to40(&self) -> bool {
+        RarArchive::is_rar15_to40(self)
     }
 
     fn is_rar13(&self) -> bool {
-        self.family == ArchiveFamily::Rar13
+        RarArchive::is_rar13(self)
+    }
+
+    fn is_rar50_plus(&self) -> bool {
+        RarArchive::is_rar50_plus(self)
     }
 }
 
@@ -86,8 +90,7 @@ impl CatalogOps for RarArchive {
     }
 
     fn reset_catalog_token(&mut self) -> RarResult<()> {
-        self.read_ctx_mut().catalog_token = super::entries::allocate_catalog_token()?;
-        Ok(())
+        RarArchive::reset_catalog_token(self)
     }
 
     fn push_entry(&mut self, entry: ArchiveEntry) {

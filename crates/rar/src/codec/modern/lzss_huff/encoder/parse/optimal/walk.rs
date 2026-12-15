@@ -22,7 +22,7 @@ pub(crate) fn convert_tokens(
     state: &mut EncoderMatchState,
     variant: ArchiveVersion,
 ) -> ConvertedTokens {
-    let dc_count = if variant.uses_extra_dist() {
+    let dc_count = if variant.uses_rar7_distance_table() {
         HUFF_DCX
     } else {
         HUFF_DC

@@ -96,7 +96,7 @@ pub fn reconstruct_archive_path(
 
     let mut version = ArchiveVersion::V50;
     for entry in reader.entries() {
-        if entry.version().is_legacy() || entry.version().is_rar13() {
+        if entry.version().is_rar13_to40() {
             version = ArchiveVersion::V29;
             break;
         }
@@ -106,7 +106,7 @@ pub fn reconstruct_archive_path(
     // `None` — and any error from the block walk, which is stricter than the
     // salvage scan — means the rebuild could not be vouched for, so the
     // decode-and-store path below runs instead.
-    if !version.is_legacy() && !version.is_rar13() {
+    if version.is_rar50_plus() {
         match rebuild_verbatim(src, dst, password, &mut reader) {
             Ok(Some(mut rebuilt)) => {
                 rebuilt.damaged = damaged;

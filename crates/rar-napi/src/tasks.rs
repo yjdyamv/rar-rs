@@ -40,13 +40,155 @@ fn open_reader(
   rar_rs::ArchiveReader::open_with(archive_path, options).map_err(to_napi_error)
 }
 
-struct PlannedEntry {
-  kind: String,
-  path: Option<PathBuf>,
+/// One validated entry from the JS `EntryInput` list.
+///
+/// The JS boundary is stringly typed by necessity, but that stops here:
+/// downstream passes match on variants instead of re-checking whether an
+/// optional `path`, `data` or `target` is present for a given `kind` string.
+enum PlannedEntry {
+  File {
+    path: PathBuf,
+    name: String,
+  },
+  Directory {
+    path: PathBuf,
+    name: String,
+  },
+  Bytes {
+    name: String,
+    data: Vec<u8>,
+  },
+  Redirect {
+    name: String,
+    redir_type: u64,
+    target: String,
+  },
+}
+
+impl PlannedEntry {
+  fn input_size(&self) -> Result<u64> {
+    match self {
+      PlannedEntry::File { path, .. } => fs::metadata(path).map(|meta| meta.len()).map_err(|err| {
+        Error::new(
+          Status::GenericFailure,
+          format!("stat {}: {err}", path.display()),
+        )
+      }),
+      PlannedEntry::Bytes { data, .. } => Ok(data.len() as u64),
+      // Directories write only a header — their children arrive as explicit
+      // file entries, so counting the tree again would double-count the
+      // progress denominator (and the 32 GiB budget).
+      PlannedEntry::Directory { .. } => Ok(0),
+      // Redirect entries write no payload, only the redirect extra record.
+      PlannedEntry::Redirect { .. } => Ok(0),
+    }
+  }
+}
+
+/// A validated entry list plus the archive-wide input total computed once.
+struct PreparedEntries {
+  entries: Vec<PlannedEntry>,
+  total_bytes: u64,
+}
+
+/// One redirect entry ready for `ArchiveWriter::add_redirect`.
+struct PlannedRedirect {
   name: String,
-  data: Option<Vec<u8>>,
-  redir_type: Option<u64>,
-  target: Option<String>,
+  redir_type: u64,
+  target: String,
+}
+
+impl PreparedEntries {
+  fn from_entry_inputs(inputs: &[EntryInput], max_total_bytes: Option<u64>) -> Result<Self> {
+    let entries = plan_entries(inputs)?;
+    let mut total_bytes = 0u64;
+    for entry in &entries {
+      total_bytes = total_bytes.saturating_add(entry.input_size()?);
+      if total_bytes > MAX_TOTAL_BYTES {
+        return Err(Error::new(
+          Status::InvalidArg,
+          "total input size exceeds 32 GiB limit",
+        ));
+      }
+    }
+    if let Some(limit) = max_total_bytes
+      && total_bytes > limit
+    {
+      return Err(Error::new(
+        Status::InvalidArg,
+        format!(
+          "total input size {:.1} MiB exceeds limit {:.1} MiB",
+          total_bytes as f64 / 1048576.0,
+          limit as f64 / 1048576.0
+        ),
+      ));
+    }
+    Ok(Self {
+      entries,
+      total_bytes,
+    })
+  }
+
+  fn total_bytes(&self) -> u64 {
+    self.total_bytes
+  }
+
+  /// Build the borrowed data batch. Redirect entries are written after the
+  /// batch by the caller (they carry no payload, mirroring CLI `-ol`/`-oh`
+  /// ordering).
+  fn build_write_batch(&self, level: u8) -> Result<Vec<rar_rs::WriteEntry<'_>>> {
+    let compression = rar_rs::CompressionLevel::try_from(level)
+      .map_err(|err| Error::new(Status::InvalidArg, format!("level: {err}")))?;
+    let options = rar_rs::EntryWriteOptions::new().compression_level(compression);
+    let mut batch: Vec<rar_rs::WriteEntry<'_>> = Vec::with_capacity(self.entries.len());
+    for entry in &self.entries {
+      match entry {
+        PlannedEntry::File { path, name } => {
+          batch.push(rar_rs::WriteEntry::File {
+            path,
+            name: if name.is_empty() { None } else { Some(name) },
+            options,
+          });
+        }
+        PlannedEntry::Directory { path, name } => {
+          batch.push(rar_rs::WriteEntry::Directory {
+            path,
+            name: Some(name),
+          });
+        }
+        PlannedEntry::Bytes { name, data } => {
+          batch.push(rar_rs::WriteEntry::Bytes {
+            name,
+            data,
+            options,
+          });
+        }
+        PlannedEntry::Redirect { .. } => {}
+      }
+    }
+    Ok(batch)
+  }
+
+  /// Redirect entries in input order, so the caller can add them after the
+  /// data batch.
+  fn redirects(&self) -> Vec<PlannedRedirect> {
+    self
+      .entries
+      .iter()
+      .filter_map(|entry| match entry {
+        PlannedEntry::Redirect {
+          name,
+          redir_type,
+          target,
+        } => Some(PlannedRedirect {
+          name: name.clone(),
+          redir_type: *redir_type,
+          target: target.clone(),
+        }),
+        _ => None,
+      })
+      .collect()
+  }
 }
 
 pub struct CreateArchiveTask {
@@ -93,13 +235,9 @@ fn plan_entries(entries: &[EntryInput]) -> Result<Vec<PlannedEntry>> {
             ),
           ));
         }
-        planned.push(PlannedEntry {
-          kind: "file".into(),
+        planned.push(PlannedEntry::File {
           name: e.name.clone().unwrap_or_else(|| basename(&path)),
-          path: Some(path),
-          data: None,
-          redir_type: None,
-          target: None,
+          path,
         });
       }
       "dir" => {
@@ -114,13 +252,9 @@ fn plan_entries(entries: &[EntryInput]) -> Result<Vec<PlannedEntry>> {
             format!("{} is not a directory", path.display()),
           ));
         }
-        planned.push(PlannedEntry {
-          kind: "dir".into(),
+        planned.push(PlannedEntry::Directory {
           name: e.name.clone().unwrap_or_else(|| basename(&path)),
-          path: Some(path),
-          data: None,
-          redir_type: None,
-          target: None,
+          path,
         });
       }
       "bytes" => {
@@ -137,14 +271,7 @@ fn plan_entries(entries: &[EntryInput]) -> Result<Vec<PlannedEntry>> {
           .name
           .clone()
           .ok_or_else(|| Error::new(Status::InvalidArg, "bytes entry missing `name`"))?;
-        planned.push(PlannedEntry {
-          kind: "bytes".into(),
-          name,
-          path: None,
-          data: Some(data),
-          redir_type: None,
-          target: None,
-        });
+        planned.push(PlannedEntry::Bytes { name, data });
       }
       "redirect" => {
         let redir_type = checked_js_integer(e.redir_type.unwrap_or(f64::NAN), "redir_type", 1, 5)?;
@@ -162,13 +289,10 @@ fn plan_entries(entries: &[EntryInput]) -> Result<Vec<PlannedEntry>> {
             "redirect entry `name` and `target` must be non-empty",
           ));
         }
-        planned.push(PlannedEntry {
-          kind: "redirect".into(),
+        planned.push(PlannedEntry::Redirect {
           name,
-          path: None,
-          data: None,
-          redir_type: Some(redir_type),
-          target: Some(target),
+          redir_type,
+          target,
         });
       }
       other => {
@@ -185,28 +309,6 @@ fn plan_entries(entries: &[EntryInput]) -> Result<Vec<PlannedEntry>> {
   Ok(planned)
 }
 
-fn entry_size(e: &PlannedEntry) -> Result<u64> {
-  match e.kind.as_str() {
-    "bytes" => Ok(e.data.as_ref().map(|d| d.len() as u64).unwrap_or(0)),
-    "file" => {
-      let meta = fs::metadata(e.path.as_ref().expect("file path")).map_err(|err| {
-        Error::new(
-          Status::GenericFailure,
-          format!("stat {}: {err}", e.path.as_ref().unwrap().display()),
-        )
-      })?;
-      Ok(meta.len())
-    }
-    // Directory entries write only a header — their children arrive as
-    // explicit file entries, so counting the tree again would double-count
-    // the progress denominator (and the 32 GiB budget).
-    "dir" => Ok(0),
-    // Redirect entries write no payload, only the redirect extra record.
-    "redirect" => Ok(0),
-    _ => Ok(0),
-  }
-}
-
 fn basename(path: &Path) -> String {
   path
     .file_name()
@@ -219,7 +321,7 @@ fn basename(path: &Path) -> String {
 /// its next per-member/per-chunk check point. Returns `None` when no
 /// signal was passed (never cancelled). The signal itself is kept alive
 /// by the task for the duration of the operation.
-fn abort_flag(signal: Option<&AbortSignal>) -> Option<Arc<AtomicBool>> {
+fn abort_signal_flag(signal: Option<&AbortSignal>) -> Option<Arc<AtomicBool>> {
   signal.map(|signal| {
     let flag = Arc::new(AtomicBool::new(false));
     let setter = flag.clone();
@@ -228,63 +330,31 @@ fn abort_flag(signal: Option<&AbortSignal>) -> Option<Arc<AtomicBool>> {
   })
 }
 
-fn write_entries(planned: &[PlannedEntry], level: u8) -> Result<Vec<rar_rs::WriteEntry<'_>>> {
-  let compression = rar_rs::CompressionLevel::try_from(level)
-    .map_err(|err| Error::new(Status::InvalidArg, format!("level: {err}")))?;
-  let options = rar_rs::EntryWriteOptions::new().compression_level(compression);
-  let mut batch: Vec<rar_rs::WriteEntry<'_>> = Vec::with_capacity(planned.len());
-  for e in planned {
-    match e.kind.as_str() {
-      "file" => {
-        let path = e.path.as_ref().expect("file path");
-        batch.push(rar_rs::WriteEntry::File {
-          path,
-          name: if e.name.is_empty() {
-            None
-          } else {
-            Some(&e.name)
-          },
-          options,
-        });
-      }
-      "dir" => {
-        let path = e.path.as_ref().expect("dir path");
-        batch.push(rar_rs::WriteEntry::Directory {
-          path,
-          name: Some(&e.name),
-        });
-      }
-      "bytes" => {
-        let data = e.data.as_ref().expect("bytes data");
-        batch.push(rar_rs::WriteEntry::Bytes {
-          name: &e.name,
-          data,
-          options,
-        });
-      }
-      // Redirect entries are written after the batch by the caller (they
-      // carry no payload, mirroring the CLI `-ol`/`-oh` ordering).
-      "redirect" => {}
-      _ => {}
-    }
-  }
-  Ok(batch)
+/// Forward a progress tick to the JS callback, clamping `done` to `total`.
+fn emit_progress(
+  callback: &ThreadsafeFunction<ProgressData, ()>,
+  done: u64,
+  total: u64,
+  mode: ThreadsafeFunctionCallMode,
+) {
+  let _ = callback.call(
+    Ok(ProgressData {
+      done: done.min(total) as f64,
+      total: total as f64,
+    }),
+    mode,
+  );
 }
 
-/// Extract the redirect entries (name, redir type, target) from a plan, in
-/// order, for `ArchiveWriter::add_redirect` after the data batch.
-fn planned_redirects(planned: &[PlannedEntry]) -> Vec<(String, u64, String)> {
-  planned
-    .iter()
-    .filter(|e| e.kind == "redirect")
-    .map(|e| {
-      (
-        e.name.clone(),
-        e.redir_type.expect("redirect type"),
-        e.target.clone().expect("redirect target"),
-      )
-    })
-    .collect()
+/// Build a `(done, total)` callback that forwards to the optional JS sink.
+fn progress_callback(
+  progress: Option<ThreadsafeFunction<ProgressData, ()>>,
+) -> impl FnMut(u64, u64) + Send {
+  move |done, total| {
+    if let Some(tsfn) = progress.as_ref() {
+      emit_progress(tsfn, done, total, ThreadsafeFunctionCallMode::NonBlocking);
+    }
+  }
 }
 
 /// Add the members through the typed writer and commit with `finish()`,
@@ -292,26 +362,25 @@ fn planned_redirects(planned: &[PlannedEntry]) -> Vec<(String, u64, String)> {
 /// event only after the archive is fully closed (including recovery
 /// records and volume finalization). Returns the committed volume paths
 /// from the write report — no filesystem rediscovery needed.
-fn write_transaction(
+fn add_entries_and_finish(
   mut writer: rar_rs::ArchiveWriter,
   batch: &[rar_rs::WriteEntry<'_>],
-  redirects: &[(String, u64, String)],
+  redirects: &[PlannedRedirect],
   total_bytes: u64,
   progress: Option<ThreadsafeFunction<ProgressData, ()>>,
 ) -> Result<rar_rs::WriteReport> {
   let terminal = progress.map(Arc::new);
   if let Some(tsfn) = terminal.as_ref() {
-    let cb_tsfn = tsfn.clone();
+    let callback = tsfn.clone();
     // rar-rs already aggregates every member's deltas (sequential and
     // parallel-wave alike) into one monotonic, operation-global stream, so
     // this side just forwards `(committed, total)`.
     writer
       .set_progress_callback(Some(Box::new(move |done, total| {
-        let _ = cb_tsfn.call(
-          Ok(ProgressData {
-            done: done.min(total) as f64,
-            total: total as f64,
-          }),
+        emit_progress(
+          &callback,
+          done,
+          total,
           ThreadsafeFunctionCallMode::NonBlocking,
         );
       })))
@@ -320,9 +389,9 @@ fn write_transaction(
   writer.add_batch(batch).map_err(to_napi_error)?;
   // Redirect members are recorded after their data members (the reference
   // target name is what matters, not the archive order).
-  for (name, redir_type, target) in redirects {
+  for redirect in redirects {
     writer
-      .add_redirect(name, *redir_type, target)
+      .add_redirect(&redirect.name, redirect.redir_type, &redirect.target)
       .map_err(to_napi_error)?;
   }
   let report = writer.finish().map_err(to_napi_error)?;
@@ -331,18 +400,17 @@ fn write_transaction(
     // recovery records and volume finalization). Delivery is asynchronous,
     // so the JS side may still observe it a tick after the promise
     // resolves.
-    let _ = tsfn.call(
-      Ok(ProgressData {
-        done: total_bytes as f64,
-        total: total_bytes as f64,
-      }),
+    emit_progress(
+      &tsfn,
+      total_bytes,
+      total_bytes,
       ThreadsafeFunctionCallMode::Blocking,
     );
   }
   Ok(report)
 }
 
-fn report_files(report: rar_rs::WriteReport) -> Vec<String> {
+fn volume_path_strings(report: rar_rs::WriteReport) -> Vec<String> {
   report
     .into_volume_paths()
     .into_iter()
@@ -357,34 +425,12 @@ impl Task for CreateArchiveTask {
 
   fn compute(&mut self) -> Result<Self::Output> {
     run_guarded(|| {
-      let planned = plan_entries(&self.opts.entries)?;
-      let total_bytes: u64 = planned.iter().try_fold(0u64, |acc, e| {
-        let s = entry_size(e)?;
-        let next = acc.saturating_add(s);
-        if next > MAX_TOTAL_BYTES {
-          return Err(Error::new(
-            Status::InvalidArg,
-            "total input size exceeds 32 GiB limit",
-          ));
-        }
-        Ok(next)
-      })?;
-
-      if let Some(limit) = self.opts.max_total_bytes()?
-        && total_bytes > limit
-      {
-        return Err(Error::new(
-          Status::InvalidArg,
-          format!(
-            "total input size {:.1} MiB exceeds limit {:.1} MiB",
-            total_bytes as f64 / 1048576.0,
-            limit as f64 / 1048576.0
-          ),
-        ));
-      }
+      let prepared =
+        PreparedEntries::from_entry_inputs(&self.opts.entries, self.opts.max_total_bytes()?)?;
+      let total_bytes = prepared.total_bytes();
       let level = self.opts.level()?;
-      let redirected = planned_redirects(&planned);
-      let batch = write_entries(&planned, level)?;
+      let redirects = prepared.redirects();
+      let batch = prepared.build_write_batch(level)?;
       let out = Path::new(&self.opts.out_path);
       if let Some(parent) = out.parent() {
         fs::create_dir_all(parent)
@@ -401,16 +447,16 @@ impl Task for CreateArchiveTask {
         .set_cancel_flag(self.cancel.take())
         .map_err(to_napi_error)?;
 
-      let report = write_transaction(
+      let report = add_entries_and_finish(
         writer,
         &batch,
-        &redirected,
+        &redirects,
         total_bytes,
         self.progress.take(),
       )?;
 
       Ok(CreateResult {
-        files: report_files(report),
+        files: volume_path_strings(report),
       })
     })
   }
@@ -440,7 +486,7 @@ pub fn repair_archive(
       input_path,
       output_path,
       progress: on_progress,
-      cancel: abort_flag(signal.as_ref()),
+      cancel: abort_signal_flag(signal.as_ref()),
     },
     signal,
   )
@@ -460,18 +506,7 @@ impl Task for RepairArchiveTask {
 
   fn compute(&mut self) -> Result<Self::Output> {
     run_guarded(|| {
-      let progress = self.progress.take();
-      let mut report = |done: u64, total: u64| {
-        if let Some(tsfn) = progress.as_ref() {
-          let _ = tsfn.call(
-            Ok(ProgressData {
-              done: done.min(total) as f64,
-              total: total as f64,
-            }),
-            ThreadsafeFunctionCallMode::NonBlocking,
-          );
-        }
-      };
+      let mut report = progress_callback(self.progress.take());
       rar_rs::repair_archive_path_with(
         Path::new(&self.input_path),
         Path::new(&self.output_path),
@@ -503,7 +538,7 @@ pub fn rebuild_missing_volumes(
     RebuildVolumesTask {
       first_volume,
       progress: on_progress,
-      cancel: abort_flag(signal.as_ref()),
+      cancel: abort_signal_flag(signal.as_ref()),
     },
     signal,
   )
@@ -522,18 +557,7 @@ impl Task for RebuildVolumesTask {
 
   fn compute(&mut self) -> Result<Self::Output> {
     run_guarded(|| {
-      let progress = self.progress.take();
-      let mut report = |done: u64, total: u64| {
-        if let Some(tsfn) = progress.as_ref() {
-          let _ = tsfn.call(
-            Ok(ProgressData {
-              done: done.min(total) as f64,
-              total: total as f64,
-            }),
-            ThreadsafeFunctionCallMode::NonBlocking,
-          );
-        }
-      };
+      let mut report = progress_callback(self.progress.take());
       let paths = rar_rs::rebuild_missing_volumes_with(
         Path::new(&self.first_volume),
         self.cancel.as_deref(),
@@ -569,22 +593,11 @@ impl Task for AppendArchiveTask {
 
   fn compute(&mut self) -> Result<Self::Output> {
     run_guarded(|| {
-      let planned = plan_entries(&self.opts.entries)?;
-      let total_bytes: u64 = planned.iter().try_fold(0u64, |acc, e| {
-        let s = entry_size(e)?;
-        let next = acc.saturating_add(s);
-        if next > MAX_TOTAL_BYTES {
-          return Err(Error::new(
-            Status::InvalidArg,
-            "total input size exceeds 32 GiB limit",
-          ));
-        }
-        Ok(next)
-      })?;
-
+      let prepared = PreparedEntries::from_entry_inputs(&self.opts.entries, None)?;
+      let total_bytes = prepared.total_bytes();
       let level = self.opts.level()?;
-      let redirected = planned_redirects(&planned);
-      let batch = write_entries(&planned, level)?;
+      let redirects = prepared.redirects();
+      let batch = prepared.build_write_batch(level)?;
       let mut append_opts = rar_rs::AppendOptions::new();
       if let Some(pw) = self.password.as_deref().filter(|pw| !pw.is_empty()) {
         append_opts = append_opts.password(pw);
@@ -606,16 +619,16 @@ impl Task for AppendArchiveTask {
         .set_cancel_flag(self.cancel.take())
         .map_err(to_napi_error)?;
 
-      let report = write_transaction(
+      let report = add_entries_and_finish(
         writer,
         &batch,
-        &redirected,
+        &redirects,
         total_bytes,
         self.progress.take(),
       )?;
 
       Ok(CreateResult {
-        files: report_files(report),
+        files: volume_path_strings(report),
       })
     })
   }
@@ -644,7 +657,7 @@ pub fn append_entries(
       opts,
       password,
       progress: on_progress,
-      cancel: abort_flag(signal.as_ref()),
+      cancel: abort_signal_flag(signal.as_ref()),
     },
     signal,
   )
@@ -674,7 +687,7 @@ pub fn delete_entries(
       names,
       password: password.map(rar_rs::Password::from),
       progress: on_progress,
-      cancel: abort_flag(signal.as_ref()),
+      cancel: abort_signal_flag(signal.as_ref()),
     },
     signal,
   )
@@ -695,13 +708,7 @@ impl Task for DeleteEntriesTask {
 
   fn compute(&mut self) -> Result<Self::Output> {
     run_guarded(|| {
-      let mut editor = match self.password.as_deref() {
-        Some(pw) if !pw.is_empty() => {
-          rar_rs::ArchiveEditor::open_with_password(&self.archive_path, pw)
-            .map_err(to_napi_error)?
-        }
-        _ => rar_rs::ArchiveEditor::open(&self.archive_path).map_err(to_napi_error)?,
-      };
+      let mut editor = open_editor(&self.archive_path, self.password.as_deref())?;
       editor.set_cancel_flag(self.cancel.take());
       // Preserve the legacy name semantics: every name deletes the first
       // matching member not already selected, so repeated names delete
@@ -718,20 +725,7 @@ impl Task for DeleteEntriesTask {
       }
       let progress = self.progress.take();
       let count = editor
-        .delete_entries_with_progress(
-          &ids,
-          Some(Box::new(move |done: u64, total: u64| {
-            if let Some(tsfn) = progress.as_ref() {
-              let _ = tsfn.call(
-                Ok(ProgressData {
-                  done: done.min(total) as f64,
-                  total: total as f64,
-                }),
-                ThreadsafeFunctionCallMode::NonBlocking,
-              );
-            }
-          })),
-        )
+        .delete_entries_with_progress(&ids, Some(Box::new(progress_callback(progress))))
         .map_err(to_napi_error)?;
       Ok(count as u32)
     })
@@ -834,7 +828,7 @@ pub fn create_archive(
       opts,
       password,
       progress: on_progress,
-      cancel: abort_flag(signal.as_ref()),
+      cancel: abort_signal_flag(signal.as_ref()),
     },
     signal,
   )
@@ -947,7 +941,7 @@ pub fn rename_entries(
       archive_path,
       renames,
       password: password.map(rar_rs::Password::from),
-      cancel: abort_flag(signal.as_ref()),
+      cancel: abort_signal_flag(signal.as_ref()),
     },
     signal,
   )
@@ -1194,11 +1188,10 @@ impl Task for ExtractArchiveTask {
             if let Ok(mut last) = reading.lock() {
               *last = (done, total);
             }
-            let _ = cb_tsfn.call(
-              Ok(ProgressData {
-                done: done.min(total) as f64,
-                total: total as f64,
-              }),
+            emit_progress(
+              &cb_tsfn,
+              done,
+              total,
               ThreadsafeFunctionCallMode::NonBlocking,
             );
           },
@@ -1213,13 +1206,7 @@ impl Task for ExtractArchiveTask {
         // Only when the library actually reported a total: emitting `1/1` for a
         // run that reported nothing would look like a byte count.
         if total > 0 {
-          let _ = tsfn.call(
-            Ok(ProgressData {
-              done: total as f64,
-              total: total as f64,
-            }),
-            ThreadsafeFunctionCallMode::Blocking,
-          );
+          emit_progress(&tsfn, total, total, ThreadsafeFunctionCallMode::Blocking);
         }
       }
       Ok(ExtractionResult::from_report(report))
@@ -1248,7 +1235,7 @@ pub fn extract_archive(
     ExtractArchiveTask {
       archive_path,
       opts,
-      cancel: abort_flag(signal.as_ref()),
+      cancel: abort_signal_flag(signal.as_ref()),
       progress: on_progress,
     },
     signal,
@@ -1273,7 +1260,7 @@ pub fn extract_member(
       name,
       dest_dir,
       password: password.map(rar_rs::Password::from),
-      cancel: abort_flag(signal.as_ref()),
+      cancel: abort_signal_flag(signal.as_ref()),
     },
     signal,
   )

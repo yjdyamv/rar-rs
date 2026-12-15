@@ -12,7 +12,9 @@
 - **ArchiveVersion（归档版本）** — 2026-09 收敛后的**单一版本表**
   （`version.rs`；废弃 `ArchiveFormat` 公共容器轴与 `CompressionVersion`，见 ADR
   0004）：`V14/V15/V20/V26/V29/V36/V50/V70`。**容器由版本推导** （`is_rar13()` /
-  `is_legacy()` / RAR5），不再有公共容器类型。写侧可写子集
+  `is_rar15_to40()` / `is_rar50_plus()` 分别对应三个容器族，
+  `is_rar13_to40()` 覆盖 RAR 1.3–4.x；旧名 `is_legacy()` 仅指 RAR 1.5–4.x，
+  已弃用），不再有公共容器类型。写侧可写子集
   `{v14, v15, v20, v29, v50, v70}`（`is_writable()`）；**v26（同 v20 codec）与
   v36（同 v29 codec）只读**，validate 报 `InvalidOption`。**LegacyCodec**
   （`version.rs`，`pub(crate)`）是 legacy 成员 codec 的单一身份：`from_unp_ver`

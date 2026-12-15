@@ -128,7 +128,7 @@ impl RarArchive {
             ));
         }
         crate::options::validate_dictionary(dict_size_log, dict_size_bytes)?;
-        if self.is_rar4() && dict_size_bytes.is_some() {
+        if self.is_rar15_to40() && dict_size_bytes.is_some() {
             return Err(RarError::invalid_option(
                 "RAR4 does not support byte-sized RAR7 dictionaries",
             ));
@@ -213,7 +213,7 @@ impl RarArchive {
         // version defaults to RAR5. An append to a legacy container must emit
         // members with the archive's own `unp_ver` (otherwise they are stamped
         // as RAR 2.0 headers and the ENDARC block is skipped).
-        if archive.is_rar4() && archive.write_ctx().solid.rar4_unp_ver == 0 {
+        if archive.is_rar15_to40() && archive.write_ctx().solid.rar4_unp_ver == 0 {
             let unp_ver = archive
                 .entries
                 .first()
@@ -246,7 +246,7 @@ impl RarArchive {
         // rebuild the quick-open record and patch the RAR5 main-header
         // locator. The RAR4 path (ADR 0005 stage B) has its own prelude
         // below instead of misparsing fixed-width headers.
-        if self.is_rar4() {
+        if self.is_rar15_to40() {
             // RAR4 append (ADR 0005 stage B): gate on the main-header
             // flags, drop the trailing NEWSUB record / end-of-archive block
             // (rebuilding the record at close when the archive had one),

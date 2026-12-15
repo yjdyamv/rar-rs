@@ -65,7 +65,7 @@ fn cmd_update_freshen(
     // (every member v70); `-ma5`/default keep v50 with the legacy auto
     // v50/v70 semantics for > 4 GiB `-md` requests; `-ma4` selects v29.
     // The legacy v29 pipeline never takes a dictionary.
-    let dictionary = if version.is_legacy() {
+    let dictionary = if version.is_rar15_to40() {
         None
     } else {
         v70_dict_bytes
@@ -130,7 +130,7 @@ fn cmd_update_freshen(
             // instant must be compared in that same civil space (RAR5 stores
             // an instant directly).
             let version = entry.version();
-            let source_mtime = if version.is_legacy() || version.is_rar13() {
+            let source_mtime = if version.is_rar13_to40() {
                 rar_rs::internal::time::epoch_to_local_civil(source_mtime)
             } else {
                 source_mtime
@@ -170,7 +170,7 @@ fn cmd_update_freshen(
     let (mut to_add, mut redirects) = crate::links::split_link_redirects(
         to_add,
         args.store_links,
-        args.store_hardlinks && !version.is_legacy(),
+        args.store_hardlinks && !version.is_rar15_to40(),
         misc.skip_links,
     );
     // -oi: identical-file references over the files being added. The listing
@@ -184,7 +184,7 @@ fn cmd_update_freshen(
             crate::links::print_identical_groups(&to_add, spec);
             return Ok(());
         }
-        if !version.is_legacy() {
+        if !version.is_rar15_to40() {
             let (kept, mut copies) = crate::links::apply_identical_redirects(to_add, spec);
             to_add = kept;
             redirects.append(&mut copies);
@@ -302,7 +302,7 @@ fn cmd_update_freshen(
             let mut editor = open_editor(staged_path, password.as_deref())
                 .map_err(|error| error.context("open staged archive"))?;
             let mut plan = rar_rs::EditPlan::new();
-            let mut usable = editor.is_rar5();
+            let mut usable = editor.is_rar50_plus();
             if usable {
                 for name in &to_delete {
                     let Ok(id) = editor.unique_entry(name) else {
@@ -448,7 +448,7 @@ fn cmd_update_freshen(
                 let legacy_multi_volume = original_volumes.len() > 1
                     && container_version
                         .flatten()
-                        .is_some_and(|version| version.is_legacy())
+                        .is_some_and(|version| version.is_rar15_to40())
                     && carried_recovery.flatten().is_some();
                 if legacy_multi_volume
                     && let Some(first) = original_volumes.first()

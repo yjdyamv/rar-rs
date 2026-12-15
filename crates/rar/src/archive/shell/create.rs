@@ -71,7 +71,7 @@ impl RarArchive {
         opts.recovery_percent = opts.recovery_percent.filter(|percent| *percent > 0);
         opts.recovery_sectors = opts.recovery_sectors.filter(|sectors| *sectors > 0);
         opts.validate()?;
-        let is_rar4 = opts.compression.is_legacy();
+        let is_rar4 = opts.compression.is_rar15_to40();
         let is_rar13 = opts.compression.is_rar13();
         // Family-specific policy (options a container cannot express) is
         // validated through the one seam both write surfaces share, so this

@@ -147,7 +147,7 @@ impl SolidChainState {
         let plain_blake = hdr
             .hash_value
             .map(|_| crate::format::rar5::blake2sp::hash(data));
-        let variant = crate::version::ArchiveVersion::from_v70(hdr.dict_size_bytes.is_some());
+        let variant = crate::version::ArchiveVersion::v50_or_v70(hdr.dict_size_bytes.is_some());
         let packed = compression::encode_chunked(
             data,
             compression::EncodeOptions {

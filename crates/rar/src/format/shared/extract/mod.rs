@@ -83,7 +83,7 @@ pub(crate) fn max_packed_bytes(cx: &dyn Engine) -> u64 {
 /// only RAR5 has one — the legacy families always scan, so this is a no-op
 /// for them. The family reference stays in this dispatcher.
 pub(crate) fn ensure_full_catalog(cx: &mut dyn Engine) -> RarResult<()> {
-    if cx.is_legacy() {
+    if cx.is_rar13_to40() {
         return Ok(());
     }
     crate::format::rar5::extract::open::ensure_full_catalog(cx)
@@ -91,7 +91,7 @@ pub(crate) fn ensure_full_catalog(cx: &mut dyn Engine) -> RarResult<()> {
 
 /// Decode member `idx` to memory, honoring the family's solid chains.
 pub(crate) fn decode_entry_at(cx: &mut dyn Engine, idx: usize) -> RarResult<Vec<u8>> {
-    if cx.is_legacy() {
+    if cx.is_rar13_to40() {
         return crate::format::rar4::extract::decode_rar4_at(cx, idx);
     }
     if crate::format::rar5::extract::solid::is_solid_chain_member(cx, idx) {
@@ -107,7 +107,7 @@ pub(crate) fn decode_entry_to(
     idx: usize,
     writer: &mut dyn std::io::Write,
 ) -> RarResult<u64> {
-    if cx.is_legacy() {
+    if cx.is_rar13_to40() {
         return crate::format::rar4::extract::decode_rar4_to(cx, idx, writer);
     }
     if crate::format::rar5::extract::solid::is_solid_chain_member(cx, idx) {

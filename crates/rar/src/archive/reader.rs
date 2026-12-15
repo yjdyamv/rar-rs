@@ -1,5 +1,5 @@
-//! Typed, read-only archive API built on top of the legacy `RarArchive`
-//! facade.
+//! Typed, read-only archive API built on top of the internal `RarArchive`
+//! engine.
 //!
 //! [`ArchiveReader`] exposes only listing, reading, verification-adjacent and
 //! extraction operations, so creation and mutation cannot be reached through
@@ -348,8 +348,11 @@ impl ArchiveReader {
         self.archive.entries.iter().any(ArchiveEntry::damaged)
     }
 
-    /// Whether the archive headers are encrypted (`-hp`), which WinRAR
-    /// reports as `Details: …, encrypted headers`.
+    /// Cached scan-state view of header encryption (`-hp`).
+    ///
+    /// Prefer [`Self::headers_encrypted`], which falls back to probing the
+    /// container when the scan has cleared this cache.
+    #[deprecated(note = "use `headers_encrypted()` for the reliable check")]
     pub fn has_encrypted_headers(&self) -> bool {
         self.archive.header_encryption
     }
@@ -419,12 +422,12 @@ impl ArchiveReader {
         options: ExtractOptions,
     ) -> RarResult<Vec<u8>> {
         options.validate()?;
-        let restore = self.install_run_cancel(&options);
-        let result = self
-            .resolve_id(id)
-            .and_then(|index| self.archive.read_at_index_with_options(index, options));
-        self.restore_cancel(restore);
-        result
+        let cancel = options.cancel.clone();
+        self.with_run_cancel_flag(cancel, move |reader| {
+            reader
+                .resolve_id(id)
+                .and_then(|index| reader.archive.read_at_index_with_options(index, options))
+        })
     }
 
     /// Stream one member into `writer` with the safe default limits.
@@ -440,13 +443,14 @@ impl ArchiveReader {
         options: ExtractOptions,
     ) -> RarResult<u64> {
         options.validate()?;
-        let restore = self.install_run_cancel(&options);
-        let result = self.resolve_id(id).and_then(|index| {
-            self.archive
-                .read_to_writer_at_index_with_options(index, writer, options)
-        });
-        self.restore_cancel(restore);
-        result
+        let cancel = options.cancel.clone();
+        self.with_run_cancel_flag(cancel, move |reader| {
+            reader.resolve_id(id).and_then(|index| {
+                reader
+                    .archive
+                    .read_to_writer_at_index_with_options(index, writer, options)
+            })
+        })
     }
 
     /// Extract one member to `destination` with safe default options.
@@ -466,13 +470,14 @@ impl ArchiveReader {
         options: ExtractOptions,
     ) -> RarResult<PathBuf> {
         options.validate()?;
-        let restore = self.install_run_cancel(&options);
-        let result = self.resolve_id(id).and_then(|index| {
-            self.archive
-                .extract_at_index_with_options(index, destination, options)
-        });
-        self.restore_cancel(restore);
-        result
+        let cancel = options.cancel.clone();
+        self.with_run_cancel_flag(cancel, move |reader| {
+            reader.resolve_id(id).and_then(|index| {
+                reader
+                    .archive
+                    .extract_at_index_with_options(index, destination, options)
+            })
+        })
     }
 
     /// Verify every non-directory member with safe default limits.
@@ -642,10 +647,12 @@ impl ArchiveReader {
         options: ExtractOptions,
     ) -> RarResult<ExtractionReport> {
         options.validate()?;
-        let restore = self.install_run_cancel(&options);
-        let result = self.archive.extract_all_with_options(destination, options);
-        self.restore_cancel(restore);
-        result
+        let cancel = options.cancel.clone();
+        self.with_run_cancel_flag(cancel, move |reader| {
+            reader
+                .archive
+                .extract_all_with_options(destination, options)
+        })
     }
 
     /// Extract the listed member IDs, returning what was written and what the
@@ -669,10 +676,10 @@ impl ArchiveReader {
         options: ExtractOptions,
     ) -> RarResult<ExtractionReport> {
         options.validate()?;
-        let restore = self.install_run_cancel(&options);
-        let result = self.extract_ids_inner(ids, destination, options);
-        self.restore_cancel(restore);
-        result
+        let cancel = options.cancel.clone();
+        self.with_run_cancel_flag(cancel, |reader| {
+            reader.extract_ids_inner(ids, destination, options)
+        })
     }
 
     fn extract_ids_inner(
@@ -801,21 +808,26 @@ impl ArchiveReader {
         self.archive.set_cancel_flag(flag);
     }
 
-    /// Install the per-call cancellation flag, remembering what to restore.
+    /// Run one operation with the caller's per-run cancellation flag
+    /// installed, restoring the previously installed flag afterwards.
     ///
     /// `None` means the caller did not ask for per-run cancellation, so the
-    /// reader keeps its flag untouched.
-    fn install_run_cancel(&mut self, options: &ExtractOptions) -> Option<Option<Arc<AtomicBool>>> {
-        let flag = options.cancel.clone()?;
-        let previous = self.archive.cancel.clone();
-        self.archive.set_cancel_flag(Some(flag));
-        Some(previous)
-    }
-
-    fn restore_cancel(&mut self, previous: Option<Option<Arc<AtomicBool>>>) {
+    /// reader keeps whatever flag was already installed.
+    fn with_run_cancel_flag<T>(
+        &mut self,
+        cancel: Option<Arc<AtomicBool>>,
+        run: impl FnOnce(&mut Self) -> RarResult<T>,
+    ) -> RarResult<T> {
+        let previous = cancel.map(|flag| {
+            let previous = self.archive.cancel.clone();
+            self.archive.set_cancel_flag(Some(flag));
+            previous
+        });
+        let result = run(self);
         if let Some(previous) = previous {
             self.archive.set_cancel_flag(previous);
         }
+        result
     }
 
     fn resolve_id(&self, id: EntryId) -> RarResult<usize> {

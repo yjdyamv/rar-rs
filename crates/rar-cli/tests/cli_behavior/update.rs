@@ -1040,7 +1040,7 @@ fn cli_a_replacing_last_member_keeps_archive_metadata() {
         );
         let version = reader.entries().next().unwrap().version();
         assert_eq!(
-            version.is_legacy(),
+            version.is_rar15_to40(),
             format == "-ma4",
             "{format}: format changed"
         );

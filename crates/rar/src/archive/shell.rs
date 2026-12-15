@@ -28,12 +28,6 @@ use crate::engine::{
     SolidChain, WriteState,
 };
 
-/// Legacy RAR archive engine: the shared implementation behind
-/// [`ArchiveReader`], [`ArchiveWriter`] and [`ArchiveEditor`].
-///
-/// Crate-internal (ADR 0006): the public surface is the typed role facades
-/// only. This module is private, so the type is unreachable from outside even
-/// though it stays `pub` for in-crate tests and the facade delegation.
 /// Prefix an I/O failure with the archive path. Semantic errors (wrong
 /// password, locked archive, …) keep their variant so callers can still
 /// match on them.
@@ -46,6 +40,12 @@ fn with_io_path(label: &str, path: &Path, error: RarError) -> RarError {
     }
 }
 
+/// Internal archive engine: the shared implementation behind
+/// [`ArchiveReader`], [`ArchiveWriter`] and [`ArchiveEditor`].
+///
+/// Crate-internal (ADR 0006): the public surface is the typed role facades
+/// only. This module is private, so the type is unreachable from outside even
+/// though it stays `pub` for in-crate tests and the facade delegation.
 pub struct RarArchive {
     pub(crate) path: PathBuf,
     pub(crate) mode: Mode,
@@ -161,7 +161,6 @@ pub(crate) fn stage_file(
     installed
 }
 
-/// Project the plain [`crate::options::CreateOptions`] struct onto the
 impl Drop for RarArchive {
     fn drop(&mut self) {
         // Once finalization has been attempted, never re-enter it: a failed

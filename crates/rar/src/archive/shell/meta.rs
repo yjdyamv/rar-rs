@@ -10,7 +10,7 @@ impl RarArchive {
     /// the modern container; anything else is the oldest member's era.
     pub(crate) fn container_version(&self) -> crate::version::ArchiveVersion {
         use crate::version::ArchiveVersion;
-        if !self.is_rar4() {
+        if !self.is_rar15_to40() {
             return if self
                 .entries
                 .iter()
@@ -48,7 +48,7 @@ impl RarArchive {
     /// this handle (the main header sits behind the encryption block). RAR
     /// 1.3–4 archives have no such record and return `Ok(None)`.
     pub fn archive_metadata(&mut self) -> RarResult<Option<(String, std::time::SystemTime)>> {
-        if self.is_rar13() || self.is_legacy() {
+        if self.is_rar13_to40() {
             return Ok(None);
         }
         let mut reader = File::open(&self.path).map_err(RarError::Io)?;
@@ -68,7 +68,7 @@ impl RarArchive {
         if self.is_rar13() {
             return Ok(None);
         }
-        if self.is_legacy() {
+        if self.is_rar15_to40() {
             let password = self.password.as_deref().filter(|pw| !pw.is_empty());
             let scan = crate::recovery::legacy_rr::scan_protect_file(
                 &self.path,

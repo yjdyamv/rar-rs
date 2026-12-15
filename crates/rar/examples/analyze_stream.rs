@@ -46,7 +46,7 @@ fn analyze(path: &str) {
         f.seek(SeekFrom::Start(e.data_offset())).unwrap();
         let mut buf = vec![0u8; packed as usize];
         f.read_exact(&mut buf).unwrap();
-        let variant = rar_rs::ArchiveVersion::from_v70(e.comp_version() == 1); // RAR7 v70
+        let variant = rar_rs::ArchiveVersion::v50_or_v70(e.comp_version() == 1); // RAR7 v70
         match rar_rs::internal::analyze_stream(&buf, unpacked, e.comp_dict_size(), variant) {
             Ok(a) => print_analysis(&a, &buf),
             Err(err) => println!("    analyze: {err}"),

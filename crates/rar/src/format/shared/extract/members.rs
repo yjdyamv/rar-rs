@@ -1216,7 +1216,7 @@ struct LegacyParallelContext {
 /// share decoder state and must stay on the sequential path.
 #[cfg(feature = "parallel")]
 fn parallel_solid_member(cx: &dyn Engine, idx: usize) -> bool {
-    if cx.is_legacy() {
+    if cx.is_rar13_to40() {
         crate::format::rar4::extract::is_rar4_solid_member(cx, idx)
     } else {
         crate::format::rar5::extract::solid::is_solid_chain_member(cx, idx)
@@ -1224,7 +1224,7 @@ fn parallel_solid_member(cx: &dyn Engine, idx: usize) -> bool {
 }
 #[cfg(feature = "parallel")]
 fn legacy_parallel_context(cx: &mut dyn Engine) -> Option<LegacyParallelContext> {
-    if !cx.is_legacy() {
+    if cx.is_rar50_plus() {
         return None;
     }
     let (volume_paths, password) = {
@@ -1409,7 +1409,7 @@ fn pool_plan<'a>(
     {
         return None;
     }
-    let rar5 = !cx.is_legacy();
+    let rar5 = cx.is_rar50_plus();
     let mut total_packed = 0u64;
     let mut total_unpacked = 0u64;
     let mut sizes = Vec::with_capacity(count);

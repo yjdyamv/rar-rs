@@ -283,7 +283,7 @@ pub(crate) fn validate_solid_reset(
             "solid-chain resets (-se/-sv) are not supported for RAR 1.3/1.4/1.5/2.x archives",
         ));
     }
-    if compression.is_legacy() && solid_reset == SolidReset::PerVolume {
+    if compression.is_rar15_to40() && solid_reset == SolidReset::PerVolume {
         return Err(RarError::invalid_option(
             "per-volume solid resets (-sv) are not supported for RAR4 archives",
         ));
@@ -332,7 +332,7 @@ pub(crate) fn validate_locator_estimate(
             "the locator size estimate must be greater than zero",
         ));
     }
-    if version.is_legacy() || version.is_rar13() {
+    if version.is_rar13_to40() {
         return Err(RarError::invalid_option(
             "the locator size estimate is a RAR5 option",
         ));

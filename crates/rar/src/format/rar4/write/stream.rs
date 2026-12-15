@@ -43,7 +43,7 @@ pub(super) fn add_rar4_file_streaming(
     crate::format::rar4::create::ensure_member_size(file_size)?;
     emit_pending_rar4_comment(cx)?;
     if cx.write_ctx().solid.mode {
-        crate::format::shared::write_ops::maybe_reset_solid_for_extension(cx, name);
+        crate::format::shared::write_ops::reset_solid_chain_on_extension_change(cx, name);
     }
 
     let password = cx.password().is_some_and(|pw| !pw.is_empty());

@@ -249,7 +249,7 @@ impl RarArchive {
     /// staged file to `{base}.rar`.
     pub(crate) fn demote_rar4_single_volume(&mut self) -> RarResult<()> {
         if !self.write_ctx().output.demote_single_volume
-            || !self.is_rar4()
+            || !self.is_rar15_to40()
             || self.write_ctx().output.volume_size.is_none()
             || self.write_ctx().output.current_volume != 1
         {
@@ -432,7 +432,7 @@ impl RarArchive {
     /// ungated flag would look for the wrong staged files and fail the
     /// install.
     pub(crate) fn old_volume_numbering(&self) -> bool {
-        self.is_rar4() && self.write_ctx().output.old_numbering
+        self.is_rar15_to40() && self.write_ctx().output.old_numbering
     }
 
     /// Staged path of volume `n` (1-based) of a RAR4 set under the naming

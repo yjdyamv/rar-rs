@@ -55,7 +55,7 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 - `archive/engine.rs` — 供 `Engine` trait 实现转发的**固有行为**方法
   （`write_block_header`、`on_disk_header_len`、`handle_archive_encrypt_header`、
   `start_next_volume[_rar13]`、`reset_catalog_token`、`check_cancel`、
-  `report_progress`、`effective_threads`、`is_rar4`/`is_rar13`/`is_legacy`
+  `report_rewrite_progress`、`effective_threads`、`is_rar15_to40`/`is_rar13`/`is_rar13_to40`/`is_rar50_plus`
   等）； `archive/ctx.rs` 是它的 trait 侧接口，两者都只是接缝。
 - `archive/transaction/` — 手术式 delete / rename（字节级重写；
   `multivolume`/`edit`/`plan`/`execute`/`solid`/`header` 角色模块）。

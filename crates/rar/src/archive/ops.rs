@@ -99,27 +99,11 @@ impl RarArchive {
     /// Whether the archive's headers are encrypted (`-hp`).
     ///
     /// The catalog scan clears the cached flag after reading, so this falls
-    /// back to probing the container start: an `-hp` RAR5 archive always
-    /// begins with a plaintext `ENCR` block. Legacy archives report `false`.
+    /// back to the format layer probing the container start: an `-hp` RAR5
+    /// archive always begins with a plaintext `ENCR` block. Legacy archives
+    /// report `false`.
     pub(crate) fn headers_encrypted(&self) -> bool {
-        use std::io::{Seek, SeekFrom};
-        if self.header_encryption {
-            return true;
-        }
-        if self.is_legacy() || self.is_rar13() {
-            return false;
-        }
-        let Ok(mut file) = std::fs::File::open(&self.path) else {
-            return false;
-        };
-        let start = self.sfx_offset + crate::format::rar5::RAR5_SIGNATURE.len() as u64;
-        if file.seek(SeekFrom::Start(start)).is_err() {
-            return false;
-        }
-        matches!(
-            crate::format::rar5::headers::read_block(&mut file, None),
-            Ok(Some(meta)) if meta.block_type == crate::format::rar5::BLOCK_TYPE_ENCRYPT_HEADER
-        )
+        crate::format::shared::extract::open::probe_header_encryption(self)
     }
 
     /// Start the progress tracker for a run that writes `total` uncompressed
@@ -159,32 +143,40 @@ impl RarArchive {
         )
     }
 
-    /// Add raw bytes as a named member, dispatching on the container
-    /// family.
-    pub(crate) fn add_bytes(&mut self, arcname: &str, data: &[u8], level: u8) -> RarResult<()> {
-        let slot = self.progress_member;
-        let result = crate::format::shared::write_ops::add_bytes(self, arcname, data, level);
-        self.finish_single_progress_member(slot);
-        result
-    }
-
+    /// Run one single-member add and advance the progress slot afterwards.
+    ///
     /// Single-member adds run outside a batch, whose loop is what normally
-    /// assigns `progress_member`. Continue the numbering after the last batch
-    /// member so a redirect or `-si` member gets its own slot instead of
-    /// borrowing the previous member's (the display keys entries by it).
-    fn finish_single_progress_member(&mut self, slot: usize) {
+    /// assigns `progress_member`. Every caught-up slot leaves the counter at
+    /// the *next* slot so a later redirect or `-si` member gets its own slot
+    /// instead of borrowing the previous member's (the display keys entries by
+    /// it). Keeping the save/advance around the call in one helper means a new
+    /// single-member add cannot forget the bookkeeping.
+    fn with_single_member_progress_slot(
+        &mut self,
+        add: impl FnOnce(&mut Self) -> RarResult<()>,
+    ) -> RarResult<()> {
+        let slot = self.progress_member;
+        let result = add(self);
         if self.progress.is_some() {
             self.progress_member = slot.saturating_add(1);
         }
+        result
+    }
+
+    /// Add raw bytes as a named member, dispatching on the container
+    /// family.
+    pub(crate) fn add_bytes(&mut self, arcname: &str, data: &[u8], level: u8) -> RarResult<()> {
+        self.with_single_member_progress_slot(|archive| {
+            crate::format::shared::write_ops::add_bytes(archive, arcname, data, level)
+        })
     }
 
     /// Add a path (file or directory) to the archive, dispatching on the
     /// container family.
     pub(crate) fn add(&mut self, path: impl AsRef<Path>, compression_level: u8) -> RarResult<()> {
-        let slot = self.progress_member;
-        let result = crate::format::shared::write_ops::add(self, path, compression_level);
-        self.finish_single_progress_member(slot);
-        result
+        self.with_single_member_progress_slot(|archive| {
+            crate::format::shared::write_ops::add(archive, path, compression_level)
+        })
     }
 
     /// [`Self::add`] under a caller-supplied archive name.
@@ -194,11 +186,9 @@ impl RarArchive {
         arcname: &str,
         compression_level: u8,
     ) -> RarResult<()> {
-        let slot = self.progress_member;
-        let result =
-            crate::format::shared::write_ops::add_as(self, path, arcname, compression_level);
-        self.finish_single_progress_member(slot);
-        result
+        self.with_single_member_progress_slot(|archive| {
+            crate::format::shared::write_ops::add_as(archive, path, arcname, compression_level)
+        })
     }
 
     /// Add a directory entry without recursing into its children.
@@ -207,10 +197,9 @@ impl RarArchive {
         path: impl AsRef<Path>,
         arcname: &str,
     ) -> RarResult<()> {
-        let slot = self.progress_member;
-        let result = crate::format::shared::write_ops::add_directory_only(self, path, arcname);
-        self.finish_single_progress_member(slot);
-        result
+        self.with_single_member_progress_slot(|archive| {
+            crate::format::shared::write_ops::add_directory_only(archive, path, arcname)
+        })
     }
 
     /// Add a whole batch of entries, preserving archive order.
@@ -242,14 +231,14 @@ impl RarArchive {
         redir_type: u64,
         target: &str,
     ) -> RarResult<()> {
-        let slot = self.progress_member;
-        let result = crate::format::rar5::write::add::add_redirect(self, name, redir_type, target);
-        self.finish_single_progress_member(slot);
-        result
+        self.with_single_member_progress_slot(|archive| {
+            crate::format::rar5::write::add::add_redirect(archive, name, redir_type, target)
+        })
     }
 
-    /// [`Self::add_redirect`] carrying the link's modification time.
-    pub(crate) fn add_redirect_with_time(
+    /// [`Self::add_redirect`] carrying the link's declared size and
+    /// modification time.
+    pub(crate) fn add_redirect_with_time_and_size(
         &mut self,
         name: &str,
         redir_type: u64,
@@ -258,11 +247,10 @@ impl RarArchive {
         mtime: u32,
         mtime_ns: Option<u32>,
     ) -> RarResult<()> {
-        let slot = self.progress_member;
-        let result = crate::format::rar5::write::add::add_redirect_with_time(
-            self, name, redir_type, target, size, mtime, mtime_ns,
-        );
-        self.finish_single_progress_member(slot);
-        result
+        self.with_single_member_progress_slot(|archive| {
+            crate::format::rar5::write::add::add_redirect_with_time(
+                archive, name, redir_type, target, size, mtime, mtime_ns,
+            )
+        })
     }
 }

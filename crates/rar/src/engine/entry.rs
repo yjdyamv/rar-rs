@@ -253,7 +253,7 @@ impl ArchiveEntry {
         match self.header.format_version {
             3 => ArchiveVersion::V14,
             4 => ArchiveVersion::from_unp_ver(self.header.unp_ver).unwrap_or(ArchiveVersion::V29),
-            _ => ArchiveVersion::from_v70(self.header.comp_version == 1),
+            _ => ArchiveVersion::v50_or_v70(self.header.comp_version == 1),
         }
     }
 

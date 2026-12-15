@@ -1,5 +1,5 @@
-//! Typed, transactional archive writer built on the legacy `RarArchive`
-//! implementation.
+//! Typed, transactional archive writer built on the internal `RarArchive`
+//! engine.
 
 mod entry;
 mod options;
@@ -37,9 +37,9 @@ impl std::fmt::Debug for ArchiveWriter {
     }
 }
 
-// The typed writer role delegates to the legacy `RarArchive` engine
-// (create, add*, close). The engine is doc-hidden compat surface (ADR 0006);
-// the delegation seam and this module are the supported API.
+// The typed writer role delegates to the internal `RarArchive` engine
+// (create, add*, close). The engine is crate-internal below the facades
+// (ADR 0006); the delegation seam and this module are the supported API.
 impl ArchiveWriter {
     /// Begin creating an archive with default [`WriterOptions`].
     pub fn create(path: impl AsRef<Path>) -> RarResult<Self> {
@@ -158,7 +158,7 @@ impl ArchiveWriter {
         mtime_ns: Option<u32>,
     ) -> RarResult<()> {
         self.apply(|archive| {
-            archive.add_redirect_with_time(name, redir_type, target, 0, mtime, mtime_ns)
+            archive.add_redirect_with_time_and_size(name, redir_type, target, 0, mtime, mtime_ns)
         })
     }
 
@@ -175,7 +175,7 @@ impl ArchiveWriter {
         mtime_ns: Option<u32>,
     ) -> RarResult<()> {
         self.apply(|archive| {
-            archive.add_redirect_with_time(name, redir_type, target, size, mtime, mtime_ns)
+            archive.add_redirect_with_time_and_size(name, redir_type, target, size, mtime, mtime_ns)
         })
     }
 
@@ -185,7 +185,7 @@ impl ArchiveWriter {
     /// through the editor role.
     pub fn set_archive_comment(&mut self, comment: Option<Vec<u8>>) -> RarResult<()> {
         self.apply(|archive| {
-            if !archive.is_legacy() {
+            if !archive.is_rar13_to40() {
                 return Err(RarError::unsupported(
                     "archive comments must be queued before creation for RAR4/RAR 1.3/1.4; \
                      use the editor for RAR5",
@@ -383,7 +383,7 @@ mod tests {
             .into_legacy()
             .unwrap();
         assert_eq!(options.compression, ArchiveVersion::V29);
-        assert!(options.compression.is_legacy());
+        assert!(options.compression.is_rar15_to40());
         assert_eq!(options.dict_size_log, None);
         assert_eq!(options.dict_size_bytes, None);
         assert!(!options.force_v70);
@@ -454,6 +454,6 @@ mod tests {
     fn default_writer_is_v50() {
         let options = WriterOptions::new().into_legacy().unwrap();
         assert_eq!(options.compression, ArchiveVersion::V50);
-        assert!(!options.compression.is_legacy());
+        assert!(!options.compression.is_rar15_to40());
     }
 }

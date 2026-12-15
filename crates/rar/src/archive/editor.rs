@@ -136,20 +136,26 @@ impl ArchiveEditor {
     /// archives are rejected by the rewrite itself.
     pub fn member_is_replaceable(&self, id: EntryId) -> RarResult<bool> {
         let idx = self.resolve_id(id)?;
-        Ok(self.is_rar5() && !self.archive.entries[idx].is_dir())
+        Ok(self.is_rar50_plus() && !self.archive.entries[idx].is_dir())
     }
 
-    /// Whether this archive uses the RAR5 container — the only family that
-    /// supports in-place member replacement ([`EditPlan::replace`]).
+    /// Whether this archive uses the RAR5/RAR7 container — the only family
+    /// that supports in-place member replacement ([`EditPlan::replace`]).
+    pub fn is_rar50_plus(&self) -> bool {
+        self.archive.is_rar50_plus()
+    }
+
+    /// Deprecated alias for [`Self::is_rar50_plus`].
+    #[deprecated(note = "use `is_rar50_plus()` for the RAR5/RAR7 container")]
     pub fn is_rar5(&self) -> bool {
-        !self.archive.is_rar4() && !self.archive.is_rar13()
+        self.is_rar50_plus()
     }
 
     /// Save the archive's original name and creation time on the next rewrite
     /// (`-ams`), or drop the existing record (`enabled == false`). Ignored by
     /// the RAR 1.3–4 editors, which have no record for it.
     pub fn save_archive_metadata(&mut self, enabled: bool, time: Option<std::time::SystemTime>) {
-        if self.is_rar5() {
+        if self.is_rar50_plus() {
             self.pending_metadata = Some((enabled, time));
         }
     }
@@ -344,7 +350,7 @@ impl ArchiveEditor {
     /// whole-archive repack), renames, archive/member comments and recovery
     /// changes.
     pub fn apply(&mut self, plan: EditPlan) -> RarResult<EditReport> {
-        if self.archive.is_rar4() {
+        if self.archive.is_rar15_to40() {
             return self.apply_rar4(&plan);
         }
         if self.archive.is_rar13() {
@@ -629,7 +635,7 @@ impl ArchiveEditor {
     /// the legacy method. Editing an already-locked archive fails with
     /// [`RarError::ArchiveLocked`] on the next [`Self::apply`].
     pub fn lock(&mut self) -> RarResult<()> {
-        if self.archive.is_rar4() {
+        if self.archive.is_rar15_to40() {
             // RAR4 lock: patch the fixed-width main header (ADR 0005 stage A).
             return super::rar4_edit::lock_archive(&self.archive);
         }

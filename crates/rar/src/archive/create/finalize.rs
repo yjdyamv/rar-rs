@@ -48,7 +48,7 @@ impl RarArchive {
     /// per-volume record protects the bytes written before it, so it has to
     /// fit inside the same budget as the end block.
     pub(crate) fn recovery_volume_reserve(&self, prefix_len: u64) -> u64 {
-        if self.is_legacy() {
+        if self.is_rar13_to40() {
             // The legacy record's strength may be an exact `-rr<N>` sector
             // count rather than a percent, so it is resolved separately.
             return self.recovery_volume_reserve_legacy(prefix_len);
@@ -236,7 +236,7 @@ impl RarArchive {
                 // ENDARC before the recovery record, so only the rename is
                 // left; the RAR5 commit clears the flag in the staged header.
                 let demote = nd == 1 && self.demotes_single_volume();
-                let rar5_demote = demote && !self.is_legacy();
+                let rar5_demote = demote && self.is_rar50_plus();
                 let mut data_paths = Vec::with_capacity(nd);
                 let mut install = Vec::with_capacity(nd);
                 for n in 1..=nd {
@@ -244,13 +244,13 @@ impl RarArchive {
                     // RAR4 sets use the zero-padded `.partNN.rar` naming
                     // (WinRAR's default) unless `-vn` asked for the old
                     // `.rar`/`.rNN` scheme; RAR13 always uses the old names;
-                    // RAR5 always the zero-padded ones. (`is_legacy()` covers
+                    // RAR5 always the zero-padded ones. (`is_rar13_to40()` covers
                     // RAR13 too, so test RAR13 first.)
                     let final_path = if self.is_rar13() {
                         volume_path_rar4(parent, final_base, n)
                     } else if demote {
                         parent.join(format!("{final_base}.rar"))
-                    } else if self.is_legacy() {
+                    } else if self.is_rar13_to40() {
                         self.rar4_final_volume_path(parent, final_base, n, width)
                     } else {
                         volume_path_padded(parent, final_base, n, width)
@@ -296,7 +296,7 @@ impl RarArchive {
                 let retire = crate::fs::volume::stale_volume_paths(
                     parent,
                     final_base,
-                    self.is_legacy(),
+                    self.is_rar13_to40(),
                     &keep,
                     &crate::recovery::rev3::rev_name_belongs_to_set,
                 );
@@ -344,7 +344,7 @@ impl RarArchive {
         if self.is_rar13() {
             return false;
         }
-        if self.is_rar4() {
+        if self.is_rar15_to40() {
             return true;
         }
         !self.header_encryption

@@ -116,13 +116,36 @@ impl ArchiveVersion {
         matches!(self, Self::V15 | Self::V20 | Self::V26)
     }
 
-    /// Whether this version lives in the legacy RAR 1.5–4.x container
-    /// family (`v15`–`v36`), rather than the RAR5 container (`v50`/`v70`).
-    pub const fn is_legacy(self) -> bool {
+    /// Whether this version lives in the RAR 1.5–4.x container family
+    /// (`v15`–`v36`), rather than the RAR 1.3/1.4 (`v14`) or RAR5/RAR7
+    /// (`v50`/`v70`) containers.
+    ///
+    /// This is the narrow predicate for the `Rar!\x1a\x07\x00` container
+    /// family; see [`Self::is_rar13`] for the DOS-era container and
+    /// [`Self::is_rar13_to40`] for either old container.
+    pub const fn is_rar15_to40(self) -> bool {
         matches!(
             self,
             Self::V15 | Self::V20 | Self::V26 | Self::V29 | Self::V36
         )
+    }
+
+    /// Deprecated alias for [`Self::is_rar15_to40`] (RAR 1.5–4.x only).
+    #[deprecated(note = "use `is_rar15_to40()` for the RAR 1.5–4.x container")]
+    pub const fn is_legacy(self) -> bool {
+        self.is_rar15_to40()
+    }
+
+    /// Whether this version lives in any RAR 1.3–4.x container: the DOS-era
+    /// RAR 1.3/1.4 (`RE~^`) or the RAR 1.5–4.x (`Rar!\x1a\x07\x00`) family.
+    pub const fn is_rar13_to40(self) -> bool {
+        self.is_rar13() || self.is_rar15_to40()
+    }
+
+    /// Whether this version lives in the modern RAR5/RAR7 container
+    /// (`v50`/`v70`), matching `ArchiveFamily::Rar50Plus`.
+    pub const fn is_rar50_plus(self) -> bool {
+        !self.is_rar13_to40()
     }
 
     /// Whether the version is writable with the current writers: `v14`
@@ -154,8 +177,14 @@ impl ArchiveVersion {
     /// Whether this version selects the RAR7 (v70) extended distance code
     /// table (80 entries instead of the RAR5 64-entry table): v50 → 64
     /// codes, v70 → 80.
-    pub const fn uses_extra_dist(self) -> bool {
+    pub const fn uses_rar7_distance_table(self) -> bool {
         matches!(self, ArchiveVersion::V70)
+    }
+
+    /// Deprecated alias for [`Self::uses_rar7_distance_table`].
+    #[deprecated(note = "use `uses_rar7_distance_table()` for the v70/RAR7 distance table")]
+    pub const fn uses_extra_dist(self) -> bool {
+        self.uses_rar7_distance_table()
     }
 
     /// Map a legacy member `unp_ver` field (`15`/`20`/`26`/`29`/`36`) onto
@@ -172,16 +201,22 @@ impl ArchiveVersion {
         }
     }
 
-    /// The codec version for a member whose header flags the RAR7 (v70)
-    /// algorithm: on read that is `comp_version == 1`, on write the
-    /// presence of a byte-size dictionary (RAR7 carries the byte count,
-    /// RAR5 a log2 field).
-    pub const fn from_v70(v70: bool) -> Self {
-        if v70 {
+    /// The RAR5-container version selected by the RAR7 (v70) flag: `true`
+    /// maps to `V70`, `false` to `V50`. On read the flag is
+    /// `comp_version == 1`; on write it is the presence of a byte-size
+    /// dictionary (RAR7 carries the byte count, RAR5 a log2 field).
+    pub const fn v50_or_v70(is_v70: bool) -> Self {
+        if is_v70 {
             ArchiveVersion::V70
         } else {
             ArchiveVersion::V50
         }
+    }
+
+    /// Deprecated alias for [`Self::v50_or_v70`].
+    #[deprecated(note = "use `v50_or_v70(is_v70)` for the RAR5-container version")]
+    pub const fn from_v70(is_v70: bool) -> Self {
+        Self::v50_or_v70(is_v70)
     }
 }
 
@@ -259,7 +294,7 @@ mod tests {
         // v14 lives in the RAR 1.3/1.4 (`RE~^`) container; v15-v36 in the
         // legacy RAR 1.5-4.x container; v50/v70 in RAR5.
         assert!(ArchiveVersion::V14.is_rar13());
-        assert!(!ArchiveVersion::V14.is_legacy());
+        assert!(!ArchiveVersion::V14.is_rar15_to40());
         for version in [
             ArchiveVersion::V15,
             ArchiveVersion::V20,
@@ -276,10 +311,27 @@ mod tests {
             ArchiveVersion::V29,
             ArchiveVersion::V36,
         ] {
-            assert!(version.is_legacy(), "{version}");
+            assert!(version.is_rar15_to40(), "{version}");
         }
         for version in [ArchiveVersion::V50, ArchiveVersion::V70] {
-            assert!(!version.is_legacy(), "{version}");
+            assert!(!version.is_rar15_to40(), "{version}");
+        }
+        for version in ArchiveVersion::ALL {
+            assert_eq!(
+                version.is_rar13_to40(),
+                version.is_rar13() || version.is_rar15_to40(),
+                "{version}"
+            );
+            assert_eq!(
+                version.is_rar50_plus(),
+                !version.is_rar13_to40(),
+                "{version}"
+            );
+            assert_eq!(
+                version.is_rar50_plus(),
+                matches!(version, ArchiveVersion::V50 | ArchiveVersion::V70),
+                "{version}"
+            );
         }
     }
 
@@ -319,10 +371,10 @@ mod tests {
 
     #[test]
     fn only_v70_uses_the_extra_distance_table() {
-        assert!(ArchiveVersion::V70.uses_extra_dist());
+        assert!(ArchiveVersion::V70.uses_rar7_distance_table());
         for version in ArchiveVersion::ALL {
             if version != ArchiveVersion::V70 {
-                assert!(!version.uses_extra_dist(), "{version}");
+                assert!(!version.uses_rar7_distance_table(), "{version}");
             }
         }
     }
@@ -343,9 +395,9 @@ mod tests {
     }
 
     #[test]
-    fn from_v70_maps_comp_version_onto_v50_v70() {
-        assert_eq!(ArchiveVersion::from_v70(false), ArchiveVersion::V50);
-        assert_eq!(ArchiveVersion::from_v70(true), ArchiveVersion::V70);
+    fn v50_or_v70_maps_flags_onto_v50_v70() {
+        assert_eq!(ArchiveVersion::v50_or_v70(false), ArchiveVersion::V50);
+        assert_eq!(ArchiveVersion::v50_or_v70(true), ArchiveVersion::V70);
     }
 
     #[test]
