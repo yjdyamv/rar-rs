@@ -41,6 +41,34 @@ impl RarArchive {
         ArchiveVersion::from_unp_ver(newest).unwrap_or(ArchiveVersion::V20)
     }
 
+    /// Whether any catalogued member came from a header whose checksum failed.
+    pub(crate) fn any_member_damaged(&self) -> bool {
+        self.entries.iter().any(EntryMetadata::damaged)
+    }
+
+    /// Build the public scan snapshot once for every facade; reading it never
+    /// touches the filesystem.
+    pub(crate) fn info(&self) -> ArchiveInfo {
+        let ctx = self.read_ctx();
+        ArchiveInfo {
+            family: self.family,
+            version: self.container_version(),
+            solid: self.archive_solid || self.entries.iter().any(|entry| entry.header.comp_solid),
+            volume_set: ctx.volume_set,
+            new_numbering: ctx.legacy.new_numbering,
+            headers_encrypted: self.headers_encrypted(),
+            quick_open: ctx.quick_open_present,
+            health: ArchiveHealth {
+                salvage_damaged: ctx.salvage_damaged,
+                catalog_truncated: ctx.catalog_truncated,
+                main_header_damaged: ctx.main_header_damaged,
+                end_header_damaged: ctx.end_header_damaged,
+                any_member_damaged: self.any_member_damaged(),
+                truncated_service: ctx.truncated_service.clone(),
+            },
+        }
+    }
+
     /// Original archive name and creation time saved by `-ams`, if the
     /// archive carries the main-header metadata record.
     ///

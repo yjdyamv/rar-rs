@@ -19,10 +19,9 @@
 use std::path::Path;
 use std::time::SystemTime;
 
-use super::EntryMetadata;
 use super::RarArchive;
 use super::entries::{Entries, Entry, EntryId, EntryMatches};
-use super::metadata::{ArchiveHealth, ArchiveInfo};
+use super::metadata::ArchiveInfo;
 use super::open_options::{OpenOptions, ScanStrategy};
 use crate::error::{RarError, RarResult};
 use crate::hooks::{CallbackSlot, ProgressFn, ProgressHandle};
@@ -204,29 +203,7 @@ impl ArchiveEditor {
 
     /// Cheap scan snapshot of this archive; reading it performs no I/O.
     pub fn info(&self) -> ArchiveInfo {
-        let ctx = self.archive.read_ctx();
-        ArchiveInfo {
-            family: self.archive.family,
-            version: self.archive.container_version(),
-            solid: self.archive.archive_solid
-                || self
-                    .archive
-                    .entries
-                    .iter()
-                    .any(|entry| entry.header.comp_solid),
-            volume_set: ctx.volume_set,
-            new_numbering: ctx.legacy.new_numbering,
-            headers_encrypted: self.archive.headers_encrypted(),
-            quick_open: ctx.quick_open_present,
-            health: ArchiveHealth {
-                salvage_damaged: ctx.salvage_damaged,
-                catalog_truncated: ctx.catalog_truncated,
-                main_header_damaged: ctx.main_header_damaged,
-                end_header_damaged: ctx.end_header_damaged,
-                any_member_damaged: self.archive.entries.iter().any(EntryMetadata::damaged),
-                truncated_service: ctx.truncated_service.clone(),
-            },
-        }
+        self.archive.info()
     }
 
     /// Iterate over every member with the exact stored `name`.

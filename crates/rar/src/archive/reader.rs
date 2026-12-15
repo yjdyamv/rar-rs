@@ -10,9 +10,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::entries::{Entries, Entry, EntryId, EntryMatches};
-use super::metadata::{ArchiveHealth, ArchiveInfo};
+use super::metadata::ArchiveInfo;
 use super::open_options::{OpenOptions, RecoveryRecord, SalvageOptions};
-use super::{EntryMetadata, ExtractionReport, RarArchive};
+use super::{ExtractionReport, RarArchive};
 use crate::error::{RarError, RarResult};
 use crate::options::{ExtractOptions, ReadOptions, UnpackedLimitPhase, UnpackedSizeBudget};
 
@@ -249,24 +249,7 @@ impl ArchiveReader {
 
     /// Cheap scan snapshot of this archive; reading it performs no I/O.
     pub fn info(&self) -> ArchiveInfo {
-        let ctx = self.archive.read_ctx();
-        ArchiveInfo {
-            family: self.archive.family,
-            version: self.archive.container_version(),
-            solid: self.is_solid(),
-            volume_set: ctx.volume_set,
-            new_numbering: ctx.legacy.new_numbering,
-            headers_encrypted: self.archive.headers_encrypted(),
-            quick_open: ctx.quick_open_present,
-            health: ArchiveHealth {
-                salvage_damaged: ctx.salvage_damaged,
-                catalog_truncated: ctx.catalog_truncated,
-                main_header_damaged: ctx.main_header_damaged,
-                end_header_damaged: ctx.end_header_damaged,
-                any_member_damaged: self.any_damaged(),
-                truncated_service: ctx.truncated_service.clone(),
-            },
-        }
+        self.archive.info()
     }
 
     /// Path the archive was opened from.
@@ -374,7 +357,7 @@ impl ArchiveReader {
     /// all there, but at least one header had to be trusted anyway, so a read
     /// command reports the damage and exits 3.
     pub fn any_damaged(&self) -> bool {
-        self.archive.entries.iter().any(EntryMetadata::damaged)
+        self.archive.any_member_damaged()
     }
 
     /// Whether the RAR5 main header declares a quick-open record.
