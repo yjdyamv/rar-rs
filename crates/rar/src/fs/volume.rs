@@ -4,22 +4,25 @@
 
 use std::path::{Path, PathBuf};
 
+/// Strip one of `extensions` from the end of `name`, matching ASCII
+/// case-insensitively while returning a slice of the original spelling.
+fn strip_extension_ci<'a>(name: &'a str, extensions: &[&str]) -> Option<&'a str> {
+    for extension in extensions {
+        let Some(start) = name.len().checked_sub(extension.len()) else {
+            continue;
+        };
+        if name.as_bytes()[start..].eq_ignore_ascii_case(extension.as_bytes()) {
+            return Some(&name[..start]);
+        }
+    }
+    None
+}
+
 /// Strip a trailing `.rar`, `.rev`, `.exe` or `.sfx` extension (ASCII
 /// case-insensitive). `.exe`/`.sfx` cover the SFX first volume
-/// (`{base}.part1.exe` on Windows, `{base}.part1.sfx` elsewhere). ASCII
-/// lowering preserves byte offsets, so the returned slice is valid for the
-/// original name (a Unicode `to_lowercase` can expand characters).
+/// (`{base}.part1.exe` on Windows, `{base}.part1.sfx` elsewhere).
 fn strip_archive_extension(name: &str) -> Option<&str> {
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".rar")
-        || lower.ends_with(".rev")
-        || lower.ends_with(".exe")
-        || lower.ends_with(".sfx")
-    {
-        Some(&name[..name.len() - 4])
-    } else {
-        None
-    }
+    strip_extension_ci(name, &[".rar", ".rev", ".exe", ".sfx"])
 }
 
 /// Split a `{base}.part{N}` stem (extension already stripped) at its LAST
@@ -57,10 +60,7 @@ pub(crate) fn volume_base_of(path: &Path) -> String {
     if let Some((base, _)) = extract_volume_base(name) {
         return base;
     }
-    if let Some(stem) = name.strip_suffix(".rar") {
-        return stem.to_string();
-    }
-    if let Some(stem) = name.strip_suffix(".RAR") {
+    if let Some(stem) = strip_extension_ci(name, &[".rar"]) {
         return stem.to_string();
     }
     name.to_string()
@@ -199,22 +199,14 @@ pub(crate) fn present_volume_paths(path: &Path) -> Vec<PathBuf> {
 /// Base name of a `{base}.partN.rar` / SFX `.part1.exe` (Windows) or
 /// `.part1.sfx` (elsewhere) volume file, if the name parses as one.
 fn part_volume_base(name: &str) -> Option<&str> {
-    let stem = name
-        .strip_suffix(".rar")
-        .or_else(|| name.strip_suffix(".RAR"))
-        .or_else(|| name.strip_suffix(".exe"))
-        .or_else(|| name.strip_suffix(".EXE"))
-        .or_else(|| name.strip_suffix(".sfx"))
-        .or_else(|| name.strip_suffix(".SFX"))?;
+    let stem = strip_extension_ci(name, &[".rar", ".exe", ".sfx"])?;
     split_part_stem(stem).map(|(base, _)| base)
 }
 
 /// Base name of a `{base}.partN.rev` recovery-volume file, if the name parses
 /// as one.
 fn part_recovery_base(name: &str) -> Option<&str> {
-    let stem = name
-        .strip_suffix(".rev")
-        .or_else(|| name.strip_suffix(".REV"))?;
+    let stem = strip_extension_ci(name, &[".rev"])?;
     split_part_stem(stem).map(|(base, _)| base)
 }
 
@@ -223,11 +215,7 @@ fn part_recovery_base(name: &str) -> Option<&str> {
 /// base must retire that file (its `{base}.partN.rar` names do not match it).
 /// A `.partN` stem is a volume, handled by [`part_volume_base`], not here.
 fn plain_volume_base(name: &str) -> Option<&str> {
-    let stem = name
-        .strip_suffix(".rar")
-        .or_else(|| name.strip_suffix(".RAR"))
-        .or_else(|| name.strip_suffix(".sfx"))
-        .or_else(|| name.strip_suffix(".SFX"))?;
+    let stem = strip_extension_ci(name, &[".rar", ".sfx"])?;
     if split_part_stem(stem).is_some() {
         return None;
     }
@@ -357,6 +345,10 @@ mod tests {
         assert_eq!(
             super::extract_volume_base("set.part1.sfx"),
             Some(("set".to_string(), 1))
+        );
+        assert_eq!(
+            super::extract_volume_base("set.part01.RAR"),
+            Some(("set".to_string(), 2))
         );
         assert_eq!(
             super::legacy_volume_base("archive.rar").as_deref(),
