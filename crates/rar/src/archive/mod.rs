@@ -47,7 +47,7 @@ pub use crate::format::shared::extract::{ExtractionFailure, ExtractionReport};
 pub(crate) use crate::fs::volume::{
     volume_base_of, volume_path, volume_path_padded, volume_path_rar4,
 };
-pub use crate::model::RedirectType;
+pub use crate::model::{Redirect, RedirectType};
 pub use editor::{ArchiveEditor, EditOp, EditPlan, EditReport};
 pub use entries::{Entries, EntryId, EntryMatches, EntryRef};
 pub use metadata::ArchiveMetadata;

@@ -2,6 +2,21 @@
 
 use crate::error::RarError;
 
+/// A link/copy redirect member's kind and target.
+///
+/// Returned by [`ArchiveEntry::redirect`](crate::ArchiveEntry::redirect).
+/// This is data returned by the library, so the struct is `#[non_exhaustive]`:
+/// fields can be read directly and new metadata can be added without breaking
+/// callers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Redirect {
+    /// What kind of link or copy this member represents.
+    pub kind: RedirectType,
+    /// Archive member name the link/copy points to.
+    pub target: String,
+}
+
 /// What kind of link or copy a redirect member represents.
 ///
 /// The numeric wire codes (1–5) are an RAR5 extra-record detail; callers name

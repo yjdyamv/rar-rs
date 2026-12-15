@@ -869,10 +869,9 @@ fn redirect_member_builder_roundtrips_named_kind_and_time() {
         .entries()
         .find(|entry| entry.name() == "lnk.txt")
         .unwrap();
-    assert_eq!(
-        entry.redirect_type(),
-        Some((RedirectType::UnixSymlink, "target.txt".to_string()))
-    );
+    let redirect = entry.redirect().expect("named redirect");
+    assert_eq!(redirect.kind, RedirectType::UnixSymlink);
+    assert_eq!(redirect.target, "target.txt");
     assert_eq!(entry.mtime(), 1_700_000_000);
     assert_eq!(entry.mtime_ns(), Some(123_000_000));
     assert_eq!(entry.modified_time(), Some(modified));
@@ -881,10 +880,9 @@ fn redirect_member_builder_roundtrips_named_kind_and_time() {
         .entries()
         .find(|entry| entry.name() == "hard.txt")
         .unwrap();
-    assert_eq!(
-        hardlink.redirect_type(),
-        Some((RedirectType::Hardlink, "target.txt".to_string()))
-    );
+    let redirect = hardlink.redirect().expect("named redirect");
+    assert_eq!(redirect.kind, RedirectType::Hardlink);
+    assert_eq!(redirect.target, "target.txt");
     assert_eq!(hardlink.size(), 42);
     assert_eq!(hardlink.modified_time(), Some(modified));
 }

@@ -37,6 +37,7 @@ RarError
 RarResult
 ReconstructReport
 RecoveryRecord
+Redirect
 RedirectMember
 RedirectType
 RepairOutcome

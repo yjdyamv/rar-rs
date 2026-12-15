@@ -120,9 +120,9 @@ pub use archive::{
     AppendOptions, ArchiveEditor, ArchiveEntry, ArchiveMetadata, ArchiveReader, ArchiveWriter,
     CompressionLevel, EditOp, EditPlan, EditReport, Entries, EntryId, EntryMatches, EntryRef,
     EntryWriteOptions, ExtractionFailure, ExtractionReport, OpenOptions, ReconstructReport,
-    RecoveryRecord, RedirectMember, RedirectType, SalvageOptions, ScanStrategy, SolidMode,
-    StreamInfo, ThreadCount, VerificationFailure, VerificationReport, WriteEntry, WriteReport,
-    WriterOptions, discover_volumes, reconstruct_archive_path,
+    RecoveryRecord, Redirect, RedirectMember, RedirectType, SalvageOptions, ScanStrategy,
+    SolidMode, StreamInfo, ThreadCount, VerificationFailure, VerificationReport, WriteEntry,
+    WriteReport, WriterOptions, discover_volumes, reconstruct_archive_path,
     reconstruct_archive_path_with_password,
 };
 // Root re-exports of the supported codec surface: pack one member, unpack one

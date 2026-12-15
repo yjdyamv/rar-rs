@@ -6,7 +6,7 @@
 //! record. As inherent impls they stay public API wherever they are written.
 
 use crate::engine::ArchiveEntry;
-use crate::model::{FileHeader, RedirectType};
+use crate::model::{FileHeader, Redirect, RedirectType};
 
 /// Redirect type codes, as stored in [`RedirectSpec::redir_type`].
 ///
@@ -31,22 +31,20 @@ pub(crate) struct RedirectSpec {
 }
 
 impl ArchiveEntry {
-    /// Redirection kind and target for link/copy members (RAR5
+    /// Link/copy redirect kind and target for redirect members (RAR5
     /// `EXTRA_FILE_REDIRECT`); `None` for regular members or unknown codes.
-    pub fn redirect_type(&self) -> Option<(RedirectType, String)> {
+    pub fn redirect(&self) -> Option<Redirect> {
         let spec = crate::format::rar5::headers::parse_redirect_record(&self.header.extra_data)?;
         let kind = RedirectType::from_code(spec.redir_type)?;
-        Some((kind, spec.target))
+        Some(Redirect {
+            kind,
+            target: spec.target,
+        })
     }
 
-    /// Raw redirection record `(type code, target)` for link/copy members.
-    ///
-    /// Prefer [`Self::redirect_type`], which names the kind instead of
-    /// exposing a numeric wire code.
-    #[deprecated(note = "use `redirect_type()` for the named redirect kind")]
-    pub fn redirect(&self) -> Option<(u64, String)> {
-        crate::format::rar5::headers::parse_redirect_record(&self.header.extra_data)
-            .map(|spec| (spec.redir_type, spec.target))
+    /// Whether this member is a link/copy redirect with a known kind.
+    pub fn is_redirect(&self) -> bool {
+        self.redirect().is_some()
     }
 
     /// Whether the member carries a usable modification time. RAR5 stores

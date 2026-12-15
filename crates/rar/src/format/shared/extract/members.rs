@@ -49,7 +49,7 @@ pub(crate) enum Destination {
 /// Whether an outcome for `entry` belongs in an [`ExtractionReport`]:
 /// directories (their creation is silent) and `-ol-`-skipped links do not.
 fn reports_outcome(entry: &ArchiveEntry, options: &crate::options::ExtractOptions) -> bool {
-    !is_directory_entry(entry) && !(options.skip_links && entry.redirect_type().is_some())
+    !is_directory_entry(entry) && !(options.skip_links && entry.is_redirect())
 }
 
 /// Whether the member is a real directory, not a redirect that merely carries
@@ -58,7 +58,7 @@ fn reports_outcome(entry: &ArchiveEntry, options: &crate::options::ExtractOption
 /// never take the directory path — not in destination resolution (flat mode
 /// folds directories into the destination root) and not in extraction.
 fn is_directory_entry(entry: &ArchiveEntry) -> bool {
-    entry.is_dir() && entry.redirect_type().is_none()
+    entry.is_dir() && !entry.is_redirect()
 }
 
 /// Clear the read-only attribute of a destination being overwritten.
@@ -903,7 +903,7 @@ pub(crate) fn resolve_dest_path_with(
             .map(|mut entries| entries.next().is_some())
             .unwrap_or(false);
     if !is_directory_entry(entry)
-        && entry.redirect_type().is_none()
+        && !entry.is_redirect()
         && occupied_by_directory
         && !options.skip_existing
         && !options.prompt_overwrite
