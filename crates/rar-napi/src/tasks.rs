@@ -1150,6 +1150,9 @@ impl Task for LockArchiveTask {
 pub struct ExtractArchiveTask {
   archive_path: String,
   opts: ExtractArchiveOptions,
+  /// Taken out of `opts` at construction so the task holds the password in a
+  /// self-wiping buffer, like [`CreateArchiveTask::password`].
+  password: Option<rar_rs::Password>,
   cancel: Option<Arc<AtomicBool>>,
   progress: Option<ThreadsafeFunction<ProgressData, ()>>,
 }
@@ -1163,7 +1166,7 @@ impl Task for ExtractArchiveTask {
     run_guarded(|| {
       let mut archive = open_reader(
         &self.archive_path,
-        self.opts.password.as_deref(),
+        self.password.as_deref(),
         rar_rs::OpenOptions::new(),
       )?;
       let dest = Path::new(&self.opts.dest_path);
@@ -1231,10 +1234,13 @@ pub fn extract_archive(
   on_progress: Option<ThreadsafeFunction<ProgressData, ()>>,
   signal: Option<AbortSignal>,
 ) -> AsyncTask<ExtractArchiveTask> {
+  let mut opts = opts;
+  let password = opts.password.take().map(rar_rs::Password::from);
   AsyncTask::with_optional_signal(
     ExtractArchiveTask {
       archive_path,
       opts,
+      password,
       cancel: abort_signal_flag(signal.as_ref()),
       progress: on_progress,
     },
