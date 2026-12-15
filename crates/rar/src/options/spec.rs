@@ -66,13 +66,16 @@ pub(crate) struct ExtractPlan {
     pub(crate) decode: DecodeSpec,
     pub(crate) safe_paths: bool,
     pub(crate) allow_incompatible_names: bool,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) mark_web: Option<MarkOfTheWeb>,
     pub(crate) path_layout: PathLayout,
     pub(crate) existing_files: ExistingFilePolicy,
     pub(crate) set_mtime: bool,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) set_creation_time: bool,
     pub(crate) set_access_time: bool,
     pub(crate) skip_links: bool,
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     pub(crate) allow_unsafe_links: bool,
     pub(crate) file_version_suffix: bool,
     pub(crate) strip_path_prefix: Option<String>,

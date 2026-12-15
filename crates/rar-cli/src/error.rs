@@ -244,9 +244,10 @@ pub fn exit_code_for(code: ErrorCode) -> i32 {
 /// a denied ACL (`PermissionDenied`) or another program holding it without
 /// read sharing. Windows reports the latter as `ERROR_SHARING_VIOLATION`
 /// (32), whose `ErrorKind` is not `PermissionDenied`, so the raw code is
-/// checked too.
+/// checked there too. On Unix 32 is `EPIPE`, not a denied open.
 fn open_denied(error: &std::io::Error) -> bool {
-    error.kind() == std::io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(32)
+    error.kind() == std::io::ErrorKind::PermissionDenied
+        || (cfg!(windows) && error.raw_os_error() == Some(32))
 }
 
 /// Parse a clap command line, matching WinRAR's exit codes: help and version
@@ -306,12 +307,17 @@ mod tests {
         );
 
         // A locked or ACL-blocked archive: official answers "Open error" (6)
-        // for reads, so the generic fatal code would be wrong here. The
-        // sharing violation arrives as raw code 32, not as a permission kind.
-        for denied in [
-            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
-            std::io::Error::from_raw_os_error(32),
-        ] {
+        // for reads, so the generic fatal code would be wrong here. On
+        // Windows the sharing violation arrives as raw code 32, not as a
+        // permission kind; on Unix that code is EPIPE.
+        let mut denied = vec![std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        )];
+        if cfg!(windows) {
+            denied.push(std::io::Error::from_raw_os_error(32));
+        }
+        for denied in denied {
             assert_eq!(
                 CliError::from_rar(RarError::Io(denied), FailureSite::OpenRead).exit_code(),
                 EXIT_OPEN
