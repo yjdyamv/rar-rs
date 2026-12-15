@@ -29,6 +29,8 @@ mod priority;
 mod progress;
 #[path = "../../recycle.rs"]
 mod recycle;
+#[path = "../../runtime.rs"]
+mod runtime;
 #[path = "../../secret.rs"]
 mod secret;
 #[path = "../../selector.rs"]
@@ -129,11 +131,9 @@ fn main() {
         process::exit(error::EXIT_BAD_COMMAND);
     }
     let log_errors = cli.misc.log_errors.clone();
-    if let Some(seconds) = cli.misc.time_limit {
-        // `-limt<sec>`: arm the timer before the command opens anything.
-        ops::install_time_limit(seconds);
-    }
-    if let Err(e) = run(cli, command.as_deref()) {
+    // `-limt<sec>` arms the timer before the command opens anything.
+    let mut ctx = runtime::CliContext::new(cli.misc.time_limit);
+    if let Err(e) = run(cli, command.as_deref(), &mut ctx) {
         // A `-vp` answer cancelled the set: WinRAR exits 255 (or 12 after a
         // closed stdin) and prints nothing else.
         if let Some(code) = progress::volume_abort_code() {
@@ -142,7 +142,7 @@ fn main() {
         // `-limt<sec>`: the timer fired, so this is WinRAR's exit 15 rather
         // than the error the cancelled operation happened to surface (the
         // CLI stringifies some errors, losing the category).
-        if ops::timed_out() {
+        if ctx.timed_out() {
             eprintln!("Timeout exceeded.");
             process::exit(error::EXIT_TIMEOUT);
         }
@@ -167,7 +167,7 @@ fn main() {
     }
 }
 
-fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
+fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliResult<()> {
     let misc = &cli.misc;
     // WinRAR's `a` list modifier (`la`/`va`/`lba`/`vba`/`lta`/`vta`).
     let has_a = command.is_some_and(|name| name.ends_with('a'));
@@ -183,13 +183,13 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
             // `-f` / `-u` turn `a` into the freshen/update commands, like
             // WinRAR's "a -f is equivalent to f".
             if misc.freshen {
-                update::cmd_freshen(&crate::args::as_files_args(&args), misc)
+                update::cmd_freshen(&crate::args::as_files_args(&args), misc, ctx)
                     .map_err(|e| e.at_site(FailureSite::OpenCreate))
             } else if misc.update_files {
-                update::cmd_update(&crate::args::as_files_args(&args), misc)
+                update::cmd_update(&crate::args::as_files_args(&args), misc, ctx)
                     .map_err(|e| e.at_site(FailureSite::OpenCreate))
             } else {
-                create::cmd_create(&args, misc).map_err(|e| e.at_site(FailureSite::OpenCreate))
+                create::cmd_create(&args, misc, ctx).map_err(|e| e.at_site(FailureSite::OpenCreate))
             }
         }
         Command::Update(args) => {
@@ -197,94 +197,94 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
             {
                 return refused;
             }
-            update::cmd_update(&args, misc).map_err(|e| e.at_site(FailureSite::OpenCreate))
+            update::cmd_update(&args, misc, ctx).map_err(|e| e.at_site(FailureSite::OpenCreate))
         }
         Command::Freshen(args) => {
             if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Create)
             {
                 return refused;
             }
-            update::cmd_freshen(&args, misc).map_err(|e| e.at_site(FailureSite::OpenCreate))
+            update::cmd_freshen(&args, misc, ctx).map_err(|e| e.at_site(FailureSite::OpenCreate))
         }
         Command::Move(args) => {
             if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Open) {
                 return refused;
             }
-            edit::cmd_move(&args, misc, false)
+            edit::cmd_move(&args, misc, false, ctx)
         }
         Command::MoveFiles(args) => {
             if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Open) {
                 return refused;
             }
-            edit::cmd_move(&args, misc, true)
+            edit::cmd_move(&args, misc, true, ctx)
         }
         Command::Delete(args) => {
             if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Open) {
                 return refused;
             }
-            edit::cmd_delete(&args, misc)
+            edit::cmd_delete(&args, misc, ctx)
         }
         Command::Rename(args) => {
             if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Open) {
                 return refused;
             }
-            edit::cmd_rename(&args)
+            edit::cmd_rename(&args, ctx)
         }
         Command::Change(args) => {
             if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Warn) {
                 return refused;
             }
-            edit::cmd_change(&args, misc, cli.yes)
+            edit::cmd_change(&args, misc, cli.yes, ctx)
         }
-        Command::Lock(args) => recovery::cmd_lock(&args),
+        Command::Lock(args) => recovery::cmd_lock(&args, ctx),
         Command::Recovery(args) => {
             if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Warn) {
                 return refused;
             }
-            recovery::cmd_rr(&args)
+            recovery::cmd_rr(&args, ctx)
         }
         Command::RecoveryVolumes(args) => recovery::cmd_recovery_volumes(&args),
-        Command::Repair(args) => recovery::cmd_repair(&args),
-        Command::RebuildVolumes(args) => recovery::cmd_rebuild_volumes(&args),
+        Command::Repair(args) => recovery::cmd_repair(&args, ctx),
+        Command::RebuildVolumes(args) => recovery::cmd_rebuild_volumes(&args, ctx),
         Command::Sfx(args) => sfx::cmd_sfx(&args, cli.yes),
         Command::SfxStrip(args) => sfx::cmd_sfx_strip(&args),
         Command::CommentSet(args) => {
             if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Warn) {
                 return refused;
             }
-            comment::cmd_comment_set(&args, misc)
+            comment::cmd_comment_set(&args, misc, ctx)
         }
         Command::CommentWrite(args) => {
             if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Warn) {
                 return refused;
             }
-            comment::cmd_comment_write(&args)
+            comment::cmd_comment_write(&args, ctx)
         }
         Command::CommentFileSet(args) => {
             if let Some(refused) = ops::read_only_guard(&args.archive, ops::ReadOnlyFamily::Warn) {
                 return refused;
             }
-            comment::cmd_file_comment_set(&args, misc)
+            comment::cmd_file_comment_set(&args, misc, ctx)
         }
         Command::Print(args) => ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
-            extract::cmd_print(&args)
+            extract::cmd_print(&args, ctx)
         }),
         Command::Extract(args) => ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
-            extract::cmd_extract(&args, misc, cli.yes)
+            extract::cmd_extract(&args, misc, cli.yes, ctx)
         }),
         Command::ExtractFlat(args) => ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
-            extract::cmd_extract_flat(&args, misc, cli.yes)
+            extract::cmd_extract_flat(&args, misc, cli.yes, ctx)
         }),
         Command::Test(args) => ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
-            list::cmd_test(&args, misc)
+            list::cmd_test(&args, misc, ctx)
         }),
         Command::VerboseList(args) => {
             ops::for_each_matched_archive_lenient(&args.archive, |archive| {
@@ -297,6 +297,7 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
                         streams: has_a,
                         eof_marker: false,
                     },
+                    ctx,
                 )
             })
         }
@@ -310,6 +311,7 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
                     streams: has_a,
                     eof_marker: false,
                 },
+                ctx,
             )
         }),
         Command::ListBare(args) => {
@@ -323,6 +325,7 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
                         streams: has_a,
                         eof_marker: false,
                     },
+                    ctx,
                 )
             })
         }
@@ -337,6 +340,7 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
                         streams: true,
                         eof_marker: has_a,
                     },
+                    ctx,
                 )
             })
         }
@@ -351,6 +355,7 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
                         streams: has_a,
                         eof_marker: false,
                     },
+                    ctx,
                 )
             })
         }
@@ -365,10 +370,11 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
                         streams: true,
                         eof_marker: has_a,
                     },
+                    ctx,
                 )
             })
         }
-        Command::Info(args) => list::cmd_info(&args),
+        Command::Info(args) => list::cmd_info(&args, ctx),
         Command::External(ext) => {
             let name = ext.first().cloned().unwrap_or_default();
             // The external commands (`i<string>`, `rv[N]`) have no clap
@@ -378,7 +384,7 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
             let (password, positionals) = split_external_args(&ext[1..]);
             // `i<string>` (and `ic`/`ih` variants) find strings in members.
             if name.starts_with('i') {
-                list::cmd_find(&name, &positionals, password.as_deref())
+                list::cmd_find(&name, &positionals, password.as_deref(), ctx)
             // WinRAR's canonical `rv[N]` embeds the count in the command
             // token (`rar rv3 data.part01.rar`); route those here.
             } else if name.len() > 2
@@ -419,13 +425,16 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
                         })?),
                     ),
                 };
-                recovery::cmd_rr(&RecoveryArgs {
-                    password: password::PasswordArgs { password },
-                    archive: positionals.first().cloned().unwrap_or_default(),
-                    percent: None,
-                    recovery_percent,
-                    recovery_sectors,
-                })
+                recovery::cmd_rr(
+                    &RecoveryArgs {
+                        password: password::PasswordArgs { password },
+                        archive: positionals.first().cloned().unwrap_or_default(),
+                        percent: None,
+                        recovery_percent,
+                        recovery_sectors,
+                    },
+                    ctx,
+                )
             // `s<module>`: the module name is embedded in the command token
             // (`rar sDefault.SFX data.rar`, spelled `s` + module).
             } else if name.len() > 1 && name.starts_with('s') {

@@ -10,18 +10,27 @@ use crate::error::CliError;
 use crate::error::CliResult;
 use crate::info;
 use crate::ops;
+use crate::runtime::CliContext;
 use crate::time;
 use crate::transaction::{update_archive_transactionally, update_volume_set_transactionally};
 /// Update an archive: add files not present, replace files whose source
 /// is newer (like `rar u`).
-pub(crate) fn cmd_update(args: &FilesArgs, misc: &common::MiscSwitches) -> CliResult<()> {
-    cmd_update_freshen(args, false, "Updated", misc)
+pub(crate) fn cmd_update(
+    args: &FilesArgs,
+    misc: &common::MiscSwitches,
+    ctx: &mut CliContext,
+) -> CliResult<()> {
+    cmd_update_freshen(args, false, "Updated", misc, ctx)
 }
 
 /// Freshen the archive (like `rar f`): update members that already exist
 /// when the source is newer; never add new members.
-pub(crate) fn cmd_freshen(args: &FilesArgs, misc: &common::MiscSwitches) -> CliResult<()> {
-    cmd_update_freshen(args, true, "Freshened", misc)
+pub(crate) fn cmd_freshen(
+    args: &FilesArgs,
+    misc: &common::MiscSwitches,
+    ctx: &mut CliContext,
+) -> CliResult<()> {
+    cmd_update_freshen(args, true, "Freshened", misc, ctx)
 }
 
 /// Shared transactional update/freshen implementation. Source arguments are
@@ -33,6 +42,7 @@ fn cmd_update_freshen(
     freshen: bool,
     verb: &str,
     misc: &common::MiscSwitches,
+    ctx: &mut CliContext,
 ) -> CliResult<()> {
     let archive_path = std::path::Path::new(&args.archive);
     let password = &args.password.password;
@@ -42,7 +52,7 @@ fn cmd_update_freshen(
         // WinRAR creates the archive for `u`; `f` only reports the missing
         // members and exits 10 without writing anything.
         if !freshen {
-            return crate::create::cmd_create(&crate::args::as_create_args(args), misc);
+            return crate::create::cmd_create(&crate::args::as_create_args(args), misc, ctx);
         }
         crate::info!("Creating archive {}", archive_path.display());
         crate::info!("WARNING: No files");
@@ -107,8 +117,14 @@ fn cmd_update_freshen(
     .members;
     let attr_filter = crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?;
     crate::attrs::retain_collected(&mut collected, attr_filter, misc.archive_attr);
-    let archive = ops::open_reader_for_write(archive_path, password.as_deref())
+    let opened = ctx
+        .open(
+            archive_path,
+            password.as_deref(),
+            ops::OpenPurpose::CreateSource,
+        )
         .map_err(|error| error.context("open"))?;
+    let archive = opened.reader;
     // Official refuses to rewrite an archive whose header checksum failed:
     // the damage report first, then the "use Repair" advisory (exit 3).
     ops::refuse_damaged(&archive)?;
@@ -260,32 +276,38 @@ fn cmd_update_freshen(
         // from the CLI's default `-ma` would silently turn a RAR 1.5-4
         // archive into RAR5.
         let container_version = staged_path.exists().then(|| {
-            crate::ops::open_reader(staged_path, password.as_deref())
+            ctx.open(staged_path, password.as_deref(), ops::OpenPurpose::Read)
                 .ok()
-                .map(|reader| reader.container_version())
+                .map(|opened| opened.reader.container_version())
         });
         // Header encryption must survive the rebuild too: a `-hp` set whose
         // last member is replaced is recreated from scratch, and writing its
         // headers in the clear would silently downgrade the archive.
         let headers_encrypted = staged_path.exists().then(|| {
-            crate::ops::open_reader(staged_path, password.as_deref())
+            ctx.open(staged_path, password.as_deref(), ops::OpenPurpose::Read)
                 .ok()
-                .is_some_and(|reader| reader.headers_encrypted())
+                .is_some_and(|opened| opened.reader.headers_encrypted())
         });
         // An archive comment lives in the main header, which a rebuild
         // writes from scratch; keep it like the `a` replace path does.
         let archived_comment = staged_path.exists().then(|| {
-            crate::ops::open_reader(staged_path, password.as_deref())
+            ctx.open(staged_path, password.as_deref(), ops::OpenPurpose::Read)
                 .ok()
-                .and_then(|mut reader| reader.comment().ok().flatten())
+                .and_then(|opened| {
+                    let mut reader = opened.reader;
+                    reader.comment().ok().flatten()
+                })
         });
         // A rebuild must keep the recovery record the erased set carried:
         // the append path preserves it in place, but a delete that empties
         // the archive drops it (same carry-over as the `a` replace path).
         let carried_recovery = staged_path.exists().then(|| {
-            crate::ops::open_reader(staged_path, password.as_deref())
+            ctx.open(staged_path, password.as_deref(), ops::OpenPurpose::Read)
                 .ok()
-                .and_then(|mut reader| reader.recovery_record().ok().flatten())
+                .and_then(|opened| {
+                    let mut reader = opened.reader;
+                    reader.recovery_record().ok().flatten()
+                })
         });
 
         // Refresh members in place when possible: WinRAR keeps a refreshed
@@ -299,7 +321,7 @@ fn cmd_update_freshen(
             && misc.version_control.is_none()
             && redirects.is_empty()
         {
-            let mut editor = open_editor(staged_path, password.as_deref())
+            let mut editor = open_editor(staged_path, password.as_deref(), ctx)
                 .map_err(|error| error.context("open staged archive"))?;
             let mut plan = rar_rs::EditPlan::new();
             let mut usable = editor.is_rar50_plus();
@@ -357,7 +379,7 @@ fn cmd_update_freshen(
                 // headers (never recompressing), while the drop may
                 // recompress the solid chain, so they stay split exactly
                 // like the legacy sequential calls.
-                let mut editor = open_editor(staged_path, password.as_deref())
+                let mut editor = open_editor(staged_path, password.as_deref(), ctx)
                     .map_err(|error| error.context("open staged archive"))?;
                 let edits = crate::edit::version_edits(&editor, &to_delete, version_spec)
                     .map_err(|error| CliError::from(error).context("version staged members"))?;
@@ -366,7 +388,7 @@ fn cmd_update_freshen(
             } else {
                 // Plain replacement delete (no version control) runs through
                 // the editor role in one atomic rewrite.
-                let mut editor = open_editor(staged_path, password.as_deref())
+                let mut editor = open_editor(staged_path, password.as_deref(), ctx)
                     .map_err(|error| error.context("open staged archive"))?;
                 let names: Vec<&str> = to_delete.iter().map(String::as_str).collect();
                 let plan = editor_delete_plan(&editor, &names)
@@ -414,9 +436,10 @@ fn cmd_update_freshen(
                     } else {
                         rar_rs::TimePrecision::Nanoseconds
                     });
-                crate::ops::append_writer(staged_path, append_opts).map_err(|error| {
-                    CliError::from(error).context("open staged archive for append")
-                })?
+                ctx.append_writer(staged_path, append_opts)
+                    .map_err(|error| {
+                        CliError::from(error).context("open staged archive for append")
+                    })?
             } else {
                 let mut writer_opts = rar_rs::WriterOptions::new()
                     .compression(container_version.flatten().unwrap_or(version))
@@ -496,7 +519,7 @@ fn cmd_update_freshen(
                         writer_opts.with_volume_start(crate::progress::pause_before_volume);
                 }
                 recreated = true;
-                crate::ops::create_writer(staged_path, writer_opts)
+                ctx.create_writer(staged_path, writer_opts)
                     .map_err(|error| CliError::from(error).context("recreate staged archive"))?
             };
             let mut write_entries: Vec<rar_rs::WriteEntry<'_>> =
@@ -548,7 +571,7 @@ fn cmd_update_freshen(
                     .into_iter()
                     .next()
                     .unwrap_or_else(|| staged_path.to_path_buf());
-                let mut editor = open_editor(&first, password.as_deref())
+                let mut editor = open_editor(&first, password.as_deref(), ctx)
                     .map_err(|error| error.context("restore comment"))?;
                 editor
                     .apply(rar_rs::EditPlan::new().set_comment(comment))
@@ -581,14 +604,18 @@ fn cmd_update_freshen(
             &first.to_string_lossy(),
             password.as_deref(),
             misc.saves_archive_metadata(),
+            ctx,
         )?;
     }
     crate::log::write_logs(&logs, &[archive_path.to_path_buf()], &log_files)?;
     if misc.lock {
-        crate::recovery::cmd_lock(&crate::args::ArchiveArgs {
-            password: args.password.clone(),
-            archive: archive_path.to_string_lossy().into_owned(),
-        })?;
+        crate::recovery::cmd_lock(
+            &crate::args::ArchiveArgs {
+                password: args.password.clone(),
+                archive: archive_path.to_string_lossy().into_owned(),
+            },
+            ctx,
+        )?;
     }
     // `-tsp`: restore the source access times the update's reads refreshed
     // (before `-df` removes any of the sources).
@@ -612,8 +639,14 @@ fn cmd_update_freshen(
     let _ = misc.ts_preserve;
     // `-t`: test the updated archive before `-df` removes the sources.
     if args.test_after {
-        let mut ar = ops::open_reader_for_write(archive_path, password.as_deref())
+        let opened = ctx
+            .open(
+                std::path::Path::new(archive_path),
+                password.as_deref(),
+                ops::OpenPurpose::CreateSource,
+            )
             .map_err(|error| error.context("open"))?;
+        let mut ar = opened.reader;
         let report: rar_rs::VerificationReport = ar
             .verify_with(ops::verify_options())
             .map_err(|error| crate::error::CliError::from(error).context("test failed"))?;

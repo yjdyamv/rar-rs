@@ -9,6 +9,7 @@ use crate::error::CliError;
 use crate::error::CliResult;
 use crate::info;
 use crate::name_policy::arg_to_name;
+use crate::runtime::CliContext;
 use crate::time;
 /// Open a [`rar_rs::ArchiveEditor`] for the CLI, honoring the password switch.
 /// Errors keep their library category, so a wrong password or a locked
@@ -16,8 +17,9 @@ use crate::time;
 pub(crate) fn open_editor(
     path: impl AsRef<std::path::Path>,
     password: Option<&str>,
+    ctx: &CliContext,
 ) -> CliResult<rar_rs::ArchiveEditor> {
-    open_editor_or(path, password, crate::error::EXIT_FATAL)
+    open_editor_or(path, password, crate::error::EXIT_FATAL, ctx)
 }
 
 /// Like [`open_editor`], but a missing archive exits with `missing_code`
@@ -27,8 +29,10 @@ pub(crate) fn open_editor_or(
     path: impl AsRef<std::path::Path>,
     password: Option<&str>,
     missing_code: i32,
+    ctx: &CliContext,
 ) -> CliResult<rar_rs::ArchiveEditor> {
-    try_open_editor(path.as_ref(), password).map_err(|error| map_open_error(error, missing_code))
+    try_open_editor(path.as_ref(), password, ctx)
+        .map_err(|error| map_open_error(error, missing_code))
 }
 
 /// Map a raw open failure onto the CLI's exit codes: a missing archive exits
@@ -57,13 +61,14 @@ fn map_open_error(error: rar_rs::RarError, missing_code: i32) -> CliError {
 fn try_open_editor(
     path: &std::path::Path,
     password: Option<&str>,
+    ctx: &CliContext,
 ) -> Result<rar_rs::ArchiveEditor, rar_rs::RarError> {
     let mut options = rar_rs::OpenOptions::new();
     if let Some(pw) = password.filter(|pw| !pw.is_empty()) {
         options = options.password(pw);
     }
-    if let Some(token) = crate::ops::time_limit_token() {
-        options = options.with_cancel(token);
+    if let Some(token) = ctx.cancel() {
+        options = options.with_cancel(token.clone());
     }
     rar_rs::ArchiveEditor::open_with(path, options)
 }
@@ -208,11 +213,12 @@ pub(crate) fn refresh_archive_metadata(
     path: &str,
     password: Option<&str>,
     keep: bool,
+    ctx: &CliContext,
 ) -> CliResult<()> {
     if rar_rs::discover_volumes(std::path::Path::new(path)).len() > 1 {
         return Ok(());
     }
-    let mut editor = open_editor(path, password)?;
+    let mut editor = open_editor(path, password, ctx)?;
     let had = editor
         .archive_origin()
         .map_err(|e| CliError::from(e).context("archive metadata"))?
@@ -440,15 +446,22 @@ pub(crate) fn apply_version_edits(
 /// Delete members from an archive without rebuilding it (mirrors `rar d`).
 /// Report that the archive the edit read was cut, and turn a successful edit
 /// into exit 1 like official does (`d`/`rn` still rewrite the file).
-fn warn_if_truncated(family: Option<rar_rs::detect::ArchiveFamily>) -> CliResult<()> {
+fn warn_if_truncated(
+    family: Option<rar_rs::detect::ArchiveFamily>,
+    ctx: &mut CliContext,
+) -> CliResult<()> {
     let Some(family) = family else {
         return Ok(());
     };
-    crate::ops::report_truncated_notice(family);
+    crate::ops::report_truncated_notice(family, &mut ctx.diagnostics);
     Err(crate::error::CliError::silent(crate::error::EXIT_WARNING))
 }
 
-pub(crate) fn cmd_delete(args: &DeleteArgs, misc: &common::MiscSwitches) -> CliResult<()> {
+pub(crate) fn cmd_delete(
+    args: &DeleteArgs,
+    misc: &common::MiscSwitches,
+    ctx: &mut CliContext,
+) -> CliResult<()> {
     let archive_path = &args.archive;
     let logs = crate::log::specs_from(misc)?;
     let expanded = crate::listfile::expand(&args.names, misc.list_files.as_deref())?;
@@ -457,6 +470,7 @@ pub(crate) fn cmd_delete(args: &DeleteArgs, misc: &common::MiscSwitches) -> CliR
         archive_path,
         args.password.password.as_deref(),
         crate::error::EXIT_OPEN,
+        ctx,
     )?;
     // No member list means "every member": the official `d` deletes all of
     // them and removes the archive once it is empty (measured on 6.23).
@@ -481,12 +495,12 @@ pub(crate) fn cmd_delete(args: &DeleteArgs, misc: &common::MiscSwitches) -> CliR
     if !logs.is_empty() {
         crate::log::write_logs(&logs, &[std::path::PathBuf::from(archive_path)], &expanded)?;
     }
-    warn_if_truncated(truncated)?;
+    warn_if_truncated(truncated, ctx)?;
     Ok(())
 }
 
 /// Rename archived members (like `rar rn`): pairs of old/new names.
-pub(crate) fn cmd_rename(args: &RenameArgs) -> CliResult<()> {
+pub(crate) fn cmd_rename(args: &RenameArgs, ctx: &mut CliContext) -> CliResult<()> {
     if !args.pairs.len().is_multiple_of(2) {
         return Err("usage: rar rn <archive.rar> <old1> <new1> [<old2> <new2> ...]".into());
     }
@@ -502,6 +516,7 @@ pub(crate) fn cmd_rename(args: &RenameArgs) -> CliResult<()> {
         archive_path,
         args.password.password.as_deref(),
         crate::error::EXIT_NO_FILES,
+        ctx,
     )?;
     let plan = editor_rename_plan(&editor, &pairs)
         .map_err(|e| crate::error::CliError::from(e).context("rename"))?;
@@ -517,7 +532,7 @@ pub(crate) fn cmd_rename(args: &RenameArgs) -> CliResult<()> {
         .map_err(|e| crate::error::CliError::from(e).context("rename"))?
         .renamed();
     info!("Renamed {renamed} file(s) in {archive_path}");
-    warn_if_truncated(truncated)?;
+    warn_if_truncated(truncated, ctx)?;
     Ok(())
 }
 
@@ -528,6 +543,7 @@ pub(crate) fn cmd_move(
     args: &FilesArgs,
     misc: &common::MiscSwitches,
     files_only: bool,
+    ctx: &mut CliContext,
 ) -> CliResult<()> {
     let archive_path = &args.archive;
     let files = &args.files;
@@ -580,7 +596,7 @@ pub(crate) fn cmd_move(
         if let Some(size) = dictionary {
             append_opts = append_opts.dictionary_size(size);
         }
-        crate::ops::append_writer(archive_path, append_opts)
+        ctx.append_writer(archive_path, append_opts)
             .map_err(|e| CliError::from(e).context("open"))?
     } else {
         let ts = time::parse_ts_specs(&args.ts_specs)?;
@@ -625,7 +641,7 @@ pub(crate) fn cmd_move(
         if version.is_rar50_plus() {
             writer_opts = writer_opts.estimated_size(input_total.max(1));
         }
-        crate::ops::create_writer(archive_path, writer_opts)
+        ctx.create_writer(archive_path, writer_opts)
             .map_err(|e| CliError::from(e).context("create"))?
     };
     let options = rar_rs::EntryWriteOptions::new().compression_level(
@@ -715,6 +731,7 @@ pub(crate) fn cmd_change(
     args: &ChangeArgs,
     misc: &common::MiscSwitches,
     assume_yes: bool,
+    ctx: &mut CliContext,
 ) -> CliResult<()> {
     use std::io::Read;
     use std::time::{Duration, UNIX_EPOCH};
@@ -749,7 +766,7 @@ pub(crate) fn cmd_change(
         && args.recovery_percent.is_none()
         && args.recovery_sectors.is_none()
         && !misc.restores_archive_metadata();
-    let mut editor = match try_open_editor(archive_path, args.password.password.as_deref()) {
+    let mut editor = match try_open_editor(archive_path, args.password.password.as_deref(), ctx) {
         Ok(editor) => editor,
         Err(error) if comment_only && error.missing_volume_member().is_some() => {
             info!("Processing archive {}", args.archive);

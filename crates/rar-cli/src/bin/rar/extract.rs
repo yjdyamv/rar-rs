@@ -6,23 +6,30 @@ use crate::error;
 use crate::error::CliResult;
 use crate::info;
 use crate::ops;
+use crate::runtime::CliContext;
+
 /// Print a member to stdout (like `rar p`).
-pub(crate) fn cmd_print(args: &PrintArgs) -> CliResult<()> {
+pub(crate) fn cmd_print(args: &PrintArgs, ctx: &mut CliContext) -> CliResult<()> {
     let max_dict_size = dict_cap(args.dict_extract.as_deref())?;
-    let (mut rar, missing_volume) =
-        ops::open_reader_for_print(&args.archive, args.password.password.as_deref())?;
-    let damaged = ops::report_damage(&rar);
-    ops::report_truncated_catalog(&rar);
+    let opened = ctx.open(
+        std::path::Path::new(&args.archive),
+        args.password.password.as_deref(),
+        ops::OpenPurpose::Print,
+    )?;
+    let mut rar = opened.reader;
+    let missing_volume = opened.missing_volume;
+    ops::report_damage(&rar, &mut ctx.diagnostics);
+    ops::report_truncated_catalog(&rar, &mut ctx.diagnostics);
     // A cut service block still leaves the member's bytes intact, so `p`
     // prints them and then reports the truncation like extraction does.
-    ops::report_truncated_service(&rar, true);
+    ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
     ops::print_members(
         &mut rar,
         &args.files,
         max_dict_size,
         missing_volume.as_deref(),
     )?;
-    ops::finish_read(damaged)
+    ctx.finish_read()
 }
 
 /// `-mdx`: extraction dictionary cap; no unit means GiB (WinRAR).
@@ -55,8 +62,9 @@ pub(crate) fn cmd_extract(
     args: &ExtractArgs,
     misc: &common::MiscSwitches,
     assume_yes: bool,
+    ctx: &mut CliContext,
 ) -> CliResult<()> {
-    extract_archive(args, misc, assume_yes, false)
+    extract_archive(args, misc, assume_yes, false, ctx)
 }
 
 /// Extract without archived paths (like `rar e`).
@@ -64,8 +72,9 @@ pub(crate) fn cmd_extract_flat(
     args: &ExtractArgs,
     misc: &common::MiscSwitches,
     assume_yes: bool,
+    ctx: &mut CliContext,
 ) -> CliResult<()> {
-    extract_archive(args, misc, assume_yes, true)
+    extract_archive(args, misc, assume_yes, true, ctx)
 }
 
 /// Shared body of `x` and `e`: the only difference is whether archived paths
@@ -76,6 +85,7 @@ fn extract_archive(
     misc: &common::MiscSwitches,
     assume_yes: bool,
     flat: bool,
+    ctx: &mut CliContext,
 ) -> CliResult<()> {
     let max_dict_size = dict_cap(args.dict_extract.as_deref())?;
     let limits = size_limits(args)?;
@@ -124,10 +134,15 @@ fn extract_archive(
         || std::path::PathBuf::from(&args.archive),
         |spool| spool.path().to_path_buf(),
     );
-    let mut rar = ops::open_reader(&source, args.password.password.as_deref())?;
-    let damaged = ops::report_damage(&rar);
-    ops::report_truncated_catalog(&rar);
-    let service_truncated = ops::report_truncated_service(&rar, false) > 0;
+    let opened = ctx.open(
+        &source,
+        args.password.password.as_deref(),
+        ops::OpenPurpose::Read,
+    )?;
+    let mut rar = opened.reader;
+    ops::report_damage(&rar, &mut ctx.diagnostics);
+    ops::report_truncated_catalog(&rar, &mut ctx.diagnostics);
+    let service_truncated = ops::report_truncated_service(&rar, false, &mut ctx.diagnostics) > 0;
     if !args.stdout {
         crate::progress::begin("Extracting", &format!("Extracting from {}", args.archive));
     }
@@ -137,7 +152,7 @@ fn extract_archive(
         if !args.stdout {
             // Official extraction prints the notice twice: once with the
             // opening line and once when it gives up.
-            crate::ops::report_truncated_service(&rar, true);
+            crate::ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
             crate::info!("No files to extract");
         }
         return Err(error::CliError::silent(error::EXIT_WARNING));
@@ -232,7 +247,7 @@ fn extract_archive(
         ops::create_corrected_exit(&report)?;
         // A damaged header still lets the members extract; the report above
         // already explained why the exit code is 3.
-        ops::finish_read(damaged)?;
+        ctx.finish_read()?;
     }
     Ok(())
 }

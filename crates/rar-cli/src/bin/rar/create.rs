@@ -20,6 +20,7 @@ use crate::info;
 use crate::input;
 use crate::list::apply_rarfiles_order;
 use crate::ops;
+use crate::runtime::CliContext;
 use crate::time;
 use std::process;
 fn with_cli_writer_progress(
@@ -44,7 +45,11 @@ fn with_cli_append_progress(
     options
 }
 
-pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliResult<()> {
+pub(crate) fn cmd_create(
+    args: &CreateArgs,
+    misc: &common::MiscSwitches,
+    ctx: &mut CliContext,
+) -> CliResult<()> {
     if let Some(threads) = args.threads {
         rar_rs::set_compression_threads(threads);
         rar_rs::set_extraction_threads(threads);
@@ -562,7 +567,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
         None
     } else {
         Some(
-            crate::ops::create_writer(
+            ctx.create_writer(
                 archive_path,
                 with_cli_writer_progress(opts.clone(), misc.pause_volumes),
             )
@@ -833,8 +838,14 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                 staged_path.with_file_name(format!("{stem}.rar"))
             };
             let (original_version, original_solid, headers_encrypted, archive_comment, recovery) = {
-                let mut source = ops::open_reader_for_write(staged_path, password.as_deref())
+                let opened = ctx
+                    .open(
+                        staged_path,
+                        password.as_deref(),
+                        ops::OpenPurpose::CreateSource,
+                    )
                     .map_err(|e| e.context("replace"))?;
+                let mut source = opened.reader;
                 // Appending to a damaged archive would rewrite members whose
                 // headers could not be verified: official prints the damage
                 // report, tells the user to run Repair and aborts (exit 3).
@@ -850,7 +861,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                     .map_err(|e| CliError::from(e).context("replace"))?;
                 (version, solid, headers, comment, recovery)
             };
-            let mut editor = open_editor(staged_path, password.as_deref())?;
+            let mut editor = open_editor(staged_path, password.as_deref(), ctx)?;
             if let Some(spec) = &version_spec {
                 let edits = crate::edit::version_edits(&editor, &incoming_names, spec)
                     .map_err(|e| CliError::from(e).context("replace"))?;
@@ -904,11 +915,12 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                     } else {
                         rar_rs::TimePrecision::Nanoseconds
                     });
-                let writer = crate::ops::append_writer(
-                    staged_path,
-                    with_cli_append_progress(append_opts, misc.pause_volumes),
-                )
-                .map_err(|e| CliError::from(e).context("open"))?;
+                let writer = ctx
+                    .append_writer(
+                        staged_path,
+                        with_cli_append_progress(append_opts, misc.pause_volumes),
+                    )
+                    .map_err(|e| CliError::from(e).context("open"))?;
                 (write_members(writer)?, false)
             } else {
                 // Rebuild with the shape and metadata captured above; plain
@@ -968,11 +980,12 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                         None => {}
                     }
                 }
-                let writer = crate::ops::create_writer(
-                    staged_path,
-                    with_cli_writer_progress(recreate, misc.pause_volumes),
-                )
-                .map_err(|e| CliError::from(e).context("create"))?;
+                let writer = ctx
+                    .create_writer(
+                        staged_path,
+                        with_cli_writer_progress(recreate, misc.pause_volumes),
+                    )
+                    .map_err(|e| CliError::from(e).context("create"))?;
                 (write_members(writer)?, true)
             };
             if recreated && let Some(comment) = archive_comment {
@@ -986,7 +999,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                     .into_iter()
                     .next()
                     .unwrap_or_else(|| staged_base.clone());
-                let mut editor = open_editor(&first, password.as_deref())?;
+                let mut editor = open_editor(&first, password.as_deref(), ctx)?;
                 editor
                     .apply(rar_rs::EditPlan::new().set_comment(comment))
                     .map_err(|e| CliError::from(e).context("replace"))?;
@@ -1023,6 +1036,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
             &first.to_string_lossy(),
             password.as_deref(),
             misc.saves_archive_metadata(),
+            ctx,
         )?;
     }
     let was_existing = existing;
@@ -1166,8 +1180,10 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
             .first()
             .cloned()
             .unwrap_or_else(|| std::path::PathBuf::from(archive_path));
-        let mut ar =
-            ops::open_reader(&test_path, password.as_deref()).map_err(|e| e.context("open"))?;
+        let opened = ctx
+            .open(&test_path, password.as_deref(), ops::OpenPurpose::Read)
+            .map_err(|e| e.context("open"))?;
+        let mut ar = opened.reader;
         let report: rar_rs::VerificationReport = ar
             .verify_with(ops::verify_options())
             .map_err(|e| error::CliError::from(e).context("test failed"))?;
@@ -1216,7 +1232,7 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
             .map(|c| c.name.clone())
             .chain(args.stdin_name.iter().cloned())
             .collect();
-        let mut editor = open_editor(archive_path, password.as_deref())?;
+        let mut editor = open_editor(archive_path, password.as_deref(), ctx)?;
         let stale: Vec<String> = editor
             .entries()
             .map(|entry| entry.name().to_string())
@@ -1272,16 +1288,20 @@ pub(crate) fn cmd_create(args: &CreateArgs, misc: &common::MiscSwitches) -> CliR
                 archive: final_first.clone(),
             },
             misc,
+            ctx,
         )?;
     }
     // -k: lock the archive after a successful create.
     if misc.lock {
-        crate::recovery::cmd_lock(&crate::args::ArchiveArgs {
-            password: crate::password::PasswordArgs {
-                password: password.clone(),
+        crate::recovery::cmd_lock(
+            &crate::args::ArchiveArgs {
+                password: crate::password::PasswordArgs {
+                    password: password.clone(),
+                },
+                archive: final_first,
             },
-            archive: final_first,
-        })?;
+            ctx,
+        )?;
     }
     // A plain-path argument that named nothing still exits 10 after the
     // archive is written: official `a f1.txt nosuch` stores `f1.txt`, warns

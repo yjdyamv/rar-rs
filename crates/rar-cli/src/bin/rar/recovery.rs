@@ -8,9 +8,11 @@ use crate::error::CliError;
 use crate::error::CliResult;
 use crate::info;
 use crate::output;
+use crate::runtime::CliContext;
+
 /// Lock the archive (like `rar k`).
-pub(crate) fn cmd_lock(args: &ArchiveArgs) -> CliResult<()> {
-    let mut editor = open_editor(&args.archive, args.password.password.as_deref())
+pub(crate) fn cmd_lock(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {
+    let mut editor = open_editor(&args.archive, args.password.password.as_deref(), ctx)
         .map_err(|e| e.context("open"))?;
     editor
         .lock()
@@ -26,7 +28,7 @@ pub(crate) fn cmd_lock(args: &ArchiveArgs) -> CliResult<()> {
 /// and always writes its 3% default (measured on 6.23 and 7.23). We take the
 /// 3% default but honor an explicit strength: the same forms as `a` (`-rr<N>`,
 /// `-rr<N>%`, bare `-rr`) plus a trailing percent, which is our own extension.
-pub(crate) fn cmd_rr(args: &RecoveryArgs) -> CliResult<()> {
+pub(crate) fn cmd_rr(args: &RecoveryArgs, ctx: &CliContext) -> CliResult<()> {
     let path = std::path::Path::new(&args.archive);
     let strength = match (
         args.recovery_sectors,
@@ -70,6 +72,7 @@ pub(crate) fn cmd_rr(args: &RecoveryArgs) -> CliResult<()> {
         &args.archive,
         args.password.password.as_deref(),
         crate::error::EXIT_NO_FILES,
+        ctx,
     )?;
     editor
         .apply(plan)
@@ -131,7 +134,7 @@ fn repair_failure(error: rar_rs::RarError) -> error::CliError {
 /// archive carries no record, reconstruct a fresh archive from the members
 /// that still decode, like WinRAR. Writes `fixed.<name>` when damage was
 /// repaired and `rebuilt.<name>` when there was no record to repair with.
-pub(crate) fn cmd_repair(args: &ArchiveArgs) -> CliResult<()> {
+pub(crate) fn cmd_repair(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {
     let archive_path = &args.archive;
     let name = std::path::Path::new(archive_path)
         .file_name()
@@ -161,8 +164,8 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs) -> CliResult<()> {
     if let Some(password) = password {
         options = options.password(password);
     }
-    if let Some(token) = crate::ops::time_limit_token() {
-        options = options.with_cancel(token);
+    if let Some(token) = ctx.cancel() {
+        options = options.with_cancel(token.clone());
     }
     let report = match rar_rs::repair_archive_with(archive_path, &fixed_path, options) {
         Ok(report) => report,
@@ -174,6 +177,7 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs) -> CliResult<()> {
                 &name,
                 password,
                 Some("Data recovery record not found"),
+                ctx,
             );
         }
         Err(other) => return Err(repair_failure(other)),
@@ -225,7 +229,13 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs) -> CliResult<()> {
                 true
             };
             if rebuild {
-                reconstruct(std::path::Path::new(archive_path), &name, password, None)?;
+                reconstruct(
+                    std::path::Path::new(archive_path),
+                    &name,
+                    password,
+                    None,
+                    ctx,
+                )?;
             }
             // The record could not repair the damage: this is a data error even
             // when the rebuild succeeded (WinRAR exits 3 here).
@@ -265,6 +275,7 @@ fn reconstruct(
     name: &str,
     password: Option<&str>,
     reason: Option<&str>,
+    ctx: &CliContext,
 ) -> CliResult<()> {
     let rebuilt = format!("rebuilt.{name}");
     if let Some(reason) = reason {
@@ -276,8 +287,8 @@ fn reconstruct(
     if let Some(password) = password {
         options = options.password(password);
     }
-    if let Some(token) = crate::ops::time_limit_token() {
-        options = options.with_cancel(token);
+    if let Some(token) = ctx.cancel() {
+        options = options.with_cancel(token.clone());
     }
     let report = rar_rs::reconstruct_archive_with(archive, &rebuilt, options)
         .map_err(|e| error::CliError::from(e).context("reconstruct"))?;
@@ -303,11 +314,11 @@ fn reconstruct(
 }
 
 /// Rebuild missing volumes from the `.rev` recovery volumes (like `rar rc`).
-pub(crate) fn cmd_rebuild_volumes(args: &ArchiveArgs) -> CliResult<()> {
+pub(crate) fn cmd_rebuild_volumes(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {
     let first = &args.archive;
     let mut options = rar_rs::RecoveryOptions::new();
-    if let Some(token) = crate::ops::time_limit_token() {
-        options = options.with_cancel(token);
+    if let Some(token) = ctx.cancel() {
+        options = options.with_cancel(token.clone());
     }
     let rebuilt = rar_rs::rebuild_missing_volumes_with(std::path::Path::new(first), options)
         .map_err(|e| CliError::from(e).context("rc"))?;

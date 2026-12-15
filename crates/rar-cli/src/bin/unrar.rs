@@ -31,6 +31,8 @@ mod password;
 #[allow(dead_code)]
 #[path = "../progress.rs"]
 mod progress;
+#[path = "../runtime.rs"]
+mod runtime;
 #[path = "../secret.rs"]
 mod secret;
 #[path = "../selector.rs"]
@@ -312,7 +314,8 @@ fn main() {
         eprintln!("unrar: {message}");
         process::exit(error::EXIT_BAD_COMMAND);
     });
-    if let Err(e) = run(cli, command.as_deref()) {
+    let mut ctx = runtime::CliContext::new(None);
+    if let Err(e) = run(cli, command.as_deref(), &mut ctx) {
         // A silent outcome (exit code only) was already reported on stdout.
         // `-inul` drops even the error message while keeping the exit code.
         if !e.message().is_empty() && !output::silent() {
@@ -322,9 +325,9 @@ fn main() {
     }
 }
 
-fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
+fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliResult<()> {
     let log_errors = cli.misc.log_errors.clone();
-    let result = run_inner(cli, command);
+    let result = run_inner(cli, command, ctx);
     if let Err(e) = &result
         && !e.message().is_empty()
         && let Some(log) = &log_errors
@@ -341,7 +344,7 @@ fn run(cli: Cli, command: Option<&str>) -> CliResult<()> {
     result
 }
 
-fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
+fn run_inner(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliResult<()> {
     // WinRAR's `a` list modifier (`la`/`va`/`lba`/`vba`/`lta`/`vta`).
     let has_a = command.is_some_and(|name| name.ends_with('a'));
     if cli.misc.erase_disk {
@@ -375,12 +378,12 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
         Command::Extract(args) => ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
-            cmd_extract(&args, false, &extract_ctx)
+            cmd_extract(&args, false, &extract_ctx, ctx)
         }),
         Command::ExtractFlat(args) => ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
-            cmd_extract(&args, true, &extract_ctx)
+            cmd_extract(&args, true, &extract_ctx, ctx)
         }),
         Command::List(args) => ops::for_each_matched_archive_lenient(&args.archive, |archive| {
             let mut args = args.clone();
@@ -391,6 +394,7 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
                 &cli.misc,
                 false,
                 ops::ServiceListing::default(),
+                ctx,
             )
         }),
         Command::VerboseList(args) => {
@@ -403,6 +407,7 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
                     &cli.misc,
                     true,
                     ops::ServiceListing::default(),
+                    ctx,
                 )
             })
         }
@@ -410,7 +415,13 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
             ops::for_each_matched_archive_lenient(&args.archive, |archive| {
                 let mut args = args.clone();
                 args.archive = archive.to_string();
-                cmd_list_bare(&args, password, &cli.misc, ops::ServiceListing::default())
+                cmd_list_bare(
+                    &args,
+                    password,
+                    &cli.misc,
+                    ops::ServiceListing::default(),
+                    ctx,
+                )
             })
         }
         // UnRAR shows NTFS streams only for `lta`/`vta` (its `lt`/`vt` and the
@@ -427,18 +438,19 @@ fn run_inner(cli: Cli, command: Option<&str>) -> CliResult<()> {
                         streams: has_a,
                         eof_marker: has_a,
                     },
+                    ctx,
                 )
             })
         }
         Command::Test(args) => ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
-            cmd_test(&args, password, &cli.misc)
+            cmd_test(&args, password, &cli.misc, ctx)
         }),
         Command::Print(args) => ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
-            cmd_print(&args, password, max_dict_size)
+            cmd_print(&args, password, max_dict_size, ctx)
         }),
         Command::External(ext) => {
             // A bare archive path is not a command: official UnRAR prints
@@ -459,14 +471,20 @@ fn open_for_listing(
     args: &ArchiveArgs,
     password: Option<&str>,
     misc: &common::MiscSwitches,
-) -> CliResult<(rar_rs::ArchiveReader, Vec<String>, usize)> {
+    ctx: &mut crate::runtime::CliContext,
+) -> CliResult<(rar_rs::ArchiveReader, Vec<String>)> {
     let names =
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
-    let rar = ops::open_reader_quick(&args.archive, password)?;
-    let mut damaged = ops::report_damage(&rar);
-    ops::report_truncated_service(&rar, true);
-    damaged += ops::report_truncated_catalog(&rar);
-    Ok((rar, names, damaged))
+    let opened = ctx.open(
+        std::path::Path::new(&args.archive),
+        password,
+        ops::OpenPurpose::ListQuick,
+    )?;
+    let rar = opened.reader;
+    ops::report_damage(&rar, &mut ctx.diagnostics);
+    ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
+    ops::report_truncated_catalog(&rar, &mut ctx.diagnostics);
+    Ok((rar, names))
 }
 
 /// Bare list (`lb` / `vb`): member names only.
@@ -475,10 +493,11 @@ fn cmd_list_bare(
     password: Option<&str>,
     misc: &common::MiscSwitches,
     service: ops::ServiceListing,
+    ctx: &mut crate::runtime::CliContext,
 ) -> CliResult<()> {
-    let (rar, names, damaged) = open_for_listing(args, password, misc)?;
+    let (rar, names) = open_for_listing(args, password, misc, ctx)?;
     ops::list_bare(&rar, &args.archive, &names, service);
-    ops::finish_read(damaged)
+    ctx.finish_read()
 }
 
 /// Technical list (`lt` / `vt`): mtime, sizes, ratio, CRC and method per
@@ -488,10 +507,11 @@ fn cmd_list_technical(
     password: Option<&str>,
     misc: &common::MiscSwitches,
     service: ops::ServiceListing,
+    ctx: &mut crate::runtime::CliContext,
 ) -> CliResult<()> {
-    let (mut rar, names, damaged) = open_for_listing(args, password, misc)?;
+    let (mut rar, names) = open_for_listing(args, password, misc, ctx)?;
     ops::list_technical(&mut rar, &args.archive, &names, service);
-    ops::finish_read(damaged)
+    ctx.finish_read()
 }
 
 /// [`ops::extract_names_and_dest`] against one concrete archive: the `-ad`
@@ -514,7 +534,12 @@ fn resolve_target_for(
     )
 }
 
-fn cmd_extract(args: &ExtractArgs, flat_command: bool, ctx: &ExtractContext<'_>) -> CliResult<()> {
+fn cmd_extract(
+    args: &ExtractArgs,
+    flat_command: bool,
+    ctx: &ExtractContext<'_>,
+    cli: &mut crate::runtime::CliContext,
+) -> CliResult<()> {
     let limits = size_limits(args)?;
     // The archive is already concrete: the dispatch layer expanded any
     // archive-name mask (`ops::for_each_matched_archive`).
@@ -560,7 +585,7 @@ fn cmd_extract(args: &ExtractArgs, flat_command: bool, ctx: &ExtractContext<'_>)
         || args.archive.clone(),
         |spool| spool.path().to_string_lossy().into_owned(),
     );
-    extract_one(&archive, &request, ctx.password, args, ctx.misc)
+    extract_one(&archive, &request, ctx.password, args, ctx.misc, cli)
 }
 
 /// Extract one archive (the per-archive body of a wildcard expansion or the
@@ -571,11 +596,17 @@ fn extract_one(
     password: Option<&str>,
     args: &ExtractArgs,
     misc: &common::MiscSwitches,
+    ctx: &mut crate::runtime::CliContext,
 ) -> CliResult<()> {
-    let mut rar = ops::open_reader(archive, password)?;
-    let damaged = ops::report_damage(&rar);
-    if ops::report_truncated_service(&rar, true) > 0 {
-        crate::ops::report_truncated_service(&rar, false);
+    let opened = ctx.open(
+        std::path::Path::new(archive),
+        password,
+        ops::OpenPurpose::Read,
+    )?;
+    let mut rar = opened.reader;
+    ops::report_damage(&rar, &mut ctx.diagnostics);
+    if ops::report_truncated_service(&rar, true, &mut ctx.diagnostics) > 0 {
+        crate::ops::report_truncated_service(&rar, false, &mut ctx.diagnostics);
         crate::info!("No files to extract");
         return Err(error::CliError::silent(error::EXIT_WARNING));
     }
@@ -657,7 +688,7 @@ fn extract_one(
         ops::refused_link_exit(&report)?;
         ops::create_refused_exit(&report)?;
         ops::create_corrected_exit(&report)?;
-        ops::finish_read(damaged)?;
+        ctx.finish_read()?;
     }
     Ok(())
 }
@@ -668,16 +699,18 @@ fn cmd_list(
     misc: &common::MiscSwitches,
     verbose: bool,
     service: ops::ServiceListing,
+    ctx: &mut crate::runtime::CliContext,
 ) -> CliResult<()> {
-    let (mut rar, names, damaged) = open_for_listing(args, password, misc)?;
+    let (mut rar, names) = open_for_listing(args, password, misc, ctx)?;
     ops::list_entries(&mut rar, &args.archive, &names, verbose, service);
-    ops::finish_read(damaged)
+    ctx.finish_read()
 }
 
 fn cmd_test(
     args: &ArchiveArgs,
     password: Option<&str>,
     misc: &common::MiscSwitches,
+    ctx: &mut crate::runtime::CliContext,
 ) -> CliResult<()> {
     let names =
         listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
@@ -690,9 +723,10 @@ fn cmd_test(
         || std::path::PathBuf::from(&args.archive),
         |spool| spool.path().to_path_buf(),
     );
-    let mut rar = ops::open_reader(&source, password)?;
-    let damaged = ops::report_damage(&rar);
-    ops::report_truncated_service(&rar, true);
+    let opened = ctx.open(&source, password, ops::OpenPurpose::Read)?;
+    let mut rar = opened.reader;
+    ops::report_damage(&rar, &mut ctx.diagnostics);
+    ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
     let report = ops::verify_members(
         &mut rar,
         &names,
@@ -702,7 +736,7 @@ fn cmd_test(
     info!();
     if report.failed() == 0 {
         info!("All {} files OK", report.checked());
-        ops::finish_test(damaged)
+        ctx.finish_test()
     } else {
         let code = ops::test_failure_exit_code(&rar, &report);
         Err(error::CliError::with_code(
@@ -720,12 +754,18 @@ fn cmd_print(
     args: &PrintArgs,
     password: Option<&str>,
     max_dict_size: Option<u64>,
+    ctx: &mut crate::runtime::CliContext,
 ) -> CliResult<()> {
-    let mut rar = ops::open_reader(&args.archive, password)?;
-    let damaged = ops::report_damage(&rar);
-    ops::report_truncated_service(&rar, true);
+    let opened = ctx.open(
+        std::path::Path::new(&args.archive),
+        password,
+        ops::OpenPurpose::Read,
+    )?;
+    let mut rar = opened.reader;
+    ops::report_damage(&rar, &mut ctx.diagnostics);
+    ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
     // The tolerant reader `open_reader` above never comes from a missing
     // volume (it refuses those outright), so there is no part to report.
     ops::print_members(&mut rar, &args.files, max_dict_size, None)?;
-    ops::finish_read(damaged)
+    ctx.finish_read()
 }

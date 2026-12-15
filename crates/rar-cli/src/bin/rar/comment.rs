@@ -6,9 +6,14 @@ use crate::edit::open_editor_or;
 use crate::error::CliError;
 use crate::error::CliResult;
 use crate::info;
+use crate::runtime::CliContext;
 /// Set the archive comment (like `rar c`), from stdin or `-z<file>`;
 /// empty input removes the comment.
-pub(crate) fn cmd_comment_set(args: &CommentArgs, misc: &common::MiscSwitches) -> CliResult<()> {
+pub(crate) fn cmd_comment_set(
+    args: &CommentArgs,
+    misc: &common::MiscSwitches,
+    ctx: &mut CliContext,
+) -> CliResult<()> {
     use std::io::Read;
     let mut comment = Vec::new();
     // A bare `-z` (empty value) reads stdin, like WinRAR.
@@ -26,6 +31,7 @@ pub(crate) fn cmd_comment_set(args: &CommentArgs, misc: &common::MiscSwitches) -
         &args.archive,
         args.password.password.as_deref(),
         crate::error::EXIT_NO_FILES,
+        ctx,
     )?;
     let remove = comment.is_empty();
     editor
@@ -45,6 +51,7 @@ pub(crate) fn cmd_comment_set(args: &CommentArgs, misc: &common::MiscSwitches) -
 pub(crate) fn cmd_file_comment_set(
     args: &FileCommentArgs,
     misc: &common::MiscSwitches,
+    ctx: &mut CliContext,
 ) -> CliResult<()> {
     use std::io::Read;
     let mut comment = Vec::new();
@@ -62,6 +69,7 @@ pub(crate) fn cmd_file_comment_set(
         &args.archive,
         args.password.password.as_deref(),
         crate::error::EXIT_NO_FILES,
+        ctx,
     )?;
     let comment = crate::charset::comment_input(comment);
     let id = editor
@@ -88,13 +96,13 @@ pub(crate) fn cmd_file_comment_set(
 }
 
 /// Write the archive comment to stdout or a file (like `rar cw`).
-pub(crate) fn cmd_comment_write(args: &CommentWriteArgs) -> CliResult<()> {
+pub(crate) fn cmd_comment_write(args: &CommentWriteArgs, ctx: &mut CliContext) -> CliResult<()> {
     let mut options = rar_rs::OpenOptions::new();
     if let Some(pw) = &args.password.password {
         options = options.password(pw);
     }
-    if let Some(token) = crate::ops::time_limit_token() {
-        options = options.with_cancel(token);
+    if let Some(token) = ctx.cancel() {
+        options = options.with_cancel(token.clone());
     }
     let mut rar = match rar_rs::ArchiveReader::open_with(&args.archive, options) {
         Ok(rar) => rar,
@@ -106,8 +114,8 @@ pub(crate) fn cmd_comment_write(args: &CommentWriteArgs) -> CliResult<()> {
             if let Some(password) = args.password.password.as_deref() {
                 salvage = salvage.password(password);
             }
-            if let Some(token) = crate::ops::time_limit_token() {
-                salvage = salvage.with_cancel(token);
+            if let Some(token) = ctx.cancel() {
+                salvage = salvage.with_cancel(token.clone());
             }
             rar_rs::ArchiveReader::open_salvage_with(&args.archive, salvage)
                 .map_err(|error| CliError::from_rar(error, crate::error::FailureSite::OpenRead))?

@@ -5,6 +5,7 @@ use crate::common;
 use crate::error;
 use crate::error::CliResult;
 use crate::ops;
+use crate::runtime::CliContext;
 
 /// Expand `@listfiles` in a list/test command's member filter.
 fn filter_names(args: &ListArgs, misc: &common::MiscSwitches) -> Result<Vec<String>, String> {
@@ -24,22 +25,25 @@ fn for_each_listed_volume<F>(
     args: &ListArgs,
     misc: &common::MiscSwitches,
     mut list: F,
+    ctx: &mut CliContext,
 ) -> CliResult<()>
 where
     F: FnMut(&mut rar_rs::ArchiveReader, &str, &[String]) -> CliResult<()>,
 {
     let names = filter_names(args, misc).map_err(error::CliError::from)?;
-    // A listing of a damaged archive still lists every member (official keeps
-    // a member whose header checksum failed) but exits 3 afterwards.
-    let mut damaged = 0;
     if !misc.auto_volumes {
-        let mut rar = ops::open_reader_quick(&args.archive, args.password.password.as_deref())?;
-        damaged += ops::report_damage(&rar);
-        damaged += ops::report_truncated_service(&rar, true);
-        damaged += ops::report_truncated_catalog(&rar);
+        let opened = ctx.open(
+            std::path::Path::new(&args.archive),
+            args.password.password.as_deref(),
+            ops::OpenPurpose::ListQuick,
+        )?;
+        let mut rar = opened.reader;
+        ops::report_damage(&rar, &mut ctx.diagnostics);
+        ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
+        ops::report_truncated_catalog(&rar, &mut ctx.diagnostics);
         list(&mut rar, &args.archive, &names)?;
         write_list_logs(misc, &rar, &args.archive, &names)?;
-        return crate::ops::finish_read(damaged);
+        return ctx.finish_read();
     }
     let mut volumes = rar_rs::discover_volumes(std::path::Path::new(&args.archive));
     if volumes.is_empty() {
@@ -55,14 +59,19 @@ where
     }
     for path in volumes {
         let name = path.to_string_lossy().into_owned();
-        let mut rar = ops::open_reader_quick(&path, args.password.password.as_deref())?;
-        damaged += ops::report_damage(&rar);
-        damaged += ops::report_truncated_service(&rar, true);
-        damaged += ops::report_truncated_catalog(&rar);
+        let opened = ctx.open(
+            &path,
+            args.password.password.as_deref(),
+            ops::OpenPurpose::ListQuick,
+        )?;
+        let mut rar = opened.reader;
+        ops::report_damage(&rar, &mut ctx.diagnostics);
+        ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
+        ops::report_truncated_catalog(&rar, &mut ctx.diagnostics);
         list(&mut rar, &name, &names)?;
         write_list_logs(misc, &rar, &name, &names)?;
     }
-    crate::ops::finish_read(damaged)
+    ctx.finish_read()
 }
 /// Find a string in member contents (like `rar i[i|c|h|t]=<str>`).
 ///
@@ -73,7 +82,12 @@ where
 /// shows the matched line (up to 69 bytes from its start, control bytes as
 /// spaces); hex mode shows a small window around the match with the matched
 /// bytes dash-joined. `-idq` silences the trailer.
-pub(crate) fn cmd_find(cmd: &str, args: &[String], password: Option<&str>) -> CliResult<()> {
+pub(crate) fn cmd_find(
+    cmd: &str,
+    args: &[String],
+    password: Option<&str>,
+    ctx: &mut CliContext,
+) -> CliResult<()> {
     if args.is_empty() {
         return Err("usage: rar i[i|c|h|t]=<string> <archive.rar>".into());
     }
@@ -112,9 +126,16 @@ pub(crate) fn cmd_find(cmd: &str, args: &[String], password: Option<&str>) -> Cl
 
     let archive_path = &args[0];
     let masks = &args[1..];
-    let mut rar = ops::open_reader(archive_path, password).map_err(|e| format!("open: {e}"))?;
-    let damaged = ops::report_damage(&rar);
-    ops::report_truncated_service(&rar, true);
+    let opened = ctx
+        .open(
+            std::path::Path::new(archive_path),
+            password,
+            ops::OpenPurpose::Read,
+        )
+        .map_err(|e| format!("open: {e}"))?;
+    let mut rar = opened.reader;
+    ops::report_damage(&rar, &mut ctx.diagnostics);
+    ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
     let entries: Vec<(rar_rs::EntryId, String)> = rar
         .entries()
         .filter(|entry| !entry.is_dir())
@@ -170,7 +191,7 @@ pub(crate) fn cmd_find(cmd: &str, args: &[String], password: Option<&str>) -> Cl
             ops::report_member_failures(failures.iter().map(|(name, error)| (name.clone(), error)));
         return Err(error::CliError::silent(code));
     }
-    ops::finish_read(damaged)
+    ctx.finish_read()
 }
 
 /// The WinRAR text-mode context line: from the start of the matched line,
@@ -237,16 +258,26 @@ pub(crate) fn cmd_verbose_list(
     args: &ListArgs,
     misc: &common::MiscSwitches,
     service: ops::ServiceListing,
+    ctx: &mut CliContext,
 ) -> CliResult<()> {
-    for_each_listed_volume(args, misc, |rar, name, names| {
-        ops::list_entries(rar, name, names, true, service);
-        Ok(())
-    })
+    for_each_listed_volume(
+        args,
+        misc,
+        |rar, name, names| {
+            ops::list_entries(rar, name, names, true, service);
+            Ok(())
+        },
+        ctx,
+    )
 }
 
 /// Test archive contents (like `rar t`), optionally filtered to the
 /// requested member names.
-pub(crate) fn cmd_test(args: &ListArgs, misc: &common::MiscSwitches) -> CliResult<()> {
+pub(crate) fn cmd_test(
+    args: &ListArgs,
+    misc: &common::MiscSwitches,
+    ctx: &mut CliContext,
+) -> CliResult<()> {
     let names = filter_names(args, misc).map_err(error::CliError::from)?;
     let stdin_archive = if args.stdin_name.is_some() {
         Some(ops::StdinArchive::read()?)
@@ -257,10 +288,16 @@ pub(crate) fn cmd_test(args: &ListArgs, misc: &common::MiscSwitches) -> CliResul
         || std::path::PathBuf::from(&args.archive),
         |spool| spool.path().to_path_buf(),
     );
-    let mut rar = ops::open_reader(&source, args.password.password.as_deref())
+    let opened = ctx
+        .open(
+            &source,
+            args.password.password.as_deref(),
+            ops::OpenPurpose::Read,
+        )
         .map_err(|e| e.context("open"))?;
-    let damaged = ops::report_damage(&rar);
-    let service_truncated = ops::report_truncated_service(&rar, true) > 0;
+    let mut rar = opened.reader;
+    ops::report_damage(&rar, &mut ctx.diagnostics);
+    let service_truncated = ops::report_truncated_service(&rar, true, &mut ctx.diagnostics) > 0;
     // Official `t` reports an unmatched mask before the archive line.
     let catalog_has_members = rar.entries().next().is_some();
     if catalog_has_members
@@ -297,12 +334,12 @@ pub(crate) fn cmd_test(args: &ListArgs, misc: &common::MiscSwitches) -> CliResul
         // Every member verified, but the archive still stopped before its end
         // block: official warns and exits 1 (the members carry no error of
         // their own, so nothing else would report it).
-        if ops::report_truncated_catalog(&rar) > 0 {
+        if ops::report_truncated_catalog(&rar, &mut ctx.diagnostics) > 0 {
             return Err(error::CliError::silent(error::EXIT_WARNING));
         }
         // Every member verified, but a header had to be trusted anyway:
         // official reports 2 extra "errors" per damaged header.
-        crate::ops::finish_test(damaged)
+        ctx.finish_test()
     } else {
         if !ops::MULTI_ARCHIVE.load(std::sync::atomic::Ordering::Relaxed) {
             // Close the member line without an OK; the diagnostics follow.
@@ -317,11 +354,17 @@ pub(crate) fn cmd_list(
     args: &ListArgs,
     misc: &common::MiscSwitches,
     service: ops::ServiceListing,
+    ctx: &mut CliContext,
 ) -> CliResult<()> {
-    for_each_listed_volume(args, misc, |rar, name, names| {
-        ops::list_entries(rar, name, names, false, service);
-        Ok(())
-    })
+    for_each_listed_volume(
+        args,
+        misc,
+        |rar, name, names| {
+            ops::list_entries(rar, name, names, false, service);
+            Ok(())
+        },
+        ctx,
+    )
 }
 
 /// Bare list (`lb` / `vb`): member names only.
@@ -329,11 +372,17 @@ pub(crate) fn cmd_list_bare(
     args: &ListArgs,
     misc: &common::MiscSwitches,
     service: ops::ServiceListing,
+    ctx: &mut CliContext,
 ) -> CliResult<()> {
-    for_each_listed_volume(args, misc, |rar, name, names| {
-        ops::list_bare(rar, name, names, service);
-        Ok(())
-    })
+    for_each_listed_volume(
+        args,
+        misc,
+        |rar, name, names| {
+            ops::list_bare(rar, name, names, service);
+            Ok(())
+        },
+        ctx,
+    )
 }
 
 /// Technical list (`lt` / `vt`): mtime, attributes, sizes, ratio, CRC and
@@ -342,11 +391,17 @@ pub(crate) fn cmd_list_technical(
     args: &ListArgs,
     misc: &common::MiscSwitches,
     service: ops::ServiceListing,
+    ctx: &mut CliContext,
 ) -> CliResult<()> {
-    for_each_listed_volume(args, misc, |rar, name, names| {
-        ops::list_technical(rar, name, names, service);
-        Ok(())
-    })
+    for_each_listed_volume(
+        args,
+        misc,
+        |rar, name, names| {
+            ops::list_technical(rar, name, names, service);
+            Ok(())
+        },
+        ctx,
+    )
 }
 
 /// `-log` for the listing commands: every listed member name.
@@ -369,13 +424,18 @@ fn write_list_logs(
     Ok(())
 }
 
-pub(crate) fn cmd_info(args: &ArchiveArgs) -> CliResult<()> {
-    let rar = ops::open_reader_quick(&args.archive, args.password.password.as_deref())?;
-    let damaged = ops::report_damage(&rar);
-    ops::report_truncated_service(&rar, true);
+pub(crate) fn cmd_info(args: &ArchiveArgs, ctx: &mut CliContext) -> CliResult<()> {
+    let opened = ctx.open(
+        std::path::Path::new(&args.archive),
+        args.password.password.as_deref(),
+        ops::OpenPurpose::ListQuick,
+    )?;
+    let rar = opened.reader;
+    ops::report_damage(&rar, &mut ctx.diagnostics);
+    ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
     // `rar i` reads the members to report its sums, so a truncated archive is
     // an error (exit 3), not a listing warning.
-    let truncated = ops::report_truncated_catalog(&rar);
+    let truncated = ops::report_truncated_catalog(&rar, &mut ctx.diagnostics);
 
     let files: Vec<_> = rar.entries().filter(|e| !e.is_dir()).collect();
     let dirs: Vec<_> = rar.entries().filter(|e| e.is_dir()).collect();
@@ -404,7 +464,7 @@ pub(crate) fn cmd_info(args: &ArchiveArgs) -> CliResult<()> {
     if truncated > 0 {
         return Err(error::CliError::silent(error::EXIT_CRC));
     }
-    crate::ops::finish_read(damaged)
+    ctx.finish_read()
 }
 
 /// Split an archive name into its Windows-style base name and the extension
