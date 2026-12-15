@@ -526,24 +526,8 @@ pub(super) struct WriteOptionFlags {
 }
 
 impl WriteOptionFlags {
-    /// From the typed facade options.
-    pub(super) fn from_writer(options: &super::writer::WriterOptions) -> Self {
-        Self {
-            quick_open: options.quick_open || options.quick_open_auto,
-            blake2: options.meta.blake2,
-            recovery_percent: options.recovery_percent,
-            recovery_sectors: options.recovery_sectors.filter(|count| *count > 0),
-            recovery_volumes_percent: options.recovery_volumes_percent,
-            recovery_volume_count: options.recovery_volume_count,
-            save_owner: options.meta.save_owner,
-            save_streams: options.meta.save_streams,
-            has_dictionary: options.dictionary_size.is_some(),
-            rar4_dict_bits: options.rar4_dict_bits,
-            encrypt_headers: options.encrypt_headers,
-        }
-    }
-
-    /// From the plain options struct.
+    /// From the canonical internal write policy (both public builders project
+    /// into it).
     pub(super) fn from_create(options: &crate::options::CreateOptions) -> Self {
         Self {
             quick_open: options.quick_open || options.quick_open_auto,

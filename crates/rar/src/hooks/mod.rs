@@ -25,6 +25,18 @@ pub(crate) struct Hooks {
     pub(crate) progress_total: Option<u64>,
 }
 
+impl std::fmt::Debug for Hooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hooks")
+            .field("progress", &self.has_progress())
+            .field("member_progress", &self.has_member_progress())
+            .field("volume_start", &self.has_volume_start())
+            .field("cancel", &self.has_cancel())
+            .field("progress_total", &self.progress_total)
+            .finish()
+    }
+}
+
 impl Hooks {
     pub(crate) fn with_progress_closure(
         &mut self,
@@ -69,10 +81,5 @@ impl Hooks {
 
     pub(crate) fn has_volume_start(&self) -> bool {
         self.volume_start.is_installed()
-    }
-
-    /// Move the hooks out, leaving an empty default behind.
-    pub(crate) fn take(&mut self) -> Self {
-        std::mem::take(self)
     }
 }

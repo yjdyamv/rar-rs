@@ -46,11 +46,10 @@ impl ArchiveWriter {
     }
 
     /// Validate options and begin creating an archive.
-    pub fn create_with(path: impl AsRef<Path>, mut options: WriterOptions) -> RarResult<Self> {
+    pub fn create_with(path: impl AsRef<Path>, options: WriterOptions) -> RarResult<Self> {
         let path = path.as_ref().to_path_buf();
-        let hooks = options.hooks.take();
-        let legacy = options.into_legacy()?;
-        let mut archive = RarArchive::create_with_options(&path, legacy)?;
+        let (policy, hooks) = options.into_policy()?;
+        let mut archive = RarArchive::create_with_options(&path, policy)?;
         options::install_writer_hooks(hooks, &mut archive);
         Ok(Self {
             archive: Some(archive),
@@ -71,18 +70,23 @@ impl ArchiveWriter {
     /// rebuilt as a whole set (every member copied verbatim into fresh
     /// volumes). [`AppendOptions::volume_size`] reshapes the archive into a set
     /// of the requested size.
-    pub fn append_with(path: impl AsRef<Path>, mut options: AppendOptions) -> RarResult<Self> {
+    pub fn append_with(path: impl AsRef<Path>, options: AppendOptions) -> RarResult<Self> {
         let path = path.as_ref().to_path_buf();
-        let hooks = options.hooks.take();
-        let mut archive = RarArchive::open_append_options(&path, options.to_settings())?;
+        let AppendOptions {
+            policy,
+            thread_count,
+            hooks,
+        } = options;
+        let dictionary_size = policy.dictionary_size;
+        let mut archive = RarArchive::open_append_options(&path, policy)?;
         let configure = (|| {
-            if let Some(size) = options.dictionary_size {
+            if let Some(size) = dictionary_size {
                 archive.set_dictionary(
                     size.rar5_log(),
                     size.rar5_log().is_none().then_some(size.bytes()),
                 )?;
             }
-            if let Some(count) = options.thread_count {
+            if let Some(count) = thread_count {
                 archive.set_compression_threads(Some(count.get()))?;
             }
             Ok(())
@@ -323,7 +327,7 @@ mod tests {
         assert!(!rendered.contains("hunter2"), "{rendered}");
         assert!(rendered.contains("<redacted>"), "{rendered}");
         assert_eq!(
-            options.into_legacy().unwrap().password.as_deref(),
+            options.into_policy().unwrap().0.password.as_deref(),
             Some("hunter2")
         );
     }
@@ -332,8 +336,9 @@ mod tests {
     fn v70_compression_forces_byte_sized_default_dictionary() {
         let options = WriterOptions::new()
             .compression(ArchiveVersion::V70)
-            .into_legacy()
-            .unwrap();
+            .into_policy()
+            .unwrap()
+            .0;
         assert!(options.force_v70);
         assert_eq!(options.dict_size_log, None);
         assert_eq!(options.dict_size_bytes, Some(DEFAULT_RAR7_DICTIONARY_BYTES));
@@ -344,8 +349,9 @@ mod tests {
         // A RAR5 log dictionary up to 4 GiB maps to the log field.
         let small = WriterOptions::new()
             .dictionary_size(DictionarySize::try_from(64 * 1024 * 1024u64).unwrap())
-            .into_legacy()
-            .unwrap();
+            .into_policy()
+            .unwrap()
+            .0;
         assert_eq!(small.compression, ArchiveVersion::V50);
         assert_eq!(small.dict_size_log, Some(9)); // 64 MiB = 128 KiB << 9
         assert_eq!(small.dict_size_bytes, None);
@@ -356,8 +362,9 @@ mod tests {
         // v70; small members stay v50 with the capped log).
         let big = WriterOptions::new()
             .dictionary_size(DictionarySize::try_from(6 * 1024 * 1024 * 1024u64).unwrap())
-            .into_legacy()
-            .unwrap();
+            .into_policy()
+            .unwrap()
+            .0;
         assert_eq!(big.compression, ArchiveVersion::V50);
         assert_eq!(big.dict_size_log, None);
         assert_eq!(big.dict_size_bytes, Some(6 * 1024 * 1024 * 1024));
@@ -368,8 +375,9 @@ mod tests {
     fn v29_selects_the_legacy_container_without_dictionary() {
         let options = WriterOptions::new()
             .compression(ArchiveVersion::V29)
-            .into_legacy()
-            .unwrap();
+            .into_policy()
+            .unwrap()
+            .0;
         assert_eq!(options.compression, ArchiveVersion::V29);
         assert!(options.compression.is_rar15_to40());
         assert_eq!(options.dict_size_log, None);
@@ -382,7 +390,7 @@ mod tests {
         let err = WriterOptions::new()
             .compression(ArchiveVersion::V29)
             .rar4_dictionary_bits(7)
-            .validate()
+            .into_policy()
             .unwrap_err();
         assert!(err.to_string().contains("dictionary bits"), "{err}");
     }
@@ -408,7 +416,7 @@ mod tests {
     fn recovery_percent_above_a_hundred_is_accepted() {
         WriterOptions::new()
             .recovery_percent(150)
-            .validate()
+            .into_policy()
             .unwrap();
     }
 
@@ -418,7 +426,7 @@ mod tests {
             assert!(
                 WriterOptions::new()
                     .compression(version)
-                    .validate()
+                    .into_policy()
                     .is_err(),
                 "{version} must not be writable"
             );
@@ -433,14 +441,14 @@ mod tests {
         ] {
             WriterOptions::new()
                 .compression(version)
-                .validate()
+                .into_policy()
                 .unwrap();
         }
     }
 
     #[test]
     fn default_writer_is_v50() {
-        let options = WriterOptions::new().into_legacy().unwrap();
+        let options = WriterOptions::new().into_policy().unwrap().0;
         assert_eq!(options.compression, ArchiveVersion::V50);
         assert!(!options.compression.is_rar15_to40());
     }

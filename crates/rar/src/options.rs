@@ -27,11 +27,7 @@ pub(crate) use read::ReadLimits;
 pub use read::ReadOptions;
 pub(crate) use write::AppendSettings;
 pub(crate) use write::SolidReset;
-pub(crate) use write::WriteMetadataSettings;
-pub(crate) use write::{
-    CombinationRules, CreateOptions, require_writable_version, validate_combinations,
-    validate_dictionary, validate_locator_estimate, validate_solid_reset,
-};
+pub(crate) use write::{CreateOptions, validate_dictionary};
 pub use write::{FilterMode, FilterOptions, ThreadCount, TimePrecision};
 
 #[cfg(test)]

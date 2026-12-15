@@ -11,7 +11,7 @@ use crate::hooks::Hooks;
 pub use crate::options::ThreadCount;
 use crate::options::{
     AppendSettings, CancelToken, CreateOptions, DictionarySize, FilterOptions, Password,
-    SolidReset, TimePrecision, WriteMetadataSettings,
+    SolidReset, TimePrecision,
 };
 pub use crate::values::{CompressionLevel, SolidMode};
 use crate::version::ArchiveVersion;
@@ -63,56 +63,20 @@ pub(crate) fn install_writer_hooks(hooks: Hooks, archive: &mut RarArchive) {
 /// installing callbacks when two writers need independent sinks.
 #[derive(Clone)]
 pub struct WriterOptions {
-    pub(crate) compression: ArchiveVersion,
-    pub(crate) solid_mode: SolidMode,
-    // The format-validated subset is read by `archive::create`'s
-    // `WriteOptionFlags`, which is the single seam both write surfaces use.
-    pub(crate) quick_open: bool,
-    pub(crate) quick_open_auto: bool,
-    pub(crate) estimated_size: Option<u64>,
-    pub(crate) password: Option<Password>,
-    pub(crate) encrypt_headers: bool,
-    /// RAR5 KDF strength exponent for member/header encryption records.
-    pub(crate) kdf_strength: u8,
-    pub(crate) recovery_percent: Option<u8>,
-    pub(crate) recovery_sectors: Option<u32>,
-    pub(crate) recovery_volumes_percent: Option<u8>,
-    pub(crate) recovery_volume_count: Option<u32>,
-    pub(crate) volume_size: Option<u64>,
-    pub(crate) volume_sizes: Vec<u64>,
-    pub(crate) old_numbering: bool,
+    /// The canonical internal write policy; the public builder setters mutate
+    /// this value directly instead of mirroring it in a second struct.
+    pub(crate) policy: CreateOptions,
+    /// Kept until projection because v70/v50 dictionary mapping depends on the
+    /// final compression version.
     pub(crate) dictionary_size: Option<DictionarySize>,
-    /// RAR4 `-md` window as FHD bits (0 = 64 KiB … 6 = 4 MiB); `None` keeps the
-    /// member-size default. Capped at the default and only valid for `-ma4`.
-    pub(crate) rar4_dict_bits: Option<u8>,
-    /// Shared member/archive metadata policy (also used by `AppendOptions`).
-    pub(crate) meta: WriteMetadataSettings,
-    pub(crate) thread_count: Option<ThreadCount>,
     pub(crate) hooks: Hooks,
 }
 
 impl Default for WriterOptions {
     fn default() -> Self {
         Self {
-            compression: ArchiveVersion::V50,
-            solid_mode: SolidMode::Disabled,
-            quick_open: false,
-            quick_open_auto: false,
-            estimated_size: None,
-            password: None,
-            encrypt_headers: false,
-            kdf_strength: crate::options::DEFAULT_KDF_STRENGTH,
-            recovery_percent: None,
-            recovery_sectors: None,
-            recovery_volumes_percent: None,
-            recovery_volume_count: None,
-            volume_size: None,
-            volume_sizes: Vec::new(),
-            old_numbering: false,
+            policy: CreateOptions::default(),
             dictionary_size: None,
-            rar4_dict_bits: None,
-            meta: WriteMetadataSettings::default(),
-            thread_count: None,
             hooks: Hooks::default(),
         }
     }
@@ -137,14 +101,21 @@ impl WriterOptions {
     /// module.
     #[must_use]
     pub fn compression(mut self, version: ArchiveVersion) -> Self {
-        self.compression = version;
+        self.policy.compression = version;
         self
     }
 
     /// Select solid compression behavior.
     #[must_use]
     pub fn solid_mode(mut self, mode: SolidMode) -> Self {
-        self.solid_mode = mode;
+        let (solid, reset) = match mode {
+            SolidMode::Disabled => (false, SolidReset::Continuous),
+            SolidMode::Continuous => (true, SolidReset::Continuous),
+            SolidMode::PerVolume => (true, SolidReset::PerVolume),
+            SolidMode::PerExtension => (true, SolidReset::PerExtension),
+        };
+        self.policy.solid = solid;
+        self.policy.solid_reset = reset;
         self
     }
 
@@ -155,7 +126,7 @@ impl WriterOptions {
     /// only for volumes that carry a long data run.
     #[must_use]
     pub fn quick_open(mut self, enabled: bool) -> Self {
-        self.quick_open = enabled;
+        self.policy.quick_open = enabled;
         self
     }
 
@@ -170,7 +141,7 @@ impl WriterOptions {
     /// `-qo-`'s spelling, which clears this flag too.
     #[must_use]
     pub fn quick_open_automatic(mut self, enabled: bool) -> Self {
-        self.quick_open_auto = enabled;
+        self.policy.quick_open_auto = enabled;
         self
     }
 
@@ -184,21 +155,21 @@ impl WriterOptions {
     /// at close time either way).
     #[must_use]
     pub fn estimated_size(mut self, bytes: u64) -> Self {
-        self.estimated_size = Some(bytes);
+        self.policy.estimated_size = Some(bytes);
         self
     }
 
     /// Drop a previously configured size estimate (see [`Self::estimated_size`]).
     #[must_use]
     pub fn without_estimated_size(mut self) -> Self {
-        self.estimated_size = None;
+        self.policy.estimated_size = None;
         self
     }
 
     /// Enable or disable BLAKE2sp member hashes.
     #[must_use]
     pub fn blake2(mut self, enabled: bool) -> Self {
-        self.meta.blake2 = enabled;
+        self.policy.blake2 = enabled;
         self
     }
 
@@ -207,21 +178,21 @@ impl WriterOptions {
     #[must_use]
     pub fn password(mut self, password: impl Into<Password>) -> Self {
         let password = password.into();
-        self.password = (!password.is_empty()).then_some(password);
+        self.policy.password = (!password.is_empty()).then_some(password);
         self
     }
 
     /// Remove a previously configured password.
     #[must_use]
     pub fn without_password(mut self) -> Self {
-        self.password = None;
+        self.policy.password = None;
         self
     }
 
     /// Enable or disable archive-header encryption.
     #[must_use]
     pub fn encrypt_headers(mut self, enabled: bool) -> Self {
-        self.encrypt_headers = enabled;
+        self.policy.encrypt_headers = enabled;
         self
     }
 
@@ -237,7 +208,7 @@ impl WriterOptions {
     /// container has the field; the legacy writers ignore it.
     #[must_use]
     pub fn kdf_strength(mut self, strength: u8) -> Self {
-        self.kdf_strength = strength;
+        self.policy.kdf_strength = strength;
         self
     }
 
@@ -256,7 +227,7 @@ impl WriterOptions {
     /// or, for RAR5, fail the close with an invalid shard count.
     #[must_use]
     pub fn recovery_percent(mut self, percent: u8) -> Self {
-        self.recovery_percent = (percent > 0).then_some(percent);
+        self.policy.recovery_percent = (percent > 0).then_some(percent);
         self
     }
 
@@ -267,14 +238,14 @@ impl WriterOptions {
     /// [`Self::volume_size`] each volume gets its own `sectors`-sector record.
     #[must_use]
     pub fn recovery_sectors(mut self, sectors: u32) -> Self {
-        self.recovery_sectors = Some(sectors);
+        self.policy.recovery_sectors = Some(sectors);
         self
     }
 
     /// Create recovery volumes using a percentage of the data-volume count.
     #[must_use]
     pub fn recovery_volumes_percent(mut self, percent: u8) -> Self {
-        self.recovery_volumes_percent = Some(percent);
+        self.policy.recovery_volumes_percent = Some(percent);
         self
     }
 
@@ -285,14 +256,14 @@ impl WriterOptions {
     /// `InvalidOption`.
     #[must_use]
     pub fn recovery_volume_count(mut self, count: u32) -> Self {
-        self.recovery_volume_count = Some(count);
+        self.policy.recovery_volume_count = Some(count);
         self
     }
 
     /// Split output into data volumes of at most `bytes` bytes.
     #[must_use]
     pub fn volume_size(mut self, bytes: u64) -> Self {
-        self.volume_size = Some(bytes);
+        self.policy.volume_size = Some(bytes);
         self
     }
 
@@ -300,9 +271,9 @@ impl WriterOptions {
     /// the second, and repeat the last entry for every later volume.
     #[must_use]
     pub fn volume_sizes(mut self, sizes: impl IntoIterator<Item = u64>) -> Self {
-        self.volume_sizes = sizes.into_iter().collect();
-        if let Some(first) = self.volume_sizes.first() {
-            self.volume_size = Some(*first);
+        self.policy.volume_sizes = sizes.into_iter().collect();
+        if let Some(first) = self.policy.volume_sizes.first() {
+            self.policy.volume_size = Some(*first);
         }
         self
     }
@@ -314,7 +285,7 @@ impl WriterOptions {
     /// meaningful for the legacy RAR4 container (`-ma4`).
     #[must_use]
     pub fn rar4_dictionary_bits(mut self, bits: u8) -> Self {
-        self.rar4_dict_bits = Some(bits);
+        self.policy.rar4_dict_bits = Some(bits);
         self
     }
 
@@ -324,7 +295,7 @@ impl WriterOptions {
     /// old naming) and RAR5 (single new naming).
     #[must_use]
     pub fn old_numbering(mut self, enabled: bool) -> Self {
-        self.old_numbering = enabled;
+        self.policy.old_numbering = enabled;
         self
     }
 
@@ -341,70 +312,70 @@ impl WriterOptions {
     /// Save creation/change timestamps in member metadata.
     #[must_use]
     pub fn save_ctime(mut self, enabled: bool) -> Self {
-        self.meta.save_ctime = enabled;
+        self.policy.save_ctime = enabled;
         self
     }
 
     /// Save access timestamps in member metadata.
     #[must_use]
     pub fn save_atime(mut self, enabled: bool) -> Self {
-        self.meta.save_atime = enabled;
+        self.policy.save_atime = enabled;
         self
     }
 
     /// Select timestamp precision (default: full nanoseconds).
     #[must_use]
     pub fn time_precision(mut self, precision: TimePrecision) -> Self {
-        self.meta.time_precision = precision;
+        self.policy.time_precision_seconds = precision == TimePrecision::Seconds;
         self
     }
 
     /// Save modification timestamps in member metadata.
     #[must_use]
     pub fn save_mtime(mut self, enabled: bool) -> Self {
-        self.meta.save_mtime = enabled;
+        self.policy.save_mtime = enabled;
         self
     }
 
     /// Save Unix owner/group metadata when supported.
     #[must_use]
     pub fn save_owner(mut self, enabled: bool) -> Self {
-        self.meta.save_owner = enabled;
+        self.policy.save_owner = enabled;
         self
     }
 
     /// Store predefined attributes instead of the filesystem's (`-ai`).
     #[must_use]
     pub fn ignore_attributes(mut self, enabled: bool) -> Self {
-        self.meta.ignore_attributes = enabled;
+        self.policy.ignore_attributes = enabled;
         self
     }
 
     /// Save the archive's original name and creation time (`-ams`).
     #[must_use]
     pub fn save_archive_origin(mut self, enabled: bool) -> Self {
-        self.meta.save_archive_metadata = enabled;
+        self.policy.save_archive_metadata = enabled;
         self
     }
 
     /// Store `time` in the archive metadata record instead of "now".
     #[must_use]
     pub fn archive_origin_time(mut self, time: Option<std::time::SystemTime>) -> Self {
-        self.meta.archive_metadata_time = time;
+        self.policy.archive_metadata_time = time;
         self
     }
 
     /// Name recorded by `-ams` when it differs from the writer's path, as it
     /// does for a staged volume set that is rebuilt under a temporary name.
     pub fn archive_origin_base(mut self, name: Option<String>) -> Self {
-        self.meta.archive_metadata_base = name;
+        self.policy.archive_metadata_base = name;
         self
     }
 
     /// Save NTFS alternate data streams when supported.
     #[must_use]
     pub fn save_streams(mut self, enabled: bool) -> Self {
-        self.meta.save_streams = enabled;
+        self.policy.save_streams = enabled;
         self
     }
 
@@ -412,7 +383,7 @@ impl WriterOptions {
     /// disabled or forced delta / x86 filters.
     #[must_use]
     pub fn filters(mut self, filters: FilterOptions) -> Self {
-        self.meta.filters = filters;
+        self.policy.filters = filters;
         self
     }
 
@@ -423,7 +394,7 @@ impl WriterOptions {
     /// adds workers beyond this budget.
     #[must_use]
     pub fn thread_count(mut self, count: ThreadCount) -> Self {
-        self.thread_count = Some(count);
+        self.policy.threads = Some(count.get());
         self
     }
 
@@ -475,107 +446,56 @@ impl WriterOptions {
         self
     }
 
-    pub(crate) fn validate(&self) -> RarResult<()> {
-        if let Some(channels) = self.meta.filters.delta_channels
+    fn validated_policy(&self) -> RarResult<CreateOptions> {
+        if let Some(channels) = self.policy.filters.delta_channels
             && !(1..=31).contains(&channels)
         {
             return Err(RarError::invalid_option(format!(
                 "delta filter channels must be in 1..=31, got {channels}"
             )));
         }
-        if let Some(bits) = self.rar4_dict_bits
+        if let Some(bits) = self.policy.rar4_dict_bits
             && bits > 6
         {
             return Err(RarError::invalid_option(format!(
                 "RAR4 dictionary bits must be in 0..=6, got {bits}"
             )));
         }
-        // The combination rules live in `options` so the plain
-        // `CreateOptions` struct rejects exactly the same set: a validated
-        // typed option must never be silently dropped or clamped.
-        crate::options::validate_combinations(crate::options::CombinationRules {
-            encrypt_headers: self.encrypt_headers,
-            password: self.password.as_deref(),
-            kdf_strength: self.kdf_strength,
-            recovery_percent: self.recovery_percent,
-            recovery_sectors: self.recovery_sectors,
-            recovery_volumes_percent: self.recovery_volumes_percent,
-            recovery_volume_count: self.recovery_volume_count,
-            volume_size: self.volume_size,
-        })?;
-        crate::options::require_writable_version(self.compression)?;
-        crate::options::validate_locator_estimate(self.estimated_size, self.compression)?;
-        let solid_reset = match self.solid_mode {
-            SolidMode::PerVolume => SolidReset::PerVolume,
-            SolidMode::PerExtension => SolidReset::PerExtension,
-            SolidMode::Disabled | SolidMode::Continuous => SolidReset::Continuous,
-        };
-        crate::options::validate_solid_reset(self.compression, solid_reset)?;
-        if self.compression.is_rar13_to40() {
-            crate::archive::create::validate_write_options(
-                self.compression,
-                &crate::archive::create::WriteOptionFlags::from_writer(self),
-            )?;
-        }
-        // A v50 archive accepts every dictionary size; sizes above 4 GiB
-        // keep WinRAR's auto semantics (see [`Self::into_legacy`]) instead of
-        // being downgraded or rejected.
-        Ok(())
-    }
-
-    pub(crate) fn into_legacy(self) -> RarResult<CreateOptions> {
-        self.validate()?;
-        let (solid, solid_reset) = match self.solid_mode {
-            SolidMode::Disabled => (false, SolidReset::Continuous),
-            SolidMode::Continuous => (true, SolidReset::Continuous),
-            SolidMode::PerVolume => (true, SolidReset::PerVolume),
-            SolidMode::PerExtension => (true, SolidReset::PerExtension),
-        };
-        // Dictionary mapping is owned by the RAR5 format module (the legacy
-        // v29 pipeline takes no dictionary; validation above refuses one).
-        let v70 = self.compression == ArchiveVersion::V70;
-        let (dictionary_log, dictionary_bytes) = if self.compression.is_rar13_to40() {
-            (None, None)
+        let mut policy = self.policy.clone();
+        let legacy = policy.compression.is_rar13_to40();
+        let v70 = policy.compression == ArchiveVersion::V70;
+        // Dictionary mapping is owned by the RAR5 format module. For legacy
+        // versions a requested dictionary is carried into validation only so
+        // the family validator can reject it, then cleared from the policy.
+        let (dictionary_log, dictionary_bytes) = if legacy {
+            (
+                None,
+                self.dictionary_size
+                    .map(crate::options::DictionarySize::bytes),
+            )
         } else {
             crate::archive::create::rar5_dictionary_fields(v70, self.dictionary_size)
         };
+        policy.dict_size_log = dictionary_log;
+        policy.dict_size_bytes = dictionary_bytes;
+        policy.force_v70 = v70;
+        policy.demote_single_volume = true;
+        // The plain `CreateOptions` validator owns the shared combination
+        // rules; the family validator owns what each container can express.
+        policy.validate()?;
+        crate::archive::create::validate_write_options(
+            policy.compression,
+            &crate::archive::create::WriteOptionFlags::from_create(&policy),
+        )?;
+        if legacy {
+            policy.dict_size_bytes = None;
+        }
+        Ok(policy)
+    }
 
-        Ok(CreateOptions {
-            compression: self.compression,
-            solid,
-            solid_reset,
-            quick_open: self.quick_open,
-            quick_open_auto: self.quick_open_auto,
-            estimated_size: self.estimated_size,
-            blake2: self.meta.blake2,
-            password: self.password,
-            encrypt_headers: self.encrypt_headers,
-            kdf_strength: self.kdf_strength,
-            recovery_percent: self.recovery_percent,
-            recovery_sectors: self.recovery_sectors,
-            recovery_volumes_percent: self.recovery_volumes_percent,
-            recovery_volume_count: self.recovery_volume_count,
-            volume_size: self.volume_size,
-            volume_sizes: self.volume_sizes.clone(),
-            old_numbering: self.old_numbering,
-            demote_single_volume: true,
-            dict_size_log: dictionary_log,
-            dict_size_bytes: dictionary_bytes,
-            rar4_dict_bits: self.rar4_dict_bits,
-            force_v70: self.compression == ArchiveVersion::V70,
-            filters: self.meta.filters,
-            save_ctime: self.meta.save_ctime,
-            save_atime: self.meta.save_atime,
-            time_precision_seconds: self.meta.time_precision == TimePrecision::Seconds,
-            save_mtime: self.meta.save_mtime,
-            save_owner: self.meta.save_owner,
-            save_streams: self.meta.save_streams,
-            ignore_attributes: self.meta.ignore_attributes,
-            save_archive_metadata: self.meta.save_archive_metadata,
-            archive_metadata_time: self.meta.archive_metadata_time,
-            archive_metadata_base: self.meta.archive_metadata_base.clone(),
-            threads: self.thread_count.map(ThreadCount::get),
-        })
+    pub(crate) fn into_policy(self) -> RarResult<(CreateOptions, Hooks)> {
+        let policy = self.validated_policy()?;
+        Ok((policy, self.hooks))
     }
 }
 
@@ -589,25 +509,7 @@ impl WriterOptions {
 
 impl PartialEq for WriterOptions {
     fn eq(&self, other: &Self) -> bool {
-        self.compression == other.compression
-            && self.solid_mode == other.solid_mode
-            && self.quick_open == other.quick_open
-            && self.quick_open_auto == other.quick_open_auto
-            && self.estimated_size == other.estimated_size
-            && self.password == other.password
-            && self.encrypt_headers == other.encrypt_headers
-            && self.kdf_strength == other.kdf_strength
-            && self.recovery_percent == other.recovery_percent
-            && self.recovery_sectors == other.recovery_sectors
-            && self.recovery_volumes_percent == other.recovery_volumes_percent
-            && self.recovery_volume_count == other.recovery_volume_count
-            && self.volume_size == other.volume_size
-            && self.volume_sizes == other.volume_sizes
-            && self.old_numbering == other.old_numbering
-            && self.dictionary_size == other.dictionary_size
-            && self.rar4_dict_bits == other.rar4_dict_bits
-            && self.meta == other.meta
-            && self.thread_count == other.thread_count
+        self.policy == other.policy && self.dictionary_size == other.dictionary_size
     }
 }
 
@@ -615,29 +517,31 @@ impl Eq for WriterOptions {}
 
 impl fmt::Debug for WriterOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let policy = &self.policy;
         f.debug_struct("WriterOptions")
-            .field("compression", &self.compression)
-            .field("solid_mode", &self.solid_mode)
-            .field("quick_open", &self.quick_open)
-            .field("quick_open_auto", &self.quick_open_auto)
-            .field("blake2", &self.meta.blake2)
-            .field("password", &self.password)
-            .field("encrypt_headers", &self.encrypt_headers)
-            .field("kdf_strength", &self.kdf_strength)
-            .field("recovery_percent", &self.recovery_percent)
-            .field("recovery_volumes_percent", &self.recovery_volumes_percent)
-            .field("recovery_volume_count", &self.recovery_volume_count)
-            .field("volume_size", &self.volume_size)
-            .field("volume_sizes", &self.volume_sizes)
-            .field("old_numbering", &self.old_numbering)
+            .field("compression", &policy.compression)
+            .field("solid", &policy.solid)
+            .field("solid_reset", &policy.solid_reset)
+            .field("quick_open", &policy.quick_open)
+            .field("quick_open_auto", &policy.quick_open_auto)
+            .field("blake2", &policy.blake2)
+            .field("password", &policy.password)
+            .field("encrypt_headers", &policy.encrypt_headers)
+            .field("kdf_strength", &policy.kdf_strength)
+            .field("recovery_percent", &policy.recovery_percent)
+            .field("recovery_volumes_percent", &policy.recovery_volumes_percent)
+            .field("recovery_volume_count", &policy.recovery_volume_count)
+            .field("volume_size", &policy.volume_size)
+            .field("volume_sizes", &policy.volume_sizes)
+            .field("old_numbering", &policy.old_numbering)
             .field("dictionary_size", &self.dictionary_size)
-            .field("save_ctime", &self.meta.save_ctime)
-            .field("save_atime", &self.meta.save_atime)
-            .field("time_precision", &self.meta.time_precision)
-            .field("save_mtime", &self.meta.save_mtime)
-            .field("save_owner", &self.meta.save_owner)
-            .field("save_streams", &self.meta.save_streams)
-            .field("thread_count", &self.thread_count)
+            .field("save_ctime", &policy.save_ctime)
+            .field("save_atime", &policy.save_atime)
+            .field("time_precision_seconds", &policy.time_precision_seconds)
+            .field("save_mtime", &policy.save_mtime)
+            .field("save_owner", &policy.save_owner)
+            .field("save_streams", &policy.save_streams)
+            .field("thread_count", &policy.threads)
             .finish()
     }
 }
@@ -647,15 +551,24 @@ impl fmt::Debug for WriterOptions {
 /// Like [`WriterOptions`], cloning copies callback handles rather than the
 /// closures; clone before installing callbacks when two appends need
 /// independent sinks.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct AppendOptions {
-    pub(crate) password: Option<Password>,
-    pub(crate) dictionary_size: Option<DictionarySize>,
+    pub(crate) policy: AppendSettings,
     pub(crate) thread_count: Option<ThreadCount>,
-    pub(crate) volume_size: Option<u64>,
-    /// Shared member/archive metadata policy (also used by `WriterOptions`).
-    pub(crate) meta: WriteMetadataSettings,
     pub(crate) hooks: Hooks,
+}
+
+impl Default for AppendOptions {
+    fn default() -> Self {
+        let mut policy = AppendSettings::default();
+        // `save_mtime` defaults to on for both create and append.
+        policy.save_mtime = true;
+        Self {
+            policy,
+            thread_count: None,
+            hooks: Hooks::default(),
+        }
+    }
 }
 
 impl AppendOptions {
@@ -669,21 +582,21 @@ impl AppendOptions {
     #[must_use]
     pub fn password(mut self, password: impl Into<Password>) -> Self {
         let password = password.into();
-        self.password = (!password.is_empty()).then_some(password);
+        self.policy.password = (!password.is_empty()).then_some(password);
         self
     }
 
     /// Remove a previously configured password.
     #[must_use]
     pub fn without_password(mut self) -> Self {
-        self.password = None;
+        self.policy.password = None;
         self
     }
 
     /// Set the requested dictionary size for newly appended members.
     #[must_use]
     pub fn dictionary_size(mut self, size: DictionarySize) -> Self {
-        self.dictionary_size = Some(size);
+        self.policy.dictionary_size = Some(size);
         self
     }
 
@@ -742,35 +655,35 @@ impl AppendOptions {
     /// main header while the append rewrites the set.
     #[must_use]
     pub fn save_archive_origin(mut self, enabled: bool) -> Self {
-        self.meta.save_archive_metadata = enabled;
+        self.policy.save_archive_metadata = enabled;
         self
     }
 
     /// Store `time` in the archive metadata record instead of "now".
     #[must_use]
     pub fn archive_origin_time(mut self, time: Option<std::time::SystemTime>) -> Self {
-        self.meta.archive_metadata_time = time;
+        self.policy.archive_metadata_time = time;
         self
     }
 
     /// Name recorded by `-ams` when it differs from the writer's path.
     #[must_use]
     pub fn archive_origin_base(mut self, name: Option<String>) -> Self {
-        self.meta.archive_metadata_base = name;
+        self.policy.archive_metadata_base = name;
         self
     }
 
     /// Save the creation time (`-tsc`) in the appended members' headers.
     #[must_use]
     pub fn save_ctime(mut self, enabled: bool) -> Self {
-        self.meta.save_ctime = enabled;
+        self.policy.save_ctime = enabled;
         self
     }
 
     /// Save the last access time (`-tsa`) in the appended members' headers.
     #[must_use]
     pub fn save_atime(mut self, enabled: bool) -> Self {
-        self.meta.save_atime = enabled;
+        self.policy.save_atime = enabled;
         self
     }
 
@@ -778,70 +691,50 @@ impl AppendOptions {
     /// [`WriterOptions`].
     #[must_use]
     pub fn save_mtime(mut self, enabled: bool) -> Self {
-        self.meta.save_mtime = enabled;
+        self.policy.save_mtime = enabled;
         self
     }
 
     /// Select timestamp precision for appended members (default: nanoseconds).
     #[must_use]
     pub fn time_precision(mut self, precision: TimePrecision) -> Self {
-        self.meta.time_precision = precision;
+        self.policy.time_precision_seconds = precision == TimePrecision::Seconds;
         self
     }
 
     /// Save owner/group metadata on Unix (`-ow`) for appended members.
     #[must_use]
     pub fn save_owner(mut self, enabled: bool) -> Self {
-        self.meta.save_owner = enabled;
+        self.policy.save_owner = enabled;
         self
     }
 
     /// Save NTFS alternate data streams (`-os`) for appended members.
     #[must_use]
     pub fn save_streams(mut self, enabled: bool) -> Self {
-        self.meta.save_streams = enabled;
+        self.policy.save_streams = enabled;
         self
     }
 
     /// Store predefined attributes instead of the filesystem's (`-ai`).
     #[must_use]
     pub fn ignore_attributes(mut self, enabled: bool) -> Self {
-        self.meta.ignore_attributes = enabled;
+        self.policy.ignore_attributes = enabled;
         self
     }
 
     /// Write BLAKE2sp hash records for appended members (`-htb`).
     #[must_use]
     pub fn blake2(mut self, enabled: bool) -> Self {
-        self.meta.blake2 = enabled;
+        self.policy.blake2 = enabled;
         self
     }
 
     /// Set the compression filter policy (`-mc`) for appended members.
     #[must_use]
     pub fn filters(mut self, filters: FilterOptions) -> Self {
-        self.meta.filters = filters;
+        self.policy.filters = filters;
         self
-    }
-
-    pub(crate) fn to_settings(&self) -> AppendSettings {
-        AppendSettings {
-            password: self.password.clone(),
-            volume_size: self.volume_size,
-            dictionary_size: self.dictionary_size,
-            save_archive_metadata: self.meta.save_archive_metadata,
-            archive_metadata_time: self.meta.archive_metadata_time,
-            archive_metadata_base: self.meta.archive_metadata_base.clone(),
-            save_ctime: self.meta.save_ctime,
-            save_atime: self.meta.save_atime,
-            save_mtime: self.meta.save_mtime,
-            time_precision_seconds: self.meta.time_precision == TimePrecision::Seconds,
-            save_owner: self.meta.save_owner,
-            save_streams: self.meta.save_streams,
-            ignore_attributes: self.meta.ignore_attributes,
-            blake2: self.meta.blake2,
-            filters: self.meta.filters,
-        }
     }
 
     /// Reshape the archive into a multi-volume set of `bytes` bytes (WinRAR
@@ -850,7 +743,7 @@ impl AppendOptions {
     /// new size. `None` (the default) keeps the archive's own shape.
     #[must_use]
     pub fn volume_size(mut self, bytes: u64) -> Self {
-        self.volume_size = Some(bytes);
+        self.policy.volume_size = Some(bytes);
         self
     }
 }
@@ -865,11 +758,7 @@ impl AppendOptions {
 
 impl PartialEq for AppendOptions {
     fn eq(&self, other: &Self) -> bool {
-        self.password == other.password
-            && self.dictionary_size == other.dictionary_size
-            && self.thread_count == other.thread_count
-            && self.volume_size == other.volume_size
-            && self.meta == other.meta
+        self.policy == other.policy && self.thread_count == other.thread_count
     }
 }
 
@@ -877,21 +766,22 @@ impl Eq for AppendOptions {}
 
 impl fmt::Debug for AppendOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let policy = &self.policy;
         f.debug_struct("AppendOptions")
-            .field("password", &self.password)
-            .field("dictionary_size", &self.dictionary_size)
+            .field("password", &policy.password)
+            .field("dictionary_size", &policy.dictionary_size)
             .field("thread_count", &self.thread_count)
-            .field("volume_size", &self.volume_size)
-            .field("save_archive_origin", &self.meta.save_archive_metadata)
-            .field("save_ctime", &self.meta.save_ctime)
-            .field("save_atime", &self.meta.save_atime)
-            .field("save_mtime", &self.meta.save_mtime)
-            .field("time_precision", &self.meta.time_precision)
-            .field("save_owner", &self.meta.save_owner)
-            .field("save_streams", &self.meta.save_streams)
-            .field("ignore_attributes", &self.meta.ignore_attributes)
-            .field("blake2", &self.meta.blake2)
-            .field("filters", &self.meta.filters)
+            .field("volume_size", &policy.volume_size)
+            .field("save_archive_origin", &policy.save_archive_metadata)
+            .field("save_ctime", &policy.save_ctime)
+            .field("save_atime", &policy.save_atime)
+            .field("save_mtime", &policy.save_mtime)
+            .field("time_precision_seconds", &policy.time_precision_seconds)
+            .field("save_owner", &policy.save_owner)
+            .field("save_streams", &policy.save_streams)
+            .field("ignore_attributes", &policy.ignore_attributes)
+            .field("blake2", &policy.blake2)
+            .field("filters", &policy.filters)
             .finish()
     }
 }

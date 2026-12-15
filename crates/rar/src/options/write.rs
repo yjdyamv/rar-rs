@@ -448,48 +448,8 @@ pub(crate) fn validate_combinations(rules: CombinationRules<'_>) -> RarResult<()
     Ok(())
 }
 
-/// Internal metadata-policy projection shared by
-/// [`WriterOptions`](crate::WriterOptions) and
-/// [`AppendOptions`](crate::AppendOptions). One owner of the defaults and
-/// policy fields keeps create and append from drifting apart.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct WriteMetadataSettings {
-    pub save_ctime: bool,
-    pub save_atime: bool,
-    pub save_mtime: bool,
-    pub time_precision: TimePrecision,
-    pub save_owner: bool,
-    pub save_streams: bool,
-    pub ignore_attributes: bool,
-    pub blake2: bool,
-    pub filters: FilterOptions,
-    pub save_archive_metadata: bool,
-    pub archive_metadata_time: Option<std::time::SystemTime>,
-    pub archive_metadata_base: Option<String>,
-}
-
-impl Default for WriteMetadataSettings {
-    fn default() -> Self {
-        Self {
-            save_ctime: false,
-            save_atime: false,
-            save_mtime: true,
-            time_precision: TimePrecision::Nanoseconds,
-            save_owner: false,
-            save_streams: false,
-            ignore_attributes: false,
-            blake2: false,
-            filters: FilterOptions::default(),
-            save_archive_metadata: false,
-            archive_metadata_time: None,
-            archive_metadata_base: None,
-        }
-    }
-}
-
-/// Internal projection of `AppendOptions` into the write state, shared so new
-/// member metadata options are applied by the same path create and append use.
-#[derive(Default)]
+/// Canonical internal append policy; `AppendOptions` is a thin builder over it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AppendSettings {
     pub password: Option<Password>,
     pub volume_size: Option<u64>,
