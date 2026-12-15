@@ -122,9 +122,9 @@ impl RarArchive {
         if records.is_empty() {
             return Ok(());
         }
-        let limit = self.read_ctx().extract_options.metadata_limit();
-        let max_dict_size = self.read_ctx().extract_options.limits.max_dict_size;
-        let max_kdf_strength = self.read_ctx().extract_options.limits.max_kdf_strength;
+        let limit = self.read_ctx().read_limits.metadata_limit();
+        let max_dict_size = self.read_ctx().read_limits.max_dict_size;
+        let max_kdf_strength = self.read_ctx().read_limits.max_kdf_strength;
         let password = self.password.clone();
         let streams = crate::format::rar5::extract::read_streams_with(
             &records,

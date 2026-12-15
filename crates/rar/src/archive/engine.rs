@@ -61,7 +61,7 @@ impl RarArchive {
         // record, so the strength ceiling has to be enforced here: `2^24`
         // chained HMAC-SHA256 passes are several seconds of CPU per attempt,
         // and this record is plaintext even in an otherwise opaque archive.
-        let cap = self.read_ctx().extract_options.limits.max_kdf_strength;
+        let cap = self.read_ctx().read_limits.max_kdf_strength;
         if params.strength > cap {
             return Err(RarError::limit_exceeded(
                 u64::from(cap),

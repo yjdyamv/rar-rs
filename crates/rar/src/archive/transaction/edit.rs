@@ -397,7 +397,7 @@ impl RarArchive {
         // The scan below borrows `self` mutably, so the two archive-level
         // values the visitor needs are read first.
         let password = self.password.clone();
-        let limit = self.read_ctx().extract_options.metadata_limit();
+        let limit = self.read_ctx().read_limits.metadata_limit();
         self.first_service_block("CMT", |meta, reader| {
             // The comment size comes from the service header, so it
             // is capped before it can drive an allocation (a hand-made

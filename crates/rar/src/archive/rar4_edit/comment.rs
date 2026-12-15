@@ -56,7 +56,7 @@ pub(crate) fn read_comment(archive: &RarArchive) -> RarResult<Option<Vec<u8>>> {
                 // is no NEWSUB block to find, and the block ends the archive's
                 // header rather than being followed by members' comments.
                 if let Some(comment) = parse_legacy_comment(&view.header) {
-                    let limit = archive.read_ctx().extract_options.metadata_limit();
+                    let limit = archive.read_ctx().read_limits.metadata_limit();
                     if comment.unpacked_size as u64 > limit {
                         return Err(RarError::limit_exceeded(
                             limit,
@@ -80,7 +80,7 @@ pub(crate) fn read_comment(archive: &RarArchive) -> RarResult<Option<Vec<u8>>> {
             let method = view.header[25];
             let unp = u32::from_le_bytes(view.header[11..15].try_into().unwrap());
             let unicode = u32::from_le_bytes(view.header[28..32].try_into().unwrap()) & 1 != 0;
-            let limit = archive.read_ctx().extract_options.metadata_limit();
+            let limit = archive.read_ctx().read_limits.metadata_limit();
             // Preview the payload size before it can drive an allocation: the
             // declared size comes from the header alone (a hand-made archive
             // can pass the header CRC with any size), so cap it first, like

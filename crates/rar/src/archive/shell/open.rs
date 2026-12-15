@@ -43,11 +43,7 @@ impl RarArchive {
         let mut archive =
             Self::new_for_mode(path.to_path_buf(), Mode::Read, password.map(Password::from));
         archive.cancel = cancel;
-        archive
-            .read_ctx_mut()
-            .extract_options
-            .limits
-            .max_kdf_strength = max_kdf_strength;
+        archive.read_ctx_mut().read_limits.max_kdf_strength = max_kdf_strength;
         let opened = match strategy {
             crate::archive::open_options::ScanStrategy::Full => {
                 crate::format::shared::extract::open::open_read(&mut archive)
@@ -83,11 +79,7 @@ impl RarArchive {
         let mut archive =
             Self::new_for_mode(path.to_path_buf(), Mode::Read, password.map(Password::from));
         archive.cancel = cancel;
-        archive
-            .read_ctx_mut()
-            .extract_options
-            .limits
-            .max_kdf_strength = max_kdf_strength;
+        archive.read_ctx_mut().read_limits.max_kdf_strength = max_kdf_strength;
         crate::format::shared::extract::open::open_read_salvage(&mut archive)
             .map_err(|error| with_io_path("open", path, error))?;
         Ok(archive)

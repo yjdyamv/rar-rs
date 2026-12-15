@@ -67,14 +67,13 @@ fn comment_is_read_from_the_service_block() {
 /// fine by default, rejected when the caller lowers the cap, and accepted
 /// again when the caller removes it for an archive it trusts.
 #[test]
-fn comment_size_cap_follows_the_extract_options() {
+fn comment_size_cap_follows_the_read_limits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cmt-capped.rar");
     std::fs::write(&path, archive_with_comment(2, b"hi")).unwrap();
 
     let mut archive = RarArchive::open(&path).unwrap();
-    archive.read_ctx_mut().extract_options =
-        crate::options::ExtractOptions::new().max_metadata_bytes(Some(1));
+    archive.read_ctx_mut().read_limits.max_metadata_bytes = Some(1);
     assert!(
         matches!(
             archive.get_comment().unwrap_err(),
@@ -84,8 +83,7 @@ fn comment_size_cap_follows_the_extract_options() {
     );
 
     let mut archive = RarArchive::open(&path).unwrap();
-    archive.read_ctx_mut().extract_options =
-        crate::options::ExtractOptions::new().max_metadata_bytes(None);
+    archive.read_ctx_mut().read_limits.max_metadata_bytes = None;
     assert_eq!(archive.get_comment().unwrap().as_deref(), Some(&b"hi"[..]));
 }
 

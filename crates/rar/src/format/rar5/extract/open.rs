@@ -767,7 +767,7 @@ fn rebuild_catalog_capped(
     max_chunks: usize,
     salvage: bool,
 ) -> RarResult<()> {
-    let kdf_cap = cx.read_ctx().extract_options.limits.max_kdf_strength;
+    let kdf_cap = cx.read_ctx().read_limits.max_kdf_strength;
     let mut builder = CatalogBuilder::new(max_entries, max_chunks, kdf_cap);
     let mut saw_end_block = false;
 
