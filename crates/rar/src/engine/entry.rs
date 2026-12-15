@@ -165,14 +165,13 @@ impl ArchiveEntry {
         self.header.comp_method
     }
 
-    /// Modification time in seconds.
+    /// Raw modification-time seconds (format-dependent).
     ///
     /// RAR5 members carry a Unix timestamp (seconds since epoch). For
     /// RAR 1.3–4.x the header stores DOS local wall-clock time, and the
     /// catalog preserves it as civil seconds (the stored date/time fields
-    /// interpreted as UTC), so consume it as an instant only after
-    /// applying `format::shared::legacy_time::local_civil_to_epoch` —
-    /// extraction does exactly that (see `apply_member_times`).
+    /// interpreted as UTC). Prefer [`Self::modified_time`] for a normalized
+    /// [`std::time::SystemTime`].
     pub fn mtime(&self) -> u32 {
         self.header.mtime
     }

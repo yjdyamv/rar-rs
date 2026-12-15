@@ -58,6 +58,25 @@ impl ArchiveEntry {
     pub fn has_mtime(&self) -> bool {
         file_header_has_mtime(&self.header)
     }
+
+    /// The member's modification time as a [`std::time::SystemTime`].
+    ///
+    /// Unlike [`Self::mtime`], this normalizes the legacy RAR 1.3–4.x local
+    /// civil-time field to a real Unix instant and includes the stored
+    /// nanosecond component. Returns `None` when the header carries no usable
+    /// modification time.
+    pub fn modified_time(&self) -> Option<std::time::SystemTime> {
+        if !self.has_mtime() {
+            return None;
+        }
+        let secs = if self.header.uses_local_civil_time() {
+            crate::time::local_civil_to_epoch(self.header.mtime)
+        } else {
+            self.header.mtime
+        };
+        let nanos = self.header.mtime_ns.unwrap_or(0);
+        Some(std::time::UNIX_EPOCH + std::time::Duration::new(u64::from(secs), nanos))
+    }
 }
 
 /// Header-level view of [`ArchiveEntry::has_mtime`], for the decode paths

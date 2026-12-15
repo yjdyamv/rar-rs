@@ -867,6 +867,10 @@ fn redirect_member_builder_roundtrips_named_kind_and_time() {
     );
     assert_eq!(entry.mtime(), 1_700_000_000);
     assert_eq!(entry.mtime_ns(), Some(123_000_000));
+    assert_eq!(
+        entry.modified_time(),
+        Some(std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, 123_000_000))
+    );
 }
 
 /// Part number parsed out of a `....partN.rar` staging name.

@@ -400,6 +400,12 @@ impl ExtractionReport {
         &self.corrected
     }
 
+    /// Number of members extracted under a Windows reserved-device-name
+    /// correction.
+    pub fn corrected_count(&self) -> usize {
+        self.corrected.len()
+    }
+
     /// Members this run could not extract, in archive order.
     ///
     /// Populated only under
