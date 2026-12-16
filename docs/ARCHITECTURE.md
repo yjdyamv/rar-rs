@@ -190,7 +190,7 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
 `x`/`e` 会踩到的分支。`ExtractionFailure::index` 在两条路径上都是**目录序号**，
 不是 id 列表下标。
 
-- `codec/modern/lzss_huff/` — **公开**：RAR5 LZSS+Huffman 编解码器。
+- `codec/lzss_huff/` — **公开**：RAR5 LZSS+Huffman 编解码器。
   `codec/mod.rs` 重导出整个模块（`encode*` / `decode` / `DecodeOptions` /
   `analyze_stream` / `trace_stream` / `FilterSpec` / `EncodeOptions` /
   `DecoderState` 与 Huffman 常量），crate 根再重导出 `EncodeOptions` /
@@ -198,7 +198,7 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
   （`parallel` 下 `EncoderState` / `encode_chunked_mt` 只在
   `#[doc(hidden)] rar_rs::internal`）；`benches/` 两者都用。`decode_standalone`
   已从公开面删除，内部保留为 crate 私有快捷路径。ADR 0003 决策 3 明确保留。
-- `codec/legacy/`、`codec/common/` — `pub(crate)`：老代编解码器与 PPMd；`lz.rs`
+- `codec/legacy/`、`codec/primitives/` — `pub(crate)`：老代编解码器与 PPMd；`lz.rs`
   （RAR20/RAR29 共享位读器、规范 Huffman、滑窗 history）、`encode_core.rs`
   （LENGTH/SHORT 表、槽查找、level 表 token）、bitstream / huffman / filters /
   incompressible / match_finder / window。

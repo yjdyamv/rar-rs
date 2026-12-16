@@ -241,7 +241,7 @@ B、 `-md32m -mt24`，我们取三次最小、官方 7.23 取两次最小）：
 - **先测再优化**：`mtprobe` / `ratiocheck` 是回归闸门；`ratiocheck` 打印 packed
   流 FNV 指纹，证明「字节相同」而不只是「大小相同」。
 - **发射块策略只有一个 owner**：`EMITTED_BLOCK_SIZE` + `find_block_end_adaptive`
-  在 `codec/modern/lzss_huff/encoder/parse/block.rs`。
+  在 `codec/lzss_huff/encoder/parse/block.rs`。
 - **`-mt` 低步数搜索是已接受的取舍**（ratio 换速度），不是待修的 bug。
 
 **已否决方向（实测为负或结构不可行，别重试）**

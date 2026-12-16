@@ -1,7 +1,7 @@
 //! PPMd variant H codec (RAR 3.x/4.x m5 members), ported from bitplane's
 //! `rars` (Apache-2.0) `codec/ppmd.rs`, which is validated against
 //! genuine WinRAR archives. The decoder drives RAR4 reads and the encoder half is
-//! used by [`crate::codec::legacy::rar29_encoder`] for m4/m5 member
+//! used by [`crate::codec::legacy::rar29::encoder`] for m4/m5 member
 //! writes; the direct encoder/decoder tests live at the bottom of this
 //! file. The shared Suballocator + context model follow the RAR PPMd
 //! specification as re-documented in rars' own format notes.

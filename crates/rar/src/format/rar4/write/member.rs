@@ -183,7 +183,7 @@ pub(crate) fn add_file_rar4(
             // have no streaming form yet, so those members stream STORE
             // instead (bounded memory, no ratio).
             Some(LegacyCodec::Rar20) if !solid_mode => {
-                !crate::codec::common::incompressible::sample_is_incompressible_stream(
+                !crate::codec::primitives::incompressible::sample_is_incompressible_stream(
                     &mut fs::File::open(path)?,
                     file_size,
                     level,
@@ -193,7 +193,7 @@ pub(crate) fn add_file_rar4(
             // large members compress in bounded memory too, solid chain
             // included.
             Some(LegacyCodec::Rar15) => {
-                !crate::codec::common::incompressible::sample_is_incompressible_stream(
+                !crate::codec::primitives::incompressible::sample_is_incompressible_stream(
                     &mut fs::File::open(path)?,
                     file_size,
                     level,

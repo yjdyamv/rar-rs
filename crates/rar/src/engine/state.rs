@@ -207,8 +207,8 @@ impl Default for ReadState {
 /// `rar4_solid_encoder` slot; only one is active per archive since member
 /// versions are fixed at create time.
 pub(crate) enum LegacySolidEncoder {
-    Rar15(Box<crate::codec::legacy::rar15_encoder::Unpack15Encoder>),
-    Rar20(crate::codec::legacy::rar20_encoder::Unpack20Encoder),
+    Rar15(Box<crate::codec::legacy::rar15::encoder::Unpack15Encoder>),
+    Rar20(crate::codec::legacy::rar20::encoder::Unpack20Encoder),
 }
 
 /// Write-side state for creation, append, and rewrite.
@@ -257,7 +257,7 @@ pub(crate) struct SolidChain {
     pub chain_dict: Option<(u8, Option<u64>)>,
     /// Persistent RAR4 LZSS encoder for solid archives; the sliding window
     /// and Huffman table state carry across the members of a solid run.
-    pub rar4_encoder: Option<crate::codec::legacy::rar29_encoder::Unpack29Encoder>,
+    pub rar4_encoder: Option<crate::codec::legacy::rar29::encoder::Unpack29Encoder>,
     /// Persistent legacy (RAR 1.5/2.x) encoder for solid archives; see
     /// [`LegacySolidEncoder`]. `None` when the run has not started (STORE
     /// members and solid-extension resets drop it, rebuilding the chain).

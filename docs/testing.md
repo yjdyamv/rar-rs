@@ -334,7 +334,7 @@ arithmetic panics and `debug_assert!` fire exactly as before.
 ## Profiling an encode
 
 The encoder carries phase timers
-(`crates/rar/src/codec/modern/lzss_huff/encoder/profile.rs`), off unless
+(`crates/rar/src/codec/lzss_huff/encoder/profile.rs`), off unless
 `RAR_RS_PROFILE` is set. They cost one `OnceLock` load per block or position and
 are there because guessing which phase dominates was wrong twice:
 
@@ -378,7 +378,7 @@ dominate so you can filter them.
 
 | Test                                                                        | Time   | What it does                                                                                         |
 | --------------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------- |
-| `codec::modern::lzss_huff::mt_tests::matchless_fast_path_is_byte_identical` | ~7 min | 7 corpora (~89 MiB) × 9 (level, dictionary, variant) combos × 2 (fast path on/off): ~1.6 GiB encoded |
+| `codec::lzss_huff::mt_tests::matchless_fast_path_is_byte_identical` | ~7 min | 7 corpora (~89 MiB) × 9 (level, dictionary, variant) combos × 2 (fast path on/off): ~1.6 GiB encoded |
 | `...::mt_tests::cli_like_external_chunking_serial_chain`                    | ~20 s  | three 14 MiB members, chunked the way `add_file` does                                                |
 | `...::mt_tests::sequential_solid_chain_random_shared_blocks`                | ~18 s  | three 13 MiB members against a 16 MiB dictionary                                                     |
 | everything else (~1200 tests)                                               | ~60 s  |                                                                                                      |
@@ -392,7 +392,7 @@ cargo test -p rar-rs --all-features -- --include-ignored   # default suite + the
 ```
 
 A cheap companion runs in the default suite:
-`codec::modern::lzss_huff::fast_path_tests::matchless_fast_path_smoke_is_byte_identical`
+`codec::lzss_huff::fast_path_tests::matchless_fast_path_smoke_is_byte_identical`
 (~2 s) exercises the two things the matrix mostly pays for — the relaxed trigger
 (dense accidental 4-byte collisions with a dead repeat cache) and a long-range
 dictionary — compares both fast-path arms, and asserts the path actually _fired_

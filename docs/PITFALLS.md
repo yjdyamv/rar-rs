@@ -486,7 +486,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `block_length`）。拼回载荷后 由 `FUN_140071e34` 入队（0x18 字节/条，上限
   0x1fff，满了先 `FUN_140077740` 刷出）， 应用走 `FUN_140072510`（delta
   按通道逐字节累加、x86 扫 `0xE8`）。四个字段与我们
-  `crates/rar/src/codec/modern/lzss_huff/decoder/tables.rs::parse_filter`
+  `crates/rar/src/codec/lzss_huff/decoder/tables.rs::parse_filter`
   逐项相同。
 - **队列满不会丢条目，所以我们不需要上限**：`FUN_140071e34` 满时先调
   `FUN_140077740` 把在队条目全部应用（应用后游标回队首），仍然满才复位游标。
@@ -1873,7 +1873,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   几乎从不命中，多一条 14 MB 流反而 1.56 s → 1.96 s。要省得让 hash 本身吃掉第 5
   字节。
 - **桶位数不是 MT 的速度杠杆**：`HASH_BITS`（`RowIndex` 的桶位数，
-  `codec/common/match_finder.rs`）20 → 21 后 `waves` 仍是 300–305 ms
+  `codec/primitives/match_finder.rs`）20 → 21 后 `waves` 仍是 300–305 ms
   （收集成本被内存流吃住，不是被候选数），`row_index` 反而 85 → 125 ms
   （计数表 8 块 × 8 MB），总体 wall 616–649 → 615–628 ms、体积 5,911,145 →
   5,910,583。21 位唯一的好处是 20 位的哈希碰撞会占掉 `depth` 预算（碰撞项在

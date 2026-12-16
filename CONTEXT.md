@@ -44,9 +44,9 @@
   参与者，锚点跳过目录；链内目录的复制仍进 QO 记录）（2026-09）。
 - **EncoderState / DecoderState** — 跨块/跨成员保持的编解码状态（lookbehind
   tail、dist cache、last length、Huffman 表），定义在
-  `codec/modern/lzss_huff/encoder/`（`mod.rs` 共享词汇 +
+  `codec/lzss_huff/encoder/`（`mod.rs` 共享词汇 +
   `chunked`/`parse`/`emit`/`filter` 角色模块）与
-  `codec/modern/lzss_huff/decoder/`（`mod.rs` 共享词汇 +
+  `codec/lzss_huff/decoder/`（`mod.rs` 共享词汇 +
   `symbols`/`engine`/`analysis`/`tables` 角色模块）；DecoderState = 窗口 +
   SymbolState。解码距离经窗口校验（0 或越窗即 `Format` 报错，`copy_match`
   不再静默掩码别名；RAR7 扩展表的 34 位字段经 `read_bits_u64`
@@ -64,7 +64,7 @@
   表）；解析/预算侧分块上限仍 128
   KiB（`MAX_BLOCK_SIZE`）。发射块大小与解析块解耦（自适应发射块，2026-09）；策略单一
   owner：`EMITTED_BLOCK_SIZE`（4 MiB）与 `find_block_end_adaptive` 同驻
-  `codec/modern/lzss_huff/encoder/parse/block.rs`，普通/滤波器、顺序/MT
+  `codec/lzss_huff/encoder/parse/block.rs`，普通/滤波器、顺序/MT
   四条管线共用（`parse/` 另分 `collect.rs` 匹配收集与 `optimal.rs` 定价解析）。
 - **成员解码门面（`format/rar5/payload.rs`）** — 统一成员读/解码入口
   （`ChunkReader` trait + `read_packed` + `decode_member`），STORE
@@ -335,7 +335,7 @@
   消费方：`mod.rs`（SCAN）、`rar4_edit/{layout,comment}.rs`（PLAN）、
   `engine.rs`（EDIT）、`recovery/{legacy.rs,rev3}`（REPAIR；**rev3
   拿不到口令、按明文走，`-hp` 缺口已知不再修**）。
-- **Rar29Decoder（`codec/legacy/rar29.rs`）** — RAR 3.x/4.x（unp_ver ≥
+- **Rar29Decoder（`codec/legacy/rar29/decoder.rs`）** — RAR 3.x/4.x（unp_ver ≥
   29）成员解码器（rars 解码半移植；位读器/规范 Huffman/滑窗走
   `codec/legacy/lz.rs`）。成员 = 块序列，块头（byte 对齐）是 PPMd 标记或 LZ
   头（keep-tables 位 + 可选新表），
@@ -344,13 +344,13 @@
   链跨成员靠它续表/换表**。窗口保留 ≤ 4 MiB（`MAX_HISTORY`）。VM 过滤记录解析为
   `VmFilter` / `VmProgram`：标准过滤器按指纹识别并原生执行，其余字节码由
   `codec/legacy/rarvm.rs` 解释，globals 跨调用持久化。
-- **Rar15Decoder（`codec/legacy/rar15.rs`）** — RAR 1.5（unp_ver
+- **Rar15Decoder（`codec/legacy/rar15/decoder.rs`）** — RAR 1.5（unp_ver
   15）解码器（rars `Unpack15` 近逐字提取）：标志位驱动 LZ + 自适应
   Huffman（`ch_set*`/`n_to_pl*` 表随解码自组织）+ st 运行模式，64 KiB
   环窗（`window`/`unp_ptr`）；流以 `new_final`
   结尾标记读取（尾部零填充）。`solid` 参数保留窗口/表，rar4 读侧按归档级
   MHD_SOLID 跨成员链接（见 Legacy solid chain）。写侧为 rars 移植的
-  `rar15_encoder.rs`（`Unpack15Encoder`，见 ArchiveVersion）。
+  `rar15/encoder.rs`（`Unpack15Encoder`，见 ArchiveVersion）。
 - **Legacy LZ core（`codec/legacy/lz.rs`）** — RAR 2.x 与 3.x/4.x
   解码器的共享核心（2026-09）：`BitReader`（MSB 位读器，含
   `align_byte`/`peek_bit`/`from_bytes`/`read_encoded_u32` 与 `PpmdByteReader`
@@ -371,7 +371,7 @@
   delta、长短 repeat 形态）与通用 level 表 token 生成；两个编码器共用槽/level
   机制（解码器共用其中的表与 offset
   环），输出经差分探针验证与拆分前逐字节一致，并有逐 level 的字节 golden 测试。
-- **Rar20Decoder（`codec/legacy/rar20.rs`）** — RAR 2.x（unp_ver
+- **Rar20Decoder（`codec/legacy/rar20/decoder.rs`）** — RAR 2.x（unp_ver
   20/26）LZSS+Huffman 解码器（rars 解码半移植）：位读器/规范 Huffman/滑窗走
   `codec/legacy/lz.rs` 共享核心；块头 16 位 peek——bit15=**音频块**（每通道
   Huffman 表 + 自适应 delta 预测，`AudioState`），bit14=keep-tables，其余为 LZ
@@ -379,7 +379,7 @@
   全长匹配）；level 长度 19×4bit 直读（无 RAR3 的 0xF 逃逸）。成员尾
   `read_last_tables` 消费块尾标记以续链。solid RAR2.x 链读侧已支持：常驻
   `Rar20Decoder` 跨成员保窗/保表（见 Legacy solid chain）。写侧为 rars 移植的
-  `rar20_encoder.rs`（`Unpack20Encoder` + 自含 `Rar20MatchFinder` +
+  `rar20/encoder.rs`（`Unpack20Encoder` + 自含 `Rar20MatchFinder` +
   音频块编码，见 ArchiveVersion）。
 - **PpmdDecoder / PpmdEncoder（`codec/legacy/ppmd.rs`）** — PPMd 变体 H
   编解码器（rars 移植，Apache-2.0）：Suballocator（12 B 单元、双端 bump +
@@ -387,7 +387,7 @@
   由块头 init byte（reset/阶/字典 MB/esc 标记）重启模型，`decode_symbol`
   出符号。写侧 `PpmdEncoder` 复用同一模型，只把 range decoder 换成 range
   encoder；RAR4 m4/m5 的模型续链与 token 定价在
-  `codec/legacy/rar29_encoder.rs`。错误走自带
+  `codec/legacy/rar29/encoder/mod.rs`。错误走自带
   `Error`（InvalidData/NeedMoreInput），rar29 侧 From 映射。
 - **Legacy solid chain（老固态链）** — `format/rar4/extract.rs` 对 RAR4 用常驻
   legacy decoder（`ReadState.legacy`）+ decoded-through 索引镜像 RAR5

@@ -452,7 +452,7 @@ pub(super) fn add_file_streaming(
             // forced x86 owns the whole member, so the auto probe is
             // skipped rather than producing the overlapping-pair error.
             if auto_delta_probe_enabled(filter_policy.delta, filter_policy.x86)
-                && crate::codec::common::filters::auto_delta_filter_channels(&sample).is_some()
+                && crate::codec::primitives::filters::auto_delta_filter_channels(&sample).is_some()
             {
                 delta_channels = lzss_huff::pick_delta_channel(&sample, method, dsl, variant)?;
             }
@@ -467,13 +467,13 @@ pub(super) fn add_file_streaming(
                 && got > 5
             {
                 let mut regions_e9 =
-                    crate::codec::common::filters::auto_x86_filter_ranges(&sample, true);
+                    crate::codec::primitives::filters::auto_x86_filter_ranges(&sample, true);
                 if !regions_e9.is_empty() {
                     // Merge overlapping/adjacent ranges to avoid
                     // double-transforming the overlap.
                     lzss_huff::merge_ranges(&mut regions_e9);
                     let mut regions_e8 =
-                        crate::codec::common::filters::auto_x86_filter_ranges(&sample, false);
+                        crate::codec::primitives::filters::auto_x86_filter_ranges(&sample, false);
                     if regions_e8.is_empty() {
                         // Only E8E9 variant exists.
                         x86_filter_type = Some(lzss_huff::FILTER_E8E9);

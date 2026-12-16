@@ -22,12 +22,12 @@ against a checked-out `rars` tree.
 
 | Our file                                                 | Upstream (`rars` @ `c08a17b`)                                             |
 | -------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `crates/rar/src/codec/legacy/rar15.rs`                   | decode half, `codec/rar13.rs`                                             |
-| `crates/rar/src/codec/legacy/rar15_encoder.rs`           | encode half, `codec/rar13.rs`                                             |
-| `crates/rar/src/codec/legacy/rar20.rs`                   | decode half, `codec/rar20.rs`                                             |
-| `crates/rar/src/codec/legacy/rar20_encoder.rs`           | encode half                                                               |
-| `crates/rar/src/codec/legacy/rar29.rs`                   | decode half, `codec/rar29.rs`                                             |
-| `crates/rar/src/codec/legacy/rar29_encoder.rs`           | encode half                                                               |
+| `crates/rar/src/codec/legacy/rar15/decoder.rs`                   | decode half, `codec/rar13.rs`                                             |
+| `crates/rar/src/codec/legacy/rar15/encoder.rs`           | encode half, `codec/rar13.rs`                                             |
+| `crates/rar/src/codec/legacy/rar20/decoder.rs`                   | decode half, `codec/rar20.rs`                                             |
+| `crates/rar/src/codec/legacy/rar20/encoder.rs`           | encode half                                                               |
+| `crates/rar/src/codec/legacy/rar29/decoder.rs`                   | decode half, `codec/rar29.rs`                                             |
+| `crates/rar/src/codec/legacy/rar29/encoder/mod.rs`           | encode half                                                               |
 | `crates/rar/src/codec/legacy/ppmd.rs`                    | `codec/ppmd.rs`                                                           |
 | `crates/rar/src/codec/legacy/rarvm.rs`                   | `codec/rarvm.rs` (generic filter bytecode interpreter)                    |
 | `crates/rar/src/format/rar13/mod.rs`                     | `rar13.rs` (decode half: container read)                                  |
@@ -35,9 +35,9 @@ against a checked-out `rars` tree.
 | `crates/rar/src/crypto/rar13.rs`                         | `crypto/rar13.rs`                                                         |
 | `crates/rar/src/recovery/rev3/rs8.rs`                    | `recovery/rar3.rs` (GF(2^8) RS codec)                                     |
 | `crates/rar/src/recovery/rev3/mod.rs`                    | `recovery/rar3.rs` + `.rev` layout knowledge                              |
-| `crates/rar/src/codec/common/match_finder.rs`            | `codec/match_finder.rs` (LZMA BT4)                                        |
-| `crates/rar/src/codec/common/filters.rs`                 | `codec/filters.rs`, `x86_filter_scan.rs`, RAR4 audio gate                 |
-| `crates/rar/src/codec/modern/lzss_huff/encoder/parse.rs` | `codec/rar50.rs` (`optimal_tokens` / `TokenPrices`)                       |
+| `crates/rar/src/codec/primitives/match_finder.rs`            | `codec/match_finder.rs` (LZMA BT4)                                        |
+| `crates/rar/src/codec/primitives/filters.rs`                 | `codec/filters.rs`, `x86_filter_scan.rs`, RAR4 audio gate                 |
+| `crates/rar/src/codec/lzss_huff/encoder/parse.rs` | `codec/rar50.rs` (`optimal_tokens` / `TokenPrices`)                       |
 | `crates/rar/src/format/rar5/blake2sp.rs`                 | `crates/rars/src/rar50/blake2sp.rs`                                       |
 | `crates/rar/src/crypto/rar50.rs`                         | RAR5 KDF / hash-key MAC patterns                                          |
 | `crates/rar/src/recovery/rar50/`                         | inline recovery-record codec (`codec/rar50.rs`; ported core in `gf16.rs`) |
@@ -63,7 +63,7 @@ file was deleted; it is still present in source tarballs up to `v0.15.0`.
 
 - **libarchive RAR5 reader** (Grzegorz Antoniak, 2018, BSD-2-Clause): analysis
   reference for the RAR5 bitstream. BSD-2-Clause notices: `codec/mod.rs`,
-  `codec/modern/lzss_huff/{mod,encoder,decoder}`, and `codec/common/huffman.rs`
+  `codec/lzss_huff/{mod,encoder,decoder}`, and `codec/primitives/huffman.rs`
   (stated as a basis rather than a license line).
 - **RAR/WinRAR tools**: black-box interoperability references only; no code or
   binaries from them are included.

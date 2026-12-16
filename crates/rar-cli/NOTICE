@@ -18,7 +18,7 @@ Third-party portions
 --------------------
 
 libarchive RAR5 reader (BSD-2-Clause)
-  The RAR5 LZSS+Huffman codec (crates/rar/src/codec/modern/lzss_huff/) was
+  The RAR5 LZSS+Huffman codec (crates/rar/src/codec/lzss_huff/) was
   implemented from the public RAR format and from analysis of libarchive's
   `archive_read_support_format_rar5.c` by Grzegorz Antoniak (2018). It is not
   copied from proprietary RARLAB source.
@@ -27,8 +27,8 @@ rars (Apache-2.0)
   Ported from https://github.com/bitplane/rars at revision `c08a17b`: the RAR5
   recovery-record codec (recovery/rar50/), BLAKE2sp (format/rar5/blake2sp.rs),
   the RAR5 key-derivation and hash-key MAC patterns (crypto/rar50.rs), the x86
-  filter scan (codec/common/filters.rs), the BT4 match finder
-  (codec/common/match_finder.rs), the optimal parse and block splitter, the
+  filter scan (codec/primitives/filters.rs), the BT4 match finder
+  (codec/primitives/match_finder.rs), the optimal parse and block splitter, the
   E8/E8E9 normalization, and the RAR 3.x/4.x, 2.x and 1.5 member decoders.
   Every in-tree port states Apache-2.0 in its own header. (An upstream COPYING
   file read "WTFPL with 1 extra clause" for a few weeks in 2026; it never

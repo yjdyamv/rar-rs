@@ -20,7 +20,7 @@ use crate::error::{RarError, RarResult};
 /// Level 0 already stores, and a member with distant byte-identical copies is
 /// still compressible (the probe's repeat escape hatch keeps it).
 pub(crate) fn whole_member_is_incompressible(data: &[u8], level: u8) -> bool {
-    level != 0 && crate::codec::common::incompressible::sample_is_incompressible(data, level)
+    level != 0 && crate::codec::primitives::incompressible::sample_is_incompressible(data, level)
 }
 
 /// Derive an archive member name from a filesystem path when the caller did

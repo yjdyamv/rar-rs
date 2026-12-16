@@ -23,7 +23,7 @@ rar-rs 支持创建 RAR 1.5 / 2.x / 3.x-4.x（unp_ver
 
 > PPMd 不是独立开关：`-m0` = STORE（WinRAR 定义）；PPMd 由 RAR29 编码器在
 > `-m4`/`-m5`（非 solid）按候选竞争，solid 链内作为与 LZ 并行的模型链、赢者推进
-> （见 `codec/legacy/rar29_encoder/`）。方法字节仍按 `-m`
+> （见 `codec/legacy/rar29/encoder/`）。方法字节仍按 `-m`
 > 级写（`0x30+m`），块内首个标志位指示 PPMd。**续模型**：首个 PPMd
 > 成员发新模型头（0xA7），其后连续的 PPMd
 > 成员发续模型头（0x87）并共享模型，中间夹 LZ 成员则回到新模型；官方 6.23 与
@@ -130,7 +130,7 @@ macOS 和 FreeBSD 都写 `3`；官方的 macOS/FreeBSD 版是与 Linux 同一套
 
 ### 编码器接口
 
-编码器是 `codec/legacy/rar{29,20,15}_encoder.rs` 上的 `Unpack29Encoder` /
+编码器是 `codec/legacy/rar{29,20,15}/encoder.rs` 上的 `Unpack29Encoder` /
 `Unpack20Encoder` / `Unpack15Encoder`，各有 `encode_member(&mut self, input)`
 方法（不是自由函数）。输出 RAR3/4 格式的压缩块序列（不含
 FILE_HEAD，只含压缩数据流）。写管线负责：
@@ -144,13 +144,13 @@ FILE_HEAD，只含压缩数据流）。写管线负责：
 RAR2 成员是**LZ 块序列**：块以主表符号 269（end-of-block）结束，下一块重新读
 表；块之间**位连续**（无字节对齐），因此整个成员是一条位流。整成员单遍编码器（<
 64 MiB 的缓冲路径）只写一块；≥ `STREAM_COMPRESS_THRESHOLD` 的大成员由
-`codec/legacy/rar20_encoder.rs::encode_member_windowed_streaming` 每 64 KiB 写
+`codec/legacy/rar20/encoder.rs::encode_member_windowed_streaming` 每 64 KiB 写
 一块（有界内存），块间用 `ParseState` 续传 `old_offsets`/last-match——解码端
 这两个寄存器本来就不随块边界重置，所以与单块路径压缩率一致。因此**大成员产物
 与单块路径不同**（多块/多表），两者都被官方 UnRAR 7.23 接受。
 
 `parallel` 下 ≥4 MiB 的成员（含 solid，每块 2 MiB）改走
-`codec/legacy/rar20_encoder.rs::encode_member_blocks`： 每块独立分析（每块 fresh
+`codec/legacy/rar20/encoder.rs::encode_member_blocks`： 每块独立分析（每块 fresh
 `ParseState`，块窗口取 `history ++ input[..块首]` 的末尾）、
 建表与写块按块序串行，块分析在压缩池上并行；产物与串行块循环逐字节相同 （契约
 `block_mt_matches_sequential`）。v15 是单连续自适应流、无块边界，保持 单线程。

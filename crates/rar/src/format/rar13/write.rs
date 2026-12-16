@@ -31,7 +31,7 @@ use super::{
     MAIN_HEAD_SIZE, METHOD_BEST, METHOD_STORE, MHD_ALWAYS_SET, MHD_COMMENT, MHD_PACK_COMMENT,
     MHD_SOLID, MHD_VOLUME,
 };
-use crate::codec::legacy::rar15_encoder::{EncodeOptions, Unpack15Encoder};
+use crate::codec::legacy::rar15::encoder::{EncodeOptions, Unpack15Encoder};
 use crate::engine::{Engine, EntryMetadata, LegacySolidEncoder, STREAM_COMPRESS_THRESHOLD};
 use crate::error::{RarError, RarResult};
 use crate::format::shared::engine::{CountingWriter, SpillGuard};
@@ -79,7 +79,7 @@ fn encode_standalone_member(data: &[u8], level: u8) -> RarResult<Option<Vec<u8>>
     }
     for candidate in candidates {
         let packed =
-            crate::codec::legacy::rar15_encoder::unpack15_encode_with_options(data, candidate)?;
+            crate::codec::legacy::rar15::encoder::unpack15_encode_with_options(data, candidate)?;
         let decoded = crate::codec::legacy::rar15::Rar15Decoder::new().decode_member(
             &packed,
             data.len() as u64,
@@ -103,7 +103,7 @@ pub(crate) fn build_archive_comment(comment: Option<&[u8]>) -> RarResult<Vec<u8>
             "RAR 1.3/1.4 archive comment is longer than 65535 bytes",
         ));
     }
-    let mut packed = crate::codec::legacy::rar15_encoder::unpack15_encode(comment)?;
+    let mut packed = crate::codec::legacy::rar15::encoder::unpack15_encode(comment)?;
     crate::crypto::Rar13Cipher::new_comment().encrypt_in_place(&mut packed);
     let packed_field_len = packed
         .len()
@@ -399,7 +399,7 @@ fn add_rar13_file_streaming(
     // leave the decision open.
     let store_only = level == 0
         || (!solid
-            && crate::codec::common::incompressible::sample_is_incompressible_stream(
+            && crate::codec::primitives::incompressible::sample_is_incompressible_stream(
                 &mut fs::File::open(path)?,
                 file_size,
                 level,

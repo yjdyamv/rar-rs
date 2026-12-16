@@ -3,7 +3,7 @@
 //! ladders ported from the reference writers, the solid-chain encoder reuse
 //! and the `-p` cipher dispatch.
 
-use crate::codec::legacy::rar29_encoder::Rar29FilterKind;
+use crate::codec::legacy::rar29::encoder::Rar29FilterKind;
 use crate::engine::Engine;
 use crate::error::{RarError, RarResult};
 use crate::version::LegacyCodec;
@@ -141,7 +141,7 @@ fn encode_rar29_member(cx: &mut dyn Engine, data: &[u8], level: u8) -> RarResult
     // `Unpack29Encoder::encode_solid_member_with_filter_candidates`). A
     // filtered member stays an ordinary chain link: the reader's window
     // holds the coded bytes, so the next member may keep matching them.
-    use crate::codec::legacy::rar29_encoder::{Unpack29Encoder, options_for_level};
+    use crate::codec::legacy::rar29::encoder::{Unpack29Encoder, options_for_level};
     let candidates: Vec<_> = rar29_filter_candidates(data, cx.write_ctx().compression.filters)
         .iter()
         .flat_map(|records| group_by_kind(records))
@@ -174,8 +174,8 @@ fn encode_rar29_member(cx: &mut dyn Engine, data: &[u8], level: u8) -> RarResult
 /// (mirrors rars' `Unpack20Encoder` write ladder exactly).
 pub(super) fn legacy_rar20_options(
     level: u8,
-) -> crate::codec::legacy::rar20_encoder::EncodeOptions {
-    use crate::codec::legacy::rar20_encoder::EncodeOptions;
+) -> crate::codec::legacy::rar20::encoder::EncodeOptions {
+    use crate::codec::legacy::rar20::encoder::EncodeOptions;
     let candidates = match level {
         1 => 16,
         2 => 64,
@@ -195,8 +195,8 @@ pub(super) fn legacy_rar20_options(
 /// matching off at every level (mirrors rars' `Unpack15Encoder` ladder).
 pub(super) fn legacy_rar15_options(
     level: u8,
-) -> crate::codec::legacy::rar15_encoder::EncodeOptions {
-    use crate::codec::legacy::rar15_encoder::EncodeOptions;
+) -> crate::codec::legacy::rar15::encoder::EncodeOptions {
+    use crate::codec::legacy::rar15::encoder::EncodeOptions;
     match level {
         1 => EncodeOptions::new()
             .with_old_distance_tokens(false)
@@ -231,13 +231,13 @@ pub(super) fn encode_legacy_codec_member(
 ) -> RarResult<Vec<u8>> {
     match codec {
         LegacyCodec::Rar20 => Ok(
-            crate::codec::legacy::rar20_encoder::unpack20_encode_auto_with_options(
+            crate::codec::legacy::rar20::encoder::unpack20_encode_auto_with_options(
                 data,
                 legacy_rar20_options(level).with_threads(threads),
             )?,
         ),
         LegacyCodec::Rar15 => Ok(
-            crate::codec::legacy::rar15_encoder::Unpack15Encoder::with_options(
+            crate::codec::legacy::rar15::encoder::Unpack15Encoder::with_options(
                 legacy_rar15_options(level),
             )
             .encode_member(data)?,
@@ -260,12 +260,12 @@ fn build_legacy_solid_encoder(
     use crate::engine::LegacySolidEncoder;
     match codec {
         LegacyCodec::Rar20 => Ok(LegacySolidEncoder::Rar20(
-            crate::codec::legacy::rar20_encoder::Unpack20Encoder::with_options(
+            crate::codec::legacy::rar20::encoder::Unpack20Encoder::with_options(
                 legacy_rar20_options(level).with_threads(threads),
             ),
         )),
         LegacyCodec::Rar15 => Ok(LegacySolidEncoder::Rar15(Box::new(
-            crate::codec::legacy::rar15_encoder::Unpack15Encoder::with_options(
+            crate::codec::legacy::rar15::encoder::Unpack15Encoder::with_options(
                 legacy_rar15_options(level),
             ),
         ))),
@@ -314,7 +314,7 @@ fn clip_records(
 /// always beats: 10.7 s of its 28.9 s on the kernel image went to an encode
 /// whose result was never emitted.
 fn best_filter_candidate(data: &[u8], candidates: Vec<FilterRecords>) -> Option<FilterRecords> {
-    use crate::codec::legacy::rar29_encoder::{Unpack29Encoder, options_for_level};
+    use crate::codec::legacy::rar29::encoder::{Unpack29Encoder, options_for_level};
     if candidates.is_empty() {
         return None;
     }
@@ -371,7 +371,7 @@ fn rar29_filter_candidates(
     }
     if policy.delta == FilterMode::Forced {
         let channels = policy.delta_channels.unwrap_or_else(|| {
-            crate::codec::common::filters::auto_delta_filter_channels(data).unwrap_or(1)
+            crate::codec::primitives::filters::auto_delta_filter_channels(data).unwrap_or(1)
         });
         return vec![vec![(
             Rar29FilterKind::Delta {
@@ -394,7 +394,7 @@ fn rar29_filter_candidates(
         candidates.push(vec![(Rar29FilterKind::E8, 0..data.len())]);
     }
     if policy.delta == FilterMode::Auto
-        && let Some(channels) = crate::codec::common::filters::auto_delta_filter_channels(data)
+        && let Some(channels) = crate::codec::primitives::filters::auto_delta_filter_channels(data)
     {
         candidates.push(vec![(
             Rar29FilterKind::Delta {
@@ -403,7 +403,7 @@ fn rar29_filter_candidates(
             0..data.len(),
         )]);
     }
-    if let Some(channels) = crate::codec::common::filters::auto_audio_filter_channels(data) {
+    if let Some(channels) = crate::codec::primitives::filters::auto_audio_filter_channels(data) {
         candidates.push(vec![(Rar29FilterKind::Audio { channels }, 0..data.len())]);
     }
     candidates
@@ -458,7 +458,7 @@ pub(super) fn best_rar29_member(
     max_distance: usize,
     threads: usize,
 ) -> RarResult<Option<(Vec<u8>, u8)>> {
-    use crate::codec::legacy::rar29_encoder::{Unpack29Encoder, options_for_level};
+    use crate::codec::legacy::rar29::encoder::{Unpack29Encoder, options_for_level};
     if !(1..=5).contains(&level) {
         return Ok(None);
     }

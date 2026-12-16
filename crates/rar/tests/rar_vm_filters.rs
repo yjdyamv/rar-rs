@@ -6,7 +6,7 @@
 //! [`corpus::ppmd_vm_filter`]). The edge-case mutations that no release can
 //! write — a 64-channel delta record, a 32-bit encoded control word, an
 //! arbitrary VM program — are covered by unit tests next to the decoder
-//! (`crates/rar/src/codec/legacy/lz.rs`, `rar29_encoder.rs`, `rarvm.rs`).
+//! (`crates/rar/src/codec/legacy/lz.rs`, `rar29/encoder/mod.rs`, `rarvm.rs`).
 
 #[path = "support/mod.rs"]
 mod support;

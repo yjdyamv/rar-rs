@@ -7,9 +7,9 @@
 //! (2018), an independent BSD-2-Clause licensed implementation.
 //!
 //! License: BSD-2-Clause
-pub(crate) mod common;
 pub(crate) mod legacy;
-pub(crate) mod modern;
+pub mod lzss_huff;
+pub(crate) mod primitives;
 
 /// Serializes every test that toggles a process-global codec switch: the
 /// matchless fast path and the incompressibility screen. Two tests flipping
@@ -33,10 +33,6 @@ pub(crate) fn toggle_test_lock() -> &'static std::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| std::sync::Mutex::new(()))
 }
-
-// The public `codec::lzss_huff` path (used by the crate re-exports and
-// examples) is kept as a re-export alias.
-pub use modern::lzss_huff;
 
 // The supported codec API, also reachable one level down at `codec::lzss_huff`.
 // Everything else in that module is `pub(crate)` plumbing; the parallel entry

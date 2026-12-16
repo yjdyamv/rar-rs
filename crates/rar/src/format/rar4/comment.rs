@@ -77,9 +77,9 @@ pub(crate) fn build_legacy_comment_block(text: &[u8], unp_ver: u8) -> RarResult<
     }
     let unp_ver = unp_ver.min(20);
     let packed = if unp_ver < 20 {
-        crate::codec::legacy::rar15_encoder::unpack15_encode(text)?
+        crate::codec::legacy::rar15::encoder::unpack15_encode(text)?
     } else {
-        crate::codec::legacy::rar20_encoder::unpack20_encode_auto(text)?
+        crate::codec::legacy::rar20::encoder::unpack20_encode_auto(text)?
     };
     let head_size = LEGACY_COMMENT_HEAD_SIZE + packed.len();
     let head_size = u16::try_from(head_size).map_err(|_| {

@@ -103,7 +103,7 @@ pub(super) fn add_rar4_file_streaming(
         // a RAR 1.5 chain is position-derived, so a stored member must
         // leave the carried encoder exactly where it was.
         let mut legacy_encoder_to_commit: Option<
-            crate::codec::legacy::rar15_encoder::Unpack15Encoder,
+            crate::codec::legacy::rar15::encoder::Unpack15Encoder,
         > = None;
         {
             let codec = LegacyCodec::from_unp_ver(cx.write_ctx().solid.rar4_unp_ver);
@@ -124,11 +124,11 @@ pub(super) fn add_rar4_file_streaming(
             };
             if codec == Some(LegacyCodec::Rar20) && !solid_mode {
                 // RAR 2.x streams as a sequence of LZ blocks, one per window.
-                crate::codec::legacy::rar20_encoder::encode_member_windowed_streaming(
+                crate::codec::legacy::rar20::encoder::encode_member_windowed_streaming(
                     &mut source,
                     &mut counter,
                     legacy_rar20_options(level),
-                    crate::codec::legacy::rar20_encoder::RAR20_STREAM_WINDOW,
+                    crate::codec::legacy::rar20::encoder::RAR20_STREAM_WINDOW,
                     Some(&mut report),
                 )?;
             } else if codec == Some(LegacyCodec::Rar15) {
@@ -137,7 +137,7 @@ pub(super) fn add_rar4_file_streaming(
                 // with the bit stream continuing across chunk boundaries.
                 // A solid run clones the carried encoder for the trial and
                 // commits it after the size check below.
-                use crate::codec::legacy::rar15_encoder::Unpack15Encoder;
+                use crate::codec::legacy::rar15::encoder::Unpack15Encoder;
                 let mut encoder = if solid_mode {
                     match cx.write_ctx().solid.legacy_encoder.as_ref() {
                         Some(crate::engine::LegacySolidEncoder::Rar15(encoder)) => {
@@ -153,14 +153,14 @@ pub(super) fn add_rar4_file_streaming(
                     legacy_encoder_to_commit = Some(encoder);
                 }
             } else {
-                let options = crate::codec::legacy::rar29_encoder::options_for_level(level);
+                let options = crate::codec::legacy::rar29::encoder::options_for_level(level);
                 if solid_mode {
                     let encoder = cx
                         .write_ctx_mut()
                         .solid
                         .rar4_encoder
                         .get_or_insert_with(|| {
-                            crate::codec::legacy::rar29_encoder::Unpack29Encoder::with_options(
+                            crate::codec::legacy::rar29::encoder::Unpack29Encoder::with_options(
                                 options,
                             )
                         });
@@ -171,7 +171,7 @@ pub(super) fn add_rar4_file_streaming(
                     )?;
                 } else {
                     let mut encoder =
-                        crate::codec::legacy::rar29_encoder::Unpack29Encoder::with_options(options);
+                        crate::codec::legacy::rar29::encoder::Unpack29Encoder::with_options(options);
                     encoder.encode_member_streaming(
                         &mut source,
                         &mut counter,

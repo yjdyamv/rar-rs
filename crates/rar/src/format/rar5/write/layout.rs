@@ -1,6 +1,6 @@
 //! Dictionary sizing (write-side layout policy): WinRAR-compatible `-md`
 //! semantics. The STORE fallback probe itself lives in
-//! [`crate::codec::common::incompressible`] so that the codec entry points
+//! [`crate::codec::primitives::incompressible`] so that the codec entry points
 //! can apply it to bare `encode` calls too.
 #![deny(clippy::cast_possible_truncation)] // the `-md` dictionary caps are u64; a 32-bit `usize` must not truncate them
 
@@ -10,7 +10,7 @@ use std::path::Path;
 
 use crate::error::{RarError, RarResult};
 
-pub(crate) use crate::codec::common::incompressible::{
+pub(crate) use crate::codec::primitives::incompressible::{
     SAMPLE_PROBE_HEAD, sample_is_incompressible, sample_is_incompressible_stream,
 };
 
