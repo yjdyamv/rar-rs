@@ -3,7 +3,7 @@
 //! `rar ch` on a volume set with a missing part must not decode the set: it
 //! rewrites only the addressed file, copying every block that already exists
 //! and touching nothing else. RAR4 has such a path
-//! (`crate::archive::rar4_edit::engine::apply_multivolume_edits`); this module
+//! (`crate::archive::edit::rar4::transaction::apply_multivolume_edits`); this module
 //! is its RAR5 counterpart for the archive comment (`CMT`).
 //!
 //! The comment goes immediately after the main archive header, which is where

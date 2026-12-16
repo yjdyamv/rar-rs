@@ -10,7 +10,7 @@
 
 use crate::error::{RarError, RarResult};
 
-use super::RarArchive;
+use crate::archive::RarArchive;
 
 impl RarArchive {
     /// Write one RAR4 member from in-memory bytes. In-crate test helper for
