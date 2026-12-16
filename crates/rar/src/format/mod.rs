@@ -7,8 +7,8 @@
 // feature); wire-level helpers needed outside the crate are re-exported
 // through `wire`, and the remaining constants/helpers stay crate-internal.
 
+pub(crate) mod dispatch;
+pub(crate) mod legacy_names;
 pub mod rar13;
 pub mod rar4;
 pub mod rar5;
-pub(crate) mod dispatch;
-pub(crate) mod legacy_names;

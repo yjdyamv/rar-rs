@@ -115,7 +115,8 @@ pub(crate) fn decode_member_bytes_to(
     }
     // A truncated stored member (see `decode_member_bytes_to_inner`) cannot reach
     // the declared size; the checksum comparison that follows reports it.
-    let stored = super::super::is_stored(hdr.comp_method) && hdr.flags & super::super::FHD_PASSWORD as u64 == 0;
+    let stored = super::super::is_stored(hdr.comp_method)
+        && hdr.flags & super::super::FHD_PASSWORD as u64 == 0;
     let truncated = stored
         && hdr.packed_size < hdr.unpacked_size
         && chunks

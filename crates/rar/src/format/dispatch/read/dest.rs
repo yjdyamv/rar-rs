@@ -132,9 +132,7 @@ pub(crate) fn extract_member_streams(
 ) -> RarResult<()> {
     #[cfg(windows)]
     {
-        for (name, data) in
-            crate::format::rar5::read::decode::read_member_streams(cx, idx, spec)?
-        {
+        for (name, data) in crate::format::rar5::read::decode::read_member_streams(cx, idx, spec)? {
             windows::write_stream(dest_path, &name, &data)?;
         }
     }

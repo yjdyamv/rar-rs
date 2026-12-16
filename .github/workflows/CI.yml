@@ -340,15 +340,16 @@ jobs:
         # policy that silently behaved like `Abort` reached main. The ungated
         # build is still compiled, by the clippy matrix in `check`.
         #
-        # The CLI targets are the two binaries' unit tests, `cli_behavior` (the
-        # WinRAR switch contract, hermetic: temp dirs plus the
-        # `CARGO_BIN_EXE_*` binaries this step builds) and `volume_bare_name`
-        # (a Unix-only regression that no CI step ran). The official-tool
-        # interop is no longer here — it is `test-interop` — so these suites are
-        # the hermetic smoke that must stay fast and deterministic.
+        # The CLI targets are the two binaries' unit tests and `cli_behavior`
+        # (the WinRAR switch contract, hermetic: temp dirs plus the
+        # `CARGO_BIN_EXE_*` binaries this step builds, including the
+        # bare-relative-name regression that only surfaced on Unix). The
+        # official-tool interop is no longer here — it is `test-interop` — so
+        # these suites are the hermetic smoke that must stay fast and
+        # deterministic.
         run: |
           cargo test -p rar-rs --all-features --locked
-          cargo test -p rar-cli --locked --bins --test cli_behavior --test volume_bare_name
+          cargo test -p rar-cli --locked --bins --test cli_behavior
           cargo test -p rar-rs-napi --lib --locked
       - name: Cargo test (generated legacy corpus, scalar features)
         # The generated-archive suites check the decoders against archives the
@@ -540,9 +541,9 @@ jobs:
         # and integration tests, not in the generated archives.
         run: cargo test -p rar-rs --all-features --locked --target i686-unknown-linux-gnu
       - name: Cargo test (rar-cli hermetic suites, i686)
-        # `test`'s second command: the CLI switch contract and the Unix-only
-        # `volume_bare_name` regression, now at the 32-bit word size too.
-        run: cargo test -p rar-cli --locked --bins --test cli_behavior --test volume_bare_name --target i686-unknown-linux-gnu
+        # `test`'s second command: the CLI switch contract, including the
+        # Unix-only bare-relative-name regression, now at the 32-bit word size.
+        run: cargo test -p rar-cli --locked --bins --test cli_behavior --target i686-unknown-linux-gnu
       - name: Cargo test (rar-rs-napi lib, i686)
         # `test`'s third command: the binding's public error contract at 32 bits.
         run: cargo test -p rar-rs-napi --lib --locked --target i686-unknown-linux-gnu
@@ -780,7 +781,7 @@ jobs:
         # one's success — a red `cli_behavior` passed green. One command per
         # step keeps the default shell honest and names the failing suite in
         # the run's step list.
-        run: cargo test -p rar-cli --locked --bins --test cli_behavior --test volume_bare_name
+        run: cargo test -p rar-cli --locked --bins --test cli_behavior
       - name: Cargo test (binding unit tests)
         # The binding's `error.rs`/`guard.rs` tests pin the public error
         # contract (code + status + marker prefix); clippy only compiles them.

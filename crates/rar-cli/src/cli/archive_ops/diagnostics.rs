@@ -88,7 +88,9 @@ pub fn report_truncated_service(
         // expected to continue the line.
         crate::cli::conout::print_stderr(format_args!("Truncated at the service block: {name}"));
     } else {
-        crate::cli::conout::print_stderr(format_args!("Truncated at the service block: {name}\r\n"));
+        crate::cli::conout::print_stderr(format_args!(
+            "Truncated at the service block: {name}\r\n"
+        ));
     }
     1
 }
@@ -174,7 +176,9 @@ pub fn report_damage(rar: &ArchiveReader, diagnostics: &mut ArchiveDiagnostics) 
     let last = damaged.len().saturating_sub(1);
     for (index, name) in damaged.iter().enumerate() {
         if index < last {
-            crate::cli::conout::print_stderr(format_args!("{name} - the file header is corrupt\r\n"));
+            crate::cli::conout::print_stderr(format_args!(
+                "{name} - the file header is corrupt\r\n"
+            ));
         } else {
             crate::cli::conout::print_stderr(format_args!("{name} - the file header is corrupt"));
         }

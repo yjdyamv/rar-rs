@@ -209,7 +209,10 @@ pub(crate) fn apply_multivolume_edits(
             .iter()
             .map(|(_, final_path)| final_path.clone())
             .collect();
-        match crate::recovery::volumes::rar4::build_recovery_volumes_for_set(&volumes, existing_revs.len()) {
+        match crate::recovery::volumes::rar4::build_recovery_volumes_for_set(
+            &volumes,
+            existing_revs.len(),
+        ) {
             Ok(written) => {
                 // Parity files whose name shape or counts changed are retired
                 // in the same step, so no stale sibling is left behind (the
@@ -516,7 +519,8 @@ pub(crate) fn edit_rar4(
                 None,
             );
         }
-        let (rename_map, _) = crate::archive::edit::rename::build_rename_map(&archive.entries, renames)?;
+        let (rename_map, _) =
+            crate::archive::edit::rename::build_rename_map(&archive.entries, renames)?;
         return apply_multivolume_edits(archive, &rename_map, comment, true);
     }
 

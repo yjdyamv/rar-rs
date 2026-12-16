@@ -6,9 +6,9 @@ use crate::edit::open_editor_or;
 use crate::error;
 use crate::error::CliError;
 use crate::error::CliResult;
-use rar_cli::info;
 use crate::output;
 use crate::runtime::CliContext;
+use rar_cli::info;
 
 /// Lock the archive (like `rar k`).
 pub(crate) fn cmd_lock(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {

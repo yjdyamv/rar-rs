@@ -1,12 +1,12 @@
 //! `rar x` / `rar e` / `rar p` — extraction and printing.
 
+use crate::archive_ops;
 use crate::args::{ExtractArgs, PrintArgs};
-use crate::parse;
 use crate::error;
 use crate::error::CliResult;
-use rar_cli::info;
-use crate::archive_ops;
+use crate::parse;
 use crate::runtime::CliContext;
+use rar_cli::info;
 
 /// Print a member to stdout (like `rar p`).
 pub(crate) fn cmd_print(args: &PrintArgs, ctx: &mut CliContext) -> CliResult<()> {
@@ -142,7 +142,8 @@ fn extract_archive(
     let mut rar = opened.reader;
     archive_ops::report_damage(&rar, &mut ctx.diagnostics);
     archive_ops::report_truncated_catalog(&rar, &mut ctx.diagnostics);
-    let service_truncated = archive_ops::report_truncated_service(&rar, false, &mut ctx.diagnostics) > 0;
+    let service_truncated =
+        archive_ops::report_truncated_service(&rar, false, &mut ctx.diagnostics) > 0;
     if !args.stdout {
         crate::progress::begin("Extracting", &format!("Extracting from {}", args.archive));
     }

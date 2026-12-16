@@ -492,8 +492,11 @@ fn recovery_install_paths(
     if revs.is_empty() {
         return Ok(Vec::new());
     }
-    let names =
-        crate::recovery::volumes::rar4::canonical_recovery_names(final_base, revs, Some(part_width))?;
+    let names = crate::recovery::volumes::rar4::canonical_recovery_names(
+        final_base,
+        revs,
+        Some(part_width),
+    )?;
     Ok(revs
         .iter()
         .zip(names)

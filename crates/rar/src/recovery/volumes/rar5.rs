@@ -5,9 +5,9 @@
 //! recovery record (WinRAR's `-rv` switch). Each `.rev` file protects the
 //! whole volume set; up to `NR` missing/corrupt volumes can be rebuilt.
 
-use crate::recovery::inline::rar5::encode_parity_shards;
 use crate::error::{RarError, RarResult};
 use crate::io::read_up_to;
+use crate::recovery::inline::rar5::encode_parity_shards;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -307,7 +307,11 @@ fn rebuild_missing_volumes_chunked(
 
     // Legacy RAR 1.5–4.x sets use their own recovery-volume codec.
     if crate::recovery::volumes::rar4::is_legacy_rev_set(first_volume)? {
-        return crate::recovery::volumes::rar4::rebuild_missing_volumes(first_volume, cancel, progress);
+        return crate::recovery::volumes::rar4::rebuild_missing_volumes(
+            first_volume,
+            cancel,
+            progress,
+        );
     }
 
     ensure_rar5_volume_set(first_volume)?;
@@ -597,7 +601,10 @@ fn build_recovery_volumes_for_set_chunked(
     }
     // Legacy RAR 1.5–4.x sets use their own recovery-volume codec.
     if crate::recovery::volumes::rar4::is_legacy_rev_set(&volume_paths[0])? {
-        return crate::recovery::volumes::rar4::build_recovery_volumes_for_set(volume_paths, rec_count);
+        return crate::recovery::volumes::rar4::build_recovery_volumes_for_set(
+            volume_paths,
+            rec_count,
+        );
     }
     ensure_rar5_volume_set(&volume_paths[0])?;
     if nd > 65535 {

@@ -105,8 +105,7 @@ pub(crate) fn decode_solid_through_to(
         // and codec state forward instead of rejecting the archive.
         // `-mdx` still bounds the declared size via `member_dict_window`.
         if entry.header.comp_method != COMP_METHOD_STORE {
-            let member_window =
-                crate::format::rar5::read::decode::member_dict_window(cx, i, spec)?;
+            let member_window = crate::format::rar5::read::decode::member_dict_window(cx, i, spec)?;
             let state = cx.read_ctx_mut().solid_state.as_mut().unwrap();
             if member_window > state.window_capacity() {
                 state.grow_window(member_window);

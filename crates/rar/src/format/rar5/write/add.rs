@@ -21,14 +21,14 @@ use crate::engine::Engine;
 use crate::engine::MemberPlan;
 use crate::engine::{EntryMetadata, Mode, STREAM_COMPRESS_THRESHOLD};
 use crate::error::{RarError, RarResult};
+use crate::format::dispatch::entry_view::{REDIR_HARDLINK, REDIR_WINDOWS_JUNCTION};
+use crate::format::dispatch::write::archive_name_from_path;
 use crate::format::rar5::headers::{
     file_time_extra_record, file_time_extra_record_windows, redirect_extra_bytes,
 };
 use crate::format::rar5::{
     COMP_METHOD_STORE, FILE_FLAG_CRC32, FILE_FLAG_DIRECTORY, FILE_FLAG_TIME_UNIX, level_to_method,
 };
-use crate::format::dispatch::entry_view::{REDIR_HARDLINK, REDIR_WINDOWS_JUNCTION};
-use crate::format::dispatch::write::archive_name_from_path;
 use crate::model::FileHeader;
 
 use filters::{solid_dict_params, try_auto_filters, try_solid_filters};

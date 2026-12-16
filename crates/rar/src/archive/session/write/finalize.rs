@@ -56,9 +56,10 @@ impl RarArchive {
         let Some(percent) = self.recovery_percent else {
             return 0;
         };
-        let Ok(payload) =
-            crate::recovery::inline::rar5::inline_recovery_payload_len(prefix_len, u64::from(percent))
-        else {
+        let Ok(payload) = crate::recovery::inline::rar5::inline_recovery_payload_len(
+            prefix_len,
+            u64::from(percent),
+        ) else {
             return 0;
         };
         let hdr = crate::format::rar5::headers::build_service_block(

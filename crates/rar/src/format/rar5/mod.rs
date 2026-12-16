@@ -17,10 +17,10 @@
 //! ```
 
 pub mod blake2sp;
-pub(crate) mod read;
 #[doc(hidden)]
 pub mod headers;
 pub(crate) mod payload;
+pub(crate) mod read;
 pub(crate) mod sfx;
 pub(crate) mod splice;
 

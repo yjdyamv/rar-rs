@@ -93,9 +93,12 @@ fn generic_placeholder_stems_stay_retired() {
                 | "shell.rs"
                 | "engine.rs"
         );
-        let banned_path = rel
-            .split('/')
-            .any(|part| matches!(part, "shared" | "rar50" | "rev50" | "rev3" | "rar30" | "parity2"));
+        let banned_path = rel.split('/').any(|part| {
+            matches!(
+                part,
+                "shared" | "rar50" | "rev50" | "rev3" | "rar30" | "parity2"
+            )
+        });
         if banned_file || banned_path {
             offenders.push(rel);
         }
@@ -112,7 +115,10 @@ fn format_families_have_symmetric_entry_files() {
     for family in ["rar13", "rar4", "rar5"] {
         let dir = root.join(family);
         assert!(dir.join("mod.rs").is_file(), "{family}/mod.rs missing");
-        assert!(dir.join("policy.rs").is_file(), "{family}/policy.rs missing");
+        assert!(
+            dir.join("policy.rs").is_file(),
+            "{family}/policy.rs missing"
+        );
         let read_ok = dir.join("read.rs").is_file() || dir.join("read/mod.rs").is_file();
         let write_ok = dir.join("write.rs").is_file() || dir.join("write/mod.rs").is_file();
         assert!(read_ok, "{family} needs read.rs or read/mod.rs");

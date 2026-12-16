@@ -1099,7 +1099,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `cannot update the lock file … because --locked was passed`；而不带 `--locked`
   的本地检查会**静默重写**那把锁——本地绿、CI 红，正是这么发生的。
 - **测试不在主 CI 里跑**：CI 的确定性 smoke 只跑库 `--all-features` 与 CLI
-  `--bins --test cli_behavior --test volume_bare_name`；**生成套件例外**——两个
+  `--bins --test cli_behavior`；**生成套件例外**——两个
   job 都先 `python3 scripts/fetch_winrar.py` 拉官方工具再跑它们（Windows 带
   `SA_REQUIRE_WINRAR=1`，Linux 因 2.90/3.00 无 Linux 版而允许自跳）。JS/WASI
   绑定套件仍是本地闸门。**改行为后本地必须自己跑受影响套件**——0.12.0 曾带着

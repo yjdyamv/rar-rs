@@ -5,8 +5,8 @@ extern crate rar_cli;
 
 #[allow(unused_imports)]
 use rar_cli::cli::{
-    attrs, charset, conout, error, input, listfile, name_policy, output, parse, password,
-    archive_ops, priority, progress, recycle, runtime, secret, selector, time,
+    archive_ops, attrs, charset, conout, error, input, listfile, name_policy, output, parse,
+    password, priority, progress, recycle, runtime, secret, selector, time,
 };
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -348,23 +348,27 @@ fn run_inner(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> 
             args.archive = archive.to_string();
             cmd_extract(&args, false, &extract_ctx, ctx)
         }),
-        Command::ExtractFlat(args) => archive_ops::for_each_matched_archive(&args.archive, |archive| {
-            let mut args = args.clone();
-            args.archive = archive.to_string();
-            cmd_extract(&args, true, &extract_ctx, ctx)
-        }),
-        Command::List(args) => archive_ops::for_each_matched_archive_lenient(&args.archive, |archive| {
-            let mut args = args.clone();
-            args.archive = archive.to_string();
-            cmd_list(
-                &args,
-                password,
-                &cli.misc,
-                false,
-                archive_ops::ServiceListing::default(),
-                ctx,
-            )
-        }),
+        Command::ExtractFlat(args) => {
+            archive_ops::for_each_matched_archive(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                cmd_extract(&args, true, &extract_ctx, ctx)
+            })
+        }
+        Command::List(args) => {
+            archive_ops::for_each_matched_archive_lenient(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                cmd_list(
+                    &args,
+                    password,
+                    &cli.misc,
+                    false,
+                    archive_ops::ServiceListing::default(),
+                    ctx,
+                )
+            })
+        }
         Command::VerboseList(args) => {
             archive_ops::for_each_matched_archive_lenient(&args.archive, |archive| {
                 let mut args = args.clone();

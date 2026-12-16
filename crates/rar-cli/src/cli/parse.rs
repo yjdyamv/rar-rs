@@ -1091,7 +1091,9 @@ pub fn mark_web(spec: Option<&str>) -> Result<Option<rar_rs::MarkOfTheWeb>, Stri
 /// `-ver[n]` selection (see [`crate::cli::archive_ops::VersionSelection`]): absent = the
 /// current version only, bare `-ver` = every version (`name;N` kept in the
 /// output name), `-verN` = version `N` only under the plain name (WinRAR).
-pub fn version_selection(spec: Option<&str>) -> Result<crate::cli::archive_ops::VersionSelection, String> {
+pub fn version_selection(
+    spec: Option<&str>,
+) -> Result<crate::cli::archive_ops::VersionSelection, String> {
     match spec {
         None => Ok(crate::cli::archive_ops::VersionSelection::Current),
         Some("") => Ok(crate::cli::archive_ops::VersionSelection::All),

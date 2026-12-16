@@ -5,8 +5,8 @@ extern crate rar_cli;
 
 #[allow(unused_imports)]
 use rar_cli::cli::{
-    attrs, charset, conout, error, input, listfile, name_policy, output, parse, password,
-    archive_ops, priority, progress, recycle, runtime, secret, selector, time,
+    archive_ops, attrs, charset, conout, error, input, listfile, name_policy, output, parse,
+    password, priority, progress, recycle, runtime, secret, selector, time,
 };
 
 mod args;
@@ -147,7 +147,8 @@ fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliRes
     }
     match cli.command {
         Command::Create(args) => {
-            if let Some(refused) = archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Create)
+            if let Some(refused) =
+                archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Create)
             {
                 return refused;
             }
@@ -164,52 +165,66 @@ fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliRes
             }
         }
         Command::Update(args) => {
-            if let Some(refused) = archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Create)
+            if let Some(refused) =
+                archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Create)
             {
                 return refused;
             }
             update::cmd_update(&args, misc, ctx).map_err(|e| e.at_site(FailureSite::OpenCreate))
         }
         Command::Freshen(args) => {
-            if let Some(refused) = archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Create)
+            if let Some(refused) =
+                archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Create)
             {
                 return refused;
             }
             update::cmd_freshen(&args, misc, ctx).map_err(|e| e.at_site(FailureSite::OpenCreate))
         }
         Command::Move(args) => {
-            if let Some(refused) = archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Open) {
+            if let Some(refused) =
+                archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Open)
+            {
                 return refused;
             }
             edit::cmd_move(&args, misc, false, ctx)
         }
         Command::MoveFiles(args) => {
-            if let Some(refused) = archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Open) {
+            if let Some(refused) =
+                archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Open)
+            {
                 return refused;
             }
             edit::cmd_move(&args, misc, true, ctx)
         }
         Command::Delete(args) => {
-            if let Some(refused) = archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Open) {
+            if let Some(refused) =
+                archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Open)
+            {
                 return refused;
             }
             edit::cmd_delete(&args, misc, ctx)
         }
         Command::Rename(args) => {
-            if let Some(refused) = archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Open) {
+            if let Some(refused) =
+                archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Open)
+            {
                 return refused;
             }
             edit::cmd_rename(&args, ctx)
         }
         Command::Change(args) => {
-            if let Some(refused) = archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Warn) {
+            if let Some(refused) =
+                archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Warn)
+            {
                 return refused;
             }
             edit::cmd_change(&args, misc, cli.yes, ctx)
         }
         Command::Lock(args) => recovery::cmd_lock(&args, ctx),
         Command::Recovery(args) => {
-            if let Some(refused) = archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Warn) {
+            if let Some(refused) =
+                archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Warn)
+            {
                 return refused;
             }
             recovery::cmd_rr(&args, ctx)
@@ -220,19 +235,25 @@ fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliRes
         Command::Sfx(args) => sfx::cmd_sfx(&args, cli.yes),
         Command::SfxStrip(args) => sfx::cmd_sfx_strip(&args),
         Command::CommentSet(args) => {
-            if let Some(refused) = archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Warn) {
+            if let Some(refused) =
+                archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Warn)
+            {
                 return refused;
             }
             comment::cmd_comment_set(&args, misc, ctx)
         }
         Command::CommentWrite(args) => {
-            if let Some(refused) = archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Warn) {
+            if let Some(refused) =
+                archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Warn)
+            {
                 return refused;
             }
             comment::cmd_comment_write(&args, ctx)
         }
         Command::CommentFileSet(args) => {
-            if let Some(refused) = archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Warn) {
+            if let Some(refused) =
+                archive_ops::read_only_guard(&args.archive, archive_ops::ReadOnlyFamily::Warn)
+            {
                 return refused;
             }
             comment::cmd_file_comment_set(&args, misc, ctx)
@@ -247,11 +268,13 @@ fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliRes
             args.archive = archive.to_string();
             extract::cmd_extract(&args, misc, cli.yes, ctx)
         }),
-        Command::ExtractFlat(args) => archive_ops::for_each_matched_archive(&args.archive, |archive| {
-            let mut args = args.clone();
-            args.archive = archive.to_string();
-            extract::cmd_extract_flat(&args, misc, cli.yes, ctx)
-        }),
+        Command::ExtractFlat(args) => {
+            archive_ops::for_each_matched_archive(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                extract::cmd_extract_flat(&args, misc, cli.yes, ctx)
+            })
+        }
         Command::Test(args) => archive_ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
@@ -272,19 +295,21 @@ fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliRes
                 )
             })
         }
-        Command::List(args) => archive_ops::for_each_matched_archive_lenient(&args.archive, |archive| {
-            let mut args = args.clone();
-            args.archive = archive.to_string();
-            list::cmd_list(
-                &args,
-                misc,
-                archive_ops::ServiceListing {
-                    streams: has_a,
-                    eof_marker: false,
-                },
-                ctx,
-            )
-        }),
+        Command::List(args) => {
+            archive_ops::for_each_matched_archive_lenient(&args.archive, |archive| {
+                let mut args = args.clone();
+                args.archive = archive.to_string();
+                list::cmd_list(
+                    &args,
+                    misc,
+                    archive_ops::ServiceListing {
+                        streams: has_a,
+                        eof_marker: false,
+                    },
+                    ctx,
+                )
+            })
+        }
         Command::ListBare(args) => {
             archive_ops::for_each_matched_archive_lenient(&args.archive, |archive| {
                 let mut args = args.clone();

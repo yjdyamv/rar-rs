@@ -10,21 +10,21 @@
 //! bounded-memory large-member path and `batch` the parallel batch (feature
 //! `parallel`).
 
+pub(crate) mod add;
 #[cfg(feature = "parallel")]
 pub(crate) mod batch;
 mod cbc;
 pub(crate) mod emit;
 pub(crate) mod encode;
-pub(crate) mod add;
 pub(crate) mod stream;
 
 use crate::error::{RarError, RarResult};
+use crate::format::dispatch::dos_time::epoch_to_local_civil;
+use crate::format::dispatch::legacy_checksum::header_crc16;
 pub(crate) use crate::format::rar4::comment::build_member_comment_block;
 use crate::format::rar4::{
     COMM_HEAD, ENDARC_HEAD, FHD_UNICODE, FILE_HEAD, LONG_BLOCK, MAIN_HEAD, RAR4_METHOD_STORE,
 };
-use crate::format::dispatch::legacy_checksum::header_crc16;
-use crate::format::dispatch::dos_time::epoch_to_local_civil;
 
 /// Fixed main header size (CRC + type + flags + size + 2 reserved fields).
 const MAIN_HEADER_SIZE: u16 = 13;
@@ -657,8 +657,8 @@ const DIRECTORY_WINDOW_BITS: u16 = 0x00E0;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::rar4::RAR4_METHOD_STORE;
     use crate::format::dispatch::dos_time::local_civil_to_epoch;
+    use crate::format::rar4::RAR4_METHOD_STORE;
 
     #[test]
     fn signature_is_correct_length() {

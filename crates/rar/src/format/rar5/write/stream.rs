@@ -9,16 +9,16 @@ use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 
-use super::emit::SplitPhase;
 use super::cipher::payload_stream;
+use super::emit::SplitPhase;
 use crate::codec::lzss_huff;
 use crate::crypto;
 use crate::engine::Engine;
 use crate::engine::EntryMetadata;
 use crate::engine::MemberPlan;
 use crate::error::{RarError, RarResult};
-use crate::format::rar5::{COMP_METHOD_STORE, FILE_FLAG_CRC32, FILE_FLAG_TIME_UNIX};
 use crate::format::dispatch::io_adapters::{CountingWriter, CrcSink, ProgressWriter, SpillGuard};
+use crate::format::rar5::{COMP_METHOD_STORE, FILE_FLAG_CRC32, FILE_FLAG_TIME_UNIX};
 use crate::model::{DataChunk, FileHeader};
 use crate::options::FilterMode;
 

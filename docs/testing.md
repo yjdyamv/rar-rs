@@ -22,7 +22,7 @@ slow. It is a local convenience only.
 
 **This is the main gate.** CI runs a deterministic **smoke** subset in the
 `test` job — `cargo test -p rar-rs --all-features --locked`, the rar-cli
-hermetic targets (`--bins --test cli_behavior --test volume_bare_name`), and
+hermetic targets (`--bins --test cli_behavior`), and
 `cargo test -p rar-rs-napi --lib` — with no official-tool interop and no JS/WASI
 binding suite. The interop suites have their own jobs that fetch the official
 builds and set `SA_REQUIRE_OFFICIAL=1` so they execute instead of self-skipping;
@@ -36,9 +36,10 @@ the job graph itself — every job, what it may prove and what it costs — is
   executed — which is how a dead progress tracker and a `Collect` policy that
   silently behaved like `Abort` reached main.
 - **The hermetic CLI targets are named explicitly.** `--bins` covers only the
-  unit tests inside the binaries, so `cli_behavior` (the WinRAR switch contract)
-  and `volume_bare_name` (a regression that only surfaced on Unix) are listed by
-  name, so a new hermetic suite cannot silently stay out of CI.
+  unit tests inside the binaries, so `cli_behavior` (the WinRAR switch
+  contract, including the bare-relative-name regression that only surfaced on
+  Unix) is listed by name, so a new hermetic suite cannot silently stay out of
+  CI.
 
 The JS/WASI binding suites stay local on purpose: a red run must mean a
 compile/lint/test-fact failure, not a flake (the WASI suite once blocked a

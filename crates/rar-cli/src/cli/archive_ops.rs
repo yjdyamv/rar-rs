@@ -63,10 +63,7 @@ pub enum ReadOnlyFamily {
 /// set. Without this `d` deleted the archive outright on Windows - unlinking
 /// ignores the attribute that `replace_file` respects.
 #[allow(dead_code)]
-pub fn read_only_guard(
-    path: impl AsRef<Path>,
-    family: ReadOnlyFamily,
-) -> Option<CliResult<()>> {
+pub fn read_only_guard(path: impl AsRef<Path>, family: ReadOnlyFamily) -> Option<CliResult<()>> {
     let path = path.as_ref();
     let metadata = std::fs::metadata(path).ok()?;
     if !path.is_file() || !metadata.permissions().readonly() {
@@ -115,7 +112,10 @@ pub fn volume_is_rar5(path: &Path) -> bool {
 
 /// Format failures read `Bad archive <name>` like WinRAR; everything else
 /// keeps the library's message and its own exit code.
-fn bad_archive_error(path: &Path, error: crate::cli::error::CliError) -> crate::cli::error::CliError {
+fn bad_archive_error(
+    path: &Path,
+    error: crate::cli::error::CliError,
+) -> crate::cli::error::CliError {
     // A member whose data needs a volume that is not there is not a bad
     // archive: official tools name the absent part, the member it breaks, and
     // exit 6 (measured on 6.23 and 7.23 for RAR5 and RAR4, last part and

@@ -4,13 +4,13 @@ use crate::args::FilesArgs;
 use crate::args::archive_version;
 use crate::args::resolve_dict_switch;
 use crate::args::{ChangeArgs, DeleteArgs, RenameArgs};
-use crate::parse;
 use crate::error::CliError;
 use crate::error::CliResult;
-use rar_cli::info;
 use crate::name_policy::arg_to_name;
+use crate::parse;
 use crate::runtime::CliContext;
 use crate::time;
+use rar_cli::info;
 /// Open a [`rar_rs::ArchiveEditor`] for the CLI, honoring the password switch.
 /// Errors keep their library category, so a wrong password or a locked
 /// archive reaches the caller as exit 11 / 4 instead of a generic fatal 2.

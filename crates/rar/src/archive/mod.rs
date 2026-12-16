@@ -33,9 +33,9 @@ pub use edit::volume_comment::{set_volume_comment, set_volume_comment_with_passw
 pub use facade::{
     AppendOptions, ArchiveEditor, ArchiveHealth, ArchiveInfo, ArchiveOrigin, ArchiveReader,
     ArchiveWriter, CompressionLevel, EditOp, EditOptions, EditPlan, EditReport, Entries, Entry,
-    EntryId, EntryMatches, EntryWriteOptions, OpenOptions, RecoveryRecord,
-    RedirectMember, SalvageOptions, ScanStrategy, SolidMode, ThreadCount, VerificationFailure,
-    VerificationReport, WriteEntry, WriteReport, WriterOptions,
+    EntryId, EntryMatches, EntryWriteOptions, OpenOptions, RecoveryRecord, RedirectMember,
+    SalvageOptions, ScanStrategy, SolidMode, ThreadCount, VerificationFailure, VerificationReport,
+    WriteEntry, WriteReport, WriterOptions,
 };
 pub use reconstruct::{ReconstructReport, reconstruct_archive, reconstruct_archive_with};
 

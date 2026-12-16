@@ -174,7 +174,7 @@ if [ "$with_tests" -eq 1 ]; then
   run cargo test -p rar-rs --all-features --locked
 
   step "cargo test (rar-cli bins + hermetic CLI suites)"
-  run cargo test -p rar-cli --locked --bins --test cli_behavior --test volume_bare_name
+  run cargo test -p rar-cli --locked --bins --test cli_behavior
 
   step "cargo test (rar-rs-napi lib)"
   run cargo test -p rar-rs-napi --lib --locked

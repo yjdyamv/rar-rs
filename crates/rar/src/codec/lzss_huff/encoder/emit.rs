@@ -13,7 +13,9 @@ use super::super::{
     MAX_CODE_LENGTH, NIBBLE_ESCAPE, SYM_CACHE_BASE, SYM_FILTER, SYM_MATCH_BASE, SYM_REPEAT,
 };
 use crate::codec::primitives::bitstream::BitWriter;
-use crate::codec::primitives::huffman::{EncodeTable, build_code_lengths_from_freqs, encode_symbol};
+use crate::codec::primitives::huffman::{
+    EncodeTable, build_code_lengths_from_freqs, encode_symbol,
+};
 use crate::version::ArchiveVersion;
 
 // ── Block encoding ─────────────────────────────────────────────────────────

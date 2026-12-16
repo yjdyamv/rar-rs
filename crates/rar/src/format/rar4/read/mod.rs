@@ -378,7 +378,9 @@ fn rar4_decode_member(
 /// (same rule the codec-level errors follow via `read::map_codec_error`).
 fn rar4_verify_crc(hdr: &FileHeader, data: &[u8]) -> RarResult<()> {
     let actual = if hdr.uses_rar13_checksum() {
-        u32::from(crate::format::dispatch::legacy_checksum::rolling_sum_u16(data))
+        u32::from(crate::format::dispatch::legacy_checksum::rolling_sum_u16(
+            data,
+        ))
     } else {
         super::member_crc(data)
     };

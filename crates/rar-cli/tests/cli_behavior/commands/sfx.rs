@@ -516,4 +516,3 @@ fn cli_sfx_stub_overwrite_prompt() {
         (Some(0), b"OLD".to_vec())
     );
 }
-

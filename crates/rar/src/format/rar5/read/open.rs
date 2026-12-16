@@ -5,6 +5,9 @@ use std::io::{Read, Seek, SeekFrom};
 
 use crate::engine::{Engine, EntryMetadata, StreamRecord};
 use crate::error::{RarError, RarResult};
+use crate::format::dispatch::read::{
+    MAX_CATALOG_ENTRIES, MAX_MEMBER_CHUNKS, check_chunk_cap, check_entry_cap,
+};
 use crate::format::rar5::headers::{
     ArchiveHeader, BlockMeta, RawBlock, parse_service_block_name, quick_open,
 };
@@ -12,9 +15,6 @@ use crate::format::rar5::{
     BLOCK_FLAG_DATA_CONTINUE_TO, BLOCK_FLAG_DATA_CONTINUES, BLOCK_TYPE_ARCHIVE_HEADER,
     BLOCK_TYPE_ENCRYPT_HEADER, BLOCK_TYPE_END_ARCHIVE, BLOCK_TYPE_FILE_HEADER,
     BLOCK_TYPE_SERVICE_HEADER, MAX_METADATA_BYTES, RAR5_SIGNATURE,
-};
-use crate::format::dispatch::read::{
-    MAX_CATALOG_ENTRIES, MAX_MEMBER_CHUNKS, check_chunk_cap, check_entry_cap,
 };
 use crate::model::{DataChunk, FileHeader};
 
@@ -1184,8 +1184,7 @@ mod tests {
         }
         let mut ar = RarArchive::open(&plain).unwrap();
         let mut reader = File::open(&plain).unwrap();
-        let main =
-            crate::format::rar5::read::open::read_main_header(&mut ar, &mut reader).unwrap();
+        let main = crate::format::rar5::read::open::read_main_header(&mut ar, &mut reader).unwrap();
         assert_eq!(main.meta.block_type, BLOCK_TYPE_ARCHIVE_HEADER);
         assert!(main.encrypt_header.is_none());
         assert!(!ar.header_encryption);
@@ -1207,8 +1206,7 @@ mod tests {
         let mut ar = RarArchive::open_with_password(&encrypted, "secret").unwrap();
         let bytes = std::fs::read(&encrypted).unwrap();
         let mut reader = File::open(&encrypted).unwrap();
-        let main =
-            crate::format::rar5::read::open::read_main_header(&mut ar, &mut reader).unwrap();
+        let main = crate::format::rar5::read::open::read_main_header(&mut ar, &mut reader).unwrap();
         assert_eq!(main.meta.block_type, BLOCK_TYPE_ARCHIVE_HEADER);
         let encrypt = main.encrypt_header.expect("header-encrypted archive");
         assert_eq!(

@@ -1,12 +1,12 @@
 //! Archive and per-member comments.
 
 use crate::args::{CommentArgs, CommentWriteArgs, FileCommentArgs};
-use crate::parse;
 use crate::edit::open_editor_or;
 use crate::error::CliError;
 use crate::error::CliResult;
-use rar_cli::info;
+use crate::parse;
 use crate::runtime::CliContext;
+use rar_cli::info;
 /// Set the archive comment (like `rar c`), from stdin or `-z<file>`;
 /// empty input removes the comment.
 pub(crate) fn cmd_comment_set(

@@ -7,12 +7,12 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use super::cbc::{Rar4RangeEmitter, Rar15RangeEmitter, Rar20RangeEmitter, Rar30RangeEmitter};
-use super::emit::{Rar4PayloadSource, Rar4SplitParams, emit_rar4_segment, emit_rar4_split};
-use super::encode::{legacy_rar15_options, legacy_rar20_options};
 use super::add::{
     emit_pending_rar4_comment, push_rar4_entry, rar4_solid_never_stores, track_rar4_solid_member,
 };
+use super::cbc::{Rar4RangeEmitter, Rar15RangeEmitter, Rar20RangeEmitter, Rar30RangeEmitter};
+use super::emit::{Rar4PayloadSource, Rar4SplitParams, emit_rar4_segment, emit_rar4_split};
+use super::encode::{legacy_rar15_options, legacy_rar20_options};
 use crate::engine::Engine;
 use crate::error::{RarError, RarResult};
 use crate::format::dispatch::io_adapters::{CountingWriter, CrcReader, SpillGuard};
@@ -171,7 +171,9 @@ pub(super) fn add_rar4_file_streaming(
                     )?;
                 } else {
                     let mut encoder =
-                        crate::codec::legacy::rar29::encoder::Unpack29Encoder::with_options(options);
+                        crate::codec::legacy::rar29::encoder::Unpack29Encoder::with_options(
+                            options,
+                        );
                     encoder.encode_member_streaming(
                         &mut source,
                         &mut counter,

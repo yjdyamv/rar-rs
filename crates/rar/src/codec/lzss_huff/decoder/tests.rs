@@ -57,8 +57,7 @@ fn block_flags_with_reserved_bit_do_not_overflow() {
 #[test]
 fn three_byte_block_size_field_decodes() {
     let data = b"rar5 three-byte block size regression test data ".repeat(64);
-    let packed =
-        crate::codec::lzss_huff::encode::encode_raw(&data, 3, 3, ArchiveVersion::V50);
+    let packed = crate::codec::lzss_huff::encode::encode_raw(&data, 3, 3, ArchiveVersion::V50);
     let back = decode_standalone(&packed, data.len() as u64, 3, None, ArchiveVersion::V50).unwrap();
     assert_eq!(back, data);
 }
@@ -68,8 +67,7 @@ fn three_byte_block_size_field_decodes() {
 #[test]
 fn underproduced_stream_is_rejected() {
     let data = b"underproduction regression data ".repeat(256);
-    let packed =
-        crate::codec::lzss_huff::encode::encode_raw(&data, 3, 3, ArchiveVersion::V50);
+    let packed = crate::codec::lzss_huff::encode::encode_raw(&data, 3, 3, ArchiveVersion::V50);
     let err = decode_standalone(&packed, data.len() as u64 + 1, 3, None, ArchiveVersion::V50)
         .unwrap_err();
     assert!(matches!(err, RarError::Format(_)), "got {err}");
@@ -388,8 +386,7 @@ fn member_larger_than_shared_window_decodes() {
     let member: Vec<u8> = (0..200_000u32)
         .map(|i| (i.wrapping_mul(31)) as u8)
         .collect();
-    let packed =
-        crate::codec::lzss_huff::encode::encode_raw(&member, 3, 0, ArchiveVersion::V50);
+    let packed = crate::codec::lzss_huff::encode::encode_raw(&member, 3, 0, ArchiveVersion::V50);
 
     let mut state = DecoderState::new(128 * 1024);
     let decoded = decode_raw(
@@ -423,8 +420,7 @@ fn out_of_window_match_distance_is_rejected() {
         half.push((state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as u8);
     }
     let data: Vec<u8> = half.iter().chain(half.iter()).copied().collect();
-    let packed =
-        crate::codec::lzss_huff::encode::encode_raw(&data, 3, 10, ArchiveVersion::V50);
+    let packed = crate::codec::lzss_huff::encode::encode_raw(&data, 3, 10, ArchiveVersion::V50);
     assert!(packed.len() < data.len(), "precondition: compressible");
 
     let err =
@@ -440,8 +436,7 @@ fn out_of_window_match_distance_is_rejected() {
 #[test]
 fn corrupt_block_checksum_is_rejected() {
     let data = b"block checksum regression data ".repeat(128);
-    let mut packed =
-        crate::codec::lzss_huff::encode::encode_raw(&data, 3, 0, ArchiveVersion::V50);
+    let mut packed = crate::codec::lzss_huff::encode::encode_raw(&data, 3, 0, ArchiveVersion::V50);
     // Byte 0 is the block flags, byte 1 the header checksum.
     packed[1] ^= 0xFF;
     let err =
@@ -464,8 +459,7 @@ fn zero_length_block_is_rejected() {
 #[test]
 fn analysis_covers_every_symbol_across_blocks() {
     let data = b"the quick brown fox jumps over the lazy dog. ".repeat(120_000);
-    let packed =
-        crate::codec::lzss_huff::encode::encode_raw(&data, 3, 3, ArchiveVersion::V50);
+    let packed = crate::codec::lzss_huff::encode::encode_raw(&data, 3, 3, ArchiveVersion::V50);
     let analysis = analyze_stream(&packed, data.len() as u64, 3, ArchiveVersion::V50).unwrap();
     assert_eq!(analysis.unpacked, data.len() as u64);
     assert!(
@@ -489,8 +483,7 @@ fn analysis_covers_every_symbol_across_blocks() {
 #[test]
 fn trace_stream_rejects_a_corrupt_block_checksum() {
     let data = b"trace strictness regression data ".repeat(64);
-    let mut packed =
-        crate::codec::lzss_huff::encode::encode_raw(&data, 3, 0, ArchiveVersion::V50);
+    let mut packed = crate::codec::lzss_huff::encode::encode_raw(&data, 3, 0, ArchiveVersion::V50);
     packed[1] ^= 0xFF;
     let err = trace_stream(&packed, data.len() as u64, ArchiveVersion::V50, 0, 16).unwrap_err();
     assert!(matches!(err, RarError::Format(_)), "got {err}");

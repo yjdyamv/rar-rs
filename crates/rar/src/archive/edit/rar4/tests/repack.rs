@@ -202,7 +202,9 @@ fn member_comment_set_and_cleared() {
         let mut editor = crate::archive::facade::editor::ArchiveEditor::open(&path).unwrap();
         let a = editor.unique_entry("a.txt").unwrap();
         editor
-            .apply(crate::archive::facade::editor::EditPlan::new().set_member_comment(a, Vec::new()))
+            .apply(
+                crate::archive::facade::editor::EditPlan::new().set_member_comment(a, Vec::new()),
+            )
             .unwrap();
     }
     let mut archive = RarArchive::open(&path).unwrap();
@@ -229,7 +231,8 @@ fn solid_repack_preserves_member_comment() {
         let a = editor.unique_entry("a.txt").unwrap();
         editor
             .apply(
-                crate::archive::facade::editor::EditPlan::new().set_member_comment(a, b"keep me".to_vec()),
+                crate::archive::facade::editor::EditPlan::new()
+                    .set_member_comment(a, b"keep me".to_vec()),
             )
             .unwrap();
     }

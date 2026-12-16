@@ -4,16 +4,16 @@
 //! internal library target so all binaries share the same implementation and
 //! the modules can be unit-tested directly. It is not a public API.
 
+pub mod archive_ops;
 pub mod attrs;
 pub mod charset;
-pub mod parse;
 pub mod conout;
 pub mod error;
 pub mod input;
 pub mod listfile;
 pub mod name_policy;
-pub mod archive_ops;
 pub mod output;
+pub mod parse;
 pub mod password;
 pub mod priority;
 pub mod progress;

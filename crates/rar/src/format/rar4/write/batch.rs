@@ -10,8 +10,8 @@
 use std::fs::{self, File};
 use std::path::Path;
 
-use super::encode::{best_rar29_member, encode_legacy_codec_member};
 use super::add::Rar4PreparedMember;
+use super::encode::{best_rar29_member, encode_legacy_codec_member};
 use crate::engine::{BatchEntry, Engine};
 use crate::error::{RarError, RarResult};
 use crate::parallel::{PARALLEL_COMPRESS_MAX_MEMBER, PARALLEL_COMPRESS_WAVE_BUDGET};

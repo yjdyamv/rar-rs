@@ -96,7 +96,8 @@ impl RarArchive {
             version_map.insert(*idx, *version);
         }
 
-        let (map, renamed_count) = crate::archive::edit::rename::build_rename_map(&self.entries, renames)?;
+        let (map, renamed_count) =
+            crate::archive::edit::rename::build_rename_map(&self.entries, renames)?;
         // In-place replacements: the member keeps its slot and name, so it
         // must not also be deleted, and it must not be a directory. A solid
         // chain member's replacement is supported by repacking its chain (the

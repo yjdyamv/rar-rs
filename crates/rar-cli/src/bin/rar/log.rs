@@ -8,8 +8,8 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use crate::parse;
 use crate::error;
+use crate::parse;
 
 /// One parsed `-log` switch.
 #[derive(Debug, Clone, PartialEq, Eq)]

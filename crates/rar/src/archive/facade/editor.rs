@@ -19,10 +19,10 @@
 use std::path::Path;
 use std::time::SystemTime;
 
-use crate::archive::RarArchive;
 use super::entries::{Entries, Entry, EntryId, EntryMatches};
 use super::info::ArchiveInfo;
 use super::open_options::{OpenOptions, ScanStrategy};
+use crate::archive::RarArchive;
 use crate::error::{RarError, RarResult};
 use crate::hooks::{CallbackSlot, ProgressFn, ProgressHandle};
 use crate::options::CancelToken;
@@ -607,8 +607,10 @@ impl ArchiveEditor {
         let mut comment: Option<Vec<u8>> = None;
         let mut force_rr: Option<u8> = None;
         let mut archive_origin: Option<(bool, Option<SystemTime>)> = None;
-        let mut replacements: std::collections::HashMap<usize, crate::archive::edit::rar5::Replacement> =
-            std::collections::HashMap::new();
+        let mut replacements: std::collections::HashMap<
+            usize,
+            crate::archive::edit::rar5::Replacement,
+        > = std::collections::HashMap::new();
         for op in &plan.ops {
             match op {
                 EditOp::Delete { id } => deletes.push(self.resolve_id(*id)?),

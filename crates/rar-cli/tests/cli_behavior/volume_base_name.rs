@@ -111,8 +111,6 @@ fn base_name_addresses_the_set_like_the_first_part() {
 
 // ── Bare relative archive names ───────────────────────────────────────────
 
-
-
 fn pseudo_random(len: usize, seed: u64) -> Vec<u8> {
     let mut state = seed;
     (0..len)

@@ -1037,9 +1037,13 @@ pub fn print_members(
             if let Some((member, truncated)) = checksum_failure(&error) {
                 start_diagnostics();
                 if !crate::cli::output::silent() {
-                    crate::cli::conout::print_stderr(format_args!("{member:<21}- checksum error\r\n"));
+                    crate::cli::conout::print_stderr(format_args!(
+                        "{member:<21}- checksum error\r\n"
+                    ));
                     if truncated {
-                        crate::cli::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
+                        crate::cli::conout::print_stderr(format_args!(
+                            "Unexpected end of archive\r\n"
+                        ));
                     }
                 }
                 return Err(CliError::silent(crate::cli::error::EXIT_CRC));

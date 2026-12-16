@@ -10,8 +10,6 @@
 
 use std::io::{Read, Write};
 
-use crate::codec::primitives::bitstream::BitWriter;
-use crate::codec::primitives::huffman::build_code_lengths_from_freqs;
 use crate::codec::legacy::encode_core::{
     self, LENGTH_BASES, LENGTH_BITS, LENGTH_COUNT, LevelAlphabet, LevelToken, SHORT_BITS,
     match_length_adjustment, push_old_offset,
@@ -19,6 +17,8 @@ use crate::codec::legacy::encode_core::{
 use crate::codec::legacy::rar20::{
     AUDIO_COUNT, LEVEL_COUNT, MAIN_COUNT, MAX_CHANNELS, MAX_HISTORY, OFFSET_COUNT, TABLE_COUNT,
 };
+use crate::codec::primitives::bitstream::BitWriter;
+use crate::codec::primitives::huffman::build_code_lengths_from_freqs;
 use crate::error::{RarError, RarResult};
 
 /// Least member size encoded as independent LZ blocks so the block analyses can

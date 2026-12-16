@@ -14,12 +14,12 @@ pub mod rar20;
 pub mod rar4;
 pub mod rar5;
 
-pub use rar13::Rar13Cipher;
-pub use rar15::Rar15Cipher;
-pub use rar20::Rar20Cipher;
 pub use rar4::Rar30Cipher;
 pub(crate) use rar5::MemberEncryption;
 pub(crate) use rar5::constant_time_eq;
+pub use rar13::Rar13Cipher;
+pub use rar15::Rar15Cipher;
+pub use rar20::Rar20Cipher;
 // Only the constants a caller outside this module needs: the rest stay
 // reachable as `crypto::rar5::*` for the encryption code itself.
 pub use rar5::{

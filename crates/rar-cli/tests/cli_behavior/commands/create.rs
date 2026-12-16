@@ -436,4 +436,3 @@ fn cli_or_auto_renames_colliding_destinations() {
         b"archive content"
     );
 }
-

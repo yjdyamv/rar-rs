@@ -1,10 +1,10 @@
 //! `rar a` — create or append with the full switch surface.
 
+use crate::archive_ops;
 use crate::args::RecoveryVolumes;
 use crate::args::archive_version;
 use crate::args::resolve_dict_switch;
 use crate::args::{CreateArgs, collect_inputs, store_type_matches};
-use crate::parse;
 use crate::edit::editor_delete_plan;
 use crate::edit::open_editor;
 use crate::error;
@@ -16,12 +16,12 @@ use crate::filters::bound_matches;
 use crate::filters::parse_date_filter;
 use crate::filters::parse_period_filter;
 use crate::filters::read_mask_file;
-use rar_cli::info;
 use crate::input;
 use crate::list::apply_rarfiles_order;
-use crate::archive_ops;
+use crate::parse;
 use crate::runtime::CliContext;
 use crate::time;
+use rar_cli::info;
 use std::process;
 fn with_cli_writer_progress(
     mut options: rar_rs::WriterOptions,
@@ -1181,7 +1181,11 @@ pub(crate) fn cmd_create(
             .cloned()
             .unwrap_or_else(|| std::path::PathBuf::from(archive_path));
         let opened = ctx
-            .open(&test_path, password.as_deref(), archive_ops::OpenPurpose::Read)
+            .open(
+                &test_path,
+                password.as_deref(),
+                archive_ops::OpenPurpose::Read,
+            )
             .map_err(|e| e.context("open"))?;
         let mut ar = opened.reader;
         let report: rar_rs::VerificationReport = ar

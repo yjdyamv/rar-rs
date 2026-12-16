@@ -3,6 +3,7 @@
 use std::io::{self, Read, Seek};
 
 use crate::error::{RarError, RarResult};
+use crate::format::dispatch::entry_view::RedirectSpec;
 use crate::format::rar5::headers::locator::{LocatorField, parse_locator_record};
 use crate::format::rar5::headers::{
     ArchiveHeader, BlockMeta, EndOfArchiveHeader, FileHeader, MAX_HEADER_SIZE, RawBlock, RawHeader,
@@ -16,7 +17,6 @@ use crate::format::rar5::{
 };
 #[cfg(test)]
 use crate::format::rar5::{BLOCK_TYPE_FILE_HEADER, BLOCK_TYPE_SERVICE_HEADER};
-use crate::format::dispatch::entry_view::RedirectSpec;
 use crate::vint;
 
 /// Read one block header and verify its CRC32.

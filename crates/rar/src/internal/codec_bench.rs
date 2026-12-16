@@ -1,9 +1,7 @@
 //! Benchmark/analysis-only codec seams.
 
 /// The `analyze_stream` example walks one member's block tables.
-pub use crate::codec::lzss_huff::decode::{
-    BlockStat, StreamAnalysis, TraceSymbol, analyze_stream,
-};
+pub use crate::codec::lzss_huff::decode::{BlockStat, StreamAnalysis, TraceSymbol, analyze_stream};
 /// The five benchmark examples continue a parallel encode across calls.
 #[cfg(feature = "parallel")]
 pub use crate::codec::lzss_huff::encode::EncoderState;

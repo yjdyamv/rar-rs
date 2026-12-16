@@ -14,17 +14,14 @@
 use std::io::{Read, Seek, Write};
 
 mod catalog;
-mod traits;
 mod discovery;
 mod entry;
 mod plan;
 mod state;
+mod traits;
 
 pub(crate) use catalog::Catalog;
 pub use catalog::EntryId;
-pub(crate) use traits::{
-    CatalogOps, Engine, EngineState, HeaderCryptoOps, Parts, StreamOps, VolumeOps, WriteServices,
-};
 pub use discovery::discover_volumes;
 pub(crate) use entry::BatchEntry;
 #[cfg(feature = "parallel")]
@@ -35,6 +32,9 @@ pub(crate) use state::{
     CompressionSettings, DecryptedPayload, LegacyDecoder, LegacySolidEncoder, LocatorState,
     MetadataSettings, Mode, OutputState, PendingCommit, Rar4Append, ReadState, SolidAppendEntry,
     SolidChain, StreamRecord, WriteState,
+};
+pub(crate) use traits::{
+    CatalogOps, Engine, EngineState, HeaderCryptoOps, Parts, StreamOps, VolumeOps, WriteServices,
 };
 
 /// Maximum accepted RAR5 dictionary-size log (4 GiB, the RAR5 format

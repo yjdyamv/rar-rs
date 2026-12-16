@@ -515,7 +515,6 @@ fn cli_rename_skips_unmatched_pairs_and_accepts_both_separators() {
 
 use std::path::{Path, PathBuf};
 
-
 /// Payload for the fixture: cheap, deterministic, incompressible enough that
 /// `-m0` still needs several volumes at `-v40k`.
 fn payload() -> Vec<u8> {

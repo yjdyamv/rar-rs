@@ -21,9 +21,6 @@
 //! `tokenize`, and `ppmd_encode`.  This module holds the constants, options,
 //! token types, `EncoderMatchState` and the `Unpack29Encoder` methods.
 
-use crate::codec::primitives::bitstream::BitWriter;
-use crate::codec::primitives::huffman::EncodeTable;
-use crate::codec::primitives::match_finder::MatchFinder;
 use crate::codec::legacy::encode_core::{
     self, LENGTH_BASES, LENGTH_BITS, LENGTH_COUNT, LevelAlphabet, LevelToken, SHORT_BASES,
     SHORT_BITS, match_length_adjustment, push_old_offset,
@@ -33,6 +30,9 @@ use crate::codec::legacy::rar29::{
     LEVEL_COUNT, LOW_OFFSET_COUNT, MAIN_COUNT, MAX_HISTORY, OFFSET_COUNT, TABLE_COUNT,
 };
 use crate::codec::lzss_huff::DIST_CACHE_SIZE;
+use crate::codec::primitives::bitstream::BitWriter;
+use crate::codec::primitives::huffman::EncodeTable;
+use crate::codec::primitives::match_finder::MatchFinder;
 use crate::error::{RarError, RarResult};
 
 mod block;

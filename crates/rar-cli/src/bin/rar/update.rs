@@ -1,18 +1,18 @@
 //! `rar u` / `rar f` — transactional update and freshen.
 
+use crate::archive_ops;
 use crate::args::archive_version;
 use crate::args::resolve_dict_switch;
 use crate::args::{FilesArgs, collect_inputs};
-use crate::parse;
 use crate::edit::editor_delete_plan;
 use crate::edit::open_editor;
 use crate::error::CliError;
 use crate::error::CliResult;
-use rar_cli::info;
-use crate::archive_ops;
+use crate::parse;
 use crate::runtime::CliContext;
 use crate::time;
 use crate::transaction::{update_archive_transactionally, update_volume_set_transactionally};
+use rar_cli::info;
 /// Update an archive: add files not present, replace files whose source
 /// is newer (like `rar u`).
 pub(crate) fn cmd_update(
@@ -276,38 +276,54 @@ fn cmd_update_freshen(
         // from the CLI's default `-ma` would silently turn a RAR 1.5-4
         // archive into RAR5.
         let container_version = staged_path.exists().then(|| {
-            ctx.open(staged_path, password.as_deref(), archive_ops::OpenPurpose::Read)
-                .ok()
-                .map(|opened| opened.reader.container_version())
+            ctx.open(
+                staged_path,
+                password.as_deref(),
+                archive_ops::OpenPurpose::Read,
+            )
+            .ok()
+            .map(|opened| opened.reader.container_version())
         });
         // Header encryption must survive the rebuild too: a `-hp` set whose
         // last member is replaced is recreated from scratch, and writing its
         // headers in the clear would silently downgrade the archive.
         let headers_encrypted = staged_path.exists().then(|| {
-            ctx.open(staged_path, password.as_deref(), archive_ops::OpenPurpose::Read)
-                .ok()
-                .is_some_and(|opened| opened.reader.headers_encrypted())
+            ctx.open(
+                staged_path,
+                password.as_deref(),
+                archive_ops::OpenPurpose::Read,
+            )
+            .ok()
+            .is_some_and(|opened| opened.reader.headers_encrypted())
         });
         // An archive comment lives in the main header, which a rebuild
         // writes from scratch; keep it like the `a` replace path does.
         let archived_comment = staged_path.exists().then(|| {
-            ctx.open(staged_path, password.as_deref(), archive_ops::OpenPurpose::Read)
-                .ok()
-                .and_then(|opened| {
-                    let mut reader = opened.reader;
-                    reader.comment().ok().flatten()
-                })
+            ctx.open(
+                staged_path,
+                password.as_deref(),
+                archive_ops::OpenPurpose::Read,
+            )
+            .ok()
+            .and_then(|opened| {
+                let mut reader = opened.reader;
+                reader.comment().ok().flatten()
+            })
         });
         // A rebuild must keep the recovery record the erased set carried:
         // the append path preserves it in place, but a delete that empties
         // the archive drops it (same carry-over as the `a` replace path).
         let carried_recovery = staged_path.exists().then(|| {
-            ctx.open(staged_path, password.as_deref(), archive_ops::OpenPurpose::Read)
-                .ok()
-                .and_then(|opened| {
-                    let mut reader = opened.reader;
-                    reader.recovery_record().ok().flatten()
-                })
+            ctx.open(
+                staged_path,
+                password.as_deref(),
+                archive_ops::OpenPurpose::Read,
+            )
+            .ok()
+            .and_then(|opened| {
+                let mut reader = opened.reader;
+                reader.recovery_record().ok().flatten()
+            })
         });
 
         // Refresh members in place when possible: WinRAR keeps a refreshed

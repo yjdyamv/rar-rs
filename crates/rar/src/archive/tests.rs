@@ -906,7 +906,8 @@ fn hp_archive_comment_is_encrypted_on_disk() {
     }
     {
         let mut editor =
-            crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, "hdr-pw").unwrap();
+            crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, "hdr-pw")
+                .unwrap();
         editor
             .apply(crate::archive::facade::editor::EditPlan::new().set_comment(comment.to_vec()))
             .unwrap();

@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
-use rar_cli::info;
 use crate::name_policy::Collected;
+use rar_cli::info;
 use rar_rs::RedirectType;
 
 /// A redirect to append after the data members.

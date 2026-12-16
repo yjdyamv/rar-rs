@@ -13,8 +13,8 @@
 pub(crate) mod add;
 #[cfg(feature = "parallel")]
 pub(crate) mod batch;
-pub(crate) mod emit;
 mod cipher;
+pub(crate) mod emit;
 mod filter_policy;
 pub(crate) mod layout;
 pub(crate) mod stream;

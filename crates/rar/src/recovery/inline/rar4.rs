@@ -34,10 +34,10 @@
 
 use crate::detect::{RAR4_SIGNATURE, find_bytes};
 use crate::error::{RarError, RarResult};
-use std::path::Path;
 use crate::format::rar4::{
     ENDARC_HEAD, LONG_BLOCK, MAIN_HEAD, MHD_PASSWORD, NEWSUB_HEAD, PROTECT_HEAD, is_head_type,
 };
+use std::path::Path;
 
 /// `PROTECT_HEAD` / `RR` NEWSUB parsed from a legacy archive
 /// (file-absolute positions).
@@ -1122,8 +1122,8 @@ use std::io::Write;
 /// between the member data and the end block.
 pub fn insert_legacy_volume_recovery_record(path: impl AsRef<Path>, percent: u8) -> RarResult<()> {
     let path = path.as_ref();
-    use crate::format::rar4::{ENDARC_HEAD, MHD_RECOVERY};
     use crate::format::dispatch::legacy_checksum::header_crc16;
+    use crate::format::rar4::{ENDARC_HEAD, MHD_RECOVERY};
 
     let mut bytes = std::fs::read(path)?;
     // Signature is 7 bytes; a RAR4 main header is the fixed 13-byte block.

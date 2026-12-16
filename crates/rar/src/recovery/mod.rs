@@ -14,7 +14,9 @@ pub(crate) mod volumes;
 
 pub use inline::rar4::DamagedSector;
 #[cfg(test)]
-pub(crate) use inline::rar4::{repair_legacy_archive_path, repair_legacy_archive_path_with_password};
+pub(crate) use inline::rar4::{
+    repair_legacy_archive_path, repair_legacy_archive_path_with_password,
+};
 
 /// Legacy recovery-record helpers (crate-internal): the RAR4 creation
 /// path (`archive/create.rs`) builds NEWSUB blocks through here, and the

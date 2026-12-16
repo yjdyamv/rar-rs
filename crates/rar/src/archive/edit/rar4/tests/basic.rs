@@ -634,7 +634,10 @@ fn member_comment_uses_the_official_cmt_block_layout() {
         let mut editor = crate::archive::facade::editor::ArchiveEditor::open(&path).unwrap();
         let a = editor.unique_entry("a.txt").unwrap();
         editor
-            .apply(crate::archive::facade::editor::EditPlan::new().set_member_comment(a, comment.to_vec()))
+            .apply(
+                crate::archive::facade::editor::EditPlan::new()
+                    .set_member_comment(a, comment.to_vec()),
+            )
             .unwrap();
     }
 
@@ -685,7 +688,9 @@ fn member_comment_uses_the_official_cmt_block_layout() {
         let mut editor = crate::archive::facade::editor::ArchiveEditor::open(&path).unwrap();
         let a = editor.unique_entry("a.txt").unwrap();
         editor
-            .apply(crate::archive::facade::editor::EditPlan::new().set_member_comment(a, Vec::new()))
+            .apply(
+                crate::archive::facade::editor::EditPlan::new().set_member_comment(a, Vec::new()),
+            )
             .unwrap();
     }
     let bytes = std::fs::read(&path).unwrap();

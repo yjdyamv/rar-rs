@@ -1,10 +1,10 @@
 //! Listing, searching, testing and archive info.
 
+use crate::archive_ops;
 use crate::args::{ArchiveArgs, ListArgs};
-use crate::parse;
 use crate::error;
 use crate::error::CliResult;
-use crate::archive_ops;
+use crate::parse;
 use crate::runtime::CliContext;
 
 /// Expand `@listfiles` in a list/test command's member filter.
@@ -187,8 +187,9 @@ pub(crate) fn cmd_find(
     }
     rar_cli::info!("Done");
     if !failures.is_empty() {
-        let code =
-            archive_ops::report_member_failures(failures.iter().map(|(name, error)| (name.clone(), error)));
+        let code = archive_ops::report_member_failures(
+            failures.iter().map(|(name, error)| (name.clone(), error)),
+        );
         return Err(error::CliError::silent(code));
     }
     ctx.finish_read()
@@ -297,7 +298,8 @@ pub(crate) fn cmd_test(
         .map_err(|e| e.context("open"))?;
     let mut rar = opened.reader;
     archive_ops::report_damage(&rar, &mut ctx.diagnostics);
-    let service_truncated = archive_ops::report_truncated_service(&rar, true, &mut ctx.diagnostics) > 0;
+    let service_truncated =
+        archive_ops::report_truncated_service(&rar, true, &mut ctx.diagnostics) > 0;
     // Official `t` reports an unmatched mask before the archive line.
     let catalog_has_members = rar.entries().next().is_some();
     if catalog_has_members

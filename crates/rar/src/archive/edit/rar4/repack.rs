@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use std::fs;
 
 use super::comment::read_comment;
-use super::transaction::edit_rar4;
 use super::layout::{archive_is_header_encrypted, first_volume, header_password};
+use super::transaction::edit_rar4;
 use crate::archive::RarArchive;
 use crate::archive::edit::rar5::EditSummary;
 use crate::engine::SolidAppendEntry;
@@ -665,7 +665,10 @@ pub(crate) fn repack_multivolume_archive(
         );
         crate::fs::atomic::commit_files(&parent, &base, &install, &retire)?;
         if !existing_revs.is_empty() {
-            match crate::recovery::volumes::rar4::build_recovery_volumes_for_set(&finals, recovery_count) {
+            match crate::recovery::volumes::rar4::build_recovery_volumes_for_set(
+                &finals,
+                recovery_count,
+            ) {
                 Ok(written) => {
                     let retire: Vec<std::path::PathBuf> = existing_revs
                         .iter()

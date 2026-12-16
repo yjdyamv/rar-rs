@@ -68,7 +68,8 @@ fn hp_rename_rewrites_the_encrypted_header() {
         "secret-alpha.bin"
     ));
 
-    let mut editor = crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
+    let mut editor =
+        crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
     let a = editor.unique_entry("secret-alpha.bin").unwrap();
     let report = editor
         .apply(
@@ -120,7 +121,8 @@ fn hp_delete_drops_the_member_and_keeps_the_rest() {
         false,
     );
 
-    let mut editor = crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
+    let mut editor =
+        crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
     let b = editor.unique_entry("b.bin").unwrap();
     assert_eq!(editor.delete_entries(&[b]).unwrap(), 1);
     drop(editor);
@@ -147,9 +149,13 @@ fn hp_comment_sets_reads_and_removes() {
     let p = noise(9_000);
     build_hp(&path, &[("a.bin", &p)], false);
 
-    let mut editor = crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
+    let mut editor =
+        crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
     editor
-        .apply(crate::archive::facade::editor::EditPlan::new().set_comment("hp comment ünï".as_bytes()))
+        .apply(
+            crate::archive::facade::editor::EditPlan::new()
+                .set_comment("hp comment ünï".as_bytes()),
+        )
         .unwrap();
     drop(editor);
     {
@@ -163,7 +169,8 @@ fn hp_comment_sets_reads_and_removes() {
             p
         );
     }
-    let mut editor = crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
+    let mut editor =
+        crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
     editor
         .apply(crate::archive::facade::editor::EditPlan::new().set_comment(Vec::new()))
         .unwrap();
@@ -212,7 +219,8 @@ fn hp_member_comment_sets_reads_and_removes() {
     let p = noise(9_000);
     build_hp(&path, &[("a.bin", &p)], false);
 
-    let mut editor = crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
+    let mut editor =
+        crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
     let a = editor.unique_entry("a.bin").unwrap();
     editor
         .apply(
@@ -239,7 +247,8 @@ fn hp_member_comment_sets_reads_and_removes() {
         );
     }
 
-    let mut editor = crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
+    let mut editor =
+        crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
     let a = editor.unique_entry("a.bin").unwrap();
     editor
         .apply(crate::archive::facade::editor::EditPlan::new().set_member_comment(a, Vec::new()))
@@ -256,7 +265,8 @@ fn hp_recovery_record_rebuilds_and_repairs() {
     let p = noise(200_000);
     build_hp(&path, &[("big.bin", &p)], false);
 
-    let mut editor = crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
+    let mut editor =
+        crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
     editor
         .apply(crate::archive::facade::editor::EditPlan::new().set_recovery(10))
         .unwrap();
@@ -303,7 +313,8 @@ fn hp_delete_rebuilds_an_existing_recovery_record() {
     }
     // Deleting a member rewrites the prefix, so the record is stripped
     // and rebuilt at the same strength — still under `-hp`.
-    let mut editor = crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
+    let mut editor =
+        crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
     let a = editor.unique_entry("a.bin").unwrap();
     assert_eq!(editor.delete_entries(&[a]).unwrap(), 1);
     drop(editor);
@@ -346,14 +357,16 @@ fn hp_lock_marks_the_archive_and_blocks_further_edits() {
     let p = noise(2_000);
     build_hp(&path, &[("a.bin", &p)], false);
 
-    let mut editor = crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
+    let mut editor =
+        crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
     editor.lock().unwrap();
     let raw = std::fs::read(&path).unwrap();
     let flags = main_flags_of(&raw);
     assert_ne!(flags & MHD_LOCK, 0, "locked");
     assert_ne!(flags & MHD_PASSWORD, 0, "still header-encrypted");
 
-    let mut editor = crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
+    let mut editor =
+        crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
     let a = editor.unique_entry("a.bin").unwrap();
     assert!(matches!(
         editor.apply(crate::archive::facade::editor::EditPlan::new().rename(a, "x.bin")),
@@ -400,7 +413,8 @@ fn hp_solid_delete_repacks_under_the_same_protection() {
     let t2 = noise(35_000);
     build_hp(&path, &[("a.txt", &t1), ("b.txt", &t2)], true);
 
-    let mut editor = crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
+    let mut editor =
+        crate::archive::facade::editor::ArchiveEditor::open_with_password(&path, HP).unwrap();
     let a = editor.unique_entry("a.txt").unwrap();
     assert_eq!(editor.delete_entries(&[a]).unwrap(), 1);
     drop(editor);
