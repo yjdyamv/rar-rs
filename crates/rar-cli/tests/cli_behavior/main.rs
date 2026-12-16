@@ -3,29 +3,17 @@
 //! `CARGO_BIN_EXE_*` env vars are only defined for the package that builds
 //! the binaries (moved here from the library's interop.rs).
 //!
-//! [`support`] holds the shared fixtures; the
-//! other modules group the tests by area.
+//! [`support`] holds the shared fixtures; `commands/` and `switches/` group
+//! the tests by the command or switch family they cover.
 
-mod argv;
-mod basics;
-mod compression;
-mod config;
-mod edits;
-mod fixes;
-mod formats;
-mod gap_volume_edit;
-mod input;
+mod archive_mask;
+mod commands;
 mod legacy;
-mod operations;
 mod ordering;
 mod parity;
-mod parity2;
-mod recovery;
+mod parity_extended;
 mod regressions;
 mod support;
 mod switches;
-mod timestamps;
-mod update;
 mod volume_base_name;
 mod volumes;
-mod wildcard_separators;

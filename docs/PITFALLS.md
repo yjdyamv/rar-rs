@@ -301,7 +301,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   保持默认 false，脚本里一句 `rar x arc` 就会**静默覆盖**已存在的文件（实测退
   0、 内容被换掉），正好是"没让我覆盖却覆盖了"的坏事。`-idq` 仍按"静默即回答
   Yes" 覆盖，`-o+`/`-y` 照旧覆盖。契约
-  `crates/rar-cli/tests/cli_behavior/parity2.rs::extracting_without_a_console_skips_an_existing_file`。
+  `crates/rar-cli/tests/cli_behavior/parity_extended.rs::extracting_without_a_console_skips_an_existing_file`。
 - **RAR4 成员注释（`cf`）是 `CMT` 子块，不是 `COMM_HEAD`**：member
   数据之后是一个 `NEWSUB`（0x7a）`CMT` 块，`attr`
   最高位（`0x80000000`）标记「属于成员」 （归档注释同形但该位为 0），flag 上带
@@ -552,7 +552,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   的同一条替换。硬链接是反向差异：官方会**穿过硬
   链接**改到外部原件，我们按"替换"处理，外部原件不动——这条保留，因为我们更安全。
   契约
-  `crates/rar-cli/tests/cli_behavior/parity2.rs::extracting_through_a_directory_junction_replaces_the_link`。
+  `crates/rar-cli/tests/cli_behavior/parity_extended.rs::extracting_through_a_directory_junction_replaces_the_link`。
 
 - **不安全链接目标只跳过该链接、不中止整轮**（记进
   `ExtractionReport::refused`，与 `-o-` 的 `skipped` 分开，exit 1）；
@@ -652,7 +652,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `RarError::MissingVolume` / `error.missing_volume_member()`）判定，不能只看"最后一个在场卷之后没有文件"
   ——完整的卷集最后一段之后同样没有文件，早先按文件名推断的写法让每个完整卷集的
   `p part1` 都流出全部字节后退 6 并打一行不存在的卷（回归：
-  `crates/rar-cli/tests/cli_behavior/parity2.rs::printing_a_complete_volume_set_succeeds`）。
+  `crates/rar-cli/tests/cli_behavior/parity_extended.rs::printing_a_complete_volume_set_succeeds`）。
   头部加密（`-hp`）的成员是**一条**跨卷的 AES-CBC 密文流，缺卷时在场卷的字节数
   未必是 16 的倍数，而 `read_packed` 把整段收齐后一次 `decrypt_data`
   会因此直接拒绝
@@ -709,7 +709,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   单独打开非末卷）。注意 RAR4 分片头在每卷重复整个成员的 pack 大小，所以越界检查
   必须跳过 `FHD_SPLIT_BEFORE`/`FHD_SPLIT_AFTER`
   的块，否则缺卷集会被误报。回归用例：
-  `crates/rar-cli/tests/cli_behavior/parity2.rs::listing_an_archive_that_ends_on_a_block_boundary_is_not_truncated`。
+  `crates/rar-cli/tests/cli_behavior/parity_extended.rs::listing_an_archive_that_ends_on_a_block_boundary_is_not_truncated`。
   RAR5 的 QO 目录还会让这个错误被 `ensure_complete_catalog` 吞掉（它要让 `-qo`
   坏头 归档仍能列出），所以错误路径先把 `catalog_truncated` 写进
   `ReadState`，CLI 再报； `t` 只在该成员全部校验通过时才打这条通知（有 CRC
@@ -717,7 +717,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   成员的压缩数据越过单卷文件末尾也会留下 `pending`，而那正是 官方报 1
   的情形；真正要排除的是分卷集（`volume_paths().len() > 1`）与自带诊断的 截断
   service 块。回归用例：
-  `crates/rar-cli/tests/cli_behavior/parity2.rs::listing_a_truncated_archive_warns_instead_of_reporting_success`。
+  `crates/rar-cli/tests/cli_behavior/parity_extended.rs::listing_a_truncated_archive_warns_instead_of_reporting_success`。
   读写两边的口径不同：`d`/`rn` 把截断归档改写成合法文件后**仍退
   1**（官方同样先报 `Unexpected end of archive`
   再删，空归档照样抹掉），所以编辑路径在 `apply` 之前取
@@ -742,7 +742,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   3 `Corrupt header is found`；RAR 1.3/1.4（`-ma13`）的成员数据越过卷尾时我们的
   `open` 直接失败，`t`/`x` 打 `Bad archive` 退 13，官方按成员报 checksum error
   退 3 （该格式没有容错目录，`l` 仍能列出、退 0 并打一行诊断）。 回归用例同在
-  `crates/rar-cli/tests/cli_behavior/parity2.rs`：
+  `crates/rar-cli/tests/cli_behavior/parity_extended.rs`：
   `listing_a_truncated_archive_warns_instead_of_reporting_success`、
   `listing_a_truncated_solid_archive_warns`、
   `deleting_from_a_truncated_archive_warns_and_repairs_it`、
@@ -783,7 +783,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   归档里同一个翻转常常先被 容错重扫接住、报成"归档被截断"退
   1——仍然非零，但不是官方的码；回归用例用 **小成员**（几 KB）才能走到 ENDARC
   那条路：
-  `crates/rar-cli/tests/cli_behavior/parity2.rs::listing_reports_a_corrupt_end_block`。
+  `crates/rar-cli/tests/cli_behavior/parity_extended.rs::listing_reports_a_corrupt_end_block`。
   仍存的差异（都只是措辞，退出码一致）：RAR5 主头本身坏掉（body
   解析失败）时我们打 一行 `CRC mismatch in block header: …` 退
   3，官方会继续列出成员并打
@@ -804,7 +804,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `<名字> is read-only` 后 **退出 0 且不改动**。因此写命令在暂存之前统一过
   `ops::read_only_guard`（`ReadOnlyFamily:: Create`/`Open`/`Warn`），`lock`
   本身要设只读所以不过闸。回归用例在
-  `crates/rar-cli/tests/cli_behavior/parity2.rs`（`deleting_from_a_read_only_archive_leaves_it_untouched`
+  `crates/rar-cli/tests/cli_behavior/parity_extended.rs`（`deleting_from_a_read_only_archive_leaves_it_untouched`
   等三个）。
 
 ## 恢复与编辑
