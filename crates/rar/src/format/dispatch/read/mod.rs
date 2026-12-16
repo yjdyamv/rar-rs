@@ -1,7 +1,7 @@
 //! Read-side orchestration shared by the RAR5, RAR4 and RAR13 families.
 //!
 //! The family-specific scan and member decode live in
-//! [`crate::format::rar5::extract`], [`crate::format::rar4::extract`] and
+//! [`crate::format::rar5::read`], [`crate::format::rar4::read`] and
 //! [`crate::format::rar13::extract`]; this module owns the archive-level
 //! read policy (opening, destinations, extraction) and the single dispatch
 //! point per operation.
@@ -72,7 +72,7 @@ pub(crate) fn ensure_full_catalog(cx: &mut dyn Engine) -> RarResult<()> {
     if cx.family().is_rar13_to40() {
         return Ok(());
     }
-    crate::format::rar5::extract::open::ensure_full_catalog(cx)
+    crate::format::rar5::read::open::ensure_full_catalog(cx)
 }
 
 /// Decode member `idx` to memory, honoring the family's solid chains.
@@ -82,12 +82,12 @@ pub(crate) fn decode_entry_at(
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<Vec<u8>> {
     if cx.family().is_rar13_to40() {
-        return crate::format::rar4::extract::decode_rar4_at(cx, idx, spec);
+        return crate::format::rar4::read::decode_rar4_at(cx, idx, spec);
     }
-    if crate::format::rar5::extract::solid::is_solid_chain_member(cx, idx) {
-        return crate::format::rar5::extract::solid::decode_solid_through(cx, idx, spec);
+    if crate::format::rar5::read::solid::is_solid_chain_member(cx, idx) {
+        return crate::format::rar5::read::solid::decode_solid_through(cx, idx, spec);
     }
-    crate::format::rar5::extract::decode::decode_file_at(cx, idx, spec, None)
+    crate::format::rar5::read::decode::decode_file_at(cx, idx, spec, None)
 }
 
 /// Decode member `idx` streaming into `writer`, honoring the family's
@@ -99,12 +99,12 @@ pub(crate) fn decode_entry_to(
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<u64> {
     if cx.family().is_rar13_to40() {
-        return crate::format::rar4::extract::decode_rar4_to(cx, idx, writer, spec);
+        return crate::format::rar4::read::decode_rar4_to(cx, idx, writer, spec);
     }
-    if crate::format::rar5::extract::solid::is_solid_chain_member(cx, idx) {
-        return crate::format::rar5::extract::solid::decode_solid_through_to(cx, idx, writer, spec);
+    if crate::format::rar5::read::solid::is_solid_chain_member(cx, idx) {
+        return crate::format::rar5::read::solid::decode_solid_through_to(cx, idx, writer, spec);
     }
-    crate::format::rar5::extract::decode::decode_file_to(cx, idx, writer, spec, None)
+    crate::format::rar5::read::decode::decode_file_to(cx, idx, writer, spec, None)
 }
 
 #[cfg(all(test, feature = "parallel"))]

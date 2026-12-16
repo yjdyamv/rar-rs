@@ -372,7 +372,7 @@ CLI crate `crates/rar-cli` 产出 `rar`、`unrar` 与 `rar-sfx`：
   `log` / `transaction`）；`bin/unrar.rs` 是 `unrar` 入口，`bin/rar_sfx.rs` 是
   自带的控制台 SFX 自解压存根。
 
-测试：`crates/rar/tests/`（`rar50_roundtrip`、`format_assertions`、`rewrite_tests`、
+测试：`crates/rar/tests/`（`rar5_roundtrip`、`format_assertions`、`edit`、
 `official_interop`、`rar4_*`、`rar13_*`、`cancel_flag`、`quick_open_listing`
 等；官方 rar/unrar 由 `SA_OFFICIAL_RAR` / `SA_OFFICIAL_UNRAR` 门控，legacy
 归档由 `.cache/winrar/` 里的官方工具现场生成，见 `support/generate.rs`）；

@@ -250,7 +250,7 @@ pub(crate) fn add_rar13_data(
     comment: Option<Vec<u8>>,
 ) -> RarResult<()> {
     cx.check_cancel()?;
-    super::create::ensure_member_size(data.len() as u64)?;
+    super::policy::ensure_member_size(data.len() as u64)?;
     emit_rar13_main_header(cx)?;
 
     let unpacked = data.len() as u64;
@@ -353,7 +353,7 @@ fn add_rar13_file_streaming(
     level: u8,
 ) -> RarResult<()> {
     cx.check_cancel()?;
-    super::create::ensure_member_size(file_size)?;
+    super::policy::ensure_member_size(file_size)?;
     emit_rar13_main_header(cx)?;
     let file_time = crate::format::dispatch::dos_time::unix_to_dos_time(mtime);
 
@@ -846,7 +846,7 @@ pub(crate) fn add_file_rar13(
         )));
     }
     let file_size = meta.len();
-    super::create::ensure_member_size(file_size)?;
+    super::policy::ensure_member_size(file_size)?;
     let (mtime, _) = crate::format::dispatch::write::mtime_secs_nanos(&meta);
     let name = match arcname {
         Some(name) => name.to_string(),

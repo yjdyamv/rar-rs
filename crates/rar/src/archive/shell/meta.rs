@@ -81,7 +81,7 @@ impl RarArchive {
         }
         let mut reader =
             File::open(&self.path).map_err(|e| RarError::io_context_with("open", &self.path, e))?;
-        let main = crate::format::rar5::extract::open::read_main_header(self, &mut reader)?;
+        let main = crate::format::rar5::read::open::read_main_header(self, &mut reader)?;
         let Some((secs, ns)) = main.parsed.original_time else {
             return Ok(None);
         };
@@ -115,10 +115,10 @@ impl RarArchive {
             .metadata()
             .map_err(|e| RarError::io_context_with("read metadata", &self.path, e))?
             .len();
-        crate::format::rar5::extract::open::read_main_header(self, &mut reader)?;
+        crate::format::rar5::read::open::read_main_header(self, &mut reader)?;
         let mut blocks = BlockCursor::new(
             file_len,
-            crate::format::rar5::extract::verify::archive_block_key(self)?,
+            crate::format::rar5::read::verify::archive_block_key(self)?,
         );
         while let Some(meta) = blocks.next(&mut reader)? {
             if meta.block_type == BLOCK_TYPE_SERVICE_HEADER {

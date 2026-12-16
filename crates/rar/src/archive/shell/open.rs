@@ -330,7 +330,7 @@ impl RarArchive {
         let mut reader = File::open(&path)?;
         let file_len = reader.metadata().map_err(RarError::Io)?.len();
 
-        let main = crate::format::rar5::extract::open::read_main_header(self, &mut reader)?;
+        let main = crate::format::rar5::read::open::read_main_header(self, &mut reader)?;
         let ah = main.parsed;
         if ah.flags & ARCHIVE_FLAG_LOCKED != 0 {
             return Err(RarError::ArchiveLocked);
@@ -350,7 +350,7 @@ impl RarArchive {
         let mut rr_percent = None;
         let mut blocks = BlockCursor::new(
             file_len,
-            crate::format::rar5::extract::verify::archive_block_key(self)?,
+            crate::format::rar5::read::verify::archive_block_key(self)?,
         );
         while let Some(meta) = blocks.next(&mut reader)? {
             match meta.block_type {

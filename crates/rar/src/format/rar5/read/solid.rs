@@ -85,7 +85,7 @@ pub(crate) fn decode_solid_through_to(
     }
 
     let chain_window =
-        crate::format::rar5::extract::decode::member_dict_window(cx, chain_start, spec)?;
+        crate::format::rar5::read::decode::member_dict_window(cx, chain_start, spec)?;
     if cx.read_ctx().solid_state.is_none() {
         cx.read_ctx_mut().solid_state = Some(DecoderState::new(chain_window));
     }
@@ -106,7 +106,7 @@ pub(crate) fn decode_solid_through_to(
         // `-mdx` still bounds the declared size via `member_dict_window`.
         if entry.header.comp_method != COMP_METHOD_STORE {
             let member_window =
-                crate::format::rar5::extract::decode::member_dict_window(cx, i, spec)?;
+                crate::format::rar5::read::decode::member_dict_window(cx, i, spec)?;
             let state = cx.read_ctx_mut().solid_state.as_mut().unwrap();
             if member_window > state.window_capacity() {
                 state.grow_window(member_window);
@@ -118,7 +118,7 @@ pub(crate) fn decode_solid_through_to(
             &mut discard
         };
         let mut state = cx.read_ctx_mut().solid_state.take().unwrap();
-        let written = match crate::format::rar5::extract::decode::decode_file_to(
+        let written = match crate::format::rar5::read::decode::decode_file_to(
             cx,
             i,
             sink,

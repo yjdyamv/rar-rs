@@ -8,7 +8,7 @@
 //! - [`verify`] — integrity verification of decoded members.
 //!
 //! The family-neutral read orchestration (opening across families,
-//! extraction, destinations) lives in [`crate::format::dispatch::extract`].
+//! extraction, destinations) lives in [`crate::format::dispatch::read`].
 
 pub(crate) mod decode;
 pub(crate) mod open;

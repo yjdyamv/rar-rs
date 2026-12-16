@@ -127,7 +127,7 @@ pub(crate) fn add_file(
     if cx.family().is_rar13() {
         crate::format::rar13::write::add_file_rar13(cx, path, arcname, level)
     } else if cx.family().is_rar15_to40() {
-        crate::format::rar4::write::member::add_file_rar4(cx, path, arcname, level)
+        crate::format::rar4::write::add::add_file_rar4(cx, path, arcname, level)
     } else {
         crate::format::rar5::write::add::add_file_rar5(cx, path, arcname, level)
     }
@@ -161,7 +161,7 @@ pub(crate) fn add_bytes(
         // time as the timestamp.
         let name = arcname.replace('\\', "/");
         let (mtime, mtime_ns) = now_unix_secs_nanos();
-        return crate::format::rar4::write::member::add_rar4_data(
+        return crate::format::rar4::write::add::add_rar4_data(
             cx,
             name,
             data.to_vec(),
@@ -211,7 +211,7 @@ pub(crate) fn add_directory(
         return crate::format::rar13::write::write_rar13_dir_entry(cx, &name, mtime, mtime_ns);
     }
     if cx.family().is_rar15_to40() {
-        return crate::format::rar4::write::member::write_rar4_dir_entry(
+        return crate::format::rar4::write::add::write_rar4_dir_entry(
             cx, &name, &meta, mtime, mtime_ns, path,
         );
     }
@@ -275,7 +275,7 @@ fn add_directory_inner(
     if cx.family().is_rar13() {
         crate::format::rar13::write::write_rar13_dir_entry(cx, &name, mtime, mtime_ns)?;
     } else if cx.family().is_rar15_to40() {
-        crate::format::rar4::write::member::write_rar4_dir_entry(
+        crate::format::rar4::write::add::write_rar4_dir_entry(
             cx, &name, &meta, mtime, mtime_ns, path,
         )?;
     } else {
@@ -334,7 +334,7 @@ fn add_batch_parallel(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarRes
         // The parallel path writes member headers directly, so the queued
         // archive comment has to go out first (a legacy archive splices it
         // into the main header).
-        crate::format::rar4::write::member::emit_pending_rar4_comment(cx)?;
+        crate::format::rar4::write::add::emit_pending_rar4_comment(cx)?;
         return crate::format::rar4::write::batch::add_batch_parallel_rar4(cx, entries).map(Some);
     }
     Ok(None)

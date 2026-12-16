@@ -31,18 +31,18 @@ fn open_catalog(cx: &mut dyn Engine, depth: CatalogDepth) -> RarResult<()> {
     open_common(cx)?;
     match (cx.family(), depth) {
         (ArchiveFamily::Rar13To14, _) => {
-            crate::format::rar13::extract::open_read_rar13(cx)?;
+            crate::format::rar13::read::open_read_rar13(cx)?;
             cx.read_ctx_mut().catalog_complete = true;
         }
         (ArchiveFamily::Rar15To40, _) => {
-            crate::format::rar4::extract::open_read_rar4(cx)?;
+            crate::format::rar4::read::open_read_rar4(cx)?;
             cx.read_ctx_mut().catalog_complete = true;
         }
         (ArchiveFamily::Rar5Plus, CatalogDepth::Full) => {
-            crate::format::rar5::extract::open::open_read_rar5(cx)?;
+            crate::format::rar5::read::open::open_read_rar5(cx)?;
         }
         (ArchiveFamily::Rar5Plus, CatalogDepth::Quick) => {
-            crate::format::rar5::extract::open::open_read_quick_rar5(cx)?;
+            crate::format::rar5::read::open::open_read_quick_rar5(cx)?;
         }
     }
     cx.reset_catalog_token()?;
@@ -56,8 +56,8 @@ fn open_catalog(cx: &mut dyn Engine, depth: CatalogDepth) -> RarResult<()> {
 pub(crate) fn open_read_salvage(cx: &mut dyn Engine) -> RarResult<()> {
     open_common(cx)?;
     match cx.family() {
-        ArchiveFamily::Rar5Plus => crate::format::rar5::extract::open::rebuild_catalog_salvage(cx)?,
-        ArchiveFamily::Rar15To40 => crate::format::rar4::extract::open_read_rar4_salvage(cx)?,
+        ArchiveFamily::Rar5Plus => crate::format::rar5::read::open::rebuild_catalog_salvage(cx)?,
+        ArchiveFamily::Rar15To40 => crate::format::rar4::read::open_read_rar4_salvage(cx)?,
         ArchiveFamily::Rar13To14 => {
             return Err(RarError::unsupported(
                 "salvage scan is not supported for RAR 1.3/1.4 archives",
@@ -87,7 +87,7 @@ pub(crate) fn open_read_quick(cx: &mut dyn Engine) -> RarResult<()> {
 pub(crate) fn open_read_complete(cx: &mut dyn Engine) -> RarResult<()> {
     open_read_quick(cx)?;
     if cx.family() == ArchiveFamily::Rar5Plus {
-        crate::format::rar5::extract::open::ensure_complete_catalog(cx)?;
+        crate::format::rar5::read::open::ensure_complete_catalog(cx)?;
     }
     Ok(())
 }

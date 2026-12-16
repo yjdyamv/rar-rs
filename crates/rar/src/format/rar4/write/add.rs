@@ -556,7 +556,7 @@ pub(crate) fn add_rar4_data(
     atime: Option<(u32, u32)>,
 ) -> RarResult<()> {
     cx.check_cancel()?;
-    crate::format::rar4::create::ensure_member_size(data.len() as u64)?;
+    crate::format::rar4::policy::ensure_member_size(data.len() as u64)?;
     let is_dir = name.ends_with('/');
     let attr = attr.unwrap_or_else(|| crate::platform::rar4_default_attributes(is_dir));
     // Deferred solid-append: the member cannot be streamed after an

@@ -38,7 +38,7 @@ fn rust_sources_below(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// The crate's top-level modules, read from `lib.rs` (`pub(crate) mod fs;`,
-/// `pub mod codec;`, `mod engine;`, …) so the list cannot drift from the tree.
+/// `pub mod codec;`, `mod cipher;`, …) so the list cannot drift from the tree.
 fn declared_layers(lib_rs: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(lib_rs).expect("read lib.rs");
     let mut layers = Vec::new();

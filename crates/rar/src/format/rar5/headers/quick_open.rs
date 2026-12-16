@@ -1,6 +1,6 @@
 //! The quick-open ("QO") catalog codec: the payload layout is owned here
 //! once, so the writer (`archive/create.rs`) and the reader
-//! (`format/rar5/extract/open.rs`) cannot drift apart.
+//! (`format/rar5/read/open.rs`) cannot drift apart.
 //!
 //! Payload layout (repeated per member):
 //! ```text

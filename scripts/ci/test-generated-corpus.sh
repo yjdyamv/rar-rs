@@ -26,8 +26,8 @@ targets=(
   streaming_edge_cases
   structured_recovery_mutations
   archive_editor
-  winrar_generation
-  rar50_roundtrip
+  winrar_matrix
+  rar5_roundtrip
 )
 
 args=()

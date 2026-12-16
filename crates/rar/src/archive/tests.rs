@@ -1034,7 +1034,7 @@ fn official_ntfs_stream_fixtures_decode() {
     let spec = crate::options::DecodeSpec::default();
     let mut plain = RarArchive::open(plain_arc.path()).unwrap();
     let streams =
-        crate::format::rar5::extract::decode::read_member_streams(&mut plain, 0, &spec).unwrap();
+        crate::format::rar5::read::decode::read_member_streams(&mut plain, 0, &spec).unwrap();
     // `-os` asks the tool for an NTFS alternate data stream, which the
     // filesystem has to provide: on wine or a plain Linux mount 7-23 writes an
     // archive with no stream at all, so there is no fixture to assert on.
@@ -1046,19 +1046,19 @@ fn official_ntfs_stream_fixtures_decode() {
 
     let mut enc = RarArchive::open_with_password(enc_arc.path(), "pw").unwrap();
     assert_eq!(
-        crate::format::rar5::extract::decode::read_member_streams(&mut enc, 0, &spec).unwrap(),
+        crate::format::rar5::read::decode::read_member_streams(&mut enc, 0, &spec).unwrap(),
         expected
     );
 
     // Locked archives still list; the password is demanded at stream read.
     let mut locked = RarArchive::open(enc_arc.path()).unwrap();
     assert!(matches!(
-        crate::format::rar5::extract::decode::read_member_streams(&mut locked, 0, &spec),
+        crate::format::rar5::read::decode::read_member_streams(&mut locked, 0, &spec),
         Err(RarError::Encrypted(_))
     ));
     let mut wrong = RarArchive::open_with_password(enc_arc.path(), "nope").unwrap();
     assert!(matches!(
-        crate::format::rar5::extract::decode::read_member_streams(&mut wrong, 0, &spec),
+        crate::format::rar5::read::decode::read_member_streams(&mut wrong, 0, &spec),
         Err(RarError::WrongPassword)
     ));
 }
@@ -2063,7 +2063,7 @@ fn header_encryption_key_is_cached_and_matches_a_fresh_derivation() {
     assert!(ar.archive_keys.is_none());
 
     let mut reader = File::open(&path).unwrap();
-    crate::format::rar5::extract::open::read_main_header(&mut ar, &mut reader).unwrap();
+    crate::format::rar5::read::open::read_main_header(&mut ar, &mut reader).unwrap();
 
     let expected = ar
         .archive_encr
@@ -2107,7 +2107,7 @@ fn set_password_drops_the_cached_header_key() {
 
     let mut ar = RarArchive::open_with_password(&path, "pw").unwrap();
     let mut reader = File::open(&path).unwrap();
-    crate::format::rar5::extract::open::read_main_header(&mut ar, &mut reader).unwrap();
+    crate::format::rar5::read::open::read_main_header(&mut ar, &mut reader).unwrap();
     assert!(ar.archive_keys.is_some(), "precondition: a cached key");
 
     ar.set_password("other");

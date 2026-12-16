@@ -4,7 +4,7 @@
 //! 7-byte signature, 13-byte main header, 32+N-byte file headers with
 //! 16-bit CRC, and the 7-byte end-of-archive block.
 //!
-//! The member-addition orchestration is split by role: [`member`] holds the
+//! The member-addition orchestration is split by role: [`add`] holds the
 //! member entry points and catalog bookkeeping, [`encode`] the codec and
 //! cipher dispatch, [`emit`] the segment/volume emission, [`stream`] the
 //! bounded-memory large-member path and `batch` the parallel batch (feature
@@ -15,7 +15,7 @@ pub(crate) mod batch;
 mod cbc;
 pub(crate) mod emit;
 pub(crate) mod encode;
-pub(crate) mod member;
+pub(crate) mod add;
 pub(crate) mod stream;
 
 use crate::error::{RarError, RarResult};

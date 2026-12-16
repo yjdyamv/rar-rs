@@ -311,7 +311,7 @@ fn verify_empty_member(
         .hash_value
         .map(|_| crate::format::rar5::blake2sp::hash(&[]));
     let payload = read_packed_data(cx, idx, spec)?;
-    crate::format::rar5::extract::verify::verify_integrity(
+    crate::format::rar5::read::verify::verify_integrity(
         cx,
         idx,
         crc,
@@ -365,7 +365,7 @@ fn verify_decoded(
     blake: Option<[u8; 32]>,
     payload: &DecryptedPayload,
 ) -> RarResult<()> {
-    crate::format::rar5::extract::verify::verify_integrity(
+    crate::format::rar5::read::verify::verify_integrity(
         cx,
         idx,
         crc,
@@ -544,7 +544,7 @@ mod tests {
         let (_dir, mut archive) = open_archive(&bytes);
         let mut spec = crate::options::DecodeSpec::default();
         spec.limits.max_dict_size = Some(128 * 1024);
-        let err = crate::format::rar5::extract::decode::read_member_streams(&mut archive, 0, &spec)
+        let err = crate::format::rar5::read::decode::read_member_streams(&mut archive, 0, &spec)
             .unwrap_err();
         assert!(
             matches!(err, RarError::LimitExceeded { .. }),
@@ -560,7 +560,7 @@ mod tests {
         let bytes = archive_with_stream(COMP_METHOD_STORE, 0x0F, payload, payload.len() as u64);
         let (_dir, mut archive) = open_archive(&bytes);
         assert_eq!(
-            crate::format::rar5::extract::decode::read_member_streams(
+            crate::format::rar5::read::decode::read_member_streams(
                 &mut archive,
                 0,
                 &crate::options::DecodeSpec::default()

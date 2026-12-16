@@ -21,7 +21,7 @@ impl RarArchive {
     /// successor's shared window. Sits here (not in the editor facade) so the
     /// facade need not reach into the format layer.
     pub(crate) fn member_replaceable_at(&self, idx: usize) -> bool {
-        !crate::format::rar5::extract::solid::is_solid_chain_member(self, idx)
+        !crate::format::rar5::read::solid::is_solid_chain_member(self, idx)
     }
 
     pub(crate) fn edit_plan(
@@ -271,11 +271,11 @@ impl RarArchive {
             .unwrap_or_else(|| self.path.clone());
         let mut reader = File::open(&first)?;
         self.clear_archive_encryption();
-        let _ = crate::format::rar5::extract::open::read_main_header(self, &mut reader)?;
+        let _ = crate::format::rar5::read::open::read_main_header(self, &mut reader)?;
         let file_len = reader.metadata().map_err(RarError::Io)?.len();
         let mut blocks = BlockCursor::new(
             file_len,
-            crate::format::rar5::extract::verify::archive_block_key(self)?,
+            crate::format::rar5::read::verify::archive_block_key(self)?,
         );
         while let Some(meta) = blocks.next(&mut reader)? {
             match meta.block_type {
@@ -389,7 +389,7 @@ impl RarArchive {
     /// clear).
     pub fn get_comment(&mut self) -> RarResult<Option<Vec<u8>>> {
         if self.is_rar13() {
-            return crate::format::rar13::extract::rar13_archive_comment(self);
+            return crate::format::rar13::read::rar13_archive_comment(self);
         }
         if self.is_rar15_to40() {
             return super::super::rar4_edit::read_comment(self);
@@ -472,7 +472,7 @@ impl RarArchive {
     pub(crate) fn main_header_is_locked(&mut self) -> RarResult<bool> {
         let mut reader = File::open(&self.path)?;
         self.clear_archive_encryption();
-        let main = crate::format::rar5::extract::open::read_main_header(self, &mut reader)?;
+        let main = crate::format::rar5::read::open::read_main_header(self, &mut reader)?;
         Ok(main.parsed.flags & ARCHIVE_FLAG_LOCKED != 0)
     }
 
@@ -482,7 +482,7 @@ impl RarArchive {
     fn main_header_declares_volume_set(&mut self) -> RarResult<bool> {
         let mut reader = File::open(&self.path)?;
         self.clear_archive_encryption();
-        let main = crate::format::rar5::extract::open::read_main_header(self, &mut reader)?;
+        let main = crate::format::rar5::read::open::read_main_header(self, &mut reader)?;
         Ok(main.parsed.volume_number.is_some()
             || main.parsed.flags & crate::format::rar5::ARCHIVE_FLAG_VOLUME_NUM != 0)
     }

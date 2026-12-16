@@ -3,7 +3,9 @@
 //!
 //! Everything a legacy archive needs to be listed or extracted lives here;
 //! the family-neutral orchestration is in
-//! [`crate::format::dispatch::extract`].
+//! [`crate::format::dispatch::read`].
+
+pub(crate) mod decode;
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -337,7 +339,7 @@ pub(crate) fn decode_rar4_to(
     } else {
         crc
     };
-    verify_member_crc(&hdr, actual).map_err(|error| super::read::map_codec_error(&hdr, error))?;
+    verify_member_crc(&hdr, actual).map_err(|error| decode::map_codec_error(&hdr, error))?;
     Ok(written)
 }
 
@@ -380,7 +382,7 @@ fn rar4_verify_crc(hdr: &FileHeader, data: &[u8]) -> RarResult<()> {
     } else {
         super::member_crc(data)
     };
-    verify_member_crc(hdr, actual).map_err(|error| super::read::map_codec_error(hdr, error))
+    verify_member_crc(hdr, actual).map_err(|error| decode::map_codec_error(hdr, error))
 }
 
 /// Compare a member's stored checksum with the computed one.

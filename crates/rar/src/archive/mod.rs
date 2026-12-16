@@ -7,7 +7,7 @@
 //! constructors and drop-time cleanup.
 //!
 //! This module is intentionally a thin seam. Read/decode lives in
-//! `crate::format::rar5::extract` and `crate::format::rar4`, the write
+//! `crate::format::rar5::read` and `crate::format::rar4`, the write
 //! pipeline in `crate::format::dispatch` + `crate::format::{rar5,rar4}::write`,
 //! create/append finalization in `crate::archive::create`, and surgical
 //! edit transactions (delete/rename/comment/recovery) in

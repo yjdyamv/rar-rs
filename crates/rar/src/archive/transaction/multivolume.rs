@@ -126,7 +126,7 @@ impl RarArchive {
         let max_dict_size = self.read_ctx().read_limits.max_dict_size;
         let max_kdf_strength = self.read_ctx().read_limits.max_kdf_strength;
         let password = self.password.clone();
-        let streams = crate::format::rar5::extract::read_streams_with(
+        let streams = crate::format::rar5::read::read_streams_with(
             &records,
             readers,
             password.as_deref(),
@@ -400,7 +400,7 @@ impl RarArchive {
                 && s == idx
             {
                 chain_state = Some(super::solid::SolidChainState::start(
-                    crate::format::rar5::extract::decode::member_dict_window(
+                    crate::format::rar5::read::decode::member_dict_window(
                         self,
                         idx,
                         &crate::options::DecodeSpec::default(),

@@ -6,7 +6,7 @@
 //! compressed members decode through the codec selected by
 //! [`crate::version::LegacyCodec`] (one alias fold for `unp_ver` 15/20/26/
 //! 29/36). Solid chains share one decoder instance passed in by the caller
-//! via [`super::LegacyDecoder`].
+//! via [`super::super::LegacyDecoder`].
 
 use crate::codec::legacy::rar15::Rar15Decoder;
 use crate::codec::legacy::rar20::Rar20Decoder;
@@ -19,7 +19,7 @@ use crate::version::LegacyCodec;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
-use super::LegacyDecoder;
+use super::super::LegacyDecoder;
 
 pub(crate) struct MemberDecodeOptions<'a> {
     pub password: Option<&'a str>,
@@ -115,7 +115,7 @@ pub(crate) fn decode_member_bytes_to(
     }
     // A truncated stored member (see `decode_member_bytes_to_inner`) cannot reach
     // the declared size; the checksum comparison that follows reports it.
-    let stored = super::is_stored(hdr.comp_method) && hdr.flags & super::FHD_PASSWORD as u64 == 0;
+    let stored = super::super::is_stored(hdr.comp_method) && hdr.flags & super::super::FHD_PASSWORD as u64 == 0;
     let truncated = stored
         && hdr.packed_size < hdr.unpacked_size
         && chunks
@@ -146,8 +146,8 @@ fn decode_member_bytes_to_inner(
         max_alloc_packed_bytes,
         max_stream_packed_bytes,
     } = options;
-    let encrypted = hdr.flags & super::FHD_PASSWORD as u64 != 0;
-    let streams_store = super::is_stored(hdr.comp_method) && !encrypted;
+    let encrypted = hdr.flags & super::super::FHD_PASSWORD as u64 != 0;
+    let streams_store = super::super::is_stored(hdr.comp_method) && !encrypted;
     let packed_limit = if streams_store {
         max_stream_packed_bytes
     } else {
@@ -232,7 +232,7 @@ fn decode_member_bytes_to_inner(
         } else {
             decrypt_in_place(hdr, password, &mut packed)?;
         }
-        if super::is_stored(hdr.comp_method) {
+        if super::super::is_stored(hdr.comp_method) {
             if packed.len() < unp_size {
                 return Err(RarError::format(format!(
                     "RAR4: {}: encrypted STORE payload is shorter than declared unpacked size {}",
@@ -426,7 +426,7 @@ pub(crate) fn decode_member_bytes(
         max_alloc_packed_bytes,
     )?;
 
-    let encrypted = hdr.flags & super::FHD_PASSWORD as u64 != 0;
+    let encrypted = hdr.flags & super::super::FHD_PASSWORD as u64 != 0;
     if encrypted {
         let password = password
             .ok_or_else(|| {
@@ -450,7 +450,7 @@ pub(crate) fn decode_member_bytes(
             format!("{}: unpacked size overflows host address space", hdr.name),
         )
     })?;
-    if super::is_stored(hdr.comp_method) {
+    if super::super::is_stored(hdr.comp_method) {
         if !encrypted && packed.len() != unp_size {
             return Err(RarError::format(format!(
                 "RAR4: {}: STORE packed size {} does not match unpacked size {}",
@@ -549,7 +549,7 @@ fn map_rar15_error(hdr: &FileHeader, error: crate::codec::legacy::rar15::Error) 
 /// corrupt stream are indistinguishable, and both must report
 /// `WrongPassword` (CLI exit 11) rather than a bare `Crc` (exit 3).
 pub(super) fn map_codec_error(hdr: &FileHeader, error: RarError) -> RarError {
-    let encrypted = hdr.flags & super::FHD_PASSWORD as u64 != 0;
+    let encrypted = hdr.flags & super::super::FHD_PASSWORD as u64 != 0;
     if !encrypted {
         return error;
     }

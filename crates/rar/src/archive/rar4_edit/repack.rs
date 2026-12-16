@@ -234,7 +234,7 @@ pub(crate) fn repack_solid_archive(
             .map_err(|e| RarError::format(format!("repack: create staged archive: {e:?}")))?;
             // The comment is emitted by the writer (it must precede every
             // member and has to be header-encrypted on a `-hp` archive).
-            crate::format::rar4::write::member::set_rar4_writer_comment(
+            crate::format::rar4::write::add::set_rar4_writer_comment(
                 &mut writer,
                 final_comment.clone(),
             );
@@ -246,13 +246,13 @@ pub(crate) fn repack_solid_archive(
                 let data = if archive.entries[kept_member.index].is_dir() {
                     Vec::new()
                 } else {
-                    crate::format::rar4::extract::rar4_decode_solid_through(
+                    crate::format::rar4::read::rar4_decode_solid_through(
                         archive,
                         kept_member.index,
                         &crate::options::DecodeSpec::default(),
                     )?
                 };
-                crate::format::rar4::write::member::add_rar4_data(
+                crate::format::rar4::write::add::add_rar4_data(
                     &mut writer,
                     kept_member.name.clone(),
                     data,
@@ -275,7 +275,7 @@ pub(crate) fn repack_solid_archive(
             // Deferred solid-append additions continue the same fresh chain.
             for entry in additions {
                 archive.check_cancel()?;
-                crate::format::rar4::write::member::add_rar4_data(
+                crate::format::rar4::write::add::add_rar4_data(
                     &mut writer,
                     entry.name.clone(),
                     entry.data.clone(),
@@ -537,7 +537,7 @@ pub(crate) fn repack_multivolume_archive(
                     ..Default::default()
                 },
             )?;
-            crate::format::rar4::write::member::set_rar4_writer_comment(
+            crate::format::rar4::write::add::set_rar4_writer_comment(
                 &mut writer,
                 final_comment.clone(),
             );
@@ -546,7 +546,7 @@ pub(crate) fn repack_multivolume_archive(
                 let data = if archive.entries[member.index].is_dir() {
                     Vec::new()
                 } else if solid {
-                    crate::format::rar4::extract::rar4_decode_solid_through(
+                    crate::format::rar4::read::rar4_decode_solid_through(
                         archive,
                         member.index,
                         &crate::options::DecodeSpec::default(),
@@ -558,7 +558,7 @@ pub(crate) fn repack_multivolume_archive(
                         &crate::options::DecodeSpec::default(),
                     )?
                 };
-                crate::format::rar4::write::member::add_rar4_data(
+                crate::format::rar4::write::add::add_rar4_data(
                     &mut writer,
                     member.name.clone(),
                     data,
@@ -580,7 +580,7 @@ pub(crate) fn repack_multivolume_archive(
             }
             for addition in additions {
                 archive.check_cancel()?;
-                crate::format::rar4::write::member::add_rar4_data(
+                crate::format::rar4::write::add::add_rar4_data(
                     &mut writer,
                     addition.name.clone(),
                     addition.data.clone(),

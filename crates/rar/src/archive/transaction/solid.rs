@@ -46,7 +46,7 @@ impl SolidChainState {
     /// existing packed stream exceed the ring and the member decodes to
     /// wrong bytes.
     fn grow_to_member_dict(&mut self, archive: &RarArchive, idx: usize) -> RarResult<()> {
-        let window = crate::format::rar5::extract::decode::member_dict_window(
+        let window = crate::format::rar5::read::decode::member_dict_window(
             archive,
             idx,
             &crate::options::DecodeSpec::default(),
@@ -84,7 +84,7 @@ impl SolidChainState {
         let blake = hdr
             .hash_value
             .map(|_| crate::format::rar5::blake2sp::hash(&raw_data));
-        crate::format::rar5::extract::verify::verify_integrity(
+        crate::format::rar5::read::verify::verify_integrity(
             archive,
             idx,
             crc,
@@ -281,7 +281,7 @@ impl RarArchive {
         mtime: u32,
         mtime_ns: u64,
     ) -> RarResult<()> {
-        if crate::format::rar5::extract::solid::is_solid_chain_member(self, idx) {
+        if crate::format::rar5::read::solid::is_solid_chain_member(self, idx) {
             return Err(crate::error::RarError::unsupported(
                 "cannot replace a member of a solid chain in place",
             ));
@@ -292,7 +292,7 @@ impl RarArchive {
                 "cannot replace a directory member in place",
             ));
         }
-        let window = crate::format::rar5::extract::decode::member_dict_window(
+        let window = crate::format::rar5::read::decode::member_dict_window(
             self,
             idx,
             &crate::options::DecodeSpec::default(),

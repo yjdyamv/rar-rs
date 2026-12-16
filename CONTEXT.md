@@ -124,7 +124,7 @@
   `options::MarkOfTheWeb` 作为 `ExtractOptions::mark_web`（逐次抽取的策略数据，
   与 `thread_count`/`existing_files` 同处），`rar`/`unrar` 双侧接线（输出与 WinRAR
   逐字节一致）。
-- **CbcRangeEmitter** — `format/rar5/write/engine.rs` 中连续 CBC
+- **CbcRangeEmitter** — `format/rar5/write/cipher.rs` 中连续 CBC
   密文按任意字节区间发出的机制（read-ahead 到块边界 + ≤15B
   carry），使加密分块边界任意、卷大小仍精确（与 WinRAR 字节级一致）。
 - **Header encryption（-hp）** — 归档级加密头（每卷开头明文），其后所有块为
@@ -277,7 +277,7 @@
   token（2026-09）。
 - **Quick-open fast path（QO 快路径）** — `RarArchive::open_quick`：只读主头
   locator + QO 记录即得成员列表（O(QO) 而非 O(归档)）；无 QO 时透明回退全扫。
-- **CatalogBuilder（`format/rar5/extract/open.rs`）** — RAR5
+- **CatalogBuilder（`format/rar5/read/open.rs`）** — RAR5
   成员目录的唯一扫描器：单卷（`self.stream` 作唯一 source）与分卷（逐卷 `File`
   source）走同一条 `scan_source`，continuation 合并、条目/chunk 上限、STM
   owner+volume、ENCR 每卷密钥重派生都只此一处；`rebuild_catalog(_capped)`
@@ -389,7 +389,7 @@
   encoder；RAR4 m4/m5 的模型续链与 token 定价在
   `codec/legacy/rar29/encoder/mod.rs`。错误走自带
   `Error`（InvalidData/NeedMoreInput），rar29 侧 From 映射。
-- **Legacy solid chain（老固态链）** — `format/rar4/extract.rs` 对 RAR4 用常驻
+- **Legacy solid chain（老固态链）** — `format/rar4/read/mod.rs` 对 RAR4 用常驻
   legacy decoder（`ReadState.legacy`）+ decoded-through 索引镜像 RAR5
   链解码；链内 STORE 成员断链（窗口重开）。solid 排序由 WinRAR
   决定，链起点=归档首文件。

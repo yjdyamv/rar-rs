@@ -10,7 +10,7 @@ use std::path::Path;
 use super::cbc::{Rar4RangeEmitter, Rar15RangeEmitter, Rar20RangeEmitter, Rar30RangeEmitter};
 use super::emit::{Rar4PayloadSource, Rar4SplitParams, emit_rar4_segment, emit_rar4_split};
 use super::encode::{legacy_rar15_options, legacy_rar20_options};
-use super::member::{
+use super::add::{
     emit_pending_rar4_comment, push_rar4_entry, rar4_solid_never_stores, track_rar4_solid_member,
 };
 use crate::engine::Engine;
@@ -23,7 +23,7 @@ use crate::version::LegacyCodec;
 /// FILE_HEAD and stream the payload across volumes.
 ///
 /// Only the RAR29 codec streams; the v15/v20 encoders need the whole
-/// input and are handled by the buffered path in [`super::member::add_file_rar4`].
+/// input and are handled by the buffered path in [`super::add::add_file_rar4`].
 /// Large members use the LZ engine only (the PPMd trial and the
 /// automatic VM filters need whole-member buffers).
 #[allow(clippy::too_many_arguments)] // one member's full descriptor
@@ -40,7 +40,7 @@ pub(super) fn add_rar4_file_streaming(
     atime: Option<(u32, u32)>,
 ) -> RarResult<()> {
     cx.check_cancel()?;
-    crate::format::rar4::create::ensure_member_size(file_size)?;
+    crate::format::rar4::policy::ensure_member_size(file_size)?;
     emit_pending_rar4_comment(cx)?;
     if cx.write_ctx().solid.mode {
         crate::format::dispatch::write::reset_solid_chain_on_extension_change(cx, name);
@@ -268,7 +268,7 @@ pub(super) fn add_rar4_file_streaming(
     } else {
         plain_len
     };
-    crate::format::rar4::create::ensure_member_size(packed_size)?;
+    crate::format::rar4::policy::ensure_member_size(packed_size)?;
 
     // Solid-chain bookkeeping mirrors the buffered path: STORE ends the
     // run (and drops the encoder state the trial may have advanced).

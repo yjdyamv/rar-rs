@@ -429,7 +429,7 @@ pub(crate) fn read_main_header<R: Read + Seek>(
             cx.handle_archive_encrypt_header(params)?;
             let meta = crate::format::rar5::headers::read_block(
                 reader,
-                crate::format::rar5::extract::verify::archive_block_key(cx)?.as_ref(),
+                crate::format::rar5::read::verify::archive_block_key(cx)?.as_ref(),
             )?
             .ok_or_else(missing)?;
             if meta.block_type != BLOCK_TYPE_ARCHIVE_HEADER {
@@ -1071,7 +1071,7 @@ mod tests {
         let mut ar = RarArchive::open(&vols[0]).unwrap();
         assert_eq!(ar.entries.len(), 2, "precondition: two catalog entries");
 
-        let err = crate::format::rar5::extract::open::rebuild_catalog_capped(
+        let err = crate::format::rar5::read::open::rebuild_catalog_capped(
             &mut ar,
             1,
             MAX_MEMBER_CHUNKS,
@@ -1080,7 +1080,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, RarError::Format(_)), "unexpected: {err:?}");
 
-        crate::format::rar5::extract::open::rebuild_catalog_capped(
+        crate::format::rar5::read::open::rebuild_catalog_capped(
             &mut ar,
             2,
             MAX_MEMBER_CHUNKS,
@@ -1130,7 +1130,7 @@ mod tests {
         std::fs::write(&path, crafted_continuation_archive(4)).unwrap();
 
         let mut ar = RarArchive::open(&path).unwrap();
-        let err = crate::format::rar5::extract::open::rebuild_catalog_capped(
+        let err = crate::format::rar5::read::open::rebuild_catalog_capped(
             &mut ar,
             MAX_CATALOG_ENTRIES,
             3,
@@ -1139,7 +1139,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, RarError::Format(_)), "unexpected: {err:?}");
 
-        crate::format::rar5::extract::open::rebuild_catalog_capped(
+        crate::format::rar5::read::open::rebuild_catalog_capped(
             &mut ar,
             MAX_CATALOG_ENTRIES,
             4,
@@ -1185,7 +1185,7 @@ mod tests {
         let mut ar = RarArchive::open(&plain).unwrap();
         let mut reader = File::open(&plain).unwrap();
         let main =
-            crate::format::rar5::extract::open::read_main_header(&mut ar, &mut reader).unwrap();
+            crate::format::rar5::read::open::read_main_header(&mut ar, &mut reader).unwrap();
         assert_eq!(main.meta.block_type, BLOCK_TYPE_ARCHIVE_HEADER);
         assert!(main.encrypt_header.is_none());
         assert!(!ar.header_encryption);
@@ -1208,7 +1208,7 @@ mod tests {
         let bytes = std::fs::read(&encrypted).unwrap();
         let mut reader = File::open(&encrypted).unwrap();
         let main =
-            crate::format::rar5::extract::open::read_main_header(&mut ar, &mut reader).unwrap();
+            crate::format::rar5::read::open::read_main_header(&mut ar, &mut reader).unwrap();
         assert_eq!(main.meta.block_type, BLOCK_TYPE_ARCHIVE_HEADER);
         let encrypt = main.encrypt_header.expect("header-encrypted archive");
         assert_eq!(
@@ -1240,7 +1240,7 @@ mod tests {
         }
         let mut ar = RarArchive::open_with_password(&encrypted, "secret").unwrap();
         let mut reader = File::open(&encrypted).unwrap();
-        let enc = crate::format::rar5::extract::open::read_main_header(&mut ar, &mut reader)
+        let enc = crate::format::rar5::read::open::read_main_header(&mut ar, &mut reader)
             .unwrap()
             .encrypt_header
             .unwrap();
@@ -1264,7 +1264,7 @@ mod tests {
         // and must parse as such.
         ar.clear_archive_encryption();
         let mut reader = std::io::Cursor::new(bytes);
-        let err = match crate::format::rar5::extract::open::read_main_header(&mut ar, &mut reader) {
+        let err = match crate::format::rar5::read::open::read_main_header(&mut ar, &mut reader) {
             Err(error) => error,
             Ok(_) => panic!("a non-archive second block must be rejected"),
         };
@@ -1301,7 +1301,7 @@ mod tests {
         bytes.extend_from_slice(&EndOfArchiveHeader { flags: 0 }.to_bytes());
         let mut reader = std::io::Cursor::new(bytes);
 
-        let err = match crate::format::rar5::extract::open::read_main_header(&mut ar, &mut reader) {
+        let err = match crate::format::rar5::read::open::read_main_header(&mut ar, &mut reader) {
             Err(error) => error,
             Ok(_) => panic!("a stream without a main header must be rejected"),
         };
@@ -1327,7 +1327,7 @@ mod tests {
         let mut ar = RarArchive::open(&path).unwrap();
         ar.read_ctx_mut().quick_open_catalog = true;
 
-        let err = crate::format::rar5::extract::open::rebuild_catalog_capped(
+        let err = crate::format::rar5::read::open::rebuild_catalog_capped(
             &mut ar,
             1,
             MAX_MEMBER_CHUNKS,

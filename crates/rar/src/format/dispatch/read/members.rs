@@ -1272,7 +1272,7 @@ mod parallel_budget_tests {
 #[cfg(feature = "parallel")]
 use crate::engine::DecryptedPayload;
 #[cfg(feature = "parallel")]
-use crate::format::rar5::extract::{capped_dict_bytes, verify_integrity_for};
+use crate::format::rar5::read::{capped_dict_bytes, verify_integrity_for};
 #[cfg(feature = "parallel")]
 use crate::model::FileHeader;
 #[cfg(feature = "parallel")]
@@ -1341,9 +1341,9 @@ struct LegacyParallelContext {
 #[cfg(feature = "parallel")]
 fn parallel_solid_member(cx: &dyn Engine, idx: usize) -> bool {
     if cx.family().is_rar13_to40() {
-        crate::format::rar4::extract::is_rar4_solid_member(cx, idx)
+        crate::format::rar4::read::is_rar4_solid_member(cx, idx)
     } else {
-        crate::format::rar5::extract::solid::is_solid_chain_member(cx, idx)
+        crate::format::rar5::read::solid::is_solid_chain_member(cx, idx)
     }
 }
 #[cfg(feature = "parallel")]
@@ -1388,7 +1388,7 @@ fn decode_legacy_parallel(
             max_stream_packed_bytes: ctx.max_packed_bytes,
         },
     )?;
-    crate::format::rar4::extract::verify_member_crc(hdr, crc32fast::hash(&data))?;
+    crate::format::rar4::read::verify_member_crc(hdr, crc32fast::hash(&data))?;
     Ok(data)
 }
 
@@ -1430,7 +1430,7 @@ fn read_parallel_inputs(
         let payload = if legacy_ctx.is_some() {
             ParallelPayload::Legacy
         } else {
-            ParallelPayload::Modern(crate::format::rar5::extract::decode::read_packed_data(
+            ParallelPayload::Modern(crate::format::rar5::read::decode::read_packed_data(
                 cx, idx, spec,
             )?)
         };

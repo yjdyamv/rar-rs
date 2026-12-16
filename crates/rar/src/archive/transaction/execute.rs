@@ -249,7 +249,7 @@ impl RarArchive {
                     // position.
                     if *chain_head || chain.is_none() {
                         chain = Some(super::solid::SolidChainState::start(
-                            crate::format::rar5::extract::decode::member_dict_window(
+                            crate::format::rar5::read::decode::member_dict_window(
                                 self,
                                 *idx,
                                 &crate::options::DecodeSpec::default(),
@@ -285,7 +285,7 @@ impl RarArchive {
                         // here when this member is the chain head.
                         if chain.is_none() {
                             chain = Some(super::solid::SolidChainState::start(
-                                crate::format::rar5::extract::decode::member_dict_window(
+                                crate::format::rar5::read::decode::member_dict_window(
                                     self,
                                     *idx,
                                     &crate::options::DecodeSpec::default(),

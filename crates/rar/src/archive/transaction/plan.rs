@@ -37,7 +37,7 @@ impl RarArchive {
         // then the main archive header (rebuilt so the locator stays
         // consistent with the rewritten archive). The opener re-emits the
         // encryption header verbatim for the rewrite.
-        let main = crate::format::rar5::extract::open::read_main_header(self, reader)?;
+        let main = crate::format::rar5::read::open::read_main_header(self, reader)?;
         let encrypt_header = main.encrypt_header;
         let main_meta = main.meta;
         let ah = main.parsed;
@@ -63,7 +63,7 @@ impl RarArchive {
 
         let mut blocks = BlockCursor::new(
             file_len,
-            crate::format::rar5::extract::verify::archive_block_key(self)?,
+            crate::format::rar5::read::verify::archive_block_key(self)?,
         );
         while let Some(meta) = blocks.next(reader)? {
             // A block whose declared data area runs past the file means the

@@ -15,8 +15,8 @@
 
 pub(crate) mod comment;
 mod envelope;
-pub(crate) mod extract;
-mod read;
+
+pub(crate) mod read;
 pub(crate) mod write;
 use crate::engine::EntryMetadata;
 use crate::error::{RarError, RarResult};
@@ -25,7 +25,7 @@ use crate::format::dispatch::split_member::{SplitMerge, SplitMergeError};
 use crate::model::{DataChunk, FileHeader};
 use crate::options::MAX_METADATA_BYTES;
 pub(crate) use envelope::{EnvelopePolicy, Rar4Block, read_block, resync_block};
-pub(crate) use read::{
+pub(crate) use read::decode::{
     MemberDecodeOptions, decode_member_bytes, decode_member_bytes_to, member_crc,
 };
 use std::io::{Read, Seek, SeekFrom};
@@ -1029,7 +1029,7 @@ fn decode_comment_text(payload: &[u8]) -> Vec<u8> {
     String::from_utf16_lossy(&units).into_bytes()
 }
 
-pub(crate) mod create;
+pub(crate) mod policy;
 
 #[cfg(test)]
 mod tests {

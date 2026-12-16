@@ -593,8 +593,8 @@ pub(super) fn validate_write_options(
         ));
     }
     if version.is_rar15_to40() {
-        crate::format::rar4::create::validate_rar4_only(
-            crate::format::rar4::create::Rar4WriteOptions {
+        crate::format::rar4::policy::validate_rar4_only(
+            crate::format::rar4::policy::Rar4WriteOptions {
                 quick_open: flags.quick_open,
                 blake2: flags.blake2,
                 save_owner: flags.save_owner,
@@ -605,8 +605,8 @@ pub(super) fn validate_write_options(
         )?;
     }
     if version.is_rar13() {
-        crate::format::rar13::create::validate_rar13_only(
-            crate::format::rar13::create::Rar13WriteOptions {
+        crate::format::rar13::policy::validate_rar13_only(
+            crate::format::rar13::policy::Rar13WriteOptions {
                 quick_open: flags.quick_open,
                 blake2: flags.blake2,
                 recovery_percent: flags.recovery.percent(),
@@ -636,5 +636,5 @@ pub(super) fn rar5_dictionary_fields(
     v70: bool,
     size: Option<crate::options::DictionarySize>,
 ) -> (Option<u8>, Option<u64>) {
-    crate::format::rar5::create::dictionary_fields(v70, size)
+    crate::format::rar5::policy::dictionary_fields(v70, size)
 }

@@ -6,7 +6,7 @@
 //! `crate::format::dispatch::write_ops`. This module tree is RAR5-only:
 //! [`add`] holds the member entry points and extra-record builders, [`emit`]
 //! the block headers and split writers, `stream.rs` the bounded-memory
-//! payload writers, `batch.rs` the parallel wave preparation, `engine.rs`
+//! payload writers, `batch.rs` the parallel wave preparation, `cipher.rs`
 //! the AES-256 range emitter and `layout.rs` the sizing helpers. Windows
 //! filesystem FFI lives in `crate::fs::windows`, not here.
 
@@ -14,7 +14,7 @@ pub(crate) mod add;
 #[cfg(feature = "parallel")]
 pub(crate) mod batch;
 pub(crate) mod emit;
-pub(crate) mod engine;
+mod cipher;
 mod filter_policy;
 pub(crate) mod layout;
 pub(crate) mod stream;

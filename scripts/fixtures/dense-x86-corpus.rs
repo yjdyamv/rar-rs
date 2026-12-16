@@ -5,7 +5,7 @@
 // register-register code with disp32 operands. That prefix is what
 // `crates/rar/tests/data/dense-x86-prefix.bin` holds, and what the
 // `dense_x86_multi_chunk_roundtrips_byte_identical` regression in
-// `crates/rar/tests/rar50_roundtrip.rs` encodes and decodes.
+// `crates/rar/tests/rar5_roundtrip.rs` encodes and decodes.
 //
 // Why a compiled binary rather than random bytes: the multi-chunk match
 // finder corruption only showed up on real machine code — small-dictionary

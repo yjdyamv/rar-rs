@@ -425,7 +425,7 @@ impl RarArchive {
 
         // With header encryption the data area is sealed too: a fresh IV
         // followed by padded AES-CBC ciphertext, like WinRAR.
-        if let Some(key) = crate::format::rar5::extract::verify::archive_block_key(self)? {
+        if let Some(key) = crate::format::rar5::read::verify::archive_block_key(self)? {
             let mut iv = [0u8; 16];
             rand::fill(&mut iv);
             let mut sealed = iv.to_vec();

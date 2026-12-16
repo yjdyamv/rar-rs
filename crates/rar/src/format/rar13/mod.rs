@@ -6,8 +6,8 @@
 //! family; the read/write sides are ported from `rars`' `rar13.rs`
 //! (Apache-2.0; see NOTICE).
 
-pub(crate) mod create;
-pub(crate) mod extract;
+pub(crate) mod policy;
+pub(crate) mod read;
 pub(crate) mod write;
 
 use std::io::{Read, Seek, SeekFrom};

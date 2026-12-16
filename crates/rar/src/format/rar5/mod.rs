@@ -2,7 +2,7 @@
 //!
 //! Mirrors the reference layout's `rar50` family module: the container
 //! vocabulary (block types, flags, extra-record types) and the block/header
-//! structures live here; extraction is in [`crate::format::rar5::extract`], the
+//! structures live here; extraction is in [`crate::format::rar5::read`], the
 //! writer in [`crate::format::rar5::write`].
 //!
 //! RAR5 archive structure:
@@ -17,7 +17,7 @@
 //! ```
 
 pub mod blake2sp;
-pub(crate) mod extract;
+pub(crate) mod read;
 #[doc(hidden)]
 pub mod headers;
 pub(crate) mod payload;
@@ -154,4 +154,4 @@ pub const EXTRA_ARCHIVE_METADATA: u64 = 0x02;
 /// header parser.
 pub(crate) use crate::options::MAX_METADATA_BYTES;
 
-pub mod create;
+pub(crate) mod policy;

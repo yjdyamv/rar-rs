@@ -4,7 +4,7 @@
 # The file is the first 129,400 bytes of the PE produced by compiling
 # `scripts/fixtures/dense-x86-corpus.rs`: section headers, DOS stub and about
 # 128 KiB of compiler-generated register-register code with disp32 operands.
-# The regression in `crates/rar/tests/rar50_roundtrip.rs` needs code *shaped
+# The regression in `crates/rar/tests/rar5_roundtrip.rs` needs code *shaped
 # like that* — the multi-chunk match-finder corruption only appeared when a
 # small dictionary slid over a stream that repeats instruction forms at many
 # distances.

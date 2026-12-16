@@ -62,7 +62,7 @@
   写完的**首个**成员，8 个 System32 DLL 的 `-s -md32m` 因此被压成 8m。实测 87 MB
   语料 `-m3 -s -mt1` 38,681,741 → 37,761,273 B（−2.4%，且优于官方固实的
   37,222,347 与自己的非固实 37,518,912）。回归
-  `rar50_roundtrip::solid_multivolume_roundtrips_with_exact_volumes`。
+  `rar5_roundtrip::solid_multivolume_roundtrips_with_exact_volumes`。
 - **对外两组 API**：Rust 库是角色门面（`ArchiveReader` / `ArchiveWriter` /
   `ArchiveEditor`）；Node 绑定（`crates/rar-napi`）**手写入口 `rar-rs.js` +
   `rar-rs.d.ts`**，生成物只叫 `binding.*`，`tsc --noEmit` 在 CI

@@ -10,7 +10,7 @@ use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 
 use super::emit::SplitPhase;
-use super::engine::payload_stream;
+use super::cipher::payload_stream;
 use crate::codec::lzss_huff;
 use crate::crypto;
 use crate::engine::Engine;

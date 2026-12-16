@@ -5,13 +5,13 @@
 //! Byte-identical to the sequential path by construction: each member is
 //! compressed against a fresh engine, exactly like `add_file_rar4`'s non-solid
 //! members, and the header/entry/progress half is the same
-//! [`super::member::emit_rar4_member`] the sequential path calls.
+//! [`super::add::emit_rar4_member`] the sequential path calls.
 
 use std::fs::{self, File};
 use std::path::Path;
 
 use super::encode::{best_rar29_member, encode_legacy_codec_member};
-use super::member::Rar4PreparedMember;
+use super::add::Rar4PreparedMember;
 use crate::engine::{BatchEntry, Engine};
 use crate::error::{RarError, RarResult};
 use crate::parallel::{PARALLEL_COMPRESS_MAX_MEMBER, PARALLEL_COMPRESS_WAVE_BUDGET};
@@ -179,7 +179,7 @@ pub(crate) fn add_batch_parallel_rar4(
             ordered.sort_by_key(|(idx, _)| *idx);
             for (idx, member) in ordered {
                 cx.set_progress_member(idx);
-                super::member::emit_rar4_member(cx, member)?;
+                super::add::emit_rar4_member(cx, member)?;
             }
         }
         if i < entries.len() {

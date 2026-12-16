@@ -92,7 +92,7 @@ impl WriterOptions {
     /// take a configurable dictionary. Only writable versions are accepted —
     /// `v26` and `v36` are read-only and rejected at validation, never
     /// silently downgraded (see [`ArchiveVersion::is_writable`]).
-    /// The owning v50/v70 policy lives in the private `format::rar5::create`
+    /// The owning v50/v70 policy lives in the private `format::rar5::policy`
     /// module.
     #[must_use]
     pub fn compression(mut self, version: ArchiveVersion) -> Self {
