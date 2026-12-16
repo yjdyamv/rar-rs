@@ -1,6 +1,6 @@
 # ADR 0015: 文件组织与命名（按功能导航）
 
-- Status: proposed（待评审；本文只给出方案，尚未开始搬迁代码）
+- Status: accepted（2026-12-16 评审通过；已删除延后/不建议做的项，按本文开始实施）
 - Date: 2026-12-15
 - Related: [ADR 0014](0014-internal-api-experience.md)（内部接口设计，本文承接其中尚未落地的模块改名）、[ADR 0008](0008-one-way-family-layering.md)（单向分层与 `Engine`）、[ADR 0013](0013-public-api-experience.md)（公开 API 体验）、[ADR 0006](0006-public-api-convergence.md)（角色门面）
 - Scope: 整个仓库的目录、文件名、文件内容归属、测试/脚本/绑定布局；**不改**公开 API 的可见路径与语义、归档字节、CLI 开关/输出/退出码、分层方向与 `Engine` 接缝
@@ -49,11 +49,11 @@
 ### 原则
 
 1. **目录是功能区，文件名是角色。** 先回答“这是哪一块能力”（归档会话、某容器族读写、恢复卷、CLI 输出……），再回答“在这块里承担什么角色”（`open` / `read` / `write` / `plan` / `execute` / `state` / `catalog`……）。目录名用领域名词，文件名用具体名词或动词，不靠层级缩写。
-2. **一个概念只有一个家。** 同一件事的实现、类型定义、校验规则、常量和测试只在一个目录里有 owner；别处只引用或重导出。同一个文件名 stem 在多个目录出现时，必须表示同一角色（例如 `read/` 都是读路径，`headers/` 都是线格式头）。
+2. **一个概念只有一个家。** 同一件事的实现、类型定义、校验规则、常量和测试只在一个目录里有 owner；别处只引用或重导出。同一层语义下复用的角色词应表示同一角色（例如 `read/` 都是读路径，`headers/` 都是线格式头）；不同职责复用同一 stem 时必须加限定词区分（例如 solid 的读侧链、写侧策略、编辑侧重压分别用 `read/solid.rs`、`dispatch/write/solid.rs`、`edit/rar5/solid_repack.rs`）。
 3. **名字说清内容，不靠历史解释。** 禁止用 `common`、`shared`、`util`、`helpers`、`misc`、`values`、`ops`、`ctx`、`shell` 这类不说明对象的词做文件名或目录名，也不再让 `engine.rs` 在四个无关职责里复用；需要跨 family 的东西按其真实角色命名（本文用 `dispatch`、`primitives`、`adapters` 等）。
 4. **默认按 family 对称。** `rar13`/`rar4`/`rar5`（RAR7 属于 `rar5` family）在同一角色上使用相同文件名；某 family 没这个能力是内容差异（由 `policy.rs` 拒绝或在文档标明），不是换一套文件命名法的理由。
 5. **模块根只做门面。** `lib.rs`、`mod.rs` 只放模块文档、`mod`/`pub use`、极少量模块级常量；业务逻辑放在有名字的角色文件里。模块根不再成为“顺手塞进去”的地方。
-6. **目录深度服务于定位，不服务于抽象。** 需要多个角色文件才建子目录；只有 1 个文件的职责不强行建目录；文件按职责拆，不按行数硬切。单个文件超过约 800 行是“该检查是否混了两个职责”的信号，不是 CI 门槛。
+6. **目录深度服务于定位，不服务于抽象。** 需要多个角色文件才建子目录；只有 1 个文件的职责不强行建目录；文件按职责拆，不按行数硬切。单个文件超过约 800 行是“该检查是否混了两个职责”的信号，不是 CI 门槛。接受 Rust 2018 的 `foo.rs` + `foo/` 共存布局（入口/类型放 `foo.rs`，子角色放 `foo/`，如 `archive/session/write.rs` + `write/`、`format/rar5/write/add.rs` + `add/`），不为凑出 `mod.rs` 再套一层目录。
 7. **公开路径只由 `lib.rs` 决定。** 内部目录/文件名可以自由移动，公开面始终经 crate 根、`wire`、`codec`、`internal` 固定出口；纯搬迁提交必须让 `docs/public-api.txt` 零 diff。
 8. **搬迁与语义重构分开。** 先做可机械审查的 `git mv` + 引用更新，再做 ADR 0014 里尚未完成的内容拆分/接口收敛；每个提交只做一类变化，便于 `git diff -M` 审查和回退。
 
@@ -64,17 +64,17 @@
 | 目录 | 领域/能力名词；family 目录用统一容器名 | `format/rar5/`、`recovery/volumes/rar5/`、`archive/edit/rar4/` | `format/shared/`、`archive/shell/`、`codec/modern/` |
 | 角色文件 | 用明确的动作或对象名；角色词表固定 | `read/{open,decode,solid,verify}.rs`、`write/{add,emit,stream,batch}.rs`、`headers/{parse,serialize}.rs` | `engine.rs`、`ctx.rs`、`write_ops.rs`、`transaction/edit.rs` |
 | 能力校验 | family 统一的写选项校验/能力拒绝 | `format/rar4/policy.rs`、`format/rar5/policy.rs` | `format/rar4/create.rs`（内容其实是校验） |
-| 版本词汇 | 容器、恢复与 crypto 统一用容器族名 `rar13`、`rar4`、`rar5`；仅 codec 保留按 `unp_ver` 代际的 `rar15`/`rar20`/`rar29` | `recovery/volumes/rar5.rs`、`crypto/rar5.rs`、`codec/legacy/rar29/` | `rar50`、`rev50`、`rev3`、`rar30`、`parity2` |
+| 版本词汇 | 容器、恢复与 crypto 新路径统一用容器族名 `rar13`、`rar4`、`rar5`；**例外**：`crypto/rar15.rs`、`crypto/rar20.rs` 是跨容器族复用的历史加密方案名，保留代际名，与 codec 同理（codec 保留按 `unp_ver` 代际的 `rar15`/`rar20`/`rar29`） | `recovery/volumes/rar5.rs`、`crypto/rar5.rs`、`codec/legacy/rar29/` | `rar50`、`rev50`、`rev3`、`rar30`、`parity2` |
 | 禁止的 stem | `common`、`shared`、`util`、`utils`、`helpers`、`misc`、`values`、`ops`、`ctx`、`shell`、`engine.rs`（顶层 `engine/` 目录及其 `mod.rs` 除外） | `io_adapters.rs`、`dispatch/`、`primitives/`、`session/`、`services.rs` | `io_util.rs`、`values.rs`、`archive/engine.rs`、`rar5/write/engine.rs` |
-| 测试文件 | 以契约/行为/领域命名；不加 `_tests`，不用 `basics`/`fixes`/`parity2`/`gap_*` /编号 | `cli_behavior/extract.rs`、`format_rar4/attributes.rs` | `rewrite_tests.rs`、`parity2.rs`、`gap_volume_edit.rs` |
-| 模块文档 | 每个生产 `.rs` 文件开头有 `//!`，第一行说“这是什么角色” | 本文目标树里的每个文件 | `archive/shell/{create,meta,state}.rs`、`format/rar5/headers/mod.rs` 目前无模块文档 |
+| 测试文件 | 以契约/行为/领域命名；不加 `_tests`，不用 `basics`/`fixes`/`parity2`/`gap_*` /编号 | `cli_behavior/extract.rs`、`rar4_attributes.rs` | `rewrite_tests.rs`、`parity2.rs`、`gap_volume_edit.rs` |
+| 模块文档 | 每个生产 `.rs` 文件开头有实质 `//!`，第一行说“这是什么角色”；本次搬迁/新增的文件必须满足，存量按子树逐步补齐（`main.rs`/`build.rs`/生成文件除外） | 本文目标树里的每个文件 | `archive/shell/{create,meta,state}.rs`、`format/rar5/headers/mod.rs` 目前无模块文档 |
 
 ### 拆分/合并与测试位置
 
 - 一个文件只承担一个可命名职责；同时出现“格式解析 + 写校验 + 测试工具”时应拆到对应角色文件。小文件若只剩单一转发且没有独立测试面，合并回调用方或作为明确命名的 seam（如 `archive/session/format_ops.rs`）集中。
-- 目录的 `mod.rs` / 文件级 `mod.rs` 不写业务函数、`impl`、测试主体；只做声明、文档与重导出。
+- 目录的 `mod.rs` / 文件级 `mod.rs` 不写业务函数、大型 `impl`、测试主体；只做声明、文档与重导出。类型自身的小型 `impl`（如访问器/`From`）可随类型声明的角色文件放置，不为满足规则硬拆文件。
 - 模块私有单元测试优先与被测文件同目录，小规模放文件底部 `#[cfg(test)] mod tests`；规模大（超过约 300 行或跨多个子模块）放同目录 `tests.rs` 或 `tests/` 子目录，不把测试拆到顶层 `tests/` 冒充集成测试。
-- 跨模块/公共 API/对拍/语料测试放 crate 的 `tests/`，按领域聚合为少量测试 target（见下文）。测试文件只描述“契约主题”，不按实现阶段或修复批次命名。
+- 跨模块/公共 API/对拍/语料测试放 crate 的 `tests/`，保持一文件一 target（不聚合，见下文）。测试文件只描述“契约主题”，不按实现阶段或修复批次命名。
 - `docs/adr/` 里的历史路径是当时点记录，不随搬迁回改；当前文档（`ARCHITECTURE`、`PITFALLS`、`testing`、`ci.md` 等）必须跟路径一起改。
 
 ### 与 ADR 0014 的关系
@@ -88,9 +88,9 @@ ADR 0014 已经决定了不少**内容级**拆分（`format/shared/read` 落位�
 ```
 .
 ├── crates/
-│   ├── rar-rs/              # 库 crate（package 名 rar-rs；现 crates/rar）
+│   ├── rar/                 # 库 crate（package 名 rar-rs）
 │   ├── rar-cli/             # 二进制 crate（rar / unrar / rar-sfx）
-│   └── rar-rs-napi/         # 绑定 crate（package 名 rar-rs-napi；现 crates/rar-napi）
+│   └── rar-napi/            # 绑定 crate（package 名 rar-rs-napi）
 ├── fuzz/                    # 独立 fuzz crate（targets 按攻击面命名，seeds 作为工具 bin）
 ├── scripts/                 # CI / 发布 / 本地开发 / fixture（见下）
 ├── docs/                    # 长期文档、ADR、快照
@@ -98,11 +98,11 @@ ADR 0014 已经决定了不少**内容级**拆分（`format/shared/read` 落位�
 └── README.md, CONTEXT.md, PLAN.md, AGENTS.md, SECURITY.md, ...
 ```
 
-- 目录名与 package 名一致：`crates/rar-rs` ↔ `rar-rs`，`crates/rar-rs-napi` ↔ `rar-rs-napi`，`crates/rar-cli` 已一致。这样 `cargo test -p rar-rs` 的 crate 名字直接就是目录名，不用在心里做映射。搬迁只改路径和引用，不改发布物/包名。
+- crate 目录名保持现状（`crates/rar`、`crates/rar-cli`、`crates/rar-napi`），不重命名目录。
 - 根目录的 `README.md` / `CONTEXT.md` / `PLAN.md` / `AGENTS.md` 是对外与代理入口，保持在根；不把文档再套一层目录。
 - `fuzz/fuzz_targets/` 只放攻击面入口（`parse`/`crypto`/`recovery`/`rev`/`legacy`/`write`/`rewrite`）；`seeds` 是写语料的工具而不是 fuzz 目标，移到 `fuzz/src/bin/seeds.rs`（或改名 `generate-seeds`），共享种子/变异辅助继续只留 `fuzz/src/lib.rs` + `fuzz/fuzz_targets/` 之外的一个 helper 模块，所有 target 用同一份。
 
-### 2. 库 crate：`crates/rar-rs/src/`
+### 2. 库 crate：`crates/rar/src/`
 
 顶层按依赖方向与词汇归属保持这些目录/叶子，每个目录只负责一件事：
 
@@ -184,7 +184,7 @@ archive/
 │       ├── execute.rs       # 计划执行与拷贝管线
 │       ├── header.rs        # 主头重建与 locator/record 辅助
 │       ├── multivolume.rs   # 多卷重切与 .rev 重建
-│       └── solid.rs         # 共享 solid 链读写/重压（ChunkReader seam）
+│       └── solid_repack.rs  # 整档重压与 solid 链读写（ChunkReader seam；区别于读/写侧 solid）
 ├── reconstruct.rs           # 无恢复记录时的成员级重建入口
 └── volume_set.rs            # StagedVolumeSet（原 staging.rs；命名与 type 一致）
 ```
@@ -430,53 +430,50 @@ crates/rar-cli/src/
 - `bin/rar/` 的命令文件名与 clap 子命令/命令组对齐（`a` 在 `create.rs`、`u/f/m/mf` 在 `update.rs`……），`args.rs` 只做参数表；打开/提取/列表/诊断逻辑全在 `cli/`，`unrar.rs` 不再复制一份或留 `dead_code` 补丁。
 - `cli/input` 与 `cli/output` 只收纳同主题小文件，避免 20+ 个文件平铺；移动后按领域名即可定位，不需要记文件名。
 
-### 4. Node 绑定 crate：`crates/rar-rs-napi/`
+### 4. Node 绑定 crate：`crates/rar-napi/`
 
 ```
-crates/rar-rs-napi/
+crates/rar-napi/
 ├── Cargo.toml, build.rs, package.json, package-lock.json, tsconfig.json, README.md
 ├── src/                     # napi-rs Rust 实现（lib / error / options / tasks / guard）
-├── js/                      # 手写包表面（不进生成器覆盖范围）
-│   ├── index.js             # 原 rar-rs.js：包装 binding.js、RarError 水合
-│   ├── index.d.ts           # 原 rar-rs.d.ts：手写公开类型/函数签名
-│   ├── browser.js           # WASI/浏览器入口（如由构建生成则标为生成物并移出这里）
-│   └── wasi-path-map.cjs    # 原根下同名文件；由 patch-wasi-loader.mjs 引用
-├── scripts/
-│   ├── patch-wasi-loader.mjs
-│   └── build/               # 如果后续拆出构建辅助脚本
+├── rar-rs.js                # 手写入口：包装 binding.js、RarError 水合
+├── rar-rs.d.ts              # 手写公开类型/函数签名
+├── browser.js               # WASI/浏览器入口
+├── wasi-path-map.cjs        # 由 patch-wasi-loader.mjs 引用
+├── scripts/patch-wasi-loader.mjs
 ├── __test__/                # index.test.mjs / types.test-d.ts / wasi-path-map.test.mjs
-├── binding.js / binding.d.ts / *.node   # napi build 生成物（gitignore），根目录只留生成物约定名
-└── rar-rs-napi.wasi.* / wasm32 产物          # 构建生成物
+├── binding.js / binding.d.ts / *.node   # napi build 生成物（gitignore）
+└── rar-rs-napi.wasi.* / wasm32 产物      # 构建生成物
 ```
 
-- 手写与生成分开是硬规则：只有生成器产物叫 `binding.*`（以及 napi 默认 loader/worker 名）；手写入口统一在 `js/`。`package.json` 的 `main`/`types`/`exports`/`files` 同步改；生成的 WASI loader 需要引用 `js/wasi-path-map.cjs` 时由 `patch-wasi-loader.mjs` 一处改。若实测打包链路（npm files、WASI loader、`__test__`）对根路径有硬约束，可暂缓移动 `index.js`/`index.d.ts`，但新文件一律进 `js/` 并在 README 标明。
-- 错误码目前手抄在 `src/error.rs`、`js/index.js`、`js/index.d.ts` 三处；增加一条一致性测试（或从 Rust 生成 d.ts 的常量清单），防止文件整理后继续漂移。
+- 手写文件与生成物靠 `rar-rs.*`（手写）vs `binding.*`（生成）命名约定区分，均留在 crate 根；本次不移动手写 JS 入口。README 标明哪些可改、哪些会被生成器覆盖。
+- 错误码目前手抄在 `src/error.rs`、`rar-rs.js`、`rar-rs.d.ts` 三处；增加一条一致性测试（或从 Rust 生成 d.ts 的常量清单），防止继续漂移。
 
 ### 5. 测试布局
 
-库集成测试按领域聚合成少量 target，共享 `support/` 与 `data/` 不参与 target 发现：
+库集成测试保持**一个测试文件一个 target**（不聚合；Cargo 自动发现，无需 `[[test]]` 条目），只做必要的文件改名；共享 `support/` 与 `data/` 不参与 target 发现：
 
 ```
-crates/rar-rs/tests/
+crates/rar/tests/
 ├── support/                 # mod.rs / corpus.rs / generate.rs / structured.rs（共享 harness）
 ├── data/                    # 两份原始载荷（登记在 THIRD_PARTY_LICENSES.md）
-├── api/main.rs              # api_contract, option_literals, public_api, internal_api
-├── rules/main.rs            # architecture_boundaries, dependency_matrix, file_layout
-├── format_rar13/main.rs     # rar13_create, rar13_read
-├── format_rar4/main.rs      # rar4_create, rar4_read, rar4_attributes, rar4_edge_cases, rar4_rev3, rar_vm_filters
-├── format_rar5/main.rs      # rar5_roundtrip（原 rar50_roundtrip）, rar5_edge_cases, quick_open_listing
-├── interop/main.rs          # format_parity, format_assertions, official_interop, winrar_generation
-├── operations/main.rs       # archive_reader/writer/editor, overwrite_prompt, reconstruct,
-│                            # edit（原 rewrite_tests）, volumes/{discovery,size_budget,resize}
-├── recovery/main.rs         # recovery_commit_atomicity, structured_recovery_mutations
-├── streaming/main.rs        # streaming_edge_cases, parallel_edge_cases, large_paths, write_symlink_alias, write_symlink_cycle, cancel_flag
-└── robustness/main.rs       # corruption, hostile_headers, robustness, verify_consistency
+├── public_api.rs, internal_api.rs, api_contract.rs, option_literals.rs
+├── architecture_boundaries.rs, dependency_matrix.rs, file_layout.rs
+├── rar13_create.rs, rar13_read.rs
+├── rar4_create.rs, rar4_read.rs, rar4_attributes.rs, rar4_edge_cases.rs, rar4_rev3.rs, rar_vm_filters.rs
+├── rar5_roundtrip.rs        # 原 rar50_roundtrip.rs
+├── rar5_edge_cases.rs, quick_open_listing.rs
+├── format_parity.rs, format_assertions.rs, official_interop.rs, winrar_matrix.rs  # 原 winrar_generation.rs
+├── archive_reader.rs, archive_writer.rs, archive_editor.rs, overwrite_prompt.rs
+├── reconstruct.rs, edit.rs  # 原 rewrite_tests.rs
+├── volume_discovery.rs, volume_size_budget.rs, volume_resize.rs
+├── recovery_commit_atomicity.rs, structured_recovery_mutations.rs
+├── streaming_edge_cases.rs, parallel_edge_cases.rs, large_paths.rs
+├── write_symlink_alias.rs, write_symlink_cycle.rs, cancel_flag.rs
+└── corruption.rs, hostile_headers.rs, robustness.rs, verify_consistency.rs
 ```
 
-（共覆盖现有 42 个集成测试文件；`support/` 与 `data/` 不变。）
-
-- 每个 group 的 `main.rs` 只 `mod` 各主题文件；子模块文件名直接描述契约主题（`rar4_attributes.rs` 可留在 `format_rar4/attributes.rs`），不再有 `rewrite_tests.rs`/`parity2`/`rar50_*`/`gap_*` 这类名字。
-- 测试 target 数量从 42 降到约 10 个，链接次数与本地全跑成本显著下降；`cargo test --test format_rar4` 这种按领域筛选才是主用法，单条测试仍可用 `-- format_rar4::attributes::...` 过滤。`Cargo.toml` 可用自动发现（`tests/<group>/main.rs`）无需手写 `[[test]]`。
+- 不再有 `rewrite_tests.rs`/`rar50_roundtrip.rs`/`winrar_generation.rs`/`parity2`/`gap_*` 这类名字；测试名直接描述契约主题。重命名保持 `cargo test --test <target>` 的现有用法，只更新旧 target 名的引用。
 - 需要官方工具的套件仍由环境变量门控，文件名/模块文档标出 `SA_OFFICIAL_*` / `SA_REQUIRE_*`，不再靠名字猜；`support/generate.rs` 的生成物不入库。
 
 CLI 测试：
@@ -523,11 +520,11 @@ scripts/
 - `docs/README.md` 仍是指南针；新增本文后在 ADR 列表标 `proposed`，实施完成改为 accepted 并把最终路径写回 `ARCHITECTURE.md`。
 - `docs/ARCHITECTURE.md` 的「模块地图」在实施后改成**先任务导航表，再目录树**（表见下一节），并与 `CONTEXT.md`（术语）、`PITFALLS.md`（规则地雷）、`PLAN.md`（下一步）、`testing.md`（怎么跑）保持既有单一来源分工，不新建重叠的 “文件说明大全”。
 - `docs/dependency-matrix.txt`、`public-api.txt`、`internal-api.txt` 仍由测试生成快照；目录改名后只允许预期的行/路径变化，公开面快照必须零 diff。
-- ADR 文件只增不改（历史路径留在当时点决策里）；当前实现文档里的路径引用随迁移更新。
+- ADR 文件的历史决策段落只增不改（历史路径留在当时点决策里），仅允许更新 `Status` 与在文末追加「修订记录/addendum」；当前实现文档里的路径引用随迁移更新。
 
 ## 文件导航表（目标形态）
 
-实施后 `docs/ARCHITECTURE.md` 开头维护同表，按“我要做什么”直达目录/文件：
+实施后 `docs/ARCHITECTURE.md` 开头维护同表，按“我要做什么”直达目录/文件（下表是目标形态；实施前当前路径仍以 `docs/ARCHITECTURE.md` 现状为准）：
 
 | 我要改/找什么 | 去这里 |
 | --- | --- |
@@ -562,29 +559,29 @@ scripts/
 | CLI 提取/列表/校验/打印 | `src/cli/{extract,list}.rs`（后续按 ADR 0014 拆 `verify.rs`/`print.rs`） |
 | `rar x/e/p` 等命令入口 | `src/bin/rar/{extract,list,update,edit,create,recovery}.rs` |
 | `unrar` 入口 | `src/bin/unrar.rs`（共享逻辑全在 `src/cli/`） |
-| Node 手写入口/类型/错误水合 | `crates/rar-rs-napi/js/` |
-| Node Rust 侧 task/option/guard | `crates/rar-rs-napi/src/` |
-| 集成测试的公共归档生成/结构化变异 | `crates/rar-rs/tests/support/` |
-| 公共 API / 内部 API 表面快照 | `crates/rar-rs/tests/{api,rules}/`、`docs/{public,internal}-api.txt` |
-| 与官方工具逐字节对拍 | `crates/rar-rs/tests/interop/`、`tests/winrar_interop/` |
+| Node 手写入口/类型/错误水合 | `crates/rar-napi/{rar-rs.js,rar-rs.d.ts}` |
+| Node Rust 侧 task/option/guard | `crates/rar-napi/src/` |
+| 集成测试的公共归档生成/结构化变异 | `crates/rar/tests/support/` |
+| 公共 API / 内部 API 表面快照 | `crates/rar/tests/{public_api,internal_api,architecture_boundaries,dependency_matrix,file_layout}.rs`、`docs/{public,internal}-api.txt` |
+| 与官方工具逐字节对拍 | `crates/rar/tests/{format_parity,format_assertions,official_interop,winrar_matrix}.rs`、`crates/rar-cli/tests/winrar_interop/` |
 | 改 CI workflow 的 job/步骤 | `.github/workflows/CI.yml`（规则读 `docs/ci.md`） |
 | 本地准备 WinRAR 语料 / WSL Linux 门禁 | `scripts/dev/{fetch_winrar.py,wsl/}` |
 | 发布资产/版本/发布自测 | `scripts/ci/release/` |
 
 ## 如何守住：守卫、评审与验证
 
-1. **现有快照守卫照旧并必须过。** `tests/api/rules` 里的 `public_api` 快照在纯搬迁中零 diff；`internal_api` 允许预期路径变化并逐行审 diff；`dependency_matrix` 只随顶层模块改名更新，分层方向不变；`architecture_boundaries` 继续禁止 `archive`/`format`/`engine` 反向命名。
-2. **新增布局守卫**（放 `tests/rules/file_layout.rs`，用 `syn`/目录扫描，不靠人工记）：
-   - 生产 `.rs` 文件必须以 `//!` 模块文档开头（测试文件/测试辅助除外）；
-   - 禁止通用占位 stem：`common.rs`、`shared/`、`util*.rs`、`helpers*.rs`、`misc*.rs`、`values.rs`、`ops.rs`、`ctx.rs`、`shell*`、`engine.rs`（顶层 `engine/` 目录用 `mod.rs`，不需要同名文件）；禁止再出现 `rar50`、`rev50`、`rev3`、`rar30`、`parity2` 这类历史/编号路径名；
-   - `lib.rs` / `mod.rs`（非测试）中不出现业务函数体或 `impl` 块（只允许文档、`mod`/`use`/`pub use`、常量/类型声明）；
+1. **现有快照守卫照旧并必须过。** `public_api` / `internal_api` / `dependency_matrix` / `architecture_boundaries` 四个测试里，`public_api` 快照在纯搬迁中零 diff；`internal_api` 允许预期路径变化并逐行审 diff；`dependency_matrix` 只随顶层模块改名更新，分层方向不变；`architecture_boundaries` 继续禁止 `archive`/`format`/`engine` 反向命名。
+2. **新增布局守卫**（放 `crates/rar/tests/file_layout.rs`，用 `syn`/目录扫描，不靠人工记）：
+   - 本次搬迁/新增的生产 `.rs` 文件必须以实质 `//!` 模块文档开头（存量按子树补齐，测试文件/测试辅助、`main.rs`/`build.rs`/生成文件除外）；
+   - 禁止通用占位 stem（仅扫生产源码，测试辅助等留白名单）：`common.rs`、`shared/`、`util*.rs`、`helpers*.rs`、`misc*.rs`、`values.rs`、`ops.rs`、`ctx.rs`、`shell*`、`engine.rs`（顶层 `engine/` 目录用 `mod.rs`，不需要同名文件）；禁止再出现 `rar50`、`rev50`、`rev3`、`rar30`、`parity2` 这类历史/编号路径名；
+   - `lib.rs` / `mod.rs`（非测试）中不出现业务函数体或大型 `impl` 块（只允许文档、`mod`/`use`/`pub use`、常量/类型声明与类型自身的小型 `impl`）；
    - `format/{rar13,rar4,rar5}` 都具有 `mod.rs`、`policy.rs` 与读/写模块入口（文件或目录均可）；
    - `rar-cli/src/bin/**` 不允许 `#[path = \"../..\"]` 跨目录包含模块（共享代码必须走 `cli/`）。
    守卫只检查“机械可判定”的命名/文档/对称性，不把行数或主观风格做成 CI 硬失败。
 3. **文档路径的同步**：当前文档（`ARCHITECTURE` / `PITFALLS` / `testing` / `ci.md` / `README` / `AGENTS.md` / `fuzz/README.md`）中的仓库路径用 `rg` 搜旧名清零；ADR 历史路径不改。是否加一个校验反引号路径存在的脚本需单独拍板（现有 `docs/README.md` 明确文档真实性不加强制脚本，见「需拍板事项」）。
 4. **搬迁提交的评审规则**：纯搬迁 commit 应能用 `git diff -M --stat` 看到 rename、引用更新、生成的快照更新；同一提交不夹带行为修复或新功能。每个提交写清“为什么这样命名/归位”（可以一句话指向本文对应小节）。
 5. **验证命令**（按阶段挑受影响 target，不默认全量）：
-   - 纯库内部改名：`cargo test -p rar-rs --test api --test rules --all-features`，再按改到的子树跑对应 `--test format_rar4` / `format_rar5` / `format_rar13` / `operations` / `recovery` / `interop`；`cargo check -p rar-rs --all-targets --all-features --locked`；跨目标 `cargo check`（wasm32 + linux-gnu）。
+   - 纯库内部改名：`cargo test -p rar-rs --test public_api --test internal_api --test dependency_matrix --test architecture_boundaries --all-features`，再按改到的子树跑对应测试（如 `--test rar4_read` / `rar5_roundtrip` / `rar13_read` / `edit` / `recovery_commit_atomicity` / `format_parity`）；`cargo check -p rar-rs --all-targets --all-features --locked`；跨目标 `cargo check`（wasm32 + linux-gnu）。
    - CLI 布局：`cargo test -p rar-cli --bins --test cli_behavior`；若有 WinRAR 再跑 `winrar_interop`。
    - 脚本/绑定改动：`bash scripts/ci/release/test-release-scripts.sh`（发布脚本路径变了）、`npm test` + `npm run typecheck`（napi 路径改了）。
    - 收尾：`bash scripts/ci-lint.sh --no-tests`，更新所有实现文档的 `最后核对` 锚点。
@@ -593,28 +590,32 @@ scripts/
 
 按“先文档拍板、再纯路径、再内容重构、最后管线/守卫”推进；每一步独立可回退，不改变任何归档字节/CLI 输出/公开签名。
 
-1. **拍板与冻结本文**：评审「需拍板事项」，把结论写回本文 Status；更新 `docs/README.md` 索引。
-2. **Phase 0：workspace 目录对齐（独立提交）**：`git mv crates/rar crates/rar-rs`、`crates/rar-napi -> crates/rar-rs-napi`；同步根 `Cargo.toml`、`fuzz/Cargo.toml`、CI/脚本/许可校验脚本/文档引用、`AGENTS.md`。纯路径、无逻辑改动；`scripts/ci/checks/check-*.sh`（或迁移前等价脚本）、`cargo check --workspace --all-targets --locked` 验证。
-3. **Phase 1：库内纯搬迁 + 改名**（按子树拆 3–4 个提交，便于 review）：
+1. **拍板与冻结本文**：评审通过，把结论写回本文 Status；更新 `docs/README.md` 索引。
+2. **Phase 1：库内纯搬迁 + 改名**（按子树拆 3–4 个提交，便于 review）：
    - `archive` 门面/会话/编辑拆分；
    - `format` 三族对称 + `shared -> dispatch`（文件只搬不改职责；`dispatch/read`、`dispatch/write` 的落位与 ADR 0014 同步）；
    - `codec` 去 `modern`、`common -> primitives`、legacy 按代际对称；
    - `recovery` 按 `inline`/`volumes` × family 重组；根级 `time/io_util/values` 清理。
-   每步更新内部 `use`、`docs/internal-api.txt`、`docs/dependency-matrix.txt`；`public_api` 必须零 diff。
-4. **Phase 2：ADR 0014 的内容级收敛在目标落点实施**：写/读选项策略收口（`WritePolicy`/`DecodeSpec`/`ExtractPlan` 等）、`ExtractRun`、`format/dispatch/read` 去重（删 38 行 `read.rs` 转发层）、`format/dispatch/write/{add,batch,solid}` 拆职责、`engine` 能力 trait 收口、CLI 模块/共享 lib/运行上下文。语义变更遵循 ADR 0014 的分步与验收，不在搬迁提交里顺带做。
-5. **Phase 3：测试、脚本、绑定布局**：库测试聚合为领域 target（先加 group `main.rs`，逐文件移动，更新 CI/`docs/testing.md` 的 `--test` 名称）；CLI 测试按命令/主题重排；脚本按 `ci/dev/fixtures` 分工搬移并同步 workflow；napi `js/` 分层与错误码一致性测试。
-6. **Phase 4：守卫与导航文档**：加 `file_layout` 测试、清理旧名引用、把导航表写进 `docs/ARCHITECTURE.md` 开头、刷新各文档核对锚点与 ADR 状态。
+   每步更新内部 `use`、`docs/internal-api.txt`、`docs/dependency-matrix.txt`；`public_api` 必须零 diff。对 ADR 0014 明确要拆的子树（如 `format/dispatch/read`、`format/dispatch/write`），若 0014 接口形状已稳定，可直接按目标落点做“搬迁 + 拆分”并在提交说明中分开标注，避免同一片代码两次大改；否则先搬、待形状稳定再拆。
+3. **Phase 2：ADR 0014 的内容级收敛在目标落点实施**：写/读选项策略收口（`WritePolicy`/`DecodeSpec`/`ExtractPlan` 等）、`ExtractRun`、`format/dispatch/read` 去重（删 38 行 `read.rs` 转发层）、`format/dispatch/write/{add,batch,solid}` 拆职责、`engine` 能力 trait 收口、CLI 模块/共享 lib/运行上下文。语义变更遵循 ADR 0014 的分步与验收，不在搬迁提交里顺带做。
+4. **Phase 3：测试、脚本、绑定整理**：先做错误码三处一致性测试；库测试只做改名（`rewrite_tests`→`edit`、`rar50_roundtrip`→`rar5_roundtrip`、`winrar_generation`→`winrar_matrix` 等），不聚合 target；CLI 测试按命令/主题重排；脚本按 `ci/dev/fixtures` 分工搬移并同步 workflow；napi 手写入口留在根目录，只补一致性测试与 README 说明。
+5. **Phase 4：守卫与导航文档**：加 `file_layout` 测试、清理旧名引用、把导航表写进 `docs/ARCHITECTURE.md` 开头、刷新各文档核对锚点与 ADR 状态。
 
-## 需评审拍板的事项
+## 迁移风险与协作约定
 
-1. **crate 目录是否对齐 package 名**（`crates/rar` → `crates/rar-rs`，`crates/rar-napi` → `crates/rar-rs-napi`）。推荐做：一次性纯路径提交，收益是所有人不用做目录/包名映射；代价是文档、CI、脚本引用批量更新。
-2. **`rar-cli` 是否采用隐藏 lib 承载共享层**（`#[doc(hidden)] pub mod cli`，ADR 0014 §9.6 的推荐方案）。推荐做：共享模块只编译一次、可单测、去掉 `#[path]` 与 `dead_code` 补丁；若坚持“零库表面”则保留 `#[path]` 但目标目录仍按本文章节 3 重排。
-3. **`format/shared` 是否改名 `format/dispatch`**（ADR 0014 原文仍写 `format/shared/read`）。推荐改名，避免继续使用通用词；内部路径变更无兼容负担。同样确认 `codec/common -> codec/primitives`、`codec/modern/lzss_huff -> codec/lzss_huff`。
-4. **`recovery` 是否按 `inline`/`volumes` × `rar4`/`rar5` 重组**（替代 `rar50`/`rev50`/`rev3`/`legacy`）。推荐做：与 `format` 的 family 名统一，搜索 `rar4`/`rar5` 能同时看到格式与恢复实现。
-5. **库集成测试是否聚合为领域 target**（42 → ~10 个 target，测试命令从 `--test rewrite_tests` 改为 `--test operations` 或按模块过滤）。推荐做：导航清晰且链接成本下降；若团队更看重“一个文件一个 target、可单独快速跑”，可只改目录与文件名而不合并 target（代价是仍需显式 `[[test]]` 条目）。
-6. **napi 手写 JS 是否移到 `js/`**。推荐做并同步 `package.json`/WASI loader patch；若打包链路验证成本过高，可保留根入口、仅规定“手写 vs 生成”命名规则，不再增加根目录散文件。
-7. **是否接受新增 `tests/rules/file_layout.rs` 这类布局守卫**（重点：模块文档、禁用通用 stem、`mod.rs` 无业务逻辑、family 对称、CLI 无 `#[path]`）。推荐做，且只做机械判定；是否再加“文档反引号路径必须存在”的脚本，需按 `docs/README.md` 的文档政策另行决定（本文不默认加）。
-8. **测试重命名涉及 `docs/PITFALLS.md` 等处的契约文件引用**；确认允许在实施提交中同步改路径引用（不改契约语义），避免为了保留旧文件名而留下误导性命名。
+- **路径敏感点清单**：搬迁前逐项核对，不能只改 `use`。至少包括：`include_str!`/`include_bytes!`、`env!("CARGO_MANIFEST_DIR")` 拼接、`#[path]`、trybuild 快照、fuzz targets/seeds/corpus 路径；脚本与 `.github/workflows/` 中的硬编码路径与 path filter；`.gitignore`；`package.json` 的 `files`/`exports`/`main`/`types`；`scripts/ci/check-crate-licenses.sh`、`scripts/ci/release/test-release-scripts.sh` 的路径断言；`docs/` 反引号路径与“最后核对”锚点；`docs/internal-api.txt`、`docs/dependency-matrix.txt` 快照；`architecture_boundaries.rs` 等按模块名匹配的规则；`AGENTS.md` 中的路径约定。
+- **冻结窗口与分批合并**：核心搬迁期间公告冻结窗口；按子树（如 `archive` → `format` → `codec` → `recovery` → CLI/脚本/测试）分批合并，不长期挂一个大分支；在途 PR 明确 rebase 计划，避免一次 100+ 文件重命名长期阻塞所有人。
+- **每批验收**：纯搬迁/改名提交必须 `public_api` 零 diff，`git diff -M --stat` 可读；涉及 CLI 的批次补 `cargo test -p rar-cli`，涉及脚本/napi 的批次补对应脚本自测与 `npm test`；`scripts/ci-lint.sh --no-tests` 通过后再进入下一批。`ci-lint.sh` 打印 `SKIP:` 不算通过。
+
+## 已拍板事项
+
+1. **`rar-cli` 采用隐藏 lib 承载共享层**（`#[doc(hidden)] pub mod cli`，ADR 0014 §9.6 的方案）：共享模块只编译一次、可单测、去掉 `#[path]` 与 `dead_code` 补丁。若 `rar-cli` 会发布到 crates.io，需确认 `publish = false` 或接受内部 lib 随包发布（`#[doc(hidden)]` 只是隐藏文档，不等于不可访问）。
+2. **`format/shared` 改名 `format/dispatch`**（ADR 0014 原文仍写 `format/shared/read`；以本文目标树为准）；`codec/common -> codec/primitives`、`codec/modern/lzss_huff -> codec/lzss_huff`。
+3. **`recovery` 按 `inline`/`volumes` × `rar4`/`rar5` 重组**（替代 `rar50`/`rev50`/`rev3`/`legacy`），与 `format` 的 family 名统一。
+4. **新增 `crates/rar/tests/file_layout.rs` 布局守卫**（重点：模块文档、禁用通用 stem、`mod.rs` 无业务逻辑、family 对称、CLI 无 `#[path]`），只做机械判定、控范围：只扫生产源码；模块文档只强制本次搬迁/新增文件；`mod.rs` 只禁业务函数体与大型 `impl`，允许类型自身的小型 `impl`；测试辅助、`main.rs`/`build.rs`/生成文件留白名单。不增加“文档反引号路径必须存在”的脚本（按 `docs/README.md` 的文档政策不默认加）。
+5. **测试重命名允许在实施提交中同步更新 `docs/PITFALLS.md` 等处的契约文件路径引用**（不改契约语义），避免为保留旧文件名留下误导性命名。
+
+明确不做（已删除原“可延后事项”）：不重命名 crate 目录；不聚合库集成测试 target；不移动 napi 手写 JS 入口。
 
 ## 非目标
 
@@ -622,3 +623,15 @@ scripts/
 - 不改变 `archive -> format -> engine -> {codec, crypto, fs, model, options}` 的分层方向与 `Engine` 接缝设计；不把 legacy/`recovery` 做成 feature。
 - 不为了“单文件 vs 多文件”追求行数统一或文件数量 KPI；不引入新的通用框架/宏驱动的模块系统。
 - 不合并三个容器族的实现，不把 CLI 变成对外承诺的库 API，不改法务文件布局与版本号规范。
+- 不重命名 crate 目录（`crates/rar` / `crates/rar-napi` 保持不变）；不聚合库集成测试 target（保持一文件一 target，仅做必要改名）；不移动 napi 手写 JS 入口（保留根目录 `rar-rs.js`/`rar-rs.d.ts`）。
+
+## 修订记录
+
+- 2026-12-16 评审修订：
+  - 拍板事项拆为“核心事项（阻塞 accepted）”与“可延后事项（不阻塞 accepted，单独决策或先 spike）”；crate 目录改名、库测试聚合、napi `js/` 迁移延后，napi 错误码一致性测试提前独立实施。
+  - 修正命名规则与目标树的矛盾：新增 `crypto/rar15.rs`、`crypto/rar20.rs` 为跨容器族历史方案名例外；`archive/edit/rar5/solid.rs` 改名 `solid_repack.rs`；同一 stem 规则改为“同层语义同角色，否则加限定词”。
+  - 明确接受 `foo.rs` + `foo/` 布局；`mod.rs` 只禁业务函数体/大型 `impl`，允许类型自身小 `impl`；模块文档守卫只强制本次搬迁/新增文件。
+  - napi 表述改为“手写入口移出根、生成物保留根约定”，不再声称根目录完全分离。
+  - 明确核心事项中 `rar-cli` 隐藏 lib 的发布面影响；`ADR 只增不改` 改为允许更新 Status 与追加修订记录。
+  - 新增「迁移风险与协作约定」（路径敏感点清单、冻结窗口、分批合并与每批验收）；导航表标注为实施后生效。
+- 2026-12-16 二次修订：按评审结论删除“可延后事项”及目标树里的 crate 目录改名、库测试聚合、napi `js/` 迁移；测试布局改为一文件一 target（仅改名），Status 转 accepted，开始实施。
