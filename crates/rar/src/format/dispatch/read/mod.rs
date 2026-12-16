@@ -7,9 +7,9 @@
 //! point per operation.
 
 pub(crate) mod dest;
+pub(crate) mod lookup;
 pub(crate) mod members;
 pub(crate) mod open;
-pub(crate) mod read;
 
 pub use members::{ExtractionFailure, ExtractionReport};
 

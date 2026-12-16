@@ -47,7 +47,7 @@ impl RarArchive {
         target_idx: usize,
         spec: &DecodeSpec,
     ) -> RarResult<Vec<u8>> {
-        crate::format::dispatch::read::read::read_entry_at(self, target_idx, spec)
+        crate::format::dispatch::read::lookup::read_entry_at(self, target_idx, spec)
     }
 
     /// Stream an entry selected by its archive-order catalog index.
@@ -57,7 +57,7 @@ impl RarArchive {
         writer: &mut dyn Write,
         spec: &DecodeSpec,
     ) -> RarResult<u64> {
-        crate::format::dispatch::read::read::copy_entry_to_index(self, target_idx, writer, spec)
+        crate::format::dispatch::read::lookup::copy_entry_to_index(self, target_idx, writer, spec)
     }
 
     /// Extract every member, returning what was written and what the

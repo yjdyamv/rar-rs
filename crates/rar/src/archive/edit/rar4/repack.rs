@@ -552,7 +552,7 @@ pub(crate) fn repack_multivolume_archive(
                         &crate::options::DecodeSpec::default(),
                     )?
                 } else {
-                    crate::format::dispatch::read::read::read_entry_at(
+                    crate::format::dispatch::read::lookup::read_entry_at(
                         archive,
                         member.index,
                         &crate::options::DecodeSpec::default(),
@@ -613,7 +613,7 @@ pub(crate) fn repack_multivolume_archive(
                 if staged.entries[index].is_dir() {
                     continue;
                 }
-                crate::format::dispatch::read::read::read_entry_at(
+                crate::format::dispatch::read::lookup::read_entry_at(
                     &mut staged,
                     index,
                     &crate::options::DecodeSpec::default(),

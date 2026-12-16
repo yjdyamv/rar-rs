@@ -634,8 +634,8 @@ pub fn list_technical(
         // Technical listings show the member's NTFS streams as their own
         // blocks, like WinRAR's `lt`/`vt`.
         for stream in streams.get(&index).into_iter().flatten() {
-            println!("{:>12}: {}", "Name", "STM");
-            println!("{:>12}: {}", "Type", "NTFS alternate data stream");
+            println!("{:>12}: STM", "Name");
+            println!("{:>12}: NTFS alternate data stream", "Type");
             println!("{:>12}: {}", "Target", stream.name);
             println!("{:>12}: {}", "Size", stream.unpacked_size);
             println!("{:>12}: {}", "Packed size", stream.compressed_size);
@@ -644,7 +644,7 @@ pub fn list_technical(
                 "Ratio",
                 ratio_percent(stream.unpacked_size, stream.compressed_size)
             );
-            println!("{:>12}: {}", "Attributes", ".B");
+            println!("{:>12}: .B", "Attributes");
             if let Some(crc) = stream.crc32 {
                 println!("{:>12}: {crc:08X}", "CRC32");
             }
@@ -656,7 +656,7 @@ pub fn list_technical(
         }
     }
     if service.eof_marker {
-        println!("{:>12}: {}", "Service", "EOF");
+        println!("{:>12}: EOF", "Service");
         println!();
     }
 }
