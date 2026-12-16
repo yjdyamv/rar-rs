@@ -8,7 +8,7 @@ use crate::edit::editor_delete_plan;
 use crate::edit::open_editor;
 use crate::error::CliError;
 use crate::error::CliResult;
-use crate::info;
+use rar_cli::info;
 use crate::ops;
 use crate::runtime::CliContext;
 use crate::time;
@@ -54,8 +54,8 @@ fn cmd_update_freshen(
         if !freshen {
             return crate::create::cmd_create(&crate::args::as_create_args(args), misc, ctx);
         }
-        crate::info!("Creating archive {}", archive_path.display());
-        crate::info!("WARNING: No files");
+        rar_cli::info!("Creating archive {}", archive_path.display());
+        rar_cli::info!("WARNING: No files");
         return Err(crate::error::CliError::silent(crate::error::EXIT_NO_FILES));
     }
 
@@ -211,8 +211,8 @@ fn cmd_update_freshen(
         // Nothing needs updating: WinRAR prints the operation line and
         // `WARNING: No files` on stdout, then exits 10 (`u` and `f` alike).
         crate::progress::banner();
-        crate::info!("Updating archive {}", archive_path.display());
-        crate::info!("\nWARNING: No files");
+        rar_cli::info!("Updating archive {}", archive_path.display());
+        rar_cli::info!("\nWARNING: No files");
         return Err(CliError::silent(crate::error::EXIT_NO_FILES));
     }
     // -log: capture the names before the transactional closure consumes the

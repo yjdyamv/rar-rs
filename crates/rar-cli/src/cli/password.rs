@@ -45,7 +45,7 @@ const PROMPT: &str = "Enter password: ";
 /// `-p-` becomes an empty value and is left alone, and `-p<value>` /
 /// `--password <value>` never reach the prompt.
 pub fn resolve_bare_password(args: &mut Vec<String>) -> Result<(), String> {
-    resolve_bare_password_with(args, || crate::secret::read_password(PROMPT))
+    resolve_bare_password_with(args, || crate::cli::secret::read_password(PROMPT))
 }
 
 fn resolve_bare_password_with(

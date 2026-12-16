@@ -9,16 +9,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rar_rs::{AppendOptions, ArchiveWriter, CancelToken, WriterOptions};
 
-use crate::ops::{ArchiveDiagnostics, OpenPurpose, OpenRequest, OpenedArchive};
+use crate::cli::ops::{ArchiveDiagnostics, OpenPurpose, OpenRequest, OpenedArchive};
 
-pub(crate) struct CliContext {
-    pub(crate) diagnostics: ArchiveDiagnostics,
+pub struct CliContext {
+    pub diagnostics: ArchiveDiagnostics,
     time_limit: Option<CancelToken>,
 }
 
 impl CliContext {
     /// Create a run context, arming the `-limt<sec>` cancellation timer once.
-    pub(crate) fn new(time_limit_seconds: Option<u64>) -> Self {
+    pub fn new(time_limit_seconds: Option<u64>) -> Self {
         let time_limit = time_limit_seconds
             .filter(|seconds| *seconds > 0)
             .map(|seconds| {
@@ -38,13 +38,13 @@ impl CliContext {
 
     /// Open an archive through the shared purpose policy and absorb its
     /// initial diagnostics into this run.
-    pub(crate) fn open(
+    pub fn open(
         &mut self,
         path: &std::path::Path,
         password: Option<&str>,
         purpose: OpenPurpose,
-    ) -> crate::error::CliResult<OpenedArchive> {
-        let mut opened = crate::ops::open_archive(&OpenRequest {
+    ) -> crate::cli::error::CliResult<OpenedArchive> {
+        let mut opened = crate::cli::ops::open_archive(&OpenRequest {
             path,
             password,
             cancel: self.time_limit.as_ref(),
@@ -57,13 +57,13 @@ impl CliContext {
 
     /// The `-limt` cancellation token, when a deadline was requested.
     #[allow(dead_code)] // unused by `unrar`, which rejects `-limt`
-    pub(crate) fn cancel(&self) -> Option<&CancelToken> {
+    pub fn cancel(&self) -> Option<&CancelToken> {
         self.time_limit.as_ref()
     }
 
     /// Whether the `-limt` deadline fired.
     #[allow(dead_code)] // unused by `unrar`, which rejects `-limt`
-    pub(crate) fn timed_out(&self) -> bool {
+    pub fn timed_out(&self) -> bool {
         self.time_limit
             .as_ref()
             .is_some_and(CancelToken::is_cancelled)
@@ -71,7 +71,7 @@ impl CliContext {
 
     /// Create an archive with the context's timeout attached.
     #[allow(dead_code)] // unused by `unrar`, which never writes
-    pub(crate) fn create_writer(
+    pub fn create_writer(
         &self,
         path: impl AsRef<std::path::Path>,
         mut options: WriterOptions,
@@ -84,7 +84,7 @@ impl CliContext {
 
     /// Append to an archive with the context's timeout attached.
     #[allow(dead_code)] // unused by `unrar`, which never writes
-    pub(crate) fn append_writer(
+    pub fn append_writer(
         &self,
         path: impl AsRef<std::path::Path>,
         mut options: AppendOptions,
@@ -95,11 +95,11 @@ impl CliContext {
         ArchiveWriter::append_with(path, options)
     }
 
-    pub(crate) fn finish_read(&self) -> crate::error::CliResult<()> {
+    pub fn finish_read(&self) -> crate::cli::error::CliResult<()> {
         self.diagnostics.finish_read()
     }
 
-    pub(crate) fn finish_test(&self) -> crate::error::CliResult<()> {
+    pub fn finish_test(&self) -> crate::cli::error::CliResult<()> {
         self.diagnostics.finish_test()
     }
 }

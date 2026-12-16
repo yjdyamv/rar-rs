@@ -2,7 +2,7 @@
 
 use crate::args::{ArchiveArgs, SfxArgs};
 use crate::error::{self, CliResult};
-use crate::info;
+use rar_cli::info;
 use crate::output;
 /// Convert an archive to or from SFX (like `rar s` / `rar s-`).
 pub(crate) fn cmd_sfx_strip(args: &ArchiveArgs) -> CliResult<()> {

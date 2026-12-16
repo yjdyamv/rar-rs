@@ -6,7 +6,7 @@ use crate::edit::open_editor_or;
 use crate::error;
 use crate::error::CliError;
 use crate::error::CliResult;
-use crate::info;
+use rar_cli::info;
 use crate::output;
 use crate::runtime::CliContext;
 

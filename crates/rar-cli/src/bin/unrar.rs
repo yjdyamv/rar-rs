@@ -1,45 +1,13 @@
 //! unrar — extract and inspect RAR4, RAR5, and RAR7 archives.
 
 #[macro_use]
-#[path = "../conout.rs"]
-mod conout;
-#[path = "../attrs.rs"]
-#[allow(dead_code)] // ops.rs uses the filter; the rest is `rar` only
-mod attrs;
-#[path = "../charset.rs"]
-#[allow(dead_code)] // shared with `rar`; here only redirected output uses it
-mod charset;
-#[path = "../common.rs"]
-mod common;
-#[path = "../error.rs"]
-mod error;
-#[path = "../input.rs"]
-mod input;
-#[path = "../listfile.rs"]
-mod listfile;
-#[path = "../name_policy.rs"]
-#[allow(dead_code)] // only `member_matches` is reached from this binary
-mod name_policy;
-#[path = "../ops.rs"]
-mod ops;
-#[path = "../output.rs"]
-mod output;
-// UnRAR never configures the display, so most of it is deliberately unused
-// here; the extract/test paths still consult `enabled()`/`member_bytes`.
-#[path = "../password.rs"]
-mod password;
-#[allow(dead_code)]
-#[path = "../progress.rs"]
-mod progress;
-#[path = "../runtime.rs"]
-mod runtime;
-#[path = "../secret.rs"]
-mod secret;
-#[path = "../selector.rs"]
-mod selector;
-#[path = "../time.rs"]
-#[allow(dead_code)] // shared with `rar`; unrar only needs the -ts parser
-mod time;
+extern crate rar_cli;
+
+#[allow(unused_imports)]
+use rar_cli::cli::{
+    attrs, charset, common, conout, error, input, listfile, name_policy, ops, output, password,
+    priority, progress, recycle, runtime, secret, selector, time,
+};
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use error::CliResult;
@@ -607,7 +575,7 @@ fn extract_one(
     ops::report_damage(&rar, &mut ctx.diagnostics);
     if ops::report_truncated_service(&rar, true, &mut ctx.diagnostics) > 0 {
         crate::ops::report_truncated_service(&rar, false, &mut ctx.diagnostics);
-        crate::info!("No files to extract");
+        rar_cli::info!("No files to extract");
         return Err(error::CliError::silent(error::EXIT_WARNING));
     }
     let extracted = match ops::extract(&mut rar, request) {

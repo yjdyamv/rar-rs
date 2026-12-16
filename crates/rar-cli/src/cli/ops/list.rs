@@ -126,7 +126,7 @@ fn archive_metadata_time(time: std::time::SystemTime, technical: bool) -> String
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     let secs = u32::try_from(since_epoch.as_secs()).unwrap_or(u32::MAX);
-    let stamp = crate::time::format_local_time(secs);
+    let stamp = crate::cli::time::format_local_time(secs);
     if technical {
         format!("{stamp},{:09}", since_epoch.subsec_nanos())
     } else {
@@ -179,7 +179,7 @@ fn archive_details(rar: &mut ArchiveReader, view: &VolumeView) -> String {
 
 /// DOS/Windows attribute flags in WinRAR's `lt` column order: `I` (not
 /// content indexed), `A`, `D`, `S`, `H`, `R`.
-pub(super) fn dos_attributes(attrs: u32) -> String {
+pub fn dos_attributes(attrs: u32) -> String {
     let mut chars = [b'.'; 7];
     if attrs & 0x2000 != 0 {
         chars[0] = b'I';
@@ -344,15 +344,15 @@ fn member_stamp(entry: &Entry<'_>) -> String {
 fn member_stamp_at(entry: &Entry<'_>, secs: u32) -> String {
     let version = entry.version();
     if version.is_rar13_to40() {
-        crate::time::format_civil_time(secs)
+        crate::cli::time::format_civil_time(secs)
     } else {
-        crate::time::format_local_time(secs)
+        crate::cli::time::format_local_time(secs)
     }
 }
 
 /// Member name as WinRAR displays it: separators translated to the platform
 /// convention while the stored form stays `/`.
-pub(super) fn display_name(name: &str) -> String {
+pub fn display_name(name: &str) -> String {
     if cfg!(windows) {
         name.replace('/', "\\")
     } else {
@@ -373,11 +373,11 @@ fn entry_display_name(entry: &rar_rs::EntryMetadata) -> String {
 }
 
 /// Whether a member passes the requested name filter (empty = everything).
-pub(crate) fn matches_filter(member: &str, names: &[String]) -> bool {
+pub fn matches_filter(member: &str, names: &[String]) -> bool {
     names.is_empty()
         || names
             .iter()
-            .any(|selector| crate::selector::name_matches(member, selector))
+            .any(|selector| crate::cli::selector::name_matches(member, selector))
 }
 
 /// Bare list (`lb` / `vb`): member names only (of the opened volume).

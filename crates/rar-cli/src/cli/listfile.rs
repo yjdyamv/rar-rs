@@ -36,7 +36,7 @@ pub fn expand(specs: &[String], list_files: Option<&str>) -> Result<Vec<String>,
         } else {
             std::fs::read(path).map_err(|error| format!("read list file {path}: {error}"))?
         };
-        let text = crate::charset::decode(&bytes, crate::charset::OBJECT_LIST)
+        let text = crate::cli::charset::decode(&bytes, crate::cli::charset::OBJECT_LIST)
             .unwrap_or_else(|| decode(&bytes));
         for line in text.lines() {
             let name = line.split("//").next().unwrap_or_default().trim_end();
@@ -89,7 +89,7 @@ fn decode_system_ansi(_bytes: &[u8]) -> Option<String> {
 /// Decode a list file: UTF-8 (with or without its BOM), UTF-16 by BOM,
 /// otherwise the Windows system ANSI code page, with a byte-preserving
 /// Latin-1 fallback for legacy single-byte encodings.
-pub(crate) fn decode(bytes: &[u8]) -> String {
+pub fn decode(bytes: &[u8]) -> String {
     // Notepad-style UTF-8 list files carry a BOM; without stripping it the
     // first entry would start with U+FEFF.
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);

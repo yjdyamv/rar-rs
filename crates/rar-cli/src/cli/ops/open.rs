@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 
 use rar_rs::{ArchiveReader, CancelToken, ScanStrategy};
 
-use crate::error::{CliError, CliResult};
+use crate::cli::error::{CliError, CliResult};
 
 use super::diagnostics::ArchiveDiagnostics;
 
 /// Why a command is opening an archive; this selects the fallback policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OpenPurpose {
+pub enum OpenPurpose {
     /// Read/extract/test/list: salvage damaged containers, refuse missing sets.
     Read,
     /// Rewrite an existing archive from a staged copy.
@@ -22,24 +22,24 @@ pub(crate) enum OpenPurpose {
 }
 
 /// Typed open request shared by every CLI command.
-pub(crate) struct OpenRequest<'a> {
-    pub(crate) path: &'a Path,
-    pub(crate) password: Option<&'a str>,
-    pub(crate) cancel: Option<&'a CancelToken>,
-    pub(crate) purpose: OpenPurpose,
+pub struct OpenRequest<'a> {
+    pub path: &'a Path,
+    pub password: Option<&'a str>,
+    pub cancel: Option<&'a CancelToken>,
+    pub purpose: OpenPurpose,
 }
 
 /// A successfully opened archive plus the diagnostics it implies.
-pub(crate) struct OpenedArchive {
-    pub(crate) reader: ArchiveReader,
+pub struct OpenedArchive {
+    pub reader: ArchiveReader,
     /// Absent volume named when `Print` salvaged a set with a missing part.
-    pub(crate) missing_volume: Option<PathBuf>,
-    pub(crate) diagnostics: ArchiveDiagnostics,
+    pub missing_volume: Option<PathBuf>,
+    pub diagnostics: ArchiveDiagnostics,
 }
 
 impl OpenedArchive {
     /// Merge this archive's initial diagnostics into a run context.
-    pub(crate) fn absorb_diagnostics(self, diagnostics: &mut ArchiveDiagnostics) -> ArchiveReader {
+    pub fn absorb_diagnostics(self, diagnostics: &mut ArchiveDiagnostics) -> ArchiveReader {
         diagnostics.absorb(self.diagnostics);
         self.reader
     }
@@ -62,7 +62,7 @@ impl OpenPurpose {
 }
 
 /// Open an archive according to the purpose's strict/salvage policy.
-pub(crate) fn open_archive(request: &OpenRequest<'_>) -> CliResult<OpenedArchive> {
+pub fn open_archive(request: &OpenRequest<'_>) -> CliResult<OpenedArchive> {
     let path = request.path;
     let strict = open_with_strategy(request, request.purpose.strategy());
     let (reader, missing_volume) = match strict {
@@ -139,7 +139,7 @@ fn open_with_strategy(
     }
     Err(CliError::from_rar(
         first,
-        crate::error::FailureSite::OpenRead,
+        crate::cli::error::FailureSite::OpenRead,
     ))
 }
 

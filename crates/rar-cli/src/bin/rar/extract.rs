@@ -4,7 +4,7 @@ use crate::args::{ExtractArgs, PrintArgs};
 use crate::common;
 use crate::error;
 use crate::error::CliResult;
-use crate::info;
+use rar_cli::info;
 use crate::ops;
 use crate::runtime::CliContext;
 
@@ -153,7 +153,7 @@ fn extract_archive(
             // Official extraction prints the notice twice: once with the
             // opening line and once when it gives up.
             crate::ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
-            crate::info!("No files to extract");
+            rar_cli::info!("No files to extract");
         }
         return Err(error::CliError::silent(error::EXIT_WARNING));
     }

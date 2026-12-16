@@ -1,6 +1,8 @@
 //! WinRAR-compatible command-line tools.
 //!
-//! This crate ships two binaries and no library API of its own:
+//! This crate ships `rar`, `unrar` and `rar-sfx` binaries. The library target
+//! is only the internal shared layer used by those binaries (see [`cli`]); it
+//! is `#[doc(hidden)]` and carries no compatibility promise.
 //!
 //! - `rar` — create, update and edit archives (`a`, `u`, `f`, `d`, `m`, `t`,
 //!   `x`, `e`, `l`, `rn`, `rr`, …).
@@ -13,11 +15,7 @@
 //!
 //! The archive format itself, and the reader/writer API both binaries are
 //! built on, is the `rar-rs` crate: <https://docs.rs/rar-rs>.
-//!
-//! # Why this crate has a library target
-//!
-//! The binaries are the whole product; their code lives under `src/bin/` and
-//! `src/common.rs`, `src/ops.rs` … are compiled into each of them. This empty
-//! library target exists only so docs.rs can build a page for the crate:
-//! docs.rs runs `cargo rustdoc --lib`, which fails with `no library targets
-//! found in package 'rar-cli'` for a package that ships nothing but binaries.
+
+/// Internal shared implementation of the command-line binaries. Not an API.
+#[doc(hidden)]
+pub mod cli;

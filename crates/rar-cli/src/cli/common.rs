@@ -1088,16 +1088,16 @@ pub fn mark_web(spec: Option<&str>) -> Result<Option<rar_rs::MarkOfTheWeb>, Stri
     }
 }
 
-/// `-ver[n]` selection (see [`crate::ops::VersionSelection`]): absent = the
+/// `-ver[n]` selection (see [`crate::cli::ops::VersionSelection`]): absent = the
 /// current version only, bare `-ver` = every version (`name;N` kept in the
 /// output name), `-verN` = version `N` only under the plain name (WinRAR).
-pub fn version_selection(spec: Option<&str>) -> Result<crate::ops::VersionSelection, String> {
+pub fn version_selection(spec: Option<&str>) -> Result<crate::cli::ops::VersionSelection, String> {
     match spec {
-        None => Ok(crate::ops::VersionSelection::Current),
-        Some("") => Ok(crate::ops::VersionSelection::All),
+        None => Ok(crate::cli::ops::VersionSelection::Current),
+        Some("") => Ok(crate::cli::ops::VersionSelection::All),
         Some(value) => value
             .parse::<u64>()
-            .map(crate::ops::VersionSelection::Only)
+            .map(crate::cli::ops::VersionSelection::Only)
             .map_err(|_| format!("invalid -ver value: {value}")),
     }
 }
@@ -1138,8 +1138,8 @@ pub fn parse_mark_web(spec: &str) -> Result<Option<rar_rs::MarkOfTheWeb>, String
 #[macro_export]
 macro_rules! info {
     ($($arg:tt)*) => {
-        if !$crate::output::QUIET.load(std::sync::atomic::Ordering::Relaxed) {
-            if $crate::output::ERR.load(std::sync::atomic::Ordering::Relaxed) {
+        if !$crate::cli::output::QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+            if $crate::cli::output::ERR.load(std::sync::atomic::Ordering::Relaxed) {
                 eprintln!($($arg)*);
             } else {
                 println!($($arg)*);
@@ -1174,7 +1174,7 @@ pub fn delete_empty_source_dirs<'a>(dirs: impl IntoIterator<Item = &'a std::path
 /// volume set plus the `.rev` recovery volumes of the set. It runs once the
 /// extraction completed (WinRAR deletes even when every member was skipped); a
 /// failed extraction returns early and never reaches it.
-pub fn delete_archive_set(archive: &str) -> crate::error::CliResult<()> {
+pub fn delete_archive_set(archive: &str) -> crate::cli::error::CliResult<()> {
     let path = std::path::Path::new(archive);
     let mut victims: Vec<std::path::PathBuf> = rar_rs::discover_volumes(path);
     if victims.is_empty() {
@@ -1209,9 +1209,9 @@ pub fn delete_archive_set(archive: &str) -> crate::error::CliResult<()> {
     victims.dedup();
     for victim in &victims {
         std::fs::remove_file(victim).map_err(|error| {
-            crate::error::CliError::with_code(
+            crate::cli::error::CliError::with_code(
                 format!("-da: cannot delete {}: {error}", victim.display()),
-                crate::error::EXIT_DELETE,
+                crate::cli::error::EXIT_DELETE,
             )
         })?;
     }

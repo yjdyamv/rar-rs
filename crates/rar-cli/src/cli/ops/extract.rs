@@ -14,7 +14,7 @@ pub fn extract_names_and_dest(
     append_dir: Option<&str>,
     archive: &str,
 ) -> Result<(Vec<String>, std::path::PathBuf), String> {
-    let mut names = crate::listfile::expand(names, list_files)?;
+    let mut names = crate::cli::listfile::expand(names, list_files)?;
     let dest_given = dest.is_some();
     let mut dest = dest.unwrap_or(".").to_string();
     // WinRAR takes the last argument as the destination when it ends with a
@@ -32,8 +32,8 @@ pub fn extract_names_and_dest(
         dest = names.pop().expect("checked above");
     }
     let base = output_path.unwrap_or(&dest);
-    let mode = crate::output::parse_append_dir(append_dir)?;
-    Ok((names, crate::output::extract_dest(base, archive, mode)))
+    let mode = crate::cli::output::parse_append_dir(append_dir)?;
+    Ok((names, crate::cli::output::extract_dest(base, archive, mode)))
 }
 
 /// Verify the whole archive or the selected members. A name matching no
@@ -42,7 +42,7 @@ pub fn verify_members(
     rar: &mut ArchiveReader,
     names: &[String],
     skip_encrypted: bool,
-    attr_filter: crate::attrs::AttrFilter,
+    attr_filter: crate::cli::attrs::AttrFilter,
 ) -> CliResult<rar_rs::VerificationReport> {
     let mut options = verify_options();
     if rar.entries().next().is_none()
@@ -62,7 +62,7 @@ pub fn verify_members(
                 .collect();
             if ids.is_empty() {
                 crate::info!("No files to extract");
-                return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+                return Err(CliError::silent(crate::cli::error::EXIT_NO_FILES));
             }
             options = install_progress(rar, Some(&ids), options);
             return rar
@@ -74,7 +74,7 @@ pub fn verify_members(
             .verify_with(options)
             .map_err(|e| CliError::from(e).context("test"));
     }
-    let ids = crate::selector::select_entries(
+    let ids = crate::cli::selector::select_entries(
         rar.entries()
             .filter(|entry| !entry.is_dir())
             .map(|entry| (entry.id(), entry.metadata().name())),
@@ -82,7 +82,7 @@ pub fn verify_members(
     );
     if ids.is_empty() {
         crate::info!("No files to extract");
-        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+        return Err(CliError::silent(crate::cli::error::EXIT_NO_FILES));
     }
     let ids: Vec<EntryId> = if skip_encrypted || !attr_filter.is_empty() {
         let kept: Vec<EntryId> = ids
@@ -98,7 +98,7 @@ pub fn verify_members(
             .collect();
         if kept.is_empty() {
             crate::info!("No files to extract");
-            return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+            return Err(CliError::silent(crate::cli::error::EXIT_NO_FILES));
         }
         kept
     } else {
@@ -122,15 +122,15 @@ trait InstallProgress: Sized {
 
 impl InstallProgress for ExtractOptions {
     fn install_progress_sinks(self) -> Self {
-        self.with_progress(|_, total| crate::progress::member_finished(total))
-            .with_member_progress(crate::progress::member_bytes)
+        self.with_progress(|_, total| crate::cli::progress::member_finished(total))
+            .with_member_progress(crate::cli::progress::member_bytes)
     }
 }
 
 impl InstallProgress for ReadOptions {
     fn install_progress_sinks(self) -> Self {
-        self.with_progress(|_, total| crate::progress::member_finished(total))
-            .with_member_progress(crate::progress::member_bytes)
+        self.with_progress(|_, total| crate::cli::progress::member_finished(total))
+            .with_member_progress(crate::cli::progress::member_bytes)
     }
 }
 
@@ -139,7 +139,7 @@ fn install_progress<T: InstallProgress>(
     wanted: Option<&[EntryId]>,
     options: T,
 ) -> T {
-    if !crate::progress::enabled() {
+    if !crate::cli::progress::enabled() {
         return options;
     }
     let members: Vec<(usize, String)> = rar
@@ -149,7 +149,7 @@ fn install_progress<T: InstallProgress>(
         .filter(|(_, entry)| wanted.is_none_or(|ids| ids.contains(&entry.id())))
         .map(|(index, entry)| (index, entry.name().to_string()))
         .collect();
-    crate::progress::set_members(members);
+    crate::cli::progress::set_members(members);
     // Two signals: `on_member_bytes` paints the in-flight percentages (bytes
     // a decoder actually produced; the library reports it before the member
     // CRC is checked, so it never closes the line), and `on_progress` marks
@@ -198,7 +198,7 @@ pub fn checksum_failure(error: &CliError) -> Option<(String, bool)> {
 /// The 1-based number WinRAR labels a volume file with: `set.part4.rar` → 4,
 /// the old-numbering first volume `set.rar` → 1, `set.r03` → 4 (old numbering
 /// starts at `.r00` for the second volume).
-pub(super) fn volume_number_from_name(name: &str) -> Option<usize> {
+pub fn volume_number_from_name(name: &str) -> Option<usize> {
     let lowered = name.to_ascii_lowercase();
     if let Some(marker) = lowered.find(".part") {
         let digits_start = marker + ".part".len();
@@ -226,7 +226,7 @@ pub(super) fn volume_number_from_name(name: &str) -> Option<usize> {
 /// `discover_volumes` stops at the first gap, so a single discovered path with
 /// a `.part<number>.` spelling means every later part is absent. Some of them
 /// may have been deleted (`Cannot find volume vol.part2.rar`, exit 6).
-pub(crate) fn missing_volume_after(first: &std::path::Path) -> Option<std::path::PathBuf> {
+pub fn missing_volume_after(first: &std::path::Path) -> Option<std::path::PathBuf> {
     let name = first.file_name()?.to_str()?;
     let lowered = name.to_ascii_lowercase();
     let marker = lowered.find(".part")?;
@@ -259,7 +259,7 @@ pub(crate) fn missing_volume_after(first: &std::path::Path) -> Option<std::path:
 /// volumes, so the count is all the rebuild needs (the percent that produced
 /// them is not recoverable from the files).
 #[allow(dead_code)]
-pub(crate) fn recovery_volumes_of(first: &std::path::Path) -> Vec<std::path::PathBuf> {
+pub fn recovery_volumes_of(first: &std::path::Path) -> Vec<std::path::PathBuf> {
     rar_rs::internal::recovery::recovery_volumes_of(first)
 }
 
@@ -267,7 +267,7 @@ pub(crate) fn recovery_volumes_of(first: &std::path::Path) -> Vec<std::path::Pat
 /// first gap, so a set that lost its *last* file reports every present part and
 /// the hole is after them (official names that part: `part5` for a five-part
 /// set whose last file was deleted).
-pub(crate) fn missing_volume_after_set(path: &Path) -> Option<std::path::PathBuf> {
+pub fn missing_volume_after_set(path: &Path) -> Option<std::path::PathBuf> {
     let discovered = rar_rs::discover_volumes(path);
     let expected = missing_volume_after(discovered.last()?)?;
     (!expected.exists()).then_some(expected)
@@ -286,7 +286,7 @@ fn print_missing_volume_prefix(
     max_dict_size: Option<u64>,
 ) -> CliResult<()> {
     let options = stdout_read_options(max_dict_size);
-    let wanted: Vec<_> = crate::selector::select_entries(
+    let wanted: Vec<_> = crate::cli::selector::select_entries(
         rar.entries()
             .filter(|entry| !entry.is_dir())
             .map(|entry| (entry.id(), entry.metadata().name())),
@@ -328,17 +328,17 @@ fn print_missing_volume_prefix(
     // present volumes end inside a member may still carry no entry, and
     // reporting nothing at all would look like success.
     if !member.is_empty() {
-        crate::progress::abandon_member(&member);
+        crate::cli::progress::abandon_member(&member);
     }
-    crate::conout::print_stderr(format_args!(
+    crate::cli::conout::print_stderr(format_args!(
         "Cannot find volume {}     \r\n",
         expected.display()
     ));
     if !member.is_empty() {
-        crate::conout::print_stderr(format_args!("{member:<21}- checksum error\r\n"));
+        crate::cli::conout::print_stderr(format_args!("{member:<21}- checksum error\r\n"));
         crate::info!("Total errors: 2");
     }
-    Err(CliError::silent(crate::error::EXIT_OPEN))
+    Err(CliError::silent(crate::cli::error::EXIT_OPEN))
 }
 
 pub fn missing_volume_exit(rar: &ArchiveReader) -> Option<i32> {
@@ -374,21 +374,21 @@ pub fn missing_volume_exit(rar: &ArchiveReader) -> Option<i32> {
                     .map(|entry| entry.name().to_string())
             })
         });
-    if !crate::output::silent() {
+    if !crate::cli::output::silent() {
         if let Some(name) = name.as_deref() {
-            crate::progress::abandon_member(name);
+            crate::cli::progress::abandon_member(name);
         }
         start_diagnostics();
-        crate::conout::print_stderr(format_args!(
+        crate::cli::conout::print_stderr(format_args!(
             "Cannot find volume {}     \r\n",
             expected.display()
         ));
         if let Some(name) = name {
-            crate::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
+            crate::cli::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
             crate::info!("Total errors: 2");
         }
     }
-    Some(crate::error::EXIT_OPEN)
+    Some(crate::cli::error::EXIT_OPEN)
 }
 
 /// One blank line separates the diagnostics from whatever was printed before
@@ -398,10 +398,10 @@ pub fn start_diagnostics() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static STARTED: AtomicBool = AtomicBool::new(false);
     if !STARTED.swap(true, Ordering::Relaxed)
-        && !crate::output::silent()
-        && (!crate::progress::enabled() || !crate::progress::any_member_started())
+        && !crate::cli::output::silent()
+        && (!crate::cli::progress::enabled() || !crate::cli::progress::any_member_started())
     {
-        crate::conout::print_stderr(format_args!("\r\n"));
+        crate::cli::conout::print_stderr(format_args!("\r\n"));
     }
 }
 
@@ -409,7 +409,7 @@ pub fn report_member_failures<'a>(
     failures: impl Iterator<Item = (String, &'a rar_rs::RarError)>,
 ) -> i32 {
     let mut errors = 0usize;
-    let mut code = crate::error::EXIT_FATAL;
+    let mut code = crate::cli::error::EXIT_FATAL;
     if failures.size_hint().0 > 0 || failures.size_hint().1.is_none() {
         start_diagnostics();
     }
@@ -421,28 +421,28 @@ pub fn report_member_failures<'a>(
                 rar_rs::ErrorCode::CrcMismatch
                 | rar_rs::ErrorCode::HashMismatch
                 | rar_rs::ErrorCode::Format
-                | rar_rs::ErrorCode::Io => crate::error::EXIT_CRC,
-                other => crate::error::exit_code_for(other),
+                | rar_rs::ErrorCode::Io => crate::cli::error::EXIT_CRC,
+                other => crate::cli::error::exit_code_for(other),
             };
         }
-        if !crate::output::silent() {
+        if !crate::cli::output::silent() {
             if matches!(
                 error.code(),
                 rar_rs::ErrorCode::WrongPassword | rar_rs::ErrorCode::Encrypted
             ) && text.to_ascii_lowercase().contains("password")
             {
-                crate::conout::print_stderr(format_args!("Incorrect password for {name}\r\n"));
+                crate::cli::conout::print_stderr(format_args!("Incorrect password for {name}\r\n"));
             } else {
-                crate::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
+                crate::cli::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
             }
         }
         errors += 1;
         if matches!(error.code(), rar_rs::ErrorCode::WrongPassword) {
-            code = crate::error::EXIT_WRONG_PASSWORD;
+            code = crate::cli::error::EXIT_WRONG_PASSWORD;
         }
         if truncated {
-            if !crate::output::silent() {
-                crate::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
+            if !crate::cli::output::silent() {
+                crate::cli::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
             }
             errors += 1;
         }
@@ -466,7 +466,7 @@ pub fn test_failure_exit_code(rar: &ArchiveReader, report: &rar_rs::Verification
 /// guarding the materializing read API do not apply (official `Rar.exe t`
 /// tests members of any size). The dictionary cap stays: it bounds decoder
 /// memory.
-pub(crate) fn verify_options() -> ReadOptions {
+pub fn verify_options() -> ReadOptions {
     ReadOptions::new().unlimited_unpacked_bytes()
 }
 
@@ -549,7 +549,7 @@ pub struct ExtractRequest {
     /// Skip encrypted members instead of stopping at them (`-mes`).
     pub skip_encrypted: bool,
     /// `-e[+]<attr>` masks over stored attributes.
-    pub attr_filter: crate::attrs::AttrFilter,
+    pub attr_filter: crate::cli::attrs::AttrFilter,
     /// `-ai`: leave filesystem attributes alone instead of restoring them.
     pub ignore_attributes: bool,
     /// Destination directory (unused by the stdout mode).
@@ -620,7 +620,7 @@ impl ExtractRequest {
     /// dictionaries over 4 GiB unless `-mdx` raises it. The two
     /// `--max-*-unpacked` guards are opt-in ceilings on *disk* growth —
     /// absent them, a decompression bomb is unconstrained.
-    pub(crate) fn options(&self) -> ExtractOptions {
+    pub fn options(&self) -> ExtractOptions {
         let mut options = ExtractOptions::new()
             .path_layout(if self.flat {
                 rar_rs::PathLayout::Flat
@@ -736,13 +736,13 @@ fn version_allowed(entry: &rar_rs::EntryMetadata, version: VersionSelection) -> 
 
 /// Split a `name;N` selector (WinRAR's explicit file-version selection) into
 /// its stored name and version; other selectors are returned as-is.
-pub(super) fn split_version_selector(name: &str) -> Option<(&str, u64)> {
+pub fn split_version_selector(name: &str) -> Option<(&str, u64)> {
     let (base, version) = name.rsplit_once(';')?;
     version.parse::<u64>().ok().map(|version| (base, version))
 }
 
 /// Extract the whole archive, or only the members whose stored path, mask or
-/// directory prefix matches one of `names` (see [`crate::selector`]), using
+/// directory prefix matches one of `names` (see [`crate::cli::selector`]), using
 /// the same options. Directory entries are selected too, so selecting a
 /// stored directory also materializes an empty one. The writer's own report
 /// says which files were written and which the skip-existing policy left
@@ -753,13 +753,13 @@ pub(super) fn split_version_selector(name: &str) -> Option<(&str, u64)> {
 /// An archive read from stdin (`-si` on `x`/`e`/`t`), spooled to a temporary
 /// file because the reader needs a seekable source. The temporary file is
 /// removed on drop.
-pub(crate) struct StdinArchive {
+pub struct StdinArchive {
     path: std::path::PathBuf,
 }
 
 impl StdinArchive {
     /// Copy stdin to a uniquely named temporary file.
-    pub(crate) fn read() -> CliResult<Self> {
+    pub fn read() -> CliResult<Self> {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -772,15 +772,15 @@ impl StdinArchive {
         })();
         if let Err(error) = copy {
             let _ = std::fs::remove_file(&path);
-            return Err(crate::error::CliError::with_code(
+            return Err(crate::cli::error::CliError::with_code(
                 format!("read stdin: {error}"),
-                crate::error::EXIT_BAD_COMMAND,
+                crate::cli::error::EXIT_BAD_COMMAND,
             ));
         }
         Ok(Self { path })
     }
 
-    pub(crate) fn path(&self) -> &std::path::Path {
+    pub fn path(&self) -> &std::path::Path {
         &self.path
     }
 }
@@ -825,7 +825,7 @@ fn extract_members(
         }
         let mut wanted = Vec::new();
         if !plain.is_empty() {
-            wanted.extend(crate::selector::select_entries(
+            wanted.extend(crate::cli::selector::select_entries(
                 rar.entries()
                     .filter(|entry| version_allowed(entry, version))
                     .map(|entry| (entry.id(), entry.metadata().name())),
@@ -842,7 +842,7 @@ fn extract_members(
         wanted.dedup();
         if wanted.is_empty() {
             crate::info!("No files to extract");
-            return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+            return Err(CliError::silent(crate::cli::error::EXIT_NO_FILES));
         }
         wanted
     };
@@ -853,7 +853,7 @@ fn extract_members(
     // example. The `-n`/`-x` switch masks keep matching the unstripped names.
     if request.strip_path_prefix.is_some() && !names.is_empty() {
         crate::info!("No files to extract");
-        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+        return Err(CliError::silent(crate::cli::error::EXIT_NO_FILES));
     }
 
     // `-n` / `-x` and their `@list` forms filter the *selected* members by the
@@ -868,7 +868,7 @@ fn extract_members(
                 let Some(entry) = rar.entries().find(|entry| entry.id() == id) else {
                     continue;
                 };
-                if crate::name_policy::member_matches(
+                if crate::cli::name_policy::member_matches(
                     entry.metadata().name(),
                     include_masks,
                     exclude_masks,
@@ -883,7 +883,7 @@ fn extract_members(
             // stays a success.
             if kept.is_empty() && !explicit_overwrite_never {
                 crate::info!("No files to extract");
-                return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+                return Err(CliError::silent(crate::cli::error::EXIT_NO_FILES));
             }
             kept
         };
@@ -902,7 +902,7 @@ fn extract_members(
             .collect();
         if kept.is_empty() {
             crate::info!("No files to extract");
-            return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+            return Err(CliError::silent(crate::cli::error::EXIT_NO_FILES));
         }
         kept
     } else {
@@ -945,7 +945,7 @@ fn extract_members(
 /// case is exit 10, reported by the callers themselves.
 pub fn refused_link_exit(report: &ExtractionReport) -> CliResult<()> {
     if report.refused_count() > 0 {
-        return Err(CliError::silent(crate::error::EXIT_WARNING));
+        return Err(CliError::silent(crate::cli::error::EXIT_WARNING));
     }
     Ok(())
 }
@@ -958,7 +958,7 @@ fn extract_to_stdout(
     names: &[String],
     max_dict_size: Option<u64>,
 ) -> CliResult<()> {
-    let wanted = crate::selector::select_entries(
+    let wanted = crate::cli::selector::select_entries(
         rar.entries()
             .filter(|entry| !entry.is_dir())
             .map(|entry| (entry.id(), entry.metadata().name())),
@@ -966,7 +966,7 @@ fn extract_to_stdout(
     );
     if wanted.is_empty() && !names.is_empty() {
         // `x -so` keeps stdout empty for payload consumers.
-        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+        return Err(CliError::silent(crate::cli::error::EXIT_NO_FILES));
     }
 
     let options = stdout_read_options(max_dict_size);
@@ -995,7 +995,7 @@ pub fn print_members(
     max_dict_size: Option<u64>,
     missing_volume: Option<&Path>,
 ) -> CliResult<()> {
-    let wanted: Vec<_> = crate::selector::select_entries(
+    let wanted: Vec<_> = crate::cli::selector::select_entries(
         rar.entries()
             .filter(|entry| !entry.is_dir())
             .map(|entry| (entry.id(), entry.metadata().name())),
@@ -1014,7 +1014,7 @@ pub fn print_members(
         return Err(CliError::silent(code));
     }
     if wanted.is_empty() && !files.is_empty() {
-        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+        return Err(CliError::silent(crate::cli::error::EXIT_NO_FILES));
     }
 
     let options = stdout_read_options(max_dict_size);
@@ -1036,13 +1036,13 @@ pub fn print_members(
             // the blank line official tools put before them.
             if let Some((member, truncated)) = checksum_failure(&error) {
                 start_diagnostics();
-                if !crate::output::silent() {
-                    crate::conout::print_stderr(format_args!("{member:<21}- checksum error\r\n"));
+                if !crate::cli::output::silent() {
+                    crate::cli::conout::print_stderr(format_args!("{member:<21}- checksum error\r\n"));
                     if truncated {
-                        crate::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
+                        crate::cli::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
                     }
                 }
-                return Err(CliError::silent(crate::error::EXIT_CRC));
+                return Err(CliError::silent(crate::cli::error::EXIT_CRC));
             }
             return Err(error);
         }

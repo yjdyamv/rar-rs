@@ -75,40 +75,44 @@ pub fn println_stderr(args: std::fmt::Arguments<'_>) {
 }
 
 #[allow(unused_macros)]
+#[macro_export]
 macro_rules! print {
     () => {
-        $crate::conout::print_stdout(format_args!(""))
+        $crate::cli::conout::print_stdout(format_args!(""))
     };
     ($($arg:tt)*) => {
-        $crate::conout::print_stdout(format_args!($($arg)*))
+        $crate::cli::conout::print_stdout(format_args!($($arg)*))
     };
 }
 
+#[macro_export]
 macro_rules! println {
     () => {
-        $crate::conout::println_stdout(format_args!(""))
+        $crate::cli::conout::println_stdout(format_args!(""))
     };
     ($($arg:tt)*) => {
-        $crate::conout::println_stdout(format_args!($($arg)*))
+        $crate::cli::conout::println_stdout(format_args!($($arg)*))
     };
 }
 
 #[allow(unused_macros)]
+#[macro_export]
 macro_rules! eprint {
     () => {
-        $crate::conout::print_stderr(format_args!(""))
+        $crate::cli::conout::print_stderr(format_args!(""))
     };
     ($($arg:tt)*) => {
-        $crate::conout::print_stderr(format_args!($($arg)*))
+        $crate::cli::conout::print_stderr(format_args!($($arg)*))
     };
 }
 
+#[macro_export]
 macro_rules! eprintln {
     () => {
-        $crate::conout::println_stderr(format_args!(""))
+        $crate::cli::conout::println_stderr(format_args!(""))
     };
     ($($arg:tt)*) => {
-        $crate::conout::println_stderr(format_args!($($arg)*))
+        $crate::cli::conout::println_stderr(format_args!($($arg)*))
     };
 }
 
@@ -116,14 +120,13 @@ macro_rules! eprintln {
 /// console keeps the Unicode path (`WriteConsoleW`); payload bytes never
 /// reach here, they are written directly by `ops`.
 fn redirected(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    match crate::charset::encode_message(bytes) {
+    match crate::cli::charset::encode_message(bytes) {
         Some(encoded) => std::borrow::Cow::Owned(encoded),
         None => std::borrow::Cow::Borrowed(bytes),
     }
 }
 
 fn write_stdout_impl(bytes: &[u8]) -> std::io::Result<()> {
-    #[cfg(test)]
     if test_capture::record(bytes) {
         return Ok(());
     }
@@ -135,7 +138,6 @@ fn write_stdout_impl(bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn write_stderr_impl(bytes: &[u8]) -> std::io::Result<()> {
-    #[cfg(test)]
     if test_capture::record(bytes) {
         return Ok(());
     }
@@ -217,29 +219,28 @@ fn console_chunks(units: &[u16]) -> Vec<&[u16]> {
     chunks
 }
 
-#[cfg(test)]
-pub(crate) mod test_capture {
+pub mod test_capture {
     use std::sync::{Mutex, MutexGuard};
 
     static CAPTURE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
     static SERIAL: Mutex<()> = Mutex::new(());
 
-    pub(crate) fn serial() -> MutexGuard<'static, ()> {
+    pub fn serial() -> MutexGuard<'static, ()> {
         SERIAL.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    pub(crate) fn start() {
+    pub fn start() {
         *CAPTURE.lock().unwrap_or_else(|error| error.into_inner()) = Some(Vec::new());
     }
 
-    pub(crate) fn take() -> Option<Vec<u8>> {
+    pub fn take() -> Option<Vec<u8>> {
         CAPTURE
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take()
     }
 
-    pub(super) fn record(bytes: &[u8]) -> bool {
+    pub fn record(bytes: &[u8]) -> bool {
         let mut capture = CAPTURE.lock().unwrap_or_else(|error| error.into_inner());
         match capture.as_mut() {
             Some(buffer) => {

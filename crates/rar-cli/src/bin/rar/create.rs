@@ -16,7 +16,7 @@ use crate::filters::bound_matches;
 use crate::filters::parse_date_filter;
 use crate::filters::parse_period_filter;
 use crate::filters::read_mask_file;
-use crate::info;
+use rar_cli::info;
 use crate::input;
 use crate::list::apply_rarfiles_order;
 use crate::ops;
@@ -372,7 +372,7 @@ pub(crate) fn cmd_create(
     let attr_filter = crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?;
     crate::attrs::retain_collected(&mut collected, attr_filter, misc.archive_attr);
     if collected.is_empty() && missing_args.is_empty() && args.stdin_name.is_none() {
-        crate::info!("No files to add");
+        rar_cli::info!("No files to add");
         return Err(crate::error::CliError::silent(crate::error::EXIT_NO_FILES));
     }
     // -ms<list>: files matching one of the listed types (extensions or

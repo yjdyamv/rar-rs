@@ -1,6 +1,6 @@
 //! Shared archive operations for the `rar` and `unrar` binaries.
 //!
-//! Both binaries include this file with `#[path]`, so opening a reader,
+//! Both binaries share this module through the crate's internal library, so opening a reader,
 //! member selection, extraction, listing and printing live in one place.
 //! Only the per-binary switch surface (argument structs) and the message
 //! wording stay in the binaries.
@@ -8,34 +8,26 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use crate::error::{CliError, CliResult};
-use crate::output;
+use crate::cli::error::{CliError, CliResult};
+use crate::cli::output;
 use rar_rs::version::ArchiveVersion;
 use rar_rs::{ArchiveReader, Entry, EntryId, ExtractOptions, ExtractionReport, ReadOptions};
 
-#[allow(dead_code)]
-#[path = "ops/diagnostics.rs"]
 mod diagnostics;
-#[allow(dead_code)]
-#[path = "ops/open.rs"]
 mod open;
 #[allow(unused_imports)]
-pub(crate) use diagnostics::{
+pub use diagnostics::{
     ArchiveDiagnostics, refuse_damaged, report_damage, report_truncated_catalog,
     report_truncated_notice, report_truncated_service,
 };
 #[allow(unused_imports)]
-pub(crate) use open::{OpenPurpose, OpenRequest, OpenedArchive, open_archive};
+pub use open::{OpenPurpose, OpenRequest, OpenedArchive, open_archive};
 
-#[allow(dead_code)]
-#[path = "ops/extract.rs"]
 mod extract;
-#[allow(dead_code)]
-#[path = "ops/list.rs"]
 mod list;
 pub use extract::refused_link_exit;
 #[allow(unused_imports)]
-pub(crate) use extract::{
+pub use extract::{
     ExtractLimits, ExtractRequest, StdinArchive, VersionSelection, checksum_failure, extract,
     extract_names_and_dest, missing_volume_after, missing_volume_after_set, missing_volume_exit,
     print_members, recovery_volumes_of, report_member_failures, start_diagnostics,
@@ -43,14 +35,14 @@ pub(crate) use extract::{
 };
 use list::display_name;
 #[allow(unused_imports)]
-pub(crate) use list::matches_filter;
+pub use list::matches_filter;
 #[allow(unused_imports)]
 pub use list::{ServiceListing, list_bare, list_entries, list_technical};
 
 /// Quiet labels (`-idq` / `-inul`) suppress the listing tables entirely,
 /// like WinRAR's `l`/`v`/`lt`.
 fn listing_quiet() -> bool {
-    crate::output::QUIET.load(Ordering::Relaxed)
+    crate::cli::output::QUIET.load(Ordering::Relaxed)
 }
 
 /// How a command answers a write-protected archive (official 7.23, measured):
@@ -58,7 +50,7 @@ fn listing_quiet() -> bool {
 /// (`<name> is read-only`, `Cannot open <name>`, exit 6), and `ch`/`c`/`rr`
 /// print `<name> is read-only` and leave the file alone (exit 0).
 #[allow(dead_code)] // the `unrar` binary shares this module and never writes
-pub(crate) enum ReadOnlyFamily {
+pub enum ReadOnlyFamily {
     Create,
     Open,
     Warn,
@@ -71,7 +63,7 @@ pub(crate) enum ReadOnlyFamily {
 /// set. Without this `d` deleted the archive outright on Windows - unlinking
 /// ignores the attribute that `replace_file` respects.
 #[allow(dead_code)]
-pub(crate) fn read_only_guard(
+pub fn read_only_guard(
     path: impl AsRef<Path>,
     family: ReadOnlyFamily,
 ) -> Option<CliResult<()>> {
@@ -80,21 +72,21 @@ pub(crate) fn read_only_guard(
     if !path.is_file() || !metadata.permissions().readonly() {
         return None;
     }
-    if !crate::output::silent() {
-        crate::conout::print_stderr(format_args!("{} is read-only\r\n", path.display()));
+    if !crate::cli::output::silent() {
+        crate::cli::conout::print_stderr(format_args!("{} is read-only\r\n", path.display()));
         if matches!(family, ReadOnlyFamily::Create | ReadOnlyFamily::Open) {
             let verb = if matches!(family, ReadOnlyFamily::Create) {
                 "Cannot create"
             } else {
                 "Cannot open"
             };
-            crate::conout::print_stderr(format_args!("{verb} {}\r\n", path.display()));
+            crate::cli::conout::print_stderr(format_args!("{verb} {}\r\n", path.display()));
         }
     }
     Some(match family {
         ReadOnlyFamily::Warn => Ok(()),
-        ReadOnlyFamily::Open => Err(CliError::silent(crate::error::EXIT_OPEN)),
-        ReadOnlyFamily::Create => Err(CliError::silent(crate::error::EXIT_CREATE)),
+        ReadOnlyFamily::Open => Err(CliError::silent(crate::cli::error::EXIT_OPEN)),
+        ReadOnlyFamily::Create => Err(CliError::silent(crate::cli::error::EXIT_CREATE)),
     })
 }
 
@@ -102,8 +94,8 @@ pub(crate) fn read_only_guard(
 /// that lost a part exit 0 for the official tools because they rewrite that one
 /// volume, while every set-level command here repacks the whole set, so an
 /// incomplete set has to be refused instead.
-pub(crate) fn cannot_modify_volume() -> crate::error::CliError {
-    crate::error::CliError::with_code("Cannot modify volume", crate::error::EXIT_LOCKED)
+pub fn cannot_modify_volume() -> crate::cli::error::CliError {
+    crate::cli::error::CliError::with_code("Cannot modify volume", crate::cli::error::EXIT_LOCKED)
 }
 
 /// Whether `path` starts a RAR5 payload (an SFX prefix is skipped). The
@@ -111,7 +103,7 @@ pub(crate) fn cannot_modify_volume() -> crate::error::CliError {
 /// format before an editor is open — which is exactly the case a set with a
 /// missing part never reaches.
 #[allow(dead_code)] // `unrar` shares this module and never rewrites an archive
-pub(crate) fn volume_is_rar5(path: &Path) -> bool {
+pub fn volume_is_rar5(path: &Path) -> bool {
     let Ok(bytes) = std::fs::read(path) else {
         return false;
     };
@@ -123,14 +115,14 @@ pub(crate) fn volume_is_rar5(path: &Path) -> bool {
 
 /// Format failures read `Bad archive <name>` like WinRAR; everything else
 /// keeps the library's message and its own exit code.
-fn bad_archive_error(path: &Path, error: crate::error::CliError) -> crate::error::CliError {
+fn bad_archive_error(path: &Path, error: crate::cli::error::CliError) -> crate::cli::error::CliError {
     // A member whose data needs a volume that is not there is not a bad
     // archive: official tools name the absent part, the member it breaks, and
     // exit 6 (measured on 6.23 and 7.23 for RAR5 and RAR4, last part and
     // middle part missing). The name comes from the same parser the library
     // uses to refuse such a set.
     if let Some(member) = error.missing_volume_member() {
-        if !crate::output::silent() {
+        if !crate::cli::output::silent() {
             // The discovery stops at the first gap, so the part after the last
             // one found is the one official names (`part5` for a five-part set
             // whose last file was deleted, `part2` when the hole is earlier).
@@ -139,19 +131,19 @@ fn bad_archive_error(path: &Path, error: crate::error::CliError) -> crate::error
                 .and_then(|last| missing_volume_after(last));
             if let Some(volume) = volume {
                 start_diagnostics();
-                crate::conout::print_stderr(format_args!(
+                crate::cli::conout::print_stderr(format_args!(
                     "Cannot find volume {}\r\n",
                     volume.display()
                 ));
             }
-            crate::conout::print_stderr(format_args!("{member:<21}- checksum error\r\n"));
+            crate::cli::conout::print_stderr(format_args!("{member:<21}- checksum error\r\n"));
         }
-        return crate::error::CliError::silent(crate::error::EXIT_OPEN);
+        return crate::cli::error::CliError::silent(crate::cli::error::EXIT_OPEN);
     }
-    if error.exit_code() == crate::error::EXIT_BAD_ARCHIVE {
-        return crate::error::CliError::with_code(
+    if error.exit_code() == crate::cli::error::EXIT_BAD_ARCHIVE {
+        return crate::cli::error::CliError::with_code(
             format!("Bad archive {}", path.display()),
-            crate::error::EXIT_BAD_ARCHIVE,
+            crate::cli::error::EXIT_BAD_ARCHIVE,
         );
     }
     error
@@ -202,7 +194,7 @@ pub fn expand_archive_mask(archive: &str) -> Vec<String> {
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.file_type().map(|t| t.is_file()).unwrap_or(false))
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| crate::selector::mask_match(mask, name))
+        .filter(|name| crate::cli::selector::mask_match(mask, name))
         .map(|name| {
             if parent == "." {
                 name
@@ -249,10 +241,10 @@ where
     let masked = archives.len() > 1 || spec.contains(['*', '?']);
     MULTI_ARCHIVE.store(masked, std::sync::atomic::Ordering::Relaxed);
     if masked {
-        crate::progress::banner();
+        crate::cli::progress::banner();
     }
     if archives.is_empty() {
-        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+        return Err(CliError::silent(crate::cli::error::EXIT_NO_FILES));
     }
     let mut first_error: Option<CliError> = None;
     let mut errors = 0usize;
@@ -269,19 +261,19 @@ where
                 any_extracted = true;
                 any_opened = true;
             }
-            Err(e) if e.exit_code() == crate::error::EXIT_NO_FILES => {
+            Err(e) if e.exit_code() == crate::cli::error::EXIT_NO_FILES => {
                 // The all-skipped variant carries an empty message and was
                 // already reported ("No files to extract") by the op; a
                 // member-mask no-match has a real message and prints here.
-                if !e.message().is_empty() && !crate::output::silent() {
+                if !e.message().is_empty() && !crate::cli::output::silent() {
                     eprintln!("ERROR: {e}");
                 }
             }
             Err(e) => {
-                if !e.message().is_empty() && !crate::output::silent() {
+                if !e.message().is_empty() && !crate::cli::output::silent() {
                     eprintln!("ERROR: {e}");
                 }
-                if e.exit_code() == crate::error::EXIT_BAD_ARCHIVE
+                if e.exit_code() == crate::cli::error::EXIT_BAD_ARCHIVE
                     && e.message().starts_with("Bad archive ")
                 {
                     errors += 1;
@@ -302,7 +294,7 @@ where
     match first_error {
         Some(e) => Err(e),
         None if any_extracted => Ok(()),
-        None => Err(CliError::silent(crate::error::EXIT_NO_FILES)),
+        None => Err(CliError::silent(crate::cli::error::EXIT_NO_FILES)),
     }
 }
 
@@ -324,8 +316,8 @@ where
     }
     for archive in &archives {
         if let Err(e) = op(archive) {
-            if e.exit_code() == crate::error::EXIT_BAD_ARCHIVE {
-                if !e.message().is_empty() && !crate::output::silent() {
+            if e.exit_code() == crate::cli::error::EXIT_BAD_ARCHIVE {
+                if !e.message().is_empty() && !crate::cli::output::silent() {
                     eprintln!("ERROR: {e}");
                 }
             } else {
@@ -345,7 +337,7 @@ pub fn create_refused_exit(report: &ExtractionReport) -> CliResult<()> {
         crate::info!("Cannot create {}", display_name(&path.to_string_lossy()));
     }
     if report.create_refused_count() > 0 {
-        return Err(CliError::silent(crate::error::EXIT_CREATE));
+        return Err(CliError::silent(crate::cli::error::EXIT_CREATE));
     }
     Ok(())
 }
@@ -361,7 +353,7 @@ pub fn create_corrected_exit(report: &ExtractionReport) -> CliResult<()> {
         crate::info!("WARNING: Attempting to correct the invalid file or directory name");
     }
     if report.create_corrected_count() > 0 {
-        return Err(CliError::silent(crate::error::EXIT_CREATE));
+        return Err(CliError::silent(crate::cli::error::EXIT_CREATE));
     }
     Ok(())
 }

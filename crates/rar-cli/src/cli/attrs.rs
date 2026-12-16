@@ -6,7 +6,7 @@
 //! permission bits in its attribute field, so the letter masks only line up
 //! for DOS-host members, which is also true of UnRAR).
 
-use crate::error::CliError;
+use crate::cli::error::CliError;
 
 /// DOS attribute bits named by Rar.txt's `DSHARVC` letters. `V` is the
 /// device bit and `C` the NTFS-compressed bit.
@@ -163,7 +163,7 @@ pub fn clear_archive_bit(_path: &std::path::Path) {}
 
 /// Filter `collected` in place: `-e` masks plus `-ao`.
 pub fn retain_collected(
-    collected: &mut Vec<crate::name_policy::Collected>,
+    collected: &mut Vec<crate::cli::name_policy::Collected>,
     filter: AttrFilter,
     archive_only: bool,
 ) {
@@ -188,7 +188,7 @@ pub fn retain_collected(
 /// silently ignores `FILE_ATTRIBUTE_COMPRESSED`, so this uses
 /// `FSCTL_SET_COMPRESSION`. Errors are best-effort — a volume without
 /// compression support must not turn a successful extraction into a failure.
-pub(crate) fn compress_extracted(paths: &[std::path::PathBuf]) {
+pub fn compress_extracted(paths: &[std::path::PathBuf]) {
     #[cfg(windows)]
     {
         for path in paths {

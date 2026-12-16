@@ -1,0 +1,24 @@
+//! Shared implementation behind the `rar`, `unrar` and `rar-sfx` binaries.
+//!
+//! This module is `#[doc(hidden)]`: it is compiled once into the crate's
+//! internal library target so all binaries share the same implementation and
+//! the modules can be unit-tested directly. It is not a public API.
+
+pub mod attrs;
+pub mod charset;
+pub mod common;
+pub mod conout;
+pub mod error;
+pub mod input;
+pub mod listfile;
+pub mod name_policy;
+pub mod ops;
+pub mod output;
+pub mod password;
+pub mod priority;
+pub mod progress;
+pub mod recycle;
+pub mod runtime;
+pub mod secret;
+pub mod selector;
+pub mod time;

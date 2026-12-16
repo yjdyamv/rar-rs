@@ -21,10 +21,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use rar_rs::{ArchiveReader, ErrorCode, ExtractOptions, OpenOptions, OverwriteChoice};
 
-#[path = "../error.rs"]
-mod error;
-#[path = "../secret.rs"]
-mod secret;
+use rar_cli::cli::{error, secret};
 
 /// The action to take, mirroring WinRAR's SFX commands.
 #[derive(Clone, Copy, PartialEq, Eq)]

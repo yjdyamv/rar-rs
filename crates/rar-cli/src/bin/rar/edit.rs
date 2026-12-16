@@ -7,7 +7,7 @@ use crate::args::{ChangeArgs, DeleteArgs, RenameArgs};
 use crate::common;
 use crate::error::CliError;
 use crate::error::CliResult;
-use crate::info;
+use rar_cli::info;
 use crate::name_policy::arg_to_name;
 use crate::runtime::CliContext;
 use crate::time;

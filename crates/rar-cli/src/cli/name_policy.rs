@@ -65,11 +65,11 @@ impl NamePolicy {
             || self
                 .include_masks
                 .iter()
-                .any(|m| crate::selector::name_matches(rel, m));
+                .any(|m| crate::cli::selector::name_matches(rel, m));
         let excluded = self
             .exclude_masks
             .iter()
-            .any(|m| crate::selector::name_matches(rel, m));
+            .any(|m| crate::cli::selector::name_matches(rel, m));
         included && !excluded
     }
 
@@ -85,7 +85,7 @@ impl NamePolicy {
     fn dir_subtree_skipped(&self, rel: &str) -> bool {
         self.exclude_masks
             .iter()
-            .any(|m| crate::selector::name_matches(rel, m))
+            .any(|m| crate::cli::selector::name_matches(rel, m))
     }
 
     /// The stored archive name for a member with the relative name `rel`,
@@ -246,7 +246,7 @@ fn parse_segments(arg: &str) -> Vec<Seg> {
 
 /// Per-component wildcard match: `*` matches any run of characters inside one
 /// component, `?` exactly one; ASCII case is folded on Windows like
-/// [`crate::selector::mask_match`].
+/// [`crate::cli::selector::mask_match`].
 fn component_match(pattern: &str, name: &str) -> bool {
     fn eq(a: char, b: char) -> bool {
         if cfg!(windows) {
@@ -987,7 +987,7 @@ fn join_rel(rel: &str, name: &str) -> String {
 /// Windows marks both a symlink and a junction with the reparse-point
 /// attribute, so there the attribute decides; elsewhere only symlinks exist.
 #[cfg(windows)]
-pub(crate) fn is_link_like(path: &Path) -> bool {
+pub fn is_link_like(path: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
     let Ok(meta) = std::fs::symlink_metadata(path) else {
@@ -997,7 +997,7 @@ pub(crate) fn is_link_like(path: &Path) -> bool {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn is_link_like(path: &Path) -> bool {
+pub fn is_link_like(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
@@ -1077,8 +1077,8 @@ fn walk_directory(
 }
 
 /// Wildcard mask match: the canonical implementation lives in
-/// [`crate::selector`] because both binaries include that module.
-pub use crate::selector::mask_match;
+/// [`crate::cli::selector`] because both binaries include that module.
+pub use crate::cli::selector::mask_match;
 
 #[cfg(test)]
 mod tests {

@@ -42,7 +42,7 @@ pub const EXIT_USER_BREAK: i32 = 255;
 /// WinRAR's exit code (a denied open is 6 for read/edit commands and 9 for
 /// create/update commands, an open-time non-archive is 13, ...).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FailureSite {
+pub enum FailureSite {
     Default,
     OpenRead,
     OpenCreate,
@@ -155,7 +155,7 @@ impl CliError {
     /// archive-open table (missing file 10, denied 6, non-archive 13);
     /// `OpenCreate` uses 9 for a denied/shared open; everything else keeps the
     /// stable `ErrorCode` table.
-    pub(crate) fn from_rar(error: RarError, site: FailureSite) -> Self {
+    pub fn from_rar(error: RarError, site: FailureSite) -> Self {
         if let Some(io) = error.io_error()
             && io.kind() == std::io::ErrorKind::BrokenPipe
         {
@@ -198,7 +198,7 @@ impl CliError {
 
     /// Reclassify an already-mapped error for a create/update command: an
     /// "Open error" (6) is WinRAR's create error (9) there.
-    pub(crate) fn at_site(mut self, site: FailureSite) -> Self {
+    pub fn at_site(mut self, site: FailureSite) -> Self {
         if site == FailureSite::OpenCreate && self.exit_code == EXIT_OPEN {
             self.exit_code = EXIT_CREATE;
         }

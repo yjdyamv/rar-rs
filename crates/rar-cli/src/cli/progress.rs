@@ -11,12 +11,12 @@
 //! enable it, because their stdout is payload.
 //!
 //! The module is shared by both binaries (`rar` and `unrar`), so it lives at
-//! the crate root and is pulled in with `#[path]` like `conout`.
+//! the shared CLI library and is included like `conout`.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use crate::conout::{write_stderr, write_stdout};
+use crate::cli::conout::{write_stderr, write_stdout};
 
 /// Width of a member line before the first progress backspace.
 const LINE_WIDTH: usize = 73;
@@ -280,20 +280,20 @@ fn lock_state() -> std::sync::MutexGuard<'static, State> {
 /// Success paths disarm the guard and call [`finish`] themselves (they know
 /// whether the terminator should be printed); every other exit, including a
 /// propagated error, leaves an unterminated line without this.
-pub(crate) struct FinishGuard {
+pub struct FinishGuard {
     terminator: &'static str,
     armed: bool,
 }
 
 impl FinishGuard {
-    pub(crate) fn new(terminator: &'static str) -> Self {
+    pub fn new(terminator: &'static str) -> Self {
         Self {
             terminator,
             armed: true,
         }
     }
 
-    pub(crate) fn disarm(mut self) {
+    pub fn disarm(mut self) {
         self.armed = false;
     }
 }
@@ -307,7 +307,7 @@ impl Drop for FinishGuard {
 }
 
 /// Configure the display from the parsed `-id` switches.
-pub(crate) fn configure(id_flags: &[String], quiet: bool, silent: bool, err: bool) {
+pub fn configure(id_flags: &[String], quiet: bool, silent: bool, err: bool) {
     let has = |flag: &str| id_flags.iter().any(|value| value == flag);
     let enabled = !quiet && !silent;
     let mut guard = lock_state();
@@ -324,21 +324,21 @@ pub(crate) fn configure(id_flags: &[String], quiet: bool, silent: bool, err: boo
 }
 
 /// Whether the display is active for this invocation.
-pub(crate) fn enabled() -> bool {
+pub fn enabled() -> bool {
     lock_state().cfg.enabled
 }
 
 /// Print the banner and the operation line (`Creating archive x.rar`).
 /// Print the banner ahead of any per-archive output, like the official
 /// tool does even when the first archive turns out to be unreadable.
-pub(crate) fn banner() {
+pub fn banner() {
     let mut guard = lock_state();
     guard.banner();
 }
 
 /// Print a member line that stops at 100% without the final `  OK ` — what
 /// official tools leave behind when the next volume is missing.
-pub(crate) fn abandon_member(name: &str) {
+pub fn abandon_member(name: &str) {
     let mut guard = lock_state();
     if !guard.cfg.enabled {
         return;
@@ -363,12 +363,12 @@ pub(crate) fn abandon_member(name: &str) {
 }
 
 /// True once any member line of the current operation has been drawn.
-pub(crate) fn any_member_started() -> bool {
+pub fn any_member_started() -> bool {
     let guard = lock_state();
     guard.drew || guard.open || guard.entries.iter().any(|entry| entry.started)
 }
 
-pub(crate) fn begin(label: &'static str, operation: &str) {
+pub fn begin(label: &'static str, operation: &str) {
     let mut guard = lock_state();
     if !guard.cfg.enabled {
         return;
@@ -386,7 +386,7 @@ pub(crate) fn begin(label: &'static str, operation: &str) {
 /// `-vp`: wait for Enter before the next volume starts. WinRAR only really
 /// prompts on a console; a piped stdin keeps going, so non-interactive runs
 /// (and `-idq`) are unaffected.
-/// Shape of the panel `-vp` draws, shared with [`crate::progress::finish`] so
+/// Shape of the panel `-vp` draws, shared with [`crate::cli::progress::finish`] so
 /// a cancellation still terminates the member line.
 static ASK_EVERY_VOLUME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
@@ -395,7 +395,7 @@ static ASK_EVERY_VOLUME: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 pub fn volume_abort_code() -> Option<i32> {
     match ABORT_KIND.load(std::sync::atomic::Ordering::Relaxed) {
         1 => Some(255),
-        2 => Some(crate::error::EXIT_PASSWORD_REQUIRED),
+        2 => Some(crate::cli::error::EXIT_PASSWORD_REQUIRED),
         _ => None,
     }
 }
@@ -409,18 +409,18 @@ pub fn volume_abort_code() -> Option<i32> {
 /// remaining volumes at once, anything else (including an empty line) is a
 /// `y`.
 pub fn pause_before_volume(_number: u64) -> bool {
-    if crate::output::quiet()
-        || !crate::output::interactive()
+    if crate::cli::output::quiet()
+        || !crate::cli::output::interactive()
         || !ASK_EVERY_VOLUME.load(std::sync::atomic::Ordering::Relaxed)
     {
         return true;
     }
-    crate::conout::print_stdout(format_args!("\r\nCreate next volume? [Y]es, [N]o, [A]ll "));
+    crate::cli::conout::print_stdout(format_args!("\r\nCreate next volume? [Y]es, [N]o, [A]ll "));
     let mut line = String::new();
     let read = std::io::stdin().read_line(&mut line);
     match read {
         Ok(0) => {
-            crate::conout::println_stdout(format_args!(""));
+            crate::cli::conout::println_stdout(format_args!(""));
             crate::info!("Read error in the file stdin");
             ABORT_KIND.store(2, std::sync::atomic::Ordering::Relaxed);
             false
@@ -446,7 +446,7 @@ pub fn pause_before_volume(_number: u64) -> bool {
 /// 0 = none, 1 = answered `n`/`q`, 2 = stdin read failure.
 static ABORT_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-pub(crate) fn set_members(members: Vec<(usize, String)>) {
+pub fn set_members(members: Vec<(usize, String)>) {
     let mut guard = lock_state();
     guard.entries.clear();
     guard.slot_of.clear();
@@ -468,7 +468,7 @@ pub(crate) fn set_members(members: Vec<(usize, String)>) {
 /// paints percentages: it never marks the member finished (that would print
 /// `  OK ` for data that then fails verification). [`member_finished`] closes
 /// the line once the library reports the decode succeeded.
-pub(crate) fn member_bytes(index: usize, done: u64, total: u64) {
+pub fn member_bytes(index: usize, done: u64, total: u64) {
     let mut guard = lock_state();
     let Some(slot) = guard.slot_of.get(&index).copied() else {
         return;
@@ -485,7 +485,7 @@ pub(crate) fn member_bytes(index: usize, done: u64, total: u64) {
 /// themselves — the library announces a member's total (its completion
 /// signal) only once the member is written, so reaching the total here means
 /// the line can close.
-pub(crate) fn member_progress(index: usize, done: u64, total: u64) {
+pub fn member_progress(index: usize, done: u64, total: u64) {
     if total == 0 || done >= total {
         let mut guard = lock_state();
         let Some(slot) = guard.slot_of.get(&index).copied() else {
@@ -499,7 +499,7 @@ pub(crate) fn member_progress(index: usize, done: u64, total: u64) {
 
 /// Report that the next not-yet-finished member finished successfully (the
 /// library's per-member completion callback carries sizes but no index).
-pub(crate) fn member_finished(size: u64) {
+pub fn member_finished(size: u64) {
     let mut guard = lock_state();
     let Some(slot) = guard.entries.iter().position(|entry| entry.pct < 100) else {
         return;
@@ -509,7 +509,7 @@ pub(crate) fn member_finished(size: u64) {
 }
 
 /// Finish the operation: close the line, then print `Done` or `All OK`.
-pub(crate) fn finish(terminator: &'static str, success: bool) {
+pub fn finish(terminator: &'static str, success: bool) {
     let mut guard = lock_state();
     guard.finish(terminator, success);
 }

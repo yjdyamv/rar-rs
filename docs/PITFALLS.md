@@ -437,7 +437,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   整个消失，而我们只删文件、把目录留在原地（旧注释还写着「directories are left
   in place, like WinRAR」，是错的）。官方对「目录里还剩被 `-x`
   排除的文件」会打印 `Cannot delete src\sub` 与 `Directory is not empty`
-  并**保持 exit 0**，这一点也照做：`crates/rar-cli/src/common.rs` 的
+  并**保持 exit 0**，这一点也照做：`crates/rar-cli/src/cli/common.rs` 的
   `delete_empty_source_dirs` 按路径深度倒序 `remove_dir`，非空就静默跳过，`a` 与
   `u` 两条 `-df` 路径都接上了。契约
   `cli_delete_after_df_removes_empty_source_directories`。

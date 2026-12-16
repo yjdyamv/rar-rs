@@ -1,42 +1,13 @@
 //! rar — create, modify, and inspect RAR4, RAR5, and RAR7 archives.
 
 #[macro_use]
-#[path = "../../conout.rs"]
-mod conout;
-#[path = "../../attrs.rs"]
-mod attrs;
-#[path = "../../charset.rs"]
-mod charset;
-#[path = "../../common.rs"]
-mod common;
-#[path = "../../error.rs"]
-mod error;
-#[path = "../../input.rs"]
-mod input;
-#[path = "../../listfile.rs"]
-mod listfile;
-#[path = "../../name_policy.rs"]
-mod name_policy;
-#[path = "../../ops.rs"]
-mod ops;
-#[path = "../../output.rs"]
-mod output;
-#[path = "../../password.rs"]
-mod password;
-#[path = "../../priority.rs"]
-mod priority;
-#[path = "../../progress.rs"]
-mod progress;
-#[path = "../../recycle.rs"]
-mod recycle;
-#[path = "../../runtime.rs"]
-mod runtime;
-#[path = "../../secret.rs"]
-mod secret;
-#[path = "../../selector.rs"]
-mod selector;
-#[path = "../../time.rs"]
-mod time;
+extern crate rar_cli;
+
+#[allow(unused_imports)]
+use rar_cli::cli::{
+    attrs, charset, common, conout, error, input, listfile, name_policy, ops, output, password,
+    priority, progress, recycle, runtime, secret, selector, time,
+};
 
 mod args;
 mod comment;
@@ -481,7 +452,7 @@ fn split_external_args(args: &[String]) -> (Option<String>, Vec<String>) {
 
 #[cfg(test)]
 mod conout_shadowing {
-    use crate::conout::test_capture::{self, serial};
+    use rar_cli::cli::conout::test_capture::{self, serial};
 
     #[test]
     fn println_outside_conout_routes_through_it() {

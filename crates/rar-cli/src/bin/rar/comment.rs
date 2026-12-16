@@ -5,7 +5,7 @@ use crate::common;
 use crate::edit::open_editor_or;
 use crate::error::CliError;
 use crate::error::CliResult;
-use crate::info;
+use rar_cli::info;
 use crate::runtime::CliContext;
 /// Set the archive comment (like `rar c`), from stdin or `-z<file>`;
 /// empty input removes the comment.

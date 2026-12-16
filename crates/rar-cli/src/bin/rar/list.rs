@@ -174,7 +174,7 @@ pub(crate) fn cmd_find(
         let Some(position) = hit else {
             continue;
         };
-        crate::info!("Found  {archive_path} / {name}");
+        rar_cli::info!("Found  {archive_path} / {name}");
         if needle.is_empty() {
             continue;
         }
@@ -183,9 +183,9 @@ pub(crate) fn cmd_find(
         } else {
             text_context(&data, position)
         };
-        crate::info!("  {context}");
+        rar_cli::info!("  {context}");
     }
-    crate::info!("Done");
+    rar_cli::info!("Done");
     if !failures.is_empty() {
         let code =
             ops::report_member_failures(failures.iter().map(|(name, error)| (name.clone(), error)));
@@ -307,7 +307,7 @@ pub(crate) fn cmd_test(
             .any(|entry| crate::name_policy::member_matches(entry.name(), &names, &[]))
     {
         crate::progress::banner();
-        crate::info!("No files to extract");
+        rar_cli::info!("No files to extract");
         return Err(error::CliError::silent(error::EXIT_NO_FILES));
     }
     crate::progress::begin("Testing", &format!("Testing archive {}", args.archive));
@@ -327,7 +327,7 @@ pub(crate) fn cmd_test(
     }
     if service_truncated {
         // WinRAR counts the cut record once, after the members verified.
-        crate::info!("Total errors: 1");
+        rar_cli::info!("Total errors: 1");
         return Err(error::CliError::silent(error::EXIT_WARNING));
     }
     if report.failed() == 0 {
