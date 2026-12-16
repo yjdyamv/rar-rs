@@ -12,9 +12,10 @@
 - **ArchiveVersion（归档版本）** — 2026-09 收敛后的**单一版本表**
   （`version.rs`；废弃 `ArchiveFormat` 公共容器轴与 `CompressionVersion`，见 ADR
   0004）：`V14/V15/V20/V26/V29/V36/V50/V70`。**容器与 codec 由版本推导**：
-  `ArchiveVersion::family()` 返回 `ArchiveFamily::{Rar13To14, Rar15To40,
-  Rar5Plus}`，`codec()` 返回 `Codec`（ADR 0013；旧 `is_rar13` /
-  `is_rar5` / `is_legacy` / `uses_extra_dist` 等谓词已删除），不再有独立的公共容器
+  `ArchiveVersion::family()` 返回
+  `ArchiveFamily::{Rar13To14, Rar15To40, Rar5Plus}`，`codec()` 返回 `Codec`（ADR
+  0013；旧 `is_rar13` / `is_rar5` / `is_legacy` / `uses_extra_dist`
+  等谓词已删除），不再有独立的公共容器
   轴。写侧可写子集
   `{v14, v15, v20, v29, v50, v70}`（`is_writable()`）；**v26（同 v20 codec）与
   v36（同 v29 codec）只读**，validate 报 `InvalidOption`。**LegacyCodec**
@@ -122,8 +123,8 @@
   ADS；`-om` 把归档文件自身的该流传播到解出的成员（默认只保留 `ZoneTransfer`
   区与 `ZoneId=`，`1` 全字段，可按扩展名过滤；Windows only）。库侧
   `options::MarkOfTheWeb` 作为 `ExtractOptions::mark_web`（逐次抽取的策略数据，
-  与 `thread_count`/`existing_files` 同处），`rar`/`unrar` 双侧接线（输出与 WinRAR
-  逐字节一致）。
+  与 `thread_count`/`existing_files` 同处），`rar`/`unrar` 双侧接线（输出与
+  WinRAR 逐字节一致）。
 - **CbcRangeEmitter** — `format/rar5/write/cipher.rs` 中连续 CBC
   密文按任意字节区间发出的机制（read-ahead 到块边界 + ≤15B
   carry），使加密分块边界任意、卷大小仍精确（与 WinRAR 字节级一致）。
@@ -136,16 +137,18 @@
   复用同一份密钥（此前每成员派生 3–4 次），STM 服务记录走
   `generate_with_flags(.., ENCR_FLAG_CHECKSUM)`（2026-09）。
 - **Recovery record（恢复记录）** — 内联 "RR" 服务块，奇偶校验保护归档前缀
-  （GF(2^16) Cauchy 矩阵，见 `recovery/inline/rar5/`：`plan`/`gf16`/`encode`/`repair`/
-  `stream` 角色模块）。**分卷时每卷各带一份**（2026-09-24 对拍官方 7.23： `-rr`
-  配 `-v`，每卷记录只保护该卷自己的前缀，且卷内预留其字节以保证不超过
+  （GF(2^16) Cauchy 矩阵，见
+  `recovery/inline/rar5/`：`plan`/`gf16`/`encode`/`repair`/ `stream`
+  角色模块）。**分卷时每卷各带一份**（2026-09-24 对拍官方 7.23： `-rr` 配
+  `-v`，每卷记录只保护该卷自己的前缀，且卷内预留其字节以保证不超过
   `volume_size`）；创建与分卷重写共用卷收尾 `create.rs::finish_volume`。legacy
   RAR4 同形（每卷一条 NEWSUB `Protect+`）。
 - **Recovery volumes（.rev 恢复卷）** — 分卷集的 Reed-Solomon
   奇偶校验卷，可重建缺失/损坏卷（`rar rv`/`rc`）。RAR5 用 REV5
-  容器（`recovery/volumes/rar5.rs`，GF(2^16) Cauchy + 每卷 CRC/大小表）；RAR 1.5–4.x 用
-  `recovery/volumes/rar4/`（GF(2^8) `rs8.rs` + 名称/尾部元数据）：trailer 布局（末 7
-  字节 = `data-1/rec-1/index/CRC32`，只保护 `len-7`，重建尾 7 字节置零；新命名
+  容器（`recovery/volumes/rar5.rs`，GF(2^16) Cauchy + 每卷 CRC/大小表）；RAR
+  1.5–4.x 用 `recovery/volumes/rar4/`（GF(2^8) `rs8.rs` +
+  名称/尾部元数据）：trailer 布局（末 7 字节 =
+  `data-1/rec-1/index/CRC32`，只保护 `len-7`，重建尾 7 字节置零；新命名
   `base.partNN.rev`，老命名 `baseN.rev`）（`.rev` 文件名**解析** ASCII
   大小写不敏感，但候选要对现存数据卷评分，所以"这个名字属于哪个
   base"最终跟随文件系统的大小写语义：Windows 下 `SET44_2_1.REV` 能配
@@ -170,9 +173,10 @@
   key MAC 保护（`format/rar5/blake2sp.rs`、`crypto/rar5.rs`）。
 - **Redirect（重定向）** — symlink / hardlink / file-copy 成员（无数据区，仅
   extra 记录）。写侧携带链接自身 mtime（秒 + 非零纳秒进 FILE_TIME
-  extra，`RedirectMember::with_mtime` 经 `ArchiveWriter::add_redirect`）；`-ol` 下目录 symlink/junction 也存为
-  redirect（不跟随目标），Windows 写 2/3 型（symlink/junction）与官方一致；官方
-  `-sfx` 前置于 RAR 1.3/1.4 会被拒绝（官方只认 DOS stub）。
+  extra，`RedirectMember::with_mtime` 经 `ArchiveWriter::add_redirect`）；`-ol`
+  下目录 symlink/junction 也存为 redirect（不跟随目标），Windows 写 2/3
+  型（symlink/junction）与官方一致；官方 `-sfx` 前置于 RAR 1.3/1.4
+  会被拒绝（官方只认 DOS stub）。
 - **SFX** — 归档前带 stub 的自解压文件；`detect::sfx_offset_of` 定位归档起点。
 - **Locator（定位器）** — 主头中的 QO/RR 偏移记录，close
   时回填。**官方默认模式下恒写**（2026-09-23 起我们照此）：无 QO 记录时 QO
@@ -264,9 +268,10 @@
   自己的选项。 **磁盘抽取是流式的，尺寸上限默认不限**（与官方一致），但可用
   `--max-unpacked` / `--max-total-unpacked` 收紧；字典上限始终保留（WinRAR
   默认拒 >4 GiB 字典，`-mdx` 可抬）。`-f`/`-u` 映射为
-  `ExistingFilePolicy::Freshen`/`Update`（按归档与目标 mtime 比较；freshen 跳过缺失目标、update
-  解出它们；显式 `-o-` 仍优先），设置任一者即替代 CLI 的非交互 skip-existing
-  默认。全部选中成员被跳过时报 `No files to extract` 并 exit 10。
+  `ExistingFilePolicy::Freshen`/`Update`（按归档与目标 mtime 比较；freshen
+  跳过缺失目标、update 解出它们；显式 `-o-` 仍优先），设置任一者即替代 CLI
+  的非交互 skip-existing 默认。全部选中成员被跳过时报 `No files to extract` 并
+  exit 10。
 - **Catalog identity（EntryId / catalog token）** — `EntryId` 由
   `ReadState.catalog_token` + 目录序号 + 首 chunk 的 packed
   偏移构成；`EntryId::resolve(entries, token)`
@@ -285,8 +290,8 @@
 - **Streaming repair（流式修复）** — `repair_archive(src, dst)` /
   `repair_archive_with(src, dst, RecoveryOptions)` 自动分派 RAR4/RAR5：文件版
   `{RB}` 扫描 + shard
-  级按需读取，只驻留恢复数据与损坏分片；完好不写输出、失败不残留。内存里的
-  RAR5 字节用 `repair_archive_bytes`；无恢复记录时重建走 `reconstruct_archive`。
+  级按需读取，只驻留恢复数据与损坏分片；完好不写输出、失败不残留。内存里的 RAR5
+  字节用 `repair_archive_bytes`；无恢复记录时重建走 `reconstruct_archive`。
 - **CancelToken（取消令牌）** — 可克隆共享 `Arc<AtomicBool>`；整条命令用途传给
   `OpenOptions` / `SalvageOptions` / `WriterOptions` / `AppendOptions` /
   `EditOptions` / `RecoveryOptions` 的 `with_cancel`，按次覆盖用

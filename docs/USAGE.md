@@ -65,7 +65,8 @@ writer.finish()?;
 # }
 ```
 
-容器无法表达的选项组合（例如 RAR4 上的 `blake2` / `save_streams`）在打开追加事务时
+容器无法表达的选项组合（例如 RAR4 上的 `blake2` /
+`save_streams`）在打开追加事务时
 返回 `InvalidOption`，不会静默忽略。
 
 ### 批量成员与目录
@@ -115,13 +116,17 @@ fn main() -> rar_rs::RarResult<()> {
 ```
 
 加密归档用 `ArchiveReader::open_with_password`，或
-`OpenOptions::new().password(...)`。密码参数接受 `Password`、`String` 或 `&str`；
-建议调用方持有 `Password`，避免把明文散落在多个 `String` 中。空密码等同于未设置。
+`OpenOptions::new().password(...)`。密码参数接受 `Password`、`String` 或
+`&str`；
+建议调用方持有 `Password`，避免把明文散落在多个 `String`
+中。空密码等同于未设置。
 损坏的文件头可以走 `open_salvage` / `open_salvage_with_password` /
 `open_salvage_with(path, SalvageOptions::new()...)`。
 
-`ArchiveReader::info()` 返回打开时一次填充的 `ArchiveInfo`（`family`、`version`、
-`solid`、`volume_set`、`headers_encrypted`、`quick_open`、`health`），读取不做 I/O。
+`ArchiveReader::info()` 返回打开时一次填充的
+`ArchiveInfo`（`family`、`version`、
+`solid`、`volume_set`、`headers_encrypted`、`quick_open`、`health`），读取不做
+I/O。
 需要重读磁盘的详情才用 `comment()`、`archive_origin()`、`recovery_record()`。
 
 ### 抽取策略与成员选择
@@ -154,16 +159,16 @@ println!("wrote {} skipped {}", report.written_count(), report.skipped_count());
 `RarError::Cancelled` 中止。
 
 `ArchiveReader::verify()` / `verify_with(ReadOptions)` 和
-`verify_ids_with(ids, ReadOptions)` 校验成员并返回 `VerificationReport`（失败成员
+`verify_ids_with(ids, ReadOptions)` 校验成员并返回
+`VerificationReport`（失败成员
 保留在 `failures()`；取消直接中止而不是被收集）。
 
 ## 进度与取消
 
 `CancelToken` 是可克隆的共享标志，可传给打开/创建/编辑/恢复选项；按次调用用
 `ExtractOptions` / `ReadOptions` 的 `with_cancel` 覆盖。句柄上没有
-`set_cancel_flag`：需要整条命令共用取消时，把同一个 token 传给
-`OpenOptions` / `WriterOptions` / `AppendOptions` / `EditOptions` /
-`RecoveryOptions`。
+`set_cancel_flag`：需要整条命令共用取消时，把同一个 token 传给 `OpenOptions` /
+`WriterOptions` / `AppendOptions` / `EditOptions` / `RecoveryOptions`。
 
 ```rust,no_run
 use rar_rs::{ArchiveReader, CancelToken, ExtractOptions};
@@ -193,7 +198,8 @@ match result {
 ```
 
 `with_member_progress` 额外给出 `(成员序号, done, member_total)`。进度/取消选项
-`Clone` 后共享同一回调槽，可复用同一份 options；用户回调 panic 会被隔离并恢复锁，
+`Clone` 后共享同一回调槽，可复用同一份 options；用户回调 panic
+会被隔离并恢复锁，
 不会中止操作，也不会让后续进度静默停止。写侧的进度/取消/卷提示钩子都通过
 `WriterOptions` / `AppendOptions` 的 `with_*` 在创建前安装。
 
@@ -206,7 +212,8 @@ match result {
   字符串判类。
 - `io_error()` 取出底层 `std::io::Error`（若有），可看 `kind()`；路径型失败会带
   操作与路径上下文（如 `open a.rar: I/O error: ...`）。
-- 缺卷错误是 `RarError::MissingVolume { member, .. }`；`error.missing_volume_member()`
+- 缺卷错误是
+  `RarError::MissingVolume { member, .. }`；`error.missing_volume_member()`
   可穿过 `Context` 取成员名。
 
 ## 修改已有归档
@@ -247,8 +254,8 @@ editor.apply_with(
   `set_archive_origin` / `set_archive_origin_with_time`。
 - 归档来源（`-ams`）的写入是 plan 项：`set_archive_origin(true)`（或
   `EditOptions::archive_origin` / `archive_origin_with_time`），不再有
-  `ArchiveEditor::save_archive_metadata` 这种调用后副作用；RAR 1.5–4.x 上会明确报
-  `Unsupported`。
+  `ArchiveEditor::save_archive_metadata` 这种调用后副作用；RAR 1.5–4.x
+  上会明确报 `Unsupported`。
 
 ## 元数据、时间与链接
 
@@ -281,7 +288,8 @@ for entry in reader.entries() {
 # }
 ```
 
-- `EntryKind { File, Directory, Redirect(RedirectType) }`；`is_dir()` 只对真实目录
+- `EntryKind { File, Directory, Redirect(RedirectType) }`；`is_dir()`
+  只对真实目录
   为 true，junction/symlink 不算目录，用 `kind()` / `redirect()` 判断。
 - `Checksum { Crc32(u32), Blake2sp([u8; 32]), Rar13(u16) }`；`crc32()` /
   `blake2sp_hash()` 仍是便捷读取，不把 RAR 1.3 的 16 位滚动校验冒充 CRC32。
@@ -293,8 +301,8 @@ for entry in reader.entries() {
   `headers_encrypted()` 覆盖 RAR4/RAR5 的 `-hp`，`info().headers_encrypted`
   是扫描缓存。
 - 链接/副本成员用 `Redirect { kind, target }` 表示；写入用
-  `RedirectMember::new(name, kind, target).with_size(...).with_mtime(...)`
-  加 `ArchiveWriter::add_redirect`。
+  `RedirectMember::new(name, kind, target).with_size(...).with_mtime(...)` 加
+  `ArchiveWriter::add_redirect`。
 
 ## 加密归档
 
@@ -320,7 +328,8 @@ assert_eq!(data, b"private");
 # }
 ```
 
-`Password` 是唯一密码类型（自擦、`Debug` 打码、不可 `Display`、常时比较）；空密码
+`Password` 是唯一密码类型（自擦、`Debug` 打码、不可
+`Display`、常时比较）；空密码
 在 `OpenOptions` / `SalvageOptions` / `WriterOptions` / `AppendOptions` /
 `RecoveryOptions` 的 `password(...)` 中统一折叠为未设置。读不受信任的归档时可在
 `OpenOptions` 设 `max_kdf_strength`，或在 `ExtractOptions` / `ReadOptions` 设
@@ -342,15 +351,17 @@ editor
 # }
 ```
 
-`ArchiveWriter::set_archive_comment` 在 RAR5 上返回 `Unsupported`（不会半生效）；
+`ArchiveWriter::set_archive_comment` 在 RAR5 上返回
+`Unsupported`（不会半生效）；
 单个已有卷可用 `set_volume_comment(path, comment)`（带密码用
 `set_volume_comment_with_password`）。
 
 ## 校验、修复与重建
 
 - `repair_archive(src, dst)` 自动识别 RAR 1.5–4.x 与 RAR5/RAR7，返回统一的
-  `RepairReport`（`outcome`、`damaged_sectors`、`is_repaired()` / `is_intact()`）。
-  `repair_archive_with(src, dst, RecoveryOptions)` 支持密码、取消与进度；例如
+  `RepairReport`（`outcome`、`damaged_sectors`、`is_repaired()` /
+  `is_intact()`）。 `repair_archive_with(src, dst, RecoveryOptions)`
+  支持密码、取消与进度；例如
   `RecoveryOptions::new().password(pw).with_progress(...)`。
 - 内存里的 RAR5 字节修复用 `repair_archive_bytes(input)`。
 - 没有恢复记录时，`reconstruct_archive(src, dst)` /
@@ -383,5 +394,6 @@ assert_eq!(unpacked, data);
 `DecodeOptions` 的另两个字段 `variant`（`ArchiveVersion::V50` / `V70`）与
 `state`（固实链的 `&mut DecoderState`）用结构更新设置；旧五参数 `decode` 与
 `decode_standalone` 已删除。`detect::find_archive_start` 返回
-`ArchiveStart { family, offset }`，`ArchiveVersion::family()` / `codec()` 是容器与
+`ArchiveStart { family, offset }`，`ArchiveVersion::family()` / `codec()`
+是容器与
 编解码族的查询入口。

@@ -376,12 +376,12 @@ Measured with `cargo nextest run` on a 16-core host, `--all-features`.
 Re-measure rather than updating this table; it exists to tell you _which_ tests
 dominate so you can filter them.
 
-| Test                                                                        | Time   | What it does                                                                                         |
-| --------------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------- |
+| Test                                                                | Time   | What it does                                                                                         |
+| ------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------- |
 | `codec::lzss_huff::mt_tests::matchless_fast_path_is_byte_identical` | ~7 min | 7 corpora (~89 MiB) × 9 (level, dictionary, variant) combos × 2 (fast path on/off): ~1.6 GiB encoded |
-| `...::mt_tests::cli_like_external_chunking_serial_chain`                    | ~20 s  | three 14 MiB members, chunked the way `add_file` does                                                |
-| `...::mt_tests::sequential_solid_chain_random_shared_blocks`                | ~18 s  | three 13 MiB members against a 16 MiB dictionary                                                     |
-| everything else (~1200 tests)                                               | ~60 s  |                                                                                                      |
+| `...::mt_tests::cli_like_external_chunking_serial_chain`            | ~20 s  | three 14 MiB members, chunked the way `add_file` does                                                |
+| `...::mt_tests::sequential_solid_chain_random_shared_blocks`        | ~18 s  | three 13 MiB members against a 16 MiB dictionary                                                     |
+| everything else (~1200 tests)                                       | ~60 s  |                                                                                                      |
 
 **The first row is `#[ignore]`d on purpose, and nothing runs it automatically.**
 On the reference box it alone was 85% of the suite's wall clock, so it is a

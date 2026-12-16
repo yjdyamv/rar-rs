@@ -486,8 +486,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `block_length`）。拼回载荷后 由 `FUN_140071e34` 入队（0x18 字节/条，上限
   0x1fff，满了先 `FUN_140077740` 刷出）， 应用走 `FUN_140072510`（delta
   按通道逐字节累加、x86 扫 `0xE8`）。四个字段与我们
-  `crates/rar/src/codec/lzss_huff/decoder/tables.rs::parse_filter`
-  逐项相同。
+  `crates/rar/src/codec/lzss_huff/decoder/tables.rs::parse_filter` 逐项相同。
 - **队列满不会丢条目，所以我们不需要上限**：`FUN_140071e34` 满时先调
   `FUN_140077740` 把在队条目全部应用（应用后游标回队首），仍然满才复位游标。
   滤镜变换只依赖它自己的跨度，提前应用与延后应用等价，因此我们按
@@ -638,8 +637,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `Cannot find volume <缺失的那一卷>` 与 `<成员> - checksum error`；`l` 照常
   列出在场卷里能读到的成员、退出 0；`a`/`d` 退出 4 `Cannot modify volume`。所以
   "缺卷"要在**严格**打开时就拒绝（`ops::open_reader` 走 `bad_archive_error`，
-  用结构化的 `RarError::MissingVolume` / `error.missing_volume_member()` 认错），而
-  `l`/`p` 仍走容错目录（前者要
+  用结构化的 `RarError::MissingVolume` / `error.missing_volume_member()`
+  认错），而 `l`/`p` 仍走容错目录（前者要
   列出、后者要流出一段再报）。缺失卷名取**最后一个在场卷**的下一个（`discover_volumes`
   遇洞即停，丢最后一卷时它仍返回全部在场卷），用第一个会报成 `part2`。 `p`
   不能只靠容错**目录**：快速目录（QO）里每个成员只有一段"整段数据都在第 0 卷" 的
@@ -649,7 +648,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   chunk，`read_packed` 因此能读完在场卷的字节，再由 成员 CRC 报短缺（RAR4
   `SplitMerge::finish` / RAR5 `rebuild_catalog_capped` 都在
   容错扫描里发布该成员）。"缺卷"只能由**严格打开失败的原因**（结构化的
-  `RarError::MissingVolume` / `error.missing_volume_member()`）判定，不能只看"最后一个在场卷之后没有文件"
+  `RarError::MissingVolume` /
+  `error.missing_volume_member()`）判定，不能只看"最后一个在场卷之后没有文件"
   ——完整的卷集最后一段之后同样没有文件，早先按文件名推断的写法让每个完整卷集的
   `p part1` 都流出全部字节后退 6 并打一行不存在的卷（回归：
   `crates/rar-cli/tests/cli_behavior/parity_extended.rs::printing_a_complete_volume_set_succeeds`）。
@@ -657,8 +657,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   未必是 16 的倍数，而 `read_packed` 把整段收齐后一次 `decrypt_data`
   会因此直接拒绝
   （`ciphertext length … is not a multiple of 16`）。允许截断时（读侧的
-  `ReadOptions::allow_truncated`，落盘抽取的 `ExtractOptions::keep_broken`，缺卷的
-  `p` 走前者）先按 16
+  `ReadOptions::allow_truncated`，落盘抽取的
+  `ExtractOptions::keep_broken`，缺卷的 `p` 走前者）先按 16
   字节向下取整再解密：完整块都能解出，缺的那半块本就没法解。 这样 `-hp` 缺卷的
   `p` 与官方逐字节相同（同一 fixture 204 368 B），不再需要把解密
   改造成跨卷流式。
@@ -761,14 +761,14 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   11 + `Incorrect password for <成员>`，校验失败 3 +
   `<成员> - checksum error`（截断时再 加 `Unexpected end of archive`）+
   `Total errors: n`）。改动任何一个二进制的报告 路径，都要回 `unrar.rs`
-  对照一遍。`p` 与 `x -so` 的 `ReadOptions` 必须带 `allow_truncated(true)`
-  （CLI 的 `stdout_read_options`）：读路径用它放开 "载荷超出卷尾"的早期报错
+  对照一遍。`p` 与 `x -so` 的 `ReadOptions` 必须带 `allow_truncated(true)` （CLI
+  的 `stdout_read_options`）：读路径用它放开 "载荷超出卷尾"的早期报错
   （`payload.rs` 的 `allow_truncated`），否则解码器连一个字节都拿不到（曾出现
   `p` 退 3、stdout 空，而官方先写 30079 B 残件再报 3）。落盘抽取的对应选项仍是
-  `ExtractOptions::keep_broken`。两条 stdout 路径没有落盘文件，所以"残件"语义只会
-  让字节到达消费者。诊断两行的先后也不同：官方
-  `Unexpected end of archive` 在前，我们 `<成员> - checksum error`
-  在前（退出码一致）。
+  `ExtractOptions::keep_broken`。两条 stdout
+  路径没有落盘文件，所以"残件"语义只会
+  让字节到达消费者。诊断两行的先后也不同：官方 `Unexpected end of archive`
+  在前，我们 `<成员> - checksum error` 在前（退出码一致）。
 - **ENDARC 的 CRC 也要校验**：容错读（`read_block_tolerant`）对坏 CRC 返回
   `BlockMeta { damaged: true }` 而不报错，`scan_source` 的
   `BLOCK_TYPE_END_ARCHIVE` 分支只做了
@@ -984,7 +984,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `(x & MASK) as u8`、`.min(u32::MAX) as u32`）。加 `#![deny]`
   前先清到零；热循环里的有界转换就地写
   `#[allow(clippy::cast_possible_truncation)] // 原因`。
-- **「解析成 `usize` 再 `ok()?`」同样是宽度陷阱**：`recovery/volumes/rar4/name.rs` 的
+- **「解析成 `usize` 再
+  `ok()?`」同样是宽度陷阱**：`recovery/volumes/rar4/name.rs` 的
   `trailing_groups` 把名字里的数字串
   `parse::<usize>()`，失败就整条候选丢弃。RAR4 多卷的暂存基名是
   `.{base}.rar4tmp-<hex>`，暂存 `.rev` 名再加恢复卷序号，数字串常有 13 位——64
@@ -1016,8 +1017,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   或 `Arc<Mutex<Option<Box<...>>>>` 回调别名，统一用 `CancelToken` 与
   `CallbackSlot`（`architecture_boundaries.rs` 钉住）。
 - **`rar_rs::internal` 只是工作区接缝**：导出必须用 `docs/internal-api.txt`
-  快照过目（`tests/internal_api.rs`），新导出要有具名仓内消费者，不进入公开
-  API 或 semver 承诺。
+  快照过目（`tests/internal_api.rs`），新导出要有具名仓内消费者，不进入公开 API
+  或 semver 承诺。
 - **CLI 错误类别不得被字符串化吞掉**：transaction 闭包、`open_editor`、
   `apply_version_edits`、comment/recovery/move 路径用 `CliResult` +
   `CliError::context(..)`，否则 `u -pwrong` 会从 11 退化成 fatal 2。
@@ -1035,15 +1036,17 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `ExtractOptions` / `WriterOptions` / `AppendOptions` / `EditOptions` /
   `RecoveryOptions`）是私有字段 builder，用 `Default`/`new()` 起步再链式设置；
   新字段只加 setter，不破坏调用方。固定值类型（`FilterOptions`、`MarkOfTheWeb`、
-  `Password`、`CancelToken`、`DictionarySize` 等）可以保留公开字段，但加字段按 breaking 处理，文档示例用
-  `..Default::default()` 作为函数式更新。CLI `ExtractRequest::options` 与绑定
-  `options.rs` 是从策略值到 builder 的显式映射点。输入枚举保持可穷尽匹配，这样新变体
+  `Password`、`CancelToken`、`DictionarySize` 等）可以保留公开字段，但加字段按
+  breaking 处理，文档示例用 `..Default::default()` 作为函数式更新。CLI
+  `ExtractRequest::options` 与绑定 `options.rs` 是从策略值到 builder
+  的显式映射点。输入枚举保持可穷尽匹配，这样新变体
   是调用方的编译错误；`#[non_exhaustive]` 只留给库返回的数据（`EntryMetadata`、
   `ArchiveInfo`、`ArchiveOrigin`、`ArchiveStart`、`ExtractionReport`、
   `VerificationReport`、`WriteReport`、`EditReport`、`ReconstructReport`、
-  `RepairReport`、各 `*Failure`、`StreamInfo`、`Redirect`、`RawTimes`、恢复计划/条目等）
-  和错误枚举（`RarError`、`ErrorCode` 等）。`crates/rar/tests/option_literals.rs`
-  钉住这条。
+  `RepairReport`、各
+  `*Failure`、`StreamInfo`、`Redirect`、`RawTimes`、恢复计划/条目等）
+  和错误枚举（`RarError`、`ErrorCode`
+  等）。`crates/rar/tests/option_literals.rs` 钉住这条。
 - **错误构造集中化**：`RarError` 的构造一律经 `error.rs`
   的构造函数（文案风格单一来源：小写、无句点、家族前缀
   `RAR4:`/`RAR 1.3:`/`RAR5:`/`RARVM:`），匹配分支仍直接用变体。
@@ -1401,25 +1404,27 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `open_salvage_with_password`）与卷注释这类高频快捷入口，且内部走与完整选项相同的
   路径。
 - **取消与进度统一挂在选项上**：`CancelToken` 是唯一取消类型（`Clone`、共享
-  `AtomicBool`、实现 `From<Arc<AtomicBool>>`）；整命令用途传给
-  `OpenOptions` / `SalvageOptions` / `WriterOptions` / `AppendOptions` /
-  `EditOptions` / `RecoveryOptions`，按次覆盖用 `ExtractOptions` / `ReadOptions`
-  的 `with_cancel`。句柄上不再有可变的 `set_cancel_flag`、`set_overwrite_prompt`
+  `AtomicBool`、实现 `From<Arc<AtomicBool>>`）；整命令用途传给 `OpenOptions` /
+  `SalvageOptions` / `WriterOptions` / `AppendOptions` / `EditOptions` /
+  `RecoveryOptions`，按次覆盖用 `ExtractOptions` / `ReadOptions` 的
+  `with_cancel`。句柄上不再有可变的 `set_cancel_flag`、`set_overwrite_prompt`
   或公开的 `set_*_callback` 设置器。回调 panic 必须被隔离且不得毒化内部锁：
   `hooks` 的 `CallbackSlot` / `ProgressHandle` 是唯一实现
   （`catch_unwind` + `unwrap_or_else(poisoned.into_inner())`），回归
   `api_contract::panicking_progress_callback_does_not_poison_or_abort_extraction`
-  与 `hooks::progress::tests::panicking_callback_does_not_poison_later_reports`。
+  与
+  `hooks::progress::tests::panicking_callback_does_not_poison_later_reports`。
 - **读与抽取选项分离**：`ReadOptions` 只承载解码/内存上限、线程、取消与进度，供
   `read_entry_with` / `copy_entry_to_with` / `verify_with` / `verify_ids_with`
   复用；`ExtractOptions` 额外承载 `PathLayout`、`ExistingFilePolicy`、
   `MarkOfTheWeb`、时间/属性恢复、链接与错误策略。两者共享 `pub(crate)` 的
-  `ReadLimits` / `Hooks` 投影，默认安全上限保持一致（4 GiB 成员 / 32 GiB
-  总量 / 4 GiB 字典 / 64 MiB 元数据）；CLI 与 N-API 显式解除上限以保持流式行为。
-- **覆盖策略不可表达矛盾组合**：`ExistingFilePolicy { Overwrite, Skip, Rename,
-  Freshen, Update, Ask(Arc<OverwritePrompt>) }` 取代五个互斥 bool；`Ask` 的提示
-  语在选项里，`Quit` 是 `Cancelled`，没有回答覆盖时跳过。`PathLayout { Preserve,
-  Flat }` 取代 `flat_paths`；`TimePrecision { Nanoseconds, Seconds }` 取代
+  `ReadLimits` / `Hooks` 投影，默认安全上限保持一致（4 GiB 成员 / 32 GiB 总量 /
+  4 GiB 字典 / 64 MiB 元数据）；CLI 与 N-API 显式解除上限以保持流式行为。
+- **覆盖策略不可表达矛盾组合**：`ExistingFilePolicy { Overwrite, Skip, Rename, Freshen, Update, Ask(Arc<OverwritePrompt>) }`
+  取代五个互斥 bool；`Ask` 的提示
+  语在选项里，`Quit` 是
+  `Cancelled`，没有回答覆盖时跳过。`PathLayout { Preserve, Flat }` 取代
+  `flat_paths`；`TimePrecision { Nanoseconds, Seconds }` 取代
   `time_precision_seconds`。
 - **成员与归档词汇**：`Entry<'a>` 是目录视图（带 `id()`），`EntryMetadata` 是
   owned 元数据；`EntryKind { File, Directory, Redirect(RedirectType) }` 与
@@ -1434,17 +1439,20 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `rebuild_missing_volumes` / `_with` 共用 `RecoveryOptions`；无恢复记录是
   `RarError::NoRecoveryRecord` / `ErrorCode::NoRecoveryRecord`，缺卷是结构化的
   `RarError::MissingVolume { member, .. }`，不再以消息字符串解析作为公开契约。
-- **`ArchiveWriter` 写侧一致**：`add_path` / `add_bytes` / `add_directory` 有默认
+- **`ArchiveWriter` 写侧一致**：`add_path` / `add_bytes` / `add_directory`
+  有默认
   选项短入口，`_with` 接 `EntryWriteOptions`；`add_directory_as` 与
-  `add_redirect(RedirectMember)` 对齐命名；`WriterOptions` / `AppendOptions` 共享
+  `add_redirect(RedirectMember)` 对齐命名；`WriterOptions` / `AppendOptions`
+  共享
   元数据投影并在打开追加时校验容器不支持的组合（`InvalidOption`）；RAR5 的
   `set_archive_comment` 明确返回 `Unsupported`，走
   `ArchiveEditor::apply(EditPlan::set_comment(..))` 或 `set_volume_comment`。
   `EditOp::SetArchiveOrigin` 把 `-ams` 写入变成 plan 项，RAR4 不再静默忽略。
 - **低层 codec 与发现**：`DecodeOptions::new(method, unpacked_size, dictionary)`
-  + `decode(data, DecodeOptions)` 是唯一公开解码入口（`decode_standalone` 已删）；
-  `ArchiveFamily` 与 `ArchiveVersion::family()` / `codec()` 同住 `version`，
-  `detect::find_archive_start` 返回 `ArchiveStart { family, offset }`。
+  - `decode(data, DecodeOptions)` 是唯一公开解码入口（`decode_standalone`
+    已删）； `ArchiveFamily` 与 `ArchiveVersion::family()` / `codec()` 同住
+    `version`， `detect::find_archive_start` 返回
+    `ArchiveStart { family, offset }`。
 - **错误类别必须一路传到消费者**：库的 `ErrorCode`（19
   类）是稳定分类，**不许**在某一层被压成"参数错/一般失败"两个桶——CLI 用它映射 11
   个退出码，绑定用它填 `RarError.rarCode`。napi-rs 只能经 `napi_create_error`
@@ -1464,10 +1472,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   这类既有调用点继续编译，真要正文走 `expose()`（好 grep）。`PartialEq` 用
   `crypto::constant_time_eq`。空密码在选项 builder / shell 入口统一折叠为
   `None`（`Password::is_empty`），绝不能让 `Some("")` 进入加密分支。
-  **新增字段或新入口时别再退回
-  `String`**：那等于把「随手 clone 一份、`{:?}` 打进日志、drop
-  后堆里还留着」重新引进来。 argv（`-p<值>`）、调用方自己的 `String`、绑定侧 JS
-  堆里的副本都在本类型之外， 文档不许承诺擦掉它们。
+  **新增字段或新入口时别再退回 `String`**：那等于把「随手 clone 一份、`{:?}`
+  打进日志、drop 后堆里还留着」重新引进来。 argv（`-p<值>`）、调用方自己的
+  `String`、绑定侧 JS 堆里的副本都在本类型之外， 文档不许承诺擦掉它们。
 - **无标记的错误按 status 判类，不许一律当 internal**：绑定自己做的标量校验
   （`level`/`threads`/`volumeSize`/条目的 `kind`·`path`·`data`）抛的是裸
   `InvalidArg`，那是调用方**能修**的参数错 → `invalid_option`；只有 `internal`
@@ -1485,11 +1492,11 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   共享的 `Arc<Mutex<Option<Box<dyn FnMut>>>>`，抽取**不得**把调用方的闭包从槽里
   移进本轮 tracker——`ExtractOptions` 是 `Clone` 且文档承诺「克隆体报告给同一个
   回调」，取走之后第二轮静默无报告，而被清空的 `Option` 看起来只是"没装回调"。
-  正确做法（`members.rs::start_progress`）：克隆槽，把槽调用**包**进本轮 tracker，
+  正确做法（`members.rs::start_progress`）：克隆槽，把槽调用**包**进本轮
+  tracker，
   逐成员基线留在 tracker 里，于是复用同一 options 值的两轮各自从 0 走到自己的
-  `total`。同理，`bytes_total`
-  是**本轮将写的成员**之和：按 id 抽取 时是被选中的那些，否则过滤抽取永远走不到
-  100%。
+  `total`。同理，`bytes_total` 是**本轮将写的成员**之和：按 id
+  抽取 时是被选中的那些，否则过滤抽取永远走不到 100%。
 - **RAR5
   解码热路径的四个不变量**：解码速度靠四处结构，改动前先想清楚谁在付钱——①`BitReader`
   是**移位寄存器**（`u64` 里高位是未消费比特，一次 8 字节大端装载能填进 7
@@ -1537,10 +1544,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   个单元测试中的往返类（`mt_tests::*`、`member_larger_than_shared_window_decodes`、`split_filter_records_decode_across_staging_boundaries`）覆盖正确性；性能对比必须用
   `--release` 且**交替跑两个二进制取最小值**，同机上单次运行抖动可达
   ±30%；仓库里能复现的解压基线是
-  `cargo bench --bench decode_bench`（自建语料、固定种子、打印 CRC32
-  与 packed 比例，`--keep` 会把归档留在临时目录好交给官方 `UnRAR`
-  对拍——官方的进程启动约 0.10 s，端到端比 `t`/`x`
-  必须扣掉这个常数，否则会得出「官方更慢」的假结论）。
+  `cargo bench --bench decode_bench`（自建语料、固定种子、打印 CRC32 与 packed
+  比例，`--keep` 会把归档留在临时目录好交给官方 `UnRAR` 对拍——官方的进程启动约
+  0.10 s，端到端比 `t`/`x` 必须扣掉这个常数，否则会得出「官方更慢」的假结论）。
 - **legacy 解码器（RAR
   2.x/3.x/4.x）的钱在「位读取」和「逐字节匹配拷贝」上**：`codec/legacy/lz.rs`
   那一套 `BitReader`/`Huffman`/`History` 同时喂
@@ -1696,8 +1702,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `final_base`
   重算最终卷名，安装出去的归档名与用户输入完全一致；真正超长的**最终
   名**仍然拒绝（截断不是让人写出非法名字的许可）。 反例是 0.17.0 之前的
-  `.vn.rar4tmp-<hex>`：数字段落在**名字末尾**， `recovery::volumes::rar4::name` 的
-  `trailing_groups` 会把它当计数器解析成 `usize`，64
+  `.vn.rar4tmp-<hex>`：数字段落在**名字末尾**， `recovery::volumes::rar4::name`
+  的 `trailing_groups` 会把它当计数器解析成 `usize`，64
   位下解析成功但值从不被使用，32 位（i686 CI）下越界返回 `None`，整条 `.rev`
   候选被丢弃，`rar a -vn -rv2` 报 `not a recovery-volume name`（约 1/28 的 CI
   作业）。因此：需要「名字里有几段数字/是否为零」时用 `trailing_digits`（不转数
@@ -1733,10 +1739,10 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **报告与选项的派生是刻意的**：`ExtractionReport` 不能 `Clone`/`PartialEq`
   （`failures` 里的 `RarError` 含 I/O 源），要取出失败用 `into_failures()`；
   `ExtractOptions` / `ReadOptions` / `WriterOptions` / `AppendOptions` /
-  `EditOptions` / `RecoveryOptions` / `OpenOptions` / `SalvageOptions` 可 `Clone`
-  （共享回调槽），`PartialEq` 是手写的——**比较时忽略进度/取消/卷提示句柄**，
-  `same_policy_as()` 是同一语义的显式写法。所有报告类型都带
-  `#[non_exhaustive]`。
+  `EditOptions` / `RecoveryOptions` / `OpenOptions` / `SalvageOptions` 可
+  `Clone` （共享回调槽），`PartialEq`
+  是手写的——**比较时忽略进度/取消/卷提示句柄**， `same_policy_as()`
+  是同一语义的显式写法。所有报告类型都带 `#[non_exhaustive]`。
 - **生成物与手写物必须分名，别和生成器抢文件名**：`napi build --platform --js binding.js --dts binding.d.ts`
   决定生成物叫 `binding.*`；**手写入口是 `rar-rs.js`（错误再水化）+
   `rar-rs.d.ts`（公开类型）+ `wasi-path-map.cjs`**，它们必须跟踪、不能出现在
@@ -1760,9 +1766,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   **任何一次 `napi build` 都会把 wasi loader 重新生成为未打补丁版**，改完要
   `node scripts/patch-wasi-loader.mjs` 再跑；`build:wasi` 靠 `--no-js` 不碰
   native 的 `binding.js`（`--js` 会把平台解析器改写成 wasi 版，native 就加载不到
-  自己），本地想同时持有两者就先 native 后 wasi + 补丁，别反过来。0.13.0 的
-  tag 首跑就是被这个骗了：补丁按旧名字找 `binding.wasi.cjs`，CI 的 build-wasm
-  在 patch 步骤硬失败。
+  自己），本地想同时持有两者就先 native 后 wasi + 补丁，别反过来。0.13.0 的 tag
+  首跑就是被这个骗了：补丁按旧名字找 `binding.wasi.cjs`，CI 的 build-wasm 在
+  patch 步骤硬失败。
 - **仓库 URL 以远端为准**：根 `Cargo.toml` 的 `repository` 与
   `crates/rar-napi/package.json` 的 `repository`/`homepage`/`bugs`
   必须同源。曾长期写着一个不存在的 codeberg 路径，而真实远端是 GitHub（三个
@@ -1874,19 +1880,20 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   字节。
 - **桶位数不是 MT 的速度杠杆**：`HASH_BITS`（`RowIndex` 的桶位数，
   `codec/primitives/match_finder.rs`）20 → 21 后 `waves` 仍是 300–305 ms
-  （收集成本被内存流吃住，不是被候选数），`row_index` 反而 85 → 125 ms
-  （计数表 8 块 × 8 MB），总体 wall 616–649 → 615–628 ms、体积 5,911,145 →
-  5,910,583。21 位唯一的好处是 20 位的哈希碰撞会占掉 `depth` 预算（碰撞项在
+  （收集成本被内存流吃住，不是被候选数），`row_index` 反而 85 → 125 ms （计数表
+  8 块 × 8 MB），总体 wall 616–649 → 615–628 ms、体积 5,911,145 → 5,910,583。21
+  位唯一的好处是 20 位的哈希碰撞会占掉 `depth` 预算（碰撞项在
   长度检查里被丢掉），所以更高 depth 下差距会放大；为这点收益付双倍的 build
   内存不划算，留在 20 位。
 - **小成员的 MT 不是「开了就赚」**：`encode_with_filters_mt` 的门槛是
-  `mt_min_len()`（`RAR_RS_MT_MIN_LEN`），当时默认 8 MiB、现为 `MT_MIN_MEMBER_SIZE`
-  （1 MiB）。8 MiB 看着保守，但把 ntdll（2.5 MiB）放进来是 593 →
-  176 ms（3.4x）却 990,282 → 1,014,263（**+2.4%**）。拆两项：升 `RAR_RS_MT_DEPTH`
-  64 → 128 → 256 是 1,014,263 → 1,009,464 → 1,005,938（187 / 238 ms），即**候选质量占
-  0.8 pp** （行索引有界 depth vs 顺序路径的 BT4 树）；剩下的 1.6 pp 在切片本身——
-  2.5 MiB 被切成 24 片 ×105 KiB，每片一个 DP 块、价格从头估，而顺序路径 4 MiB
-  一个 chunk 只起一次价。想在 1–8 MiB 档拿到 MT 的速度，得先做**跨片价格携带**
+  `mt_min_len()`（`RAR_RS_MT_MIN_LEN`），当时默认 8 MiB、现为
+  `MT_MIN_MEMBER_SIZE` （1 MiB）。8 MiB 看着保守，但把 ntdll（2.5 MiB）放进来是
+  593 → 176 ms（3.4x）却 990,282 → 1,014,263（**+2.4%**）。拆两项：升
+  `RAR_RS_MT_DEPTH` 64 → 128 → 256 是 1,014,263 → 1,009,464 → 1,005,938（187 /
+  238 ms），即**候选质量占 0.8 pp** （行索引有界 depth vs 顺序路径的 BT4
+  树）；剩下的 1.6 pp 在切片本身—— 2.5 MiB 被切成 24 片 ×105 KiB，每片一个 DP
+  块、价格从头估，而顺序路径 4 MiB 一个 chunk 只起一次价。想在 1–8 MiB 档拿到 MT
+  的速度，得先做**跨片价格携带**
   或按整成员频次预算价，单纯降 `RAR_RS_MT_MIN_LEN` 是拿比例换时间。
 - **滤镜通道扫描里别用 `i % channels`**：`block_stats` 选 delta
   通道时对每个字节取模 选 lane，11 个通道 × 全成员 = 1.5

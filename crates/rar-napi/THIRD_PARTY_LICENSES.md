@@ -20,28 +20,28 @@ the table records which upstream file it came from. A row is the in-tree claim:
 the port is checked behaviourally against official WinRAR, not line-by-line
 against a checked-out `rars` tree.
 
-| Our file                                                 | Upstream (`rars` @ `c08a17b`)                                             |
-| -------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `crates/rar/src/codec/legacy/rar15/decoder.rs`                   | decode half, `codec/rar13.rs`                                             |
-| `crates/rar/src/codec/legacy/rar15/encoder.rs`           | encode half, `codec/rar13.rs`                                             |
-| `crates/rar/src/codec/legacy/rar20/decoder.rs`                   | decode half, `codec/rar20.rs`                                             |
-| `crates/rar/src/codec/legacy/rar20/encoder.rs`           | encode half                                                               |
-| `crates/rar/src/codec/legacy/rar29/decoder.rs`                   | decode half, `codec/rar29.rs`                                             |
-| `crates/rar/src/codec/legacy/rar29/encoder/mod.rs`           | encode half                                                               |
-| `crates/rar/src/codec/legacy/ppmd.rs`                    | `codec/ppmd.rs`                                                           |
-| `crates/rar/src/codec/legacy/rarvm.rs`                   | `codec/rarvm.rs` (generic filter bytecode interpreter)                    |
-| `crates/rar/src/format/rar13/mod.rs`                     | `rar13.rs` (decode half: container read)                                  |
-| `crates/rar/src/format/rar13/write.rs`                   | `rar13.rs` (encode half: header layout, member write)                     |
-| `crates/rar/src/crypto/rar13.rs`                         | `crypto/rar13.rs`                                                         |
-| `crates/rar/src/recovery/volumes/rar4/rs8.rs`                    | `recovery/rar3.rs` (GF(2^8) RS codec)                                     |
-| `crates/rar/src/recovery/volumes/rar4/mod.rs`                    | `recovery/rar3.rs` + `.rev` layout knowledge                              |
-| `crates/rar/src/codec/primitives/match_finder.rs`            | `codec/match_finder.rs` (LZMA BT4)                                        |
-| `crates/rar/src/codec/primitives/filters.rs`                 | `codec/filters.rs`, `x86_filter_scan.rs`, RAR4 audio gate                 |
-| `crates/rar/src/codec/lzss_huff/encoder/parse.rs` | `codec/rar50.rs` (`optimal_tokens` / `TokenPrices`)                       |
-| `crates/rar/src/format/rar5/blake2sp.rs`                 | `crates/rars/src/rar50/blake2sp.rs`                                       |
-| `crates/rar/src/crypto/rar50.rs`                         | RAR5 KDF / hash-key MAC patterns                                          |
-| `crates/rar/src/recovery/inline/rar5/`                         | inline recovery-record codec (`codec/rar50.rs`; ported core in `gf16.rs`) |
-| `crates/rar/src/recovery/inline/rar4.rs`                      | `repair_protect_head_bytes`                                               |
+| Our file                                           | Upstream (`rars` @ `c08a17b`)                                             |
+| -------------------------------------------------- | ------------------------------------------------------------------------- |
+| `crates/rar/src/codec/legacy/rar15/decoder.rs`     | decode half, `codec/rar13.rs`                                             |
+| `crates/rar/src/codec/legacy/rar15/encoder.rs`     | encode half, `codec/rar13.rs`                                             |
+| `crates/rar/src/codec/legacy/rar20/decoder.rs`     | decode half, `codec/rar20.rs`                                             |
+| `crates/rar/src/codec/legacy/rar20/encoder.rs`     | encode half                                                               |
+| `crates/rar/src/codec/legacy/rar29/decoder.rs`     | decode half, `codec/rar29.rs`                                             |
+| `crates/rar/src/codec/legacy/rar29/encoder/mod.rs` | encode half                                                               |
+| `crates/rar/src/codec/legacy/ppmd.rs`              | `codec/ppmd.rs`                                                           |
+| `crates/rar/src/codec/legacy/rarvm.rs`             | `codec/rarvm.rs` (generic filter bytecode interpreter)                    |
+| `crates/rar/src/format/rar13/mod.rs`               | `rar13.rs` (decode half: container read)                                  |
+| `crates/rar/src/format/rar13/write.rs`             | `rar13.rs` (encode half: header layout, member write)                     |
+| `crates/rar/src/crypto/rar13.rs`                   | `crypto/rar13.rs`                                                         |
+| `crates/rar/src/recovery/volumes/rar4/rs8.rs`      | `recovery/rar3.rs` (GF(2^8) RS codec)                                     |
+| `crates/rar/src/recovery/volumes/rar4/mod.rs`      | `recovery/rar3.rs` + `.rev` layout knowledge                              |
+| `crates/rar/src/codec/primitives/match_finder.rs`  | `codec/match_finder.rs` (LZMA BT4)                                        |
+| `crates/rar/src/codec/primitives/filters.rs`       | `codec/filters.rs`, `x86_filter_scan.rs`, RAR4 audio gate                 |
+| `crates/rar/src/codec/lzss_huff/encoder/parse.rs`  | `codec/rar50.rs` (`optimal_tokens` / `TokenPrices`)                       |
+| `crates/rar/src/format/rar5/blake2sp.rs`           | `crates/rars/src/rar50/blake2sp.rs`                                       |
+| `crates/rar/src/crypto/rar50.rs`                   | RAR5 KDF / hash-key MAC patterns                                          |
+| `crates/rar/src/recovery/inline/rar5/`             | inline recovery-record codec (`codec/rar50.rs`; ported core in `gf16.rs`) |
+| `crates/rar/src/recovery/inline/rar4.rs`           | `repair_protect_head_bytes`                                               |
 
 ## Test data
 
