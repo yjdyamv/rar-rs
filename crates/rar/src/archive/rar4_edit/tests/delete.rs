@@ -234,7 +234,7 @@ fn delete_conflicts_and_solid_are_refused_atomically() {
         &solid,
         crate::options::CreateOptions {
             compression: crate::version::ArchiveVersion::V29,
-            solid: crate::values::SolidMode::Continuous,
+            solid: crate::options::compression::SolidMode::Continuous,
             ..Default::default()
         },
     )

@@ -83,7 +83,9 @@ fn use_clause(clause: &str) -> UseClause {
     } else if head.ends_with("::*") {
         is_glob = true;
     } else {
-        names.push(head.rsplit("::").next().unwrap_or(head).to_string());
+        let item = head.rsplit("::").next().unwrap_or(head);
+        let name = item.split(" as ").nth(1).unwrap_or(item);
+        names.push(name.trim().to_string());
     }
     let head = head.trim_end_matches("::*");
     let path = (!head.is_empty()).then(|| head.to_string());

@@ -143,14 +143,14 @@ impl RarArchive {
                 solid: SolidChain {
                     mode: opts.solid.is_solid(),
                     reset: match opts.solid {
-                        crate::values::SolidMode::PerVolume => {
+                        crate::options::compression::SolidMode::PerVolume => {
                             crate::options::SolidReset::PerVolume
                         }
-                        crate::values::SolidMode::PerExtension => {
+                        crate::options::compression::SolidMode::PerExtension => {
                             crate::options::SolidReset::PerExtension
                         }
-                        crate::values::SolidMode::Disabled
-                        | crate::values::SolidMode::Continuous => {
+                        crate::options::compression::SolidMode::Disabled
+                        | crate::options::compression::SolidMode::Continuous => {
                             crate::options::SolidReset::Continuous
                         }
                     },

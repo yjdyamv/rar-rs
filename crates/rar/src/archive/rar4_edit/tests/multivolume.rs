@@ -259,7 +259,7 @@ fn multivolume_solid_delete_repacks_the_chain() {
             &base,
             crate::options::CreateOptions {
                 compression: ArchiveVersion::V29,
-                solid: crate::values::SolidMode::Continuous,
+                solid: crate::options::compression::SolidMode::Continuous,
                 volume_size: Some(32 * 1024),
                 ..Default::default()
             },
@@ -467,7 +467,7 @@ fn multivolume_solid_append_repacks_the_chain() {
             &base,
             crate::options::CreateOptions {
                 compression: ArchiveVersion::V29,
-                solid: crate::values::SolidMode::Continuous,
+                solid: crate::options::compression::SolidMode::Continuous,
                 volume_size: Some(32 * 1024),
                 ..Default::default()
             },

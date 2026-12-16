@@ -79,7 +79,7 @@ mod fs;
 mod hooks;
 // Generic `std::io` helpers owned by no single layer, so that the public
 // `codec` never has to reach into `fs` for one loop.
-mod io_util;
+mod io;
 mod model;
 // Internal home of the `rar4` / `rar5` module trees. Every in-crate path
 // goes through `crate::format::…`; the wire-level helpers that external
@@ -95,9 +95,10 @@ mod tuning;
 pub(crate) mod platform;
 
 // Legacy civil-time primitives (DOS/local-wall-clock conversions). Public
-// because the CLI's `-ts` handling needs the same math; see `time.rs`.
+// because the CLI's `-ts` handling needs the same math; see `civil_time.rs`.
+// `crate::internal::time` stays as the exported alias.
 #[doc(hidden)]
-pub mod time;
+pub mod civil_time;
 
 // Unit tests that need an archive written by official software use the same
 // generator the integration suites use (`tests/support/generate.rs`), so no
@@ -118,9 +119,6 @@ pub mod version;
 #[doc(hidden)]
 pub mod vint;
 pub mod wire;
-// Shared input value types (`CompressionLevel`, `SolidMode`), defined below
-// `archive` so `format`/`engine` can name them without raw primitives.
-mod values;
 
 pub use archive::{
     AppendOptions, ArchiveEditor, ArchiveHealth, ArchiveInfo, ArchiveOrigin, ArchiveReader,

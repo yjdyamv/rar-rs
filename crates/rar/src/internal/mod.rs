@@ -24,4 +24,4 @@ pub mod testing;
 
 /// The CLI's `-ts`/`-tl` handling converts between DOS time, local civil
 /// seconds and `SystemTime` with exactly these primitives.
-pub use crate::time;
+pub use crate::civil_time as time;

@@ -192,7 +192,7 @@ fn solid_repack_accepts_protect_head() {
             &path,
             crate::options::CreateOptions {
                 compression: crate::version::ArchiveVersion::V29,
-                solid: crate::values::SolidMode::Continuous,
+                solid: crate::options::compression::SolidMode::Continuous,
                 ..Default::default()
             },
         )

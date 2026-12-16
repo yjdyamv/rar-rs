@@ -1,6 +1,7 @@
-//! Shared input value types used by both the public option builders and the
-//! lower layers. They live below `archive` so `format` and `engine` can name
-//! them without turning them into raw primitives.
+//! Compression value types shared by the public option builders and the lower
+//! layers: [`CompressionLevel`] and [`SolidMode`]. They live in `options` so
+//! `format` and `engine` can name them without raw primitives; the public
+//! paths stay on the role facades.
 
 use crate::error::RarError;
 

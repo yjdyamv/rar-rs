@@ -1970,7 +1970,7 @@ fn writer_solid_chain_applies_member_filters_and_stays_solid() {
             &path,
             crate::options::CreateOptions {
                 compression: ArchiveVersion::V29,
-                solid: crate::values::SolidMode::Continuous,
+                solid: crate::options::compression::SolidMode::Continuous,
                 filters,
                 ..Default::default()
             },

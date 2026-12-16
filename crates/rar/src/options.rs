@@ -8,6 +8,7 @@ use crate::crypto::{ENCR_PBKDF2_ITER_LOG, MAX_KDF_COUNT_LOG};
 use crate::error::{RarError, RarResult};
 use crate::version::ArchiveVersion;
 
+pub(crate) mod compression;
 mod dictionary;
 mod extract;
 mod password;

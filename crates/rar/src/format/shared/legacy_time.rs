@@ -1,12 +1,12 @@
 //! Legacy (RAR 1.3–4.x) DOS-time fields.
 //!
-//! The civil/Unix conversions live in the public [`crate::time`] module (the
+//! The civil/Unix conversions live in the public [`crate::civil_time`] module (the
 //! CLI needs them too, so they are not duplicated); this module owns the DOS
 //! packing the legacy containers store in their headers. `unix_to_dos_time`
 //! and `dos_time_to_unix` are shared by RAR 1.5–4.x and RAR 1.3/1.4, so the
 //! two families do not reach into each other for them.
 
-pub(crate) use crate::time::{
+pub(crate) use crate::civil_time::{
     civil_from_days, days_from_civil, epoch_to_local_civil, local_civil_to_epoch,
 };
 

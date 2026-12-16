@@ -225,7 +225,7 @@ pub(crate) fn repack_solid_archive(
                 &tmp_path,
                 crate::options::CreateOptions {
                     compression: target_version,
-                    solid: crate::values::SolidMode::Continuous,
+                    solid: crate::options::compression::SolidMode::Continuous,
                     password: password.as_deref().map(crate::options::Password::from),
                     encrypt_headers: hp,
                     ..Default::default()
@@ -512,9 +512,9 @@ pub(crate) fn repack_multivolume_archive(
                 crate::options::CreateOptions {
                     compression: target_version,
                     solid: if solid {
-                        crate::values::SolidMode::Continuous
+                        crate::options::compression::SolidMode::Continuous
                     } else {
-                        crate::values::SolidMode::Disabled
+                        crate::options::compression::SolidMode::Disabled
                     },
                     password: password.as_deref().map(crate::options::Password::from),
                     encrypt_headers: hp,

@@ -116,7 +116,7 @@ pub(crate) fn unix_time(secs: u64, nanos: u32) -> Option<std::time::SystemTime> 
 fn normalized_unix_secs(header: &FileHeader, secs: u64) -> u64 {
     if header.uses_local_civil_time() {
         let civil = u32::try_from(secs).unwrap_or(u32::MAX);
-        u64::from(crate::time::local_civil_to_epoch(civil))
+        u64::from(crate::civil_time::local_civil_to_epoch(civil))
     } else {
         secs
     }

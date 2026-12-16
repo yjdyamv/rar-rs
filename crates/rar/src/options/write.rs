@@ -221,7 +221,7 @@ pub(crate) struct CreateOptions {
     pub compression: ArchiveVersion,
     /// Solid-compression policy, combining whether chains are solid and where
     /// they reset (WinRAR `-s` modifiers `-sd`/`-sv`/`-se`).
-    pub solid: crate::values::SolidMode,
+    pub solid: crate::options::compression::SolidMode,
     /// RAR5 quick-open ("QO") record policy. A volume set carries one record
     /// per volume (each caching that volume's own copies of the headers), the
     /// way WinRAR does. With header encryption the record's header and data
@@ -385,9 +385,9 @@ pub(crate) fn require_writable_version(version: ArchiveVersion) -> RarResult<()>
 /// RAR4 writer implements `-se` only for `v29` (no `-sv`).
 pub(crate) fn validate_solid_mode(
     compression: ArchiveVersion,
-    solid: crate::values::SolidMode,
+    solid: crate::options::compression::SolidMode,
 ) -> RarResult<()> {
-    use crate::values::SolidMode;
+    use crate::options::compression::SolidMode;
     if matches!(solid, SolidMode::Disabled | SolidMode::Continuous) {
         return Ok(());
     }
@@ -518,7 +518,7 @@ impl Default for CreateOptions {
     fn default() -> Self {
         Self {
             compression: ArchiveVersion::V50,
-            solid: crate::values::SolidMode::Disabled,
+            solid: crate::options::compression::SolidMode::Disabled,
             quick_open: QuickOpenPolicy::Off,
             estimated_size: None,
             blake2: false,

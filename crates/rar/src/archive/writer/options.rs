@@ -13,7 +13,7 @@ use crate::options::{
     AppendSettings, CancelToken, CreateOptions, DictionarySize, FilterOptions, Password,
     QuickOpenPolicy, RecoveryRecordChoice, RecoveryVolumesChoice, TimePrecision,
 };
-pub use crate::values::{CompressionLevel, SolidMode};
+pub use crate::options::compression::{CompressionLevel, SolidMode};
 use crate::version::ArchiveVersion;
 
 /// Install a writer's callback/cancellation hooks on the archive shell once.

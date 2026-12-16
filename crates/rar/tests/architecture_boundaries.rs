@@ -345,8 +345,7 @@ fn layers_below_format_do_not_depend_on_it() {
         "src/version.rs",
         "src/vint.rs",
         "src/parallel.rs",
-        "src/io_util.rs",
-        "src/values.rs",
+        "src/io.rs",
         "src/crc32.rs",
     ] {
         sources.push(manifest_dir.join(file));
@@ -359,10 +358,9 @@ fn layers_below_format_do_not_depend_on_it() {
 }
 
 /// The root vocabulary files are true leaves: `detect`/`version`/`vint`/
-/// `time`/`error`/`platform`/`io_util`/`parallel`/`crc32`/`hooks`/`values`
-/// must not reference any higher layer. (They have no outbound edges except
-/// `values -> error`; a future need must fail here so the ordering is
-/// re-reviewed instead of silently inverted.)
+/// `civil_time`/`error`/`platform`/`io`/`parallel`/`crc32`/`hooks`
+/// must not reference any higher layer. A future need must fail here so the
+/// ordering is re-reviewed instead of silently inverted.
 #[test]
 fn root_vocabulary_files_stay_leaves() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -374,17 +372,16 @@ fn root_vocabulary_files_stay_leaves() {
         "src/detect.rs",
         "src/version.rs",
         "src/vint.rs",
-        "src/time.rs",
+        "src/civil_time.rs",
         "src/error.rs",
         "src/platform.rs",
-        "src/io_util.rs",
+        "src/io.rs",
         "src/parallel.rs",
         "src/hooks/mod.rs",
         "src/hooks/cancel.rs",
         "src/hooks/slot.rs",
         "src/hooks/progress.rs",
         "src/hooks/member_counter.rs",
-        "src/values.rs",
         "src/crc32.rs",
     ]
     .iter()

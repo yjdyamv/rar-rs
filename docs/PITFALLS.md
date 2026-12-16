@@ -1073,7 +1073,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   于是把**别名**标成
   deprecated（`This type is changed to 64-bit in musl 1.2.0`，#1848），只有 musl
   目标才会报警——glibc 的 `check job` 看不到，日志里那行就是
-  `crates/rar/src/time.rs` 的
+  `crates/rar/src/civil_time.rs` 的
   `d.as_secs() as libc::time_t`。要的是**参数类型**不是别名，写成
   `libc::localtime_r(&(secs as _), &mut tm)`：`as _` 从签名推出 `i64`（musl、 64
   位 glibc）或 `i32`（32 位 glibc），三种都对。
