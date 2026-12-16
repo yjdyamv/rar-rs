@@ -1,3 +1,5 @@
+//! Mutable archive-session state transitions for the private `RarArchive` engine.
+
 use super::*;
 
 impl RarArchive {

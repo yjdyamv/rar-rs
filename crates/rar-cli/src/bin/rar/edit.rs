@@ -4,7 +4,7 @@ use crate::args::FilesArgs;
 use crate::args::archive_version;
 use crate::args::resolve_dict_switch;
 use crate::args::{ChangeArgs, DeleteArgs, RenameArgs};
-use crate::common;
+use crate::parse;
 use crate::error::CliError;
 use crate::error::CliResult;
 use rar_cli::info;
@@ -50,7 +50,7 @@ fn map_open_error(error: rar_rs::RarError, missing_code: i32) -> CliError {
     // so the gap is not damage to work around. `d` answers 6 (Program
     // aborted) and `ch`/`cw`/`c`/`rn` 10, matching official 6.23/7.23.
     if error.missing_volume_member().is_some() {
-        return crate::ops::cannot_modify_volume();
+        return crate::archive_ops::cannot_modify_volume();
     }
     CliError::from(error).context("open")
 }
@@ -97,7 +97,7 @@ fn insert_volume_recovery_record(
 /// Read the `-z` comment input: a bare `-z` reads stdin, `-z<file>` reads the
 /// named file (the same rule `rar c` follows). The bytes stay unencoded; the
 /// caller runs WinRAR's charset conversion.
-fn read_comment_switch(misc: &common::MiscSwitches) -> CliResult<Vec<u8>> {
+fn read_comment_switch(misc: &parse::MiscSwitches) -> CliResult<Vec<u8>> {
     use std::io::Read;
     let file = misc.comment_file.as_deref().unwrap_or_default();
     let mut comment = Vec::new();
@@ -453,13 +453,13 @@ fn warn_if_truncated(
     let Some(family) = family else {
         return Ok(());
     };
-    crate::ops::report_truncated_notice(family, &mut ctx.diagnostics);
+    crate::archive_ops::report_truncated_notice(family, &mut ctx.diagnostics);
     Err(crate::error::CliError::silent(crate::error::EXIT_WARNING))
 }
 
 pub(crate) fn cmd_delete(
     args: &DeleteArgs,
-    misc: &common::MiscSwitches,
+    misc: &parse::MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
     let archive_path = &args.archive;
@@ -541,7 +541,7 @@ pub(crate) fn cmd_rename(args: &RenameArgs, ctx: &mut CliContext) -> CliResult<(
 /// (`rar mf`) skips directory entries and removes only files.
 pub(crate) fn cmd_move(
     args: &FilesArgs,
-    misc: &common::MiscSwitches,
+    misc: &parse::MiscSwitches,
     files_only: bool,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
@@ -729,7 +729,7 @@ fn remove_files_leaving_dirs(dir: &std::path::Path) {
 /// with `-cl` / `-cu`.
 pub(crate) fn cmd_change(
     args: &ChangeArgs,
-    misc: &common::MiscSwitches,
+    misc: &parse::MiscSwitches,
     assume_yes: bool,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
@@ -778,7 +778,7 @@ pub(crate) fn cmd_change(
                 None => rar_rs::set_volume_comment(archive_path, &comment),
             }
             .map_err(|error| match error {
-                rar_rs::RarError::Unsupported(_) => crate::ops::cannot_modify_volume(),
+                rar_rs::RarError::Unsupported(_) => crate::archive_ops::cannot_modify_volume(),
                 other => CliError::from(other).context("ch"),
             })?;
             info!("Done");
@@ -791,11 +791,11 @@ pub(crate) fn cmd_change(
                 archive_path,
                 percent,
                 args.password.password.as_deref(),
-                crate::ops::volume_is_rar5(archive_path),
+                crate::archive_ops::volume_is_rar5(archive_path),
             );
             match inserted {
                 Ok(()) => info!("Done"),
-                Err(_) => return Err(crate::ops::cannot_modify_volume()),
+                Err(_) => return Err(crate::archive_ops::cannot_modify_volume()),
             };
             return Ok(());
         }

@@ -1,3 +1,5 @@
+//! Dictionary-size options and parsing helpers.
+
 use super::*;
 
 pub(crate) const MIN_DICTIONARY_BYTES: u64 = 128 * 1024;

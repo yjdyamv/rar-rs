@@ -81,7 +81,7 @@ pub fn report_truncated_service(
     if crate::cli::output::SILENT.load(std::sync::atomic::Ordering::Relaxed) {
         return 1;
     }
-    crate::cli::ops::start_diagnostics();
+    crate::cli::archive_ops::start_diagnostics();
     crate::cli::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
     if final_notice {
         // The official notice ends without a newline; the next message is
@@ -115,7 +115,7 @@ pub fn report_truncated_notice(
     if crate::cli::output::SILENT.load(std::sync::atomic::Ordering::Relaxed) {
         return 1;
     }
-    crate::cli::ops::start_diagnostics();
+    crate::cli::archive_ops::start_diagnostics();
     match family {
         rar_rs::detect::ArchiveFamily::Rar5Plus => {
             crate::cli::conout::print_stderr(format_args!(

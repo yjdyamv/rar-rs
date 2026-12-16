@@ -4,7 +4,7 @@ use crate::args::RecoveryVolumes;
 use crate::args::archive_version;
 use crate::args::resolve_dict_switch;
 use crate::args::{CreateArgs, collect_inputs, store_type_matches};
-use crate::common;
+use crate::parse;
 use crate::edit::editor_delete_plan;
 use crate::edit::open_editor;
 use crate::error;
@@ -19,7 +19,7 @@ use crate::filters::read_mask_file;
 use rar_cli::info;
 use crate::input;
 use crate::list::apply_rarfiles_order;
-use crate::ops;
+use crate::archive_ops;
 use crate::runtime::CliContext;
 use crate::time;
 use std::process;
@@ -47,7 +47,7 @@ fn with_cli_append_progress(
 
 pub(crate) fn cmd_create(
     args: &CreateArgs,
-    misc: &common::MiscSwitches,
+    misc: &parse::MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
     if let Some(threads) = args.threads {
@@ -813,7 +813,7 @@ pub(crate) fn cmd_create(
             };
             let set_recovery_volumes = staged_volumes
                 .first()
-                .map(|first| crate::ops::recovery_volumes_of(first).len())
+                .map(|first| crate::archive_ops::recovery_volumes_of(first).len())
                 .unwrap_or(0);
             let old_numbering = staged_volumes.len() > 1
                 && staged_volumes.iter().skip(1).all(|volume| {
@@ -842,14 +842,14 @@ pub(crate) fn cmd_create(
                     .open(
                         staged_path,
                         password.as_deref(),
-                        ops::OpenPurpose::CreateSource,
+                        archive_ops::OpenPurpose::CreateSource,
                     )
                     .map_err(|e| e.context("replace"))?;
                 let mut source = opened.reader;
                 // Appending to a damaged archive would rewrite members whose
                 // headers could not be verified: official prints the damage
                 // report, tells the user to run Repair and aborts (exit 3).
-                ops::refuse_damaged(&source)?;
+                archive_ops::refuse_damaged(&source)?;
                 let version = Some(source.container_version());
                 let solid = source.is_solid();
                 let headers = source.headers_encrypted();
@@ -1181,11 +1181,11 @@ pub(crate) fn cmd_create(
             .cloned()
             .unwrap_or_else(|| std::path::PathBuf::from(archive_path));
         let opened = ctx
-            .open(&test_path, password.as_deref(), ops::OpenPurpose::Read)
+            .open(&test_path, password.as_deref(), archive_ops::OpenPurpose::Read)
             .map_err(|e| e.context("open"))?;
         let mut ar = opened.reader;
         let report: rar_rs::VerificationReport = ar
-            .verify_with(ops::verify_options())
+            .verify_with(archive_ops::verify_options())
             .map_err(|e| error::CliError::from(e).context("test failed"))?;
         if report.failed() != 0 {
             return Err(format!("test failed: {} member(s) failed", report.failed()).into());
@@ -1209,7 +1209,7 @@ pub(crate) fn cmd_create(
             eprintln!("rar: cannot delete {}: {error}", path.display());
             undeleted += 1;
         }
-        crate::common::delete_empty_source_dirs(
+        crate::parse::delete_empty_source_dirs(
             collected
                 .iter()
                 .filter(|c| c.is_dir)
@@ -1316,7 +1316,7 @@ pub(crate) fn cmd_create(
 
 /// Append one `Cannot open <name>` line per missing plain-path argument to
 /// the `-ilog` file (official 7.23 records them there; best-effort).
-fn log_missing_args(misc: &common::MiscSwitches, missing_args: &[String]) {
+fn log_missing_args(misc: &parse::MiscSwitches, missing_args: &[String]) {
     let Some(log) = &misc.log_errors else {
         return;
     };

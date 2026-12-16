@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rar_rs::{AppendOptions, ArchiveWriter, CancelToken, WriterOptions};
 
-use crate::cli::ops::{ArchiveDiagnostics, OpenPurpose, OpenRequest, OpenedArchive};
+use crate::cli::archive_ops::{ArchiveDiagnostics, OpenPurpose, OpenRequest, OpenedArchive};
 
 pub struct CliContext {
     pub diagnostics: ArchiveDiagnostics,
@@ -44,7 +44,7 @@ impl CliContext {
         password: Option<&str>,
         purpose: OpenPurpose,
     ) -> crate::cli::error::CliResult<OpenedArchive> {
-        let mut opened = crate::cli::ops::open_archive(&OpenRequest {
+        let mut opened = crate::cli::archive_ops::open_archive(&OpenRequest {
             path,
             password,
             cancel: self.time_limit.as_ref(),

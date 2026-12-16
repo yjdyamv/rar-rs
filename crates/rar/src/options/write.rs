@@ -1,3 +1,5 @@
+//! Write/create/append options and capability validation.
+
 use super::*;
 
 /// Precision used when storing member timestamps.

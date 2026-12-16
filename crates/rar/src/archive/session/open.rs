@@ -1,3 +1,5 @@
+//! Archive open/append entry points and accessors for the private `RarArchive` session.
+
 use super::*;
 
 impl RarArchive {

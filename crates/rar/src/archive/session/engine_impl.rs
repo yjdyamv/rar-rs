@@ -4,7 +4,7 @@
 //! the family code can name them without naming this module. Here they are
 //! only wired up to [`RarArchive`], mostly by delegating to the inherent
 //! methods the engine already had (`archive/engine.rs`), one `impl` per
-//! capability trait so the grouping in `engine::ctx` is visible from the
+//! capability trait so the grouping in `engine::traits` is visible from the
 //! implementation side too. `Engine` itself is a blanket impl over those six,
 //! so there is nothing to implement for it here.
 

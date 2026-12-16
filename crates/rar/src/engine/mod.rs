@@ -14,7 +14,7 @@
 use std::io::{Read, Seek, Write};
 
 mod catalog;
-mod ctx;
+mod traits;
 mod discovery;
 mod entry;
 mod plan;
@@ -22,7 +22,7 @@ mod state;
 
 pub(crate) use catalog::Catalog;
 pub use catalog::EntryId;
-pub(crate) use ctx::{
+pub(crate) use traits::{
     CatalogOps, Engine, EngineState, HeaderCryptoOps, Parts, StreamOps, VolumeOps, WriteServices,
 };
 pub use discovery::discover_volumes;

@@ -1,6 +1,6 @@
 //! Crypto layer: per-format-family encryption primitives.
 //!
-//! Mirrors the reference layout — `crypto/rar50.rs` holds the RAR5
+//! Mirrors the reference layout — `crypto/rar5.rs` holds the RAR5
 //! AES-256-CBC stack (PBKDF2-style key derivation, hash-key MAC, streaming
 //! CBC). Later format families add their own `crypto/rar*.rs` modules.
 
@@ -11,18 +11,18 @@ pub(crate) mod range;
 pub mod rar13;
 pub mod rar15;
 pub mod rar20;
-pub mod rar30;
-pub mod rar50;
+pub mod rar4;
+pub mod rar5;
 
 pub use rar13::Rar13Cipher;
 pub use rar15::Rar15Cipher;
 pub use rar20::Rar20Cipher;
-pub use rar30::Rar30Cipher;
-pub(crate) use rar50::MemberEncryption;
-pub(crate) use rar50::constant_time_eq;
+pub use rar4::Rar30Cipher;
+pub(crate) use rar5::MemberEncryption;
+pub(crate) use rar5::constant_time_eq;
 // Only the constants a caller outside this module needs: the rest stay
-// reachable as `crypto::rar50::*` for the encryption code itself.
-pub use rar50::{
+// reachable as `crypto::rar5::*` for the encryption code itself.
+pub use rar5::{
     Aes256CbcStream, DerivedKeys, ENCR_FLAG_CHECKSUM, ENCR_IV_SIZE, ENCR_PBKDF2_ITER_LOG,
     EncryptionParams, MAX_KDF_COUNT_LOG, decrypt_data, derive_keys, encrypt_data,
     parse_encryption_extra, zero_padded_len,

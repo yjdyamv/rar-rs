@@ -1,6 +1,6 @@
 # 架构与模块布局
 
-> 最后核对：2026-12-15 @ `a07a94c3`；实现细节以源码为准。
+> 最后核对：2026-12-16；实现细节以源码为准。
 
 库 crate `crates/rar`（crate 名 `rar-rs`）的模块地图与设计不变量。
 
@@ -40,36 +40,55 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 
 ## 2 · 模块地图
 
+### 按任务找文件
+
+| 我要改/找什么 | 去这里 |
+| --- | --- |
+| 公开 Reader / Writer / Editor 与选项、报告类型 | `crates/rar/src/archive/facade/` |
+| `RarArchive` 状态、构造、打开/创建/收尾 | `crates/rar/src/archive/session/` |
+| 门面到 `format` 的调用接缝 | `crates/rar/src/archive/session/format_ops.rs` |
+| RAR5 / RAR4 手术式编辑 | `crates/rar/src/archive/edit/{rar5,rar4}/` |
+| 容器族读写与策略 | `crates/rar/src/format/{rar13,rar4,rar5}/` |
+| 跨族打开/解码/抽取/写派发 | `crates/rar/src/format/dispatch/{read,write}/` |
+| 现代编解码器 / legacy 编解码器 / 共享原语 | `crates/rar/src/codec/{lzss_huff,legacy,primitives}/` |
+| 内联恢复记录 / `.rev` 恢复卷 | `crates/rar/src/recovery/{inline,volumes}/` |
+| 共享选项与压缩值类型 | `crates/rar/src/options/` |
+| 引擎 trait 与目录/状态词汇 | `crates/rar/src/engine/` |
+| CLI 共享实现（隐藏 lib） | `crates/rar-cli/src/cli/` |
+| CLI 命令入口 | `crates/rar-cli/src/bin/rar/` |
+| Node 手写入口/类型与 Rust 实现 | `crates/rar-napi/{rar-rs.js,rar-rs.d.ts,src/}` |
+| 公共/内部 API 快照守卫 | `crates/rar/tests/{public_api,internal_api,file_layout}.rs` |
+
 ### 门面与状态（顶层 + `archive/`）
 
 - `lib.rs` — 公开面：角色门面 + 选项/错误/版本 + `wire` 工具箱（块信封 / varint
   / 模型结构 / 恢复构建 / 加密原语）。
 - `crc32.rs` — crate 级 CRC32（`pub(crate)`）。
-- `archive/reader.rs` / `writer.rs` / `editor.rs` — 读 / 写 /
+- `archive/facade/reader.rs` / `writer.rs` / `editor.rs` — 读 / 写 /
   改三个角色门面（共用 `EntryId::resolve` 身份约定与单一 catalog token）。
 - `archive/mod.rs` — 薄的重导出 seam：子模块声明 + 门面/状态类型导出。
-- `archive/shell.rs` — `RarArchive` 共享状态、`stage_file` 与
+- `archive/session/mod.rs` — `RarArchive` 共享状态、`stage_file` 与
   `Drop`；构造与访问器在
-  `shell/open.rs`、`shell/create.rs`、`shell/state.rs`、`shell/meta.rs`
+  `session/open.rs`、`session/create.rs`、`session/state.rs`、`session/info.rs`
   清理（模块内部；公开面只有经 crate 根 `pub use` 的角色门面）。
-- `archive/engine.rs` — 供 `Engine` trait 实现转发的**固有行为**方法
+- `archive/session/services.rs` — 供 `Engine` trait 实现转发的**固有行为**方法
   （`write_block_header`、`on_disk_header_len`、`handle_archive_encrypt_header`、
   `start_next_volume[_rar13]`、`reset_catalog_token`、`check_cancel`、
   `report_rewrite_progress`、`effective_threads`、`is_rar15_to40`/`is_rar13`/`is_rar13_to40`/`is_rar50_plus`
-  等）； `archive/ctx.rs` 是它的 trait 侧接口，两者都只是接缝。
-- `archive/transaction/` — 手术式 delete / rename（字节级重写；
-  `multivolume`/`edit`/`plan`/`execute`/`solid`/`header` 角色模块）。
-- `archive/create.rs` — 写生命周期（创建/append/finalize）。
+  等）； `archive/session/engine_impl.rs` 是它的 trait 侧接口，两者都只是接缝。
+- `archive/edit/rar5/` — 手术式 delete / rename（字节级重写；
+  `apply`/`plan`/`execute`/`multivolume`/`solid`/`header` 角色模块）。
+- `archive/session/write.rs` — 写生命周期（创建/append/finalize）。
 - `archive/reconstruct.rs` — 无恢复记录时 `rar r` 的成员级重建：逐个成员解码 +
   校验，resync 越过损坏的明文头，产出 `rebuilt.<name>`；入口
   `reconstruct_archive` / `reconstruct_archive_with`，报告 `ReconstructReport`。放在 `archive` 层 （非
   `recovery`）因为重建编排 reader/writer 角色，而 `recovery` 不得依赖它。
-- `archive/ops.rs` — **方法形接缝**：角色门面与 crate 内测试仍按方法调用，
+- `archive/session/format_ops.rs` — **方法形接缝**：角色门面与 crate 内测试仍按方法调用，
   这里逐条转发到 `format` 的自由函数。
-- `archive/rar4_edit/` — RAR4 编辑（rename / delete / comment / RR / lock /
+- `archive/edit/rar4/` — RAR4 编辑（rename / delete / comment / RR / lock /
   append / solid repack，含
-  `-hp`；`layout`/`headers`/`comment`/`engine`/`repack` 角色模块）。
-- `archive/rename.rs` — RAR4/RAR5 编辑共用的 rename-map 构建：目录重命名展开到
+  `-hp`；`layout`/`headers`/`comment`/`transaction`/`repack` 角色模块）。
+- `archive/edit/rename.rs` — RAR4/RAR5 编辑共用的 rename-map 构建：目录重命名展开到
   全部后代、名字规范化（尾斜杠约定），陈旧索引报 `StaleEntryId`。
 - `model/` — 格式中立模型（`entry.rs` / `chunk.rs` / `redirect.rs`）；`RedirectType` 的线码校验在模型内直接构造 `RarError`，因此 `model` 向根级叶子 `error` 有一条向下边（不是向上依赖），记录在 `docs/dependency-matrix.txt`。
 - `version.rs` — `ArchiveVersion` 单一版本表（v14–v70）；`LegacyCodec`
@@ -111,7 +130,7 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
   它不依赖任何上层模块，是 `std::env` 的唯一边界。
 
 `name_policy`（`-ep` / `-x` / `-n` 的路径收集与掩码）**不在库里**，在
-`crates/rar-cli/src/name_policy.rs`——CLI 是它唯一的消费者。
+`crates/rar-cli/src/cli/name_policy.rs`——CLI 是它唯一的消费者。
 
 ### 引擎接缝（`engine/`）
 
@@ -150,7 +169,7 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
   族代码之间的内部契约，不来自用户输入。
 
 依赖方向因此单向：`archive` → `format` → `engine`；反向命名由
-`tests/architecture_boundaries.rs` 钉住（`archive/ctx.rs` 是 `Engine`
+`tests/architecture_boundaries.rs` 钉住（`archive/session/engine_impl.rs` 是 `Engine`
 的唯一实现）。
 
 ### 核心子系统
@@ -185,7 +204,7 @@ match（`read/mod.rs`、`write/mod.rs`）集中在这里，RAR5-only
 `DecodeSpec` / `ExtractPlan` 显式传递，`ReadState` 不保存单次操作的选项；
 `extract/members.rs` 里的 `ExtractRun` 持有本次运行的预算、进度与报告，其
 `finish_member` 按命名 `MemberOutcome` 落报告桶并应用 `error_policy`。整档路径与
-按 id 路径（`ArchiveReader::extract_ids_with` 经 `archive/ops.rs` 进入同一
+按 id 路径（`ArchiveReader::extract_ids_with` 经 `archive/session/format_ops.rs` 进入同一
 `ExtractRun`）都必须走 `finish_member`——两条循环各自实现一遍， `Collect` 就会
 因为「id 列表是否恰好覆盖整档」而给出两种行为，那正是 CLI 每一次带选择器的
 `x`/`e` 会踩到的分支。`ExtractionFailure::index` 在两条路径上都是**目录序号**，
@@ -203,13 +222,13 @@ match（`read/mod.rs`、`write/mod.rs`）集中在这里，RAR5-only
   （RAR20/RAR29 共享位读器、规范 Huffman、滑窗 history）、`encode_core.rs`
   （LENGTH/SHORT 表、槽查找、level 表 token）、bitstream / huffman / filters /
   incompressible / match_finder / window。
-- `crypto/` — 内部（AES/KDF 原语经 `wire` 导出）：`rar50`（AES-256-CBC + KDF +
-  hash-key MAC）、老族 `rar13` / `rar15` / `rar20` / `rar30`。
-- `recovery/` — 内部（受支持入口在 crate 根与 `wire` 重导出）：`rar50`（内联
+- `crypto/` — 内部（AES/KDF 原语经 `wire` 导出）：`rar5`（AES-256-CBC + KDF +
+  hash-key MAC）、老族 `rar13` / `rar15` / `rar20` / `rar4`。
+- `recovery/` — 内部（受支持入口在 crate 根与 `wire` 重导出）：`inline/rar5`（内联
   RR，按 `plan`/`gf16`/`encode`/`repair`/`stream` 分文件）、`parity`（`.rev` /
-  重建卷的 staged 安装值）、`rev50`（RAR5 `.rev`）、`rev3`（RAR 1.5–4.x
+  重建卷的 staged 安装值）、`volumes/rar5`（RAR5 `.rev`）、`volumes/rar4`（RAR 1.5–4.x
   `.rev`，GF(2^8)；同形分文件 `trailer`/`name`/`layout`/`build`/`repair` +
-  `rs8`）、`legacy`（PROTECT_HEAD / NEWSUB 修复）。插入内联 RR 到 `-hp` 卷时经
+  `rs8`）、`inline/rar4`（PROTECT_HEAD / NEWSUB 修复）。插入内联 RR 到 `-hp` 卷时经
   `crypto` 重新封装主头与 RR 服务头（故 `recovery` 向 `crypto` 有一条
   向下边）；写 RAR4 RR 时按写入平台盖 `host_os`（`platform::rar4_host_os()`，
   故另有一条 `recovery` 向 `platform` 的边）；`RecoveryOptions` 复用
@@ -225,9 +244,9 @@ match（`read/mod.rs`、`write/mod.rs`）集中在这里，RAR5-only
 模型结构 + 恢复构建 + 加密原语）经常驻 `wire` 模块导出。理由见
 [`adr/0007-raw-feature-retired.md`](adr/0007-raw-feature-retired.md)。
 
-**写路径。** `format/rar5/write/*` 增量发射块——`engine.rs` 处理 payload 与
+**写路径。** `format/rar5/write/*` 增量发射块——`cipher.rs` 处理 payload 与
 （可选）CBC 发射，`layout.rs` 决定字典大小并探测 STORE 回退。
-`archive/transaction/` 是手术路径：delete / rename 字节级复制保留的块、只重发射
+`archive/edit/rar5/` 是手术路径：delete / rename 字节级复制保留的块、只重发射
 变更的块，丢弃内联恢复记录并重建 quick-open 记录。
 
 ## 3 · 设计不变量
@@ -244,7 +263,7 @@ match（`read/mod.rs`、`write/mod.rs`）集中在这里，RAR5-only
 - `format` 的族模块之间不互相取值（`checksum`、DOS 时间、`max_packed_bytes`
   等跨族原语在 `format/dispatch`）；
 - 角色门面（reader/writer/editor）不得命名
-  `format`/`codec`/`crypto`/`recovery`，需要时经 `archive/ops.rs`
+  `format`/`codec`/`crypto`/`recovery`，需要时经 `archive/session/format_ops.rs`
   的方法接缝转发；
 - `recovery` 在 `format` **之上**（复用 RAR4 信封 + `REPAIR` 策略），反向禁止。
 - 同一层内允许同级边：`codec` 只向 `options` 取过滤器策略，即

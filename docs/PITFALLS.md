@@ -602,7 +602,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **KDF strength 上限 2²⁴ 是 DoS 护栏，不是待补功能**：ENCR 头/记录里的
   `strength` 是来自不信任归档的 1 字节；`derive_keys` 要跑 `2^strength` 次
   HMAC，所以解析处 把它封顶在
-  `MAX_KDF_COUNT_LOG = 24`（`crypto/rar50.rs`，头加密与成员加密两处解析
+  `MAX_KDF_COUNT_LOG = 24`（`crypto/rar5.rs`，头加密与成员加密两处解析
   都查），超过直接 `Err`——否则恶意档写 255 能触发天量迭代拖死进程。写侧默认
   2¹⁵；WinRAR 控制台没有抬升迭代的开关，没有已知实现产出 >24 的档，所以正常归档
   不会撞到它。读写两侧现在各有一个旋钮：写侧 `CreateOptions::kdf_strength`
@@ -617,8 +617,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 
 - **随机数只有一处来源，且不用于文件名**：盐与 IV 全部来自 `rand::fill`
   （`ThreadRng`，ChaCha12，OS 播种，`rand 0.10` 文档明确它是密码学安全的），共 6
-  处： `crypto/rar50.rs`（成员 salt+IV）、`archive/engine.rs` 与
-  `archive/create.rs`、 `archive/mod.rs`（头加密
+  处： `crypto/rar5.rs`（成员 salt+IV）、`archive/session/services.rs` 与
+  `archive/session/write.rs`、 `archive/mod.rs`（头加密
   IV）、`format/rar4/write/encode.rs`、`format/rar4/comment.rs` （RAR29/注释 8
   字节盐）。两个容易改错的地方：暂存文件名是**计数器 + `create_new`**
   （`.name.N.tmp`，O_EXCL），可预测是有意的——预置同名文件/链接只会让调用失败并进位，
@@ -889,7 +889,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   仍是明文长度，`file_crc` 依旧是明文的 CRC32。早先只加密 35
   字节块头、数据区写明文，导致读官方 6.23 写的 `-ma4 -hp` 档时把密文喂进 LZ
   解码器（报 `RAR 2.9 stream: RAR PPMd …` /
-  `oversubscribed Huffman table`）。`-p`（只加密成员、不加密头）时注释仍是明文。回归：`crates/rar/src/archive/rar4_edit/tests/hp.rs`
+  `oversubscribed Huffman table`）。`-p`（只加密成员、不加密头）时注释仍是明文。回归：`crates/rar/src/archive/edit/rar4/tests/hp.rs`
   的 `hp_archive_comment_payload_is_encrypted_on_disk`。
 - **注释是 NUL 结尾的字符串，`unpacked`/数据区长度是补齐后的长度**：官方 6.23
   写注释时把 `\0` 也算进去并补齐到块边界（RAR4 的 AES 块、RAR5 的 16
@@ -1054,7 +1054,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **CLI「绝不静默丢弃开关」的唯一例外**：官方把已知开关挂在不适用命令上默默忽略，为兼容我们也过滤，但**故意拒绝的
   `-dr`/`-dw`/`-vd` 必须仍走到显式拒绝**，`-p` 的安全豁免不能被丢掉。
 - **MSRV 是 `1.95`**（根 `Cargo.toml` 的 `rust-version`，三个 crate 都
-  `workspace = true` 继承）：`crates/rar/src/archive/reader.rs` 用了
+  `workspace = true` 继承）：`crates/rar/src/archive/facade/reader.rs` 用了
   `AtomicU32::try_update`，那是 1.95 稳定的。`msrv` job 用恰好这个工具链跑
   `--all-features`，别顺手把新语法写进库代码——比它旧的一版工具链会直接拒绝 整个
   crate。改依赖时留意：图里最大的 `rust_version` 现在来自 `aes 0.9`（1.89），

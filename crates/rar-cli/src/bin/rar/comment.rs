@@ -1,7 +1,7 @@
 //! Archive and per-member comments.
 
 use crate::args::{CommentArgs, CommentWriteArgs, FileCommentArgs};
-use crate::common;
+use crate::parse;
 use crate::edit::open_editor_or;
 use crate::error::CliError;
 use crate::error::CliResult;
@@ -11,7 +11,7 @@ use crate::runtime::CliContext;
 /// empty input removes the comment.
 pub(crate) fn cmd_comment_set(
     args: &CommentArgs,
-    misc: &common::MiscSwitches,
+    misc: &parse::MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
     use std::io::Read;
@@ -50,7 +50,7 @@ pub(crate) fn cmd_comment_set(
 /// per-member comment block).
 pub(crate) fn cmd_file_comment_set(
     args: &FileCommentArgs,
-    misc: &common::MiscSwitches,
+    misc: &parse::MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
     use std::io::Read;

@@ -63,7 +63,7 @@ ArchiveWriter::open_write()
              write_archive_header()
 
 ArchiveWriter::add_file()
-  ├─ rar4? → format::rar4::write 管线 + RAR29 编码器（archive/create.rs 调度）
+  ├─ rar4? → format::rar4::write 管线 + RAR29 编码器（archive/session/write.rs 调度）
   │          ├─ encode → Vec<u8>        (Unpack29Encoder)
   │          ├─ encrypt if -p           (Rar30Cipher)
   │          └─ write_file_header + data
@@ -172,7 +172,7 @@ extra；每卷开头写 MAIN_HEAD。
 RAR4
 成员级加密（-p）按代分派（`format/rar4/write/encode.rs::rar4_member_encrypt`）：
 
-- **v29（RAR3/4，`crypto/rar30.rs`）**：每成员 8 字节随机 salt；密钥/IV 由 SHA-1
+- **v29（RAR3/4，`crypto/rar4.rs`）**：每成员 8 字节随机 salt；密钥/IV 由 SHA-1
   链式 KDF（`HASH_ROUNDS = 0x40000`）从口令 + salt 派生（AES-128-CBC，非
   PBKDF2）；加密范围为 FILE_HEAD 中 `packed_size` 之后的头字段 +
   数据区，未加密字段保持明文。

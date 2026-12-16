@@ -3,13 +3,13 @@
 use crate::args::archive_version;
 use crate::args::resolve_dict_switch;
 use crate::args::{FilesArgs, collect_inputs};
-use crate::common;
+use crate::parse;
 use crate::edit::editor_delete_plan;
 use crate::edit::open_editor;
 use crate::error::CliError;
 use crate::error::CliResult;
 use rar_cli::info;
-use crate::ops;
+use crate::archive_ops;
 use crate::runtime::CliContext;
 use crate::time;
 use crate::transaction::{update_archive_transactionally, update_volume_set_transactionally};
@@ -17,7 +17,7 @@ use crate::transaction::{update_archive_transactionally, update_volume_set_trans
 /// is newer (like `rar u`).
 pub(crate) fn cmd_update(
     args: &FilesArgs,
-    misc: &common::MiscSwitches,
+    misc: &parse::MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
     cmd_update_freshen(args, false, "Updated", misc, ctx)
@@ -27,7 +27,7 @@ pub(crate) fn cmd_update(
 /// when the source is newer; never add new members.
 pub(crate) fn cmd_freshen(
     args: &FilesArgs,
-    misc: &common::MiscSwitches,
+    misc: &parse::MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
     cmd_update_freshen(args, true, "Freshened", misc, ctx)
@@ -41,7 +41,7 @@ fn cmd_update_freshen(
     args: &FilesArgs,
     freshen: bool,
     verb: &str,
-    misc: &common::MiscSwitches,
+    misc: &parse::MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
     let archive_path = std::path::Path::new(&args.archive);
@@ -121,13 +121,13 @@ fn cmd_update_freshen(
         .open(
             archive_path,
             password.as_deref(),
-            ops::OpenPurpose::CreateSource,
+            archive_ops::OpenPurpose::CreateSource,
         )
         .map_err(|error| error.context("open"))?;
     let archive = opened.reader;
     // Official refuses to rewrite an archive whose header checksum failed:
     // the damage report first, then the "use Repair" advisory (exit 3).
-    ops::refuse_damaged(&archive)?;
+    archive_ops::refuse_damaged(&archive)?;
     let mut to_delete = Vec::new();
     let mut to_add = Vec::new();
     for item in &collected {
@@ -276,7 +276,7 @@ fn cmd_update_freshen(
         // from the CLI's default `-ma` would silently turn a RAR 1.5-4
         // archive into RAR5.
         let container_version = staged_path.exists().then(|| {
-            ctx.open(staged_path, password.as_deref(), ops::OpenPurpose::Read)
+            ctx.open(staged_path, password.as_deref(), archive_ops::OpenPurpose::Read)
                 .ok()
                 .map(|opened| opened.reader.container_version())
         });
@@ -284,14 +284,14 @@ fn cmd_update_freshen(
         // last member is replaced is recreated from scratch, and writing its
         // headers in the clear would silently downgrade the archive.
         let headers_encrypted = staged_path.exists().then(|| {
-            ctx.open(staged_path, password.as_deref(), ops::OpenPurpose::Read)
+            ctx.open(staged_path, password.as_deref(), archive_ops::OpenPurpose::Read)
                 .ok()
                 .is_some_and(|opened| opened.reader.headers_encrypted())
         });
         // An archive comment lives in the main header, which a rebuild
         // writes from scratch; keep it like the `a` replace path does.
         let archived_comment = staged_path.exists().then(|| {
-            ctx.open(staged_path, password.as_deref(), ops::OpenPurpose::Read)
+            ctx.open(staged_path, password.as_deref(), archive_ops::OpenPurpose::Read)
                 .ok()
                 .and_then(|opened| {
                     let mut reader = opened.reader;
@@ -302,7 +302,7 @@ fn cmd_update_freshen(
         // the append path preserves it in place, but a delete that empties
         // the archive drops it (same carry-over as the `a` replace path).
         let carried_recovery = staged_path.exists().then(|| {
-            ctx.open(staged_path, password.as_deref(), ops::OpenPurpose::Read)
+            ctx.open(staged_path, password.as_deref(), archive_ops::OpenPurpose::Read)
                 .ok()
                 .and_then(|opened| {
                     let mut reader = opened.reader;
@@ -508,7 +508,7 @@ fn cmd_update_freshen(
                 // rebuild that dropped them would silently downgrade a set
                 // that could lose a volume back to one that cannot.
                 if let Some(first) = original_volumes.first() {
-                    let revs = crate::ops::recovery_volumes_of(first).len();
+                    let revs = crate::archive_ops::recovery_volumes_of(first).len();
                     if revs > 0 {
                         writer_opts = writer_opts
                             .recovery_volume_count(u32::try_from(revs).unwrap_or(u32::MAX));
@@ -643,12 +643,12 @@ fn cmd_update_freshen(
             .open(
                 std::path::Path::new(archive_path),
                 password.as_deref(),
-                ops::OpenPurpose::CreateSource,
+                archive_ops::OpenPurpose::CreateSource,
             )
             .map_err(|error| error.context("open"))?;
         let mut ar = opened.reader;
         let report: rar_rs::VerificationReport = ar
-            .verify_with(ops::verify_options())
+            .verify_with(archive_ops::verify_options())
             .map_err(|error| crate::error::CliError::from(error).context("test failed"))?;
         if report.failed() != 0 {
             return Err(format!("test failed: {} member(s) failed", report.failed()).into());
@@ -669,7 +669,7 @@ fn cmd_update_freshen(
             eprintln!("rar: cannot delete {}: {error}", path.display());
             undeleted += 1;
         }
-        crate::common::delete_empty_source_dirs(
+        crate::parse::delete_empty_source_dirs(
             to_add
                 .iter()
                 .filter(|item| item.is_dir)

@@ -33,7 +33,7 @@ const PROMPT: &str = "Enter password: ";
 ///
 /// Two forms ask for one:
 ///
-/// - a value-less `-p` / `--password`. `common::normalize_switch` maps a bare
+/// - a value-less `-p` / `--password`. `parse::normalize_switch` maps a bare
 ///   `-p` to the private `--password-prompt` marker (clap has no such option,
 ///   and `num_args = 1` would otherwise treat the next argument — usually the
 ///   archive name — as the password); bare `--password` with nothing after it,

@@ -1,3 +1,5 @@
+//! Password value type and validation.
+
 use super::*;
 
 /// A password that wipes its own storage, prints as a placeholder, and cannot

@@ -1,3 +1,5 @@
+//! Extraction options and limit validation.
+
 use std::sync::Arc;
 
 use super::*;

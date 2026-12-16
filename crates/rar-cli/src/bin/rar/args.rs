@@ -2,7 +2,7 @@
 
 use clap::{Args, Parser, Subcommand};
 
-use crate::common;
+use crate::parse;
 use crate::password;
 
 #[derive(Parser)]
@@ -32,7 +32,7 @@ pub(crate) struct Cli {
     pub(crate) work_dir: Option<String>,
     /// Misc switches (-ow, -tsp, -ilog, -ver, and compatibility switches)
     #[command(flatten)]
-    pub(crate) misc: common::MiscSwitches,
+    pub(crate) misc: parse::MiscSwitches,
     #[command(subcommand)]
     pub(crate) command: Command,
 }
@@ -296,7 +296,7 @@ pub(crate) struct ExtractArgs {
     #[arg(value_name = "NAMES")]
     pub(crate) names: Vec<String>,
     /// Compression threads (like `-mt<N>`; also used for extraction)
-    #[arg(long = "threads", value_name = "N", value_parser = common::parse_threads)]
+    #[arg(long = "threads", value_name = "N", value_parser = parse::parse_threads)]
     pub(crate) threads: Option<usize>,
     /// Alternate destination: `-ad` appends the archive base name to the
     /// destination, `-ad1` uses the archive's directory with the base name,
@@ -588,7 +588,7 @@ pub(crate) struct CreateArgs {
     #[arg(long = "recovery-volumes", value_name = "N|N%", value_parser = parse_recovery_volumes)]
     pub(crate) recovery_volumes: Option<RecoveryVolumes>,
     /// Compression threads
-    #[arg(long = "threads", value_name = "N", value_parser = common::parse_threads)]
+    #[arg(long = "threads", value_name = "N", value_parser = parse::parse_threads)]
     pub(crate) threads: Option<usize>,
     /// Store basename-only names (no directory entries)
     #[arg(long = "basename-only")]
@@ -776,7 +776,7 @@ fn parse_recovery_volumes(s: &str) -> Result<RecoveryVolumes, String> {
 }
 
 pub(crate) fn parse_size(s: &str) -> Result<u64, String> {
-    common::parse_size(s, common::SizeSyntax::WinRarVolume)
+    parse::parse_size(s, parse::SizeSyntax::WinRarVolume)
 }
 
 /// Resolve a `-ma<ver>` archive-format request into the single version

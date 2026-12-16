@@ -1,11 +1,11 @@
 //! `rar x` / `rar e` / `rar p` — extraction and printing.
 
 use crate::args::{ExtractArgs, PrintArgs};
-use crate::common;
+use crate::parse;
 use crate::error;
 use crate::error::CliResult;
 use rar_cli::info;
-use crate::ops;
+use crate::archive_ops;
 use crate::runtime::CliContext;
 
 /// Print a member to stdout (like `rar p`).
@@ -14,16 +14,16 @@ pub(crate) fn cmd_print(args: &PrintArgs, ctx: &mut CliContext) -> CliResult<()>
     let opened = ctx.open(
         std::path::Path::new(&args.archive),
         args.password.password.as_deref(),
-        ops::OpenPurpose::Print,
+        archive_ops::OpenPurpose::Print,
     )?;
     let mut rar = opened.reader;
     let missing_volume = opened.missing_volume;
-    ops::report_damage(&rar, &mut ctx.diagnostics);
-    ops::report_truncated_catalog(&rar, &mut ctx.diagnostics);
+    archive_ops::report_damage(&rar, &mut ctx.diagnostics);
+    archive_ops::report_truncated_catalog(&rar, &mut ctx.diagnostics);
     // A cut service block still leaves the member's bytes intact, so `p`
     // prints them and then reports the truncation like extraction does.
-    ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
-    ops::print_members(
+    archive_ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
+    archive_ops::print_members(
         &mut rar,
         &args.files,
         max_dict_size,
@@ -34,13 +34,13 @@ pub(crate) fn cmd_print(args: &PrintArgs, ctx: &mut CliContext) -> CliResult<()>
 
 /// `-mdx`: extraction dictionary cap; no unit means GiB (WinRAR).
 fn dict_cap(spec: Option<&str>) -> Result<Option<u64>, String> {
-    spec.map(|s| common::parse_size(s, common::SizeSyntax::ExtractionDict))
+    spec.map(|s| parse::parse_size(s, parse::SizeSyntax::ExtractionDict))
         .transpose()
 }
 
 /// `--max-unpacked` / `--max-total-unpacked` as library extract limits.
-fn size_limits(args: &ExtractArgs) -> Result<ops::ExtractLimits, String> {
-    ops::ExtractLimits {
+fn size_limits(args: &ExtractArgs) -> Result<archive_ops::ExtractLimits, String> {
+    archive_ops::ExtractLimits {
         max_unpacked_bytes: args.max_unpacked,
         max_total_unpacked_bytes: args.max_total_unpacked,
     }
@@ -60,7 +60,7 @@ fn masks_with_files(inline: &[String], files: &[String]) -> CliResult<Vec<String
 /// Extract with full paths (like `rar x`).
 pub(crate) fn cmd_extract(
     args: &ExtractArgs,
-    misc: &common::MiscSwitches,
+    misc: &parse::MiscSwitches,
     assume_yes: bool,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
@@ -70,7 +70,7 @@ pub(crate) fn cmd_extract(
 /// Extract without archived paths (like `rar e`).
 pub(crate) fn cmd_extract_flat(
     args: &ExtractArgs,
-    misc: &common::MiscSwitches,
+    misc: &parse::MiscSwitches,
     assume_yes: bool,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
@@ -82,7 +82,7 @@ pub(crate) fn cmd_extract_flat(
 /// diagnostics and exit-code policy from drifting apart.
 fn extract_archive(
     args: &ExtractArgs,
-    misc: &common::MiscSwitches,
+    misc: &parse::MiscSwitches,
     assume_yes: bool,
     flat: bool,
     ctx: &mut CliContext,
@@ -91,7 +91,7 @@ fn extract_archive(
     let limits = size_limits(args)?;
     let ts = crate::time::parse_ts_specs(&args.ts_specs)?;
     let (names, dest) = resolve_target(args, misc)?;
-    let request = ops::ExtractRequest {
+    let request = archive_ops::ExtractRequest {
         names,
         include_masks: masks_with_files(&misc.include_masks, &misc.include_list_files)?,
         exclude_masks: masks_with_files(&misc.exclude_masks, &misc.exclude_list_files)?,
@@ -104,7 +104,7 @@ fn extract_archive(
         max_dict_size,
         max_unpacked_bytes: limits.max_unpacked_bytes,
         max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
-        mark_web: common::mark_web(misc.mark_web.as_deref())?,
+        mark_web: parse::mark_web(misc.mark_web.as_deref())?,
         overwrite: args.overwrite.clone(),
         assume_yes,
         explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
@@ -119,14 +119,14 @@ fn extract_archive(
         set_creation_time: ts.save_ctime,
         set_access_time: ts.save_atime,
         quiet_answers_yes: true,
-        version: common::version_selection(misc.version_control.as_deref())?,
+        version: parse::version_selection(misc.version_control.as_deref())?,
         flat,
         strip_path_prefix: args.archive_path.clone(),
     };
     // `-si`: the real bytes come from stdin; the ARCHIVE argument is only a
     // label. Spool first so the reader has a seekable source.
     let stdin_archive = if args.stdin_name.is_some() {
-        Some(ops::StdinArchive::read()?)
+        Some(archive_ops::StdinArchive::read()?)
     } else {
         None
     };
@@ -137,12 +137,12 @@ fn extract_archive(
     let opened = ctx.open(
         &source,
         args.password.password.as_deref(),
-        ops::OpenPurpose::Read,
+        archive_ops::OpenPurpose::Read,
     )?;
     let mut rar = opened.reader;
-    ops::report_damage(&rar, &mut ctx.diagnostics);
-    ops::report_truncated_catalog(&rar, &mut ctx.diagnostics);
-    let service_truncated = ops::report_truncated_service(&rar, false, &mut ctx.diagnostics) > 0;
+    archive_ops::report_damage(&rar, &mut ctx.diagnostics);
+    archive_ops::report_truncated_catalog(&rar, &mut ctx.diagnostics);
+    let service_truncated = archive_ops::report_truncated_service(&rar, false, &mut ctx.diagnostics) > 0;
     if !args.stdout {
         crate::progress::begin("Extracting", &format!("Extracting from {}", args.archive));
     }
@@ -152,12 +152,12 @@ fn extract_archive(
         if !args.stdout {
             // Official extraction prints the notice twice: once with the
             // opening line and once when it gives up.
-            crate::ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
+            crate::archive_ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
             rar_cli::info!("No files to extract");
         }
         return Err(error::CliError::silent(error::EXIT_WARNING));
     }
-    let extracted = match ops::extract(&mut rar, &request) {
+    let extracted = match archive_ops::extract(&mut rar, &request) {
         Ok(extracted) => extracted,
         Err(error) => {
             if !args.stdout {
@@ -182,7 +182,7 @@ fn extract_archive(
                     })
                     .map(|entry| entry.name().to_string())
                     .collect();
-                crate::ops::start_diagnostics();
+                crate::archive_ops::start_diagnostics();
                 if !crate::output::silent() {
                     for name in names
                         .iter()
@@ -196,9 +196,9 @@ fn extract_archive(
                 }
                 return Err(error::CliError::silent(error::EXIT_WRONG_PASSWORD));
             }
-            if let Some((name, truncated)) = ops::checksum_failure(&error) {
+            if let Some((name, truncated)) = archive_ops::checksum_failure(&error) {
                 if !crate::output::silent() {
-                    crate::ops::start_diagnostics();
+                    crate::archive_ops::start_diagnostics();
                     crate::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
                     if truncated {
                         crate::conout::print_stderr(format_args!("Unexpected end of archive\r\n"));
@@ -223,7 +223,7 @@ fn extract_archive(
             crate::progress::finish("All OK", complete);
         }
         if report.failed_count() > 0 {
-            let code = ops::report_member_failures(
+            let code = archive_ops::report_member_failures(
                 report
                     .failures()
                     .iter()
@@ -233,7 +233,7 @@ fn extract_archive(
         }
         info!("{}", extract_summary(report.written_count(), &request.dest));
         if args.delete_archive && stdin_archive.is_none() {
-            common::delete_archive_set(&args.archive)?;
+            parse::delete_archive_set(&args.archive)?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
             // Every selected member was left untouched: official `Rar.exe
@@ -242,9 +242,9 @@ fn extract_archive(
             // `-f`/`-u` narrowing the set down to nothing.
             return Err(error::CliError::silent(error::EXIT_NO_FILES));
         }
-        ops::refused_link_exit(&report)?;
-        ops::create_refused_exit(&report)?;
-        ops::create_corrected_exit(&report)?;
+        archive_ops::refused_link_exit(&report)?;
+        archive_ops::create_refused_exit(&report)?;
+        archive_ops::create_corrected_exit(&report)?;
         // A damaged header still lets the members extract; the report above
         // already explained why the exit code is 3.
         ctx.finish_read()?;
@@ -265,7 +265,7 @@ fn extract_summary(count: usize, dest: &std::path::Path) -> String {
 /// `-log` for extraction: archive name plus every extracted member (the
 /// requested names, or all members when the selection is empty).
 fn write_extract_logs(
-    misc: &common::MiscSwitches,
+    misc: &parse::MiscSwitches,
     rar: &rar_rs::ArchiveReader,
     args: &ExtractArgs,
     names: &[String],
@@ -289,9 +289,9 @@ fn write_extract_logs(
 /// `ops` helper.
 fn resolve_target(
     args: &ExtractArgs,
-    misc: &common::MiscSwitches,
+    misc: &parse::MiscSwitches,
 ) -> Result<(Vec<String>, std::path::PathBuf), String> {
-    ops::extract_names_and_dest(
+    archive_ops::extract_names_and_dest(
         &args.names,
         misc.list_files.as_deref(),
         args.dest.as_deref(),

@@ -6,7 +6,7 @@
 //! encryption parameters.
 
 use crate::crypto::EncryptionParams;
-use crate::crypto::rar50::{ENCR_KEY_SIZE, ENCR_VERSION_AES256};
+use crate::crypto::rar5::{ENCR_KEY_SIZE, ENCR_VERSION_AES256};
 use crate::error::{RarError, RarResult};
 use crate::vint;
 
@@ -86,12 +86,12 @@ pub(crate) fn build_archive_encrypt_header_block(params: &EncryptionParams) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::rar50::{ENCR_FLAG_CHECKSUM, ENCR_FLAG_HASH_MAC, ENCR_SALT_SIZE};
+    use crate::crypto::rar5::{ENCR_FLAG_CHECKSUM, ENCR_FLAG_HASH_MAC, ENCR_SALT_SIZE};
 
     /// The archive-level encryption header as a raw block:
     /// `[type][flags][version][encr flags][strength][salt][checksum?]`.
     ///
-    /// Moved here from `crypto/rar50.rs`: the body *is* the container
+    /// Moved here from `crypto/rar5.rs`: the body *is* the container
     /// framing, so its tests belong next to the parser that reads it.
     fn archive_encrypt_header(version: u64, flags: u64) -> RawBlock {
         let mut data = Vec::new();
@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn encr_record_tag_matches_the_container_table() {
         assert_eq!(
-            crate::crypto::rar50::EXTRA_FILE_ENCRYPTION,
+            crate::crypto::rar5::EXTRA_FILE_ENCRYPTION,
             crate::format::rar5::EXTRA_FILE_ENCRYPTION
         );
     }

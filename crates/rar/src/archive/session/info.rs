@@ -1,3 +1,5 @@
+//! Read-only archive info and health projections for the private `RarArchive` session.
+
 use super::*;
 
 impl RarArchive {

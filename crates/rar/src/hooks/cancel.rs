@@ -1,3 +1,5 @@
+//! Process-local cancellation token shared by option surfaces and operations.
+
 /// Shared cooperative cancellation flag for long-running archive operations.
 ///
 /// Cloning a token shares the same flag. Options install a token with

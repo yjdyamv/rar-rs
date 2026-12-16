@@ -6,13 +6,13 @@
 
 pub mod attrs;
 pub mod charset;
-pub mod common;
+pub mod parse;
 pub mod conout;
 pub mod error;
 pub mod input;
 pub mod listfile;
 pub mod name_policy;
-pub mod ops;
+pub mod archive_ops;
 pub mod output;
 pub mod password;
 pub mod priority;

@@ -30,7 +30,7 @@
   CRC32；末块携带（hash-key MAC 过的）明文 CRC，并携带完整 extra 记录。
 - **Solid chain（固态链）** — 连续压缩成员共享一个 LZ
   窗口；EncoderState/DecoderState 跨成员保持。单卷与分卷均已支持。
-- **SolidChainState（`archive/transaction/solid.rs`）** — RAR5
+- **SolidChainState（`archive/edit/rar5/solid.rs`）** — RAR5
   外科重写共享的固态链状态与管线：`start(window)` 按链头成员经
   `member_dict_window` 解析出的真实字典建共享 DecoderState/EncoderState（v70 按
   `dict_size_bytes`，非 4-bit 字段），`decode_member`（按成员声明窗口按需
@@ -83,7 +83,7 @@
   `SplitParams` 已并入（2026-09）。零长度成员（空文件经流式 STORE
   路径）也发射文件头（`write_split_member` 的空成员特例）；成员首个 chunk
   落卷前换卷时不置 `DATA_CONTINUES`。
-- **Multi-volume rewrite（`archive/transaction/multivolume.rs`）** — RAR5
+- **Multi-volume rewrite（`archive/edit/rar5/multivolume.rs`）** — RAR5
   分卷重写：保留成员按原压缩载荷在新卷上限处重新切分，固态链重压（`SolidChainState`），`.rev`
   一起 journaled 提交；归档注释（CMT）读出后在重建主头后原样再发射，存活成员的
   "STM" 流记录经 `read_streams_with` 解码后由 `write_stream_record`
@@ -131,7 +131,7 @@
   `[IV][AES-256-CBC 加密头]`；AES
   密钥每归档派生一次并缓存（`archive_header_key`，多卷同
   key），`write_block_header`/locator patch/lock 复用（2026-09）。
-- **MemberEncryption（`crypto/rar50.rs`）** — 写侧每成员加密会话：随机 salt/IV +
+- **MemberEncryption（`crypto/rar5.rs`）** — 写侧每成员加密会话：随机 salt/IV +
   一次 KDF 派生的 `DerivedKeys`；`mac_crc32`/`mac_hash32`/`encrypt`/`key_iv`
   复用同一份密钥（此前每成员派生 3–4 次），STM 服务记录走
   `generate_with_flags(.., ENCR_FLAG_CHECKSUM)`（2026-09）。
@@ -167,7 +167,7 @@
   对）；`extract/open.rs` 只负责把 rel 折算成
   data_offset、条目上限与文件头块解析。
 - **BLAKE2sp / hash-key MAC** — 成员哈希记录（`-htb`）；加密成员的校验和用 hash
-  key MAC 保护（`format/rar5/blake2sp.rs`、`crypto/rar50.rs`）。
+  key MAC 保护（`format/rar5/blake2sp.rs`、`crypto/rar5.rs`）。
 - **Redirect（重定向）** — symlink / hardlink / file-copy 成员（无数据区，仅
   extra 记录）。写侧携带链接自身 mtime（秒 + 非零纳秒进 FILE_TIME
   extra，`RedirectMember::with_mtime` 经 `ArchiveWriter::add_redirect`）；`-ol` 下目录 symlink/junction 也存为
@@ -215,7 +215,7 @@
   （`rar4_host_os`/`rar4_file_attributes`/`rar4_dir_attributes`：Unix 原始
   `st_mode` + host 3，Windows DOS 属性 + host 2；`-ai-` 用默认值）。
 - **ExtractionReport（`format/dispatch/read/members.rs`，经
-  `archive/reader.rs`）** —
+  `archive/facade/reader.rs`）** —
   抽取操作的唯一回报值（2026-09）：`written`（真正写出的文件与创建的链接，按归档序）+
   `skipped`（`-o-` 未动的成员，带目标路径）+
   `refused`（目标逃出目的目录、被安全策略拒绝的链接 ——

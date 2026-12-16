@@ -8,7 +8,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use crate::common;
+use crate::parse;
 use crate::error;
 
 /// One parsed `-log` switch.
@@ -22,7 +22,7 @@ pub(crate) struct LogSpec {
 }
 
 /// Parse the global `--log` values (one per switch occurrence).
-pub(crate) fn specs_from(misc: &common::MiscSwitches) -> Result<Vec<LogSpec>, String> {
+pub(crate) fn specs_from(misc: &parse::MiscSwitches) -> Result<Vec<LogSpec>, String> {
     misc.log_specs.iter().map(|spec| parse_spec(spec)).collect()
 }
 

@@ -1,3 +1,5 @@
+//! Archive creation and append constructors for the private `RarArchive` session.
+
 use super::*;
 
 impl RarArchive {
