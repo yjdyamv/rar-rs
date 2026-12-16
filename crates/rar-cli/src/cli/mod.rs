@@ -4,10 +4,11 @@
 //! internal library target so all binaries share the same implementation and
 //! the modules can be unit-tested directly. It is not a public API.
 
+#[macro_use]
+pub mod conout;
 pub mod archive_ops;
 pub mod attrs;
 pub mod charset;
-pub mod conout;
 pub mod error;
 pub mod input;
 pub mod listfile;
