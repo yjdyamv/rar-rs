@@ -15,7 +15,7 @@ use super::member::{
 };
 use crate::engine::Engine;
 use crate::error::{RarError, RarResult};
-use crate::format::shared::engine::{CountingWriter, CrcReader, SpillGuard};
+use crate::format::dispatch::io_adapters::{CountingWriter, CrcReader, SpillGuard};
 use crate::version::LegacyCodec;
 /// Create one large RAR4 member with bounded memory: compress the source
 /// into a spill file (falling back to STORE when compression does not
@@ -43,7 +43,7 @@ pub(super) fn add_rar4_file_streaming(
     crate::format::rar4::create::ensure_member_size(file_size)?;
     emit_pending_rar4_comment(cx)?;
     if cx.write_ctx().solid.mode {
-        crate::format::shared::write_ops::reset_solid_chain_on_extension_change(cx, name);
+        crate::format::dispatch::write::reset_solid_chain_on_extension_change(cx, name);
     }
 
     let password = cx.password().is_some_and(|pw| !pw.is_empty());

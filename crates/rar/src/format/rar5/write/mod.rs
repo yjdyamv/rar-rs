@@ -3,7 +3,7 @@
 //! [`crate::engine`]); the archive engine owns the state.
 //!
 //! The format-neutral member dispatchers live in
-//! `crate::format::shared::write_ops`. This module tree is RAR5-only:
+//! `crate::format::dispatch::write_ops`. This module tree is RAR5-only:
 //! [`add`] holds the member entry points and extra-record builders, [`emit`]
 //! the block headers and split writers, `stream.rs` the bounded-memory
 //! payload writers, `batch.rs` the parallel wave preparation, `engine.rs`

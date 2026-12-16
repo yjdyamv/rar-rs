@@ -278,7 +278,7 @@ impl RarArchive {
             header[3..5].copy_from_slice(&cleared.to_le_bytes());
             // The header CRC still covers only the fixed 13 bytes (a nested
             // comment carries its own CRC), matching `embed_legacy_main_comment`.
-            let crc = crate::format::shared::checksum::header_crc16(&header[2..13]);
+            let crc = crate::format::dispatch::legacy_checksum::header_crc16(&header[2..13]);
             header[..2].copy_from_slice(&crc.to_le_bytes());
             stream.seek(SeekFrom::Start(offset))?;
             stream.write_all(&header)?;

@@ -243,7 +243,7 @@ pub(crate) fn apply_multivolume_edits(
     // header CRC reflect the new bytes. A caller that only needs the bytes on
     // disk (a set with a missing part cannot be re-scanned) opts out.
     if rescan {
-        crate::format::shared::extract::open::open_read(archive)?;
+        crate::format::dispatch::read::open::open_read(archive)?;
     }
     Ok(EditSummary {
         deleted: 0,
@@ -809,7 +809,7 @@ pub(crate) fn edit_rar4(
     }
     // Re-scan the rewritten archive so the in-memory catalog matches the
     // file and every rebuilt header CRC is validated against the new bytes.
-    crate::format::shared::extract::open::open_read(archive)?;
+    crate::format::dispatch::read::open::open_read(archive)?;
     Ok(EditSummary {
         deleted: deleted_count,
         renamed,

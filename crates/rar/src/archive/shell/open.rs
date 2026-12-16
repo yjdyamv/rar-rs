@@ -5,7 +5,7 @@ impl RarArchive {
     pub fn open(path: impl AsRef<Path>) -> RarResult<Self> {
         let path = path.as_ref();
         let mut archive = Self::new_for_mode(path.to_path_buf(), Mode::Read, None);
-        crate::format::shared::extract::open::open_read(&mut archive)
+        crate::format::dispatch::read::open::open_read(&mut archive)
             .map_err(|error| with_io_path("open", path, error))?;
         Ok(archive)
     }
@@ -18,7 +18,7 @@ impl RarArchive {
             Mode::Read,
             Some(Password::from(password)),
         );
-        crate::format::shared::extract::open::open_read(&mut archive)
+        crate::format::dispatch::read::open::open_read(&mut archive)
             .map_err(|error| with_io_path("open", path, error))?;
         Ok(archive)
     }
@@ -46,13 +46,13 @@ impl RarArchive {
         archive.read_ctx_mut().read_limits.max_kdf_strength = max_kdf_strength;
         let opened = match strategy {
             crate::archive::open_options::ScanStrategy::Full => {
-                crate::format::shared::extract::open::open_read(&mut archive)
+                crate::format::dispatch::read::open::open_read(&mut archive)
             }
             crate::archive::open_options::ScanStrategy::PreferQuickOpen => {
-                crate::format::shared::extract::open::open_read_quick(&mut archive)
+                crate::format::dispatch::read::open::open_read_quick(&mut archive)
             }
             crate::archive::open_options::ScanStrategy::QuickOpenComplete => {
-                crate::format::shared::extract::open::open_read_complete(&mut archive)
+                crate::format::dispatch::read::open::open_read_complete(&mut archive)
             }
         };
         opened.map_err(|error| with_io_path("open", path, error))?;
@@ -80,7 +80,7 @@ impl RarArchive {
             Self::new_for_mode(path.to_path_buf(), Mode::Read, password.map(Password::from));
         archive.cancel = cancel;
         archive.read_ctx_mut().read_limits.max_kdf_strength = max_kdf_strength;
-        crate::format::shared::extract::open::open_read_salvage(&mut archive)
+        crate::format::dispatch::read::open::open_read_salvage(&mut archive)
             .map_err(|error| with_io_path("open", path, error))?;
         Ok(archive)
     }
@@ -211,7 +211,7 @@ impl RarArchive {
             write.append_volume_size = settings.volume_size;
         }
         let appended =
-            crate::format::shared::extract::open::open_read(&mut archive).and_then(|()| {
+            crate::format::dispatch::read::open::open_read(&mut archive).and_then(|()| {
                 crate::archive::create::validate_append_settings(
                     archive.container_version(),
                     &settings,

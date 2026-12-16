@@ -110,7 +110,7 @@ pub(crate) fn decode_entry_to(
 #[cfg(all(test, feature = "parallel"))]
 mod tests {
     use crate::archive::RarArchive;
-    use crate::format::shared::extract::supports_parallel_extract;
+    use crate::format::dispatch::read::supports_parallel_extract;
 
     #[test]
     fn parallel_extraction_covers_both_container_families() {

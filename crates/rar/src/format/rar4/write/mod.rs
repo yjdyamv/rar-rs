@@ -23,8 +23,8 @@ pub(crate) use crate::format::rar4::comment::build_member_comment_block;
 use crate::format::rar4::{
     COMM_HEAD, ENDARC_HEAD, FHD_UNICODE, FILE_HEAD, LONG_BLOCK, MAIN_HEAD, RAR4_METHOD_STORE,
 };
-use crate::format::shared::checksum::header_crc16;
-use crate::format::shared::legacy_time::epoch_to_local_civil;
+use crate::format::dispatch::legacy_checksum::header_crc16;
+use crate::format::dispatch::dos_time::epoch_to_local_civil;
 
 /// Fixed main header size (CRC + type + flags + size + 2 reserved fields).
 const MAIN_HEADER_SIZE: u16 = 13;
@@ -310,7 +310,7 @@ pub(crate) fn encode_file_name(name: &str) -> (Vec<u8>, u16) {
     // at the same decoded position). Derived from WinRAR 6.23's output over a
     // name matrix (ASCII prefixes, GBK characters, mixed high bytes and a
     // surrogate pair).
-    let ansi_name: Vec<u8> = match crate::format::encode_system_ansi(name) {
+    let ansi_name: Vec<u8> = match crate::format::legacy_names::encode_system_ansi(name) {
         Some(ansi) => ansi,
         None => name
             .chars()
@@ -384,8 +384,8 @@ fn encode_flag_byte(modes: &[u8]) -> u8 {
 
 /// Convert a Unix timestamp (seconds since epoch) to the RAR4/RAR13 DOS
 /// time field. The conversion is shared with RAR 1.3/1.4; see
-/// [`crate::format::shared::legacy_time::unix_to_dos_time`].
-pub(crate) use crate::format::shared::legacy_time::unix_to_dos_time;
+/// [`crate::format::dispatch::dos_time::unix_to_dos_time`].
+pub(crate) use crate::format::dispatch::dos_time::unix_to_dos_time;
 
 // ── Extended time field ─────────────────────────────────────────────────────
 
@@ -658,7 +658,7 @@ const DIRECTORY_WINDOW_BITS: u16 = 0x00E0;
 mod tests {
     use super::*;
     use crate::format::rar4::RAR4_METHOD_STORE;
-    use crate::format::shared::legacy_time::local_civil_to_epoch;
+    use crate::format::dispatch::dos_time::local_civil_to_epoch;
 
     #[test]
     fn signature_is_correct_length() {
@@ -779,7 +779,7 @@ mod tests {
         // `caf\xA8\xA6.txt`, CP65001 the raw UTF-8 bytes) and the
         // `?`-substituted form otherwise. `CP_ACP` is locale-dependent, so pin
         // the contract instead of particular bytes.
-        let expected = crate::format::encode_system_ansi(name).unwrap_or_else(|| {
+        let expected = crate::format::legacy_names::encode_system_ansi(name).unwrap_or_else(|| {
             name.chars()
                 .map(|c| if c.is_ascii() { c as u8 } else { b'?' })
                 .collect()

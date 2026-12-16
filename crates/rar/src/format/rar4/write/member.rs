@@ -3,7 +3,7 @@
 //! catalog entry pushed for every emitted member.
 //!
 //! Reached from the format-neutral dispatchers in
-//! `crate::format::shared::write_ops`; compression lives in [`super::encode`],
+//! `crate::format::dispatch::write_ops`; compression lives in [`super::encode`],
 //! emission in [`super::emit`] and the large-member path in [`super::stream`].
 
 use std::borrow::Cow;
@@ -16,7 +16,7 @@ use super::encode::{encode_rar4_member, rar4_member_encrypt};
 use super::stream::add_rar4_file_streaming;
 use crate::engine::{Engine, EntryMetadata, STREAM_COMPRESS_THRESHOLD};
 use crate::error::{RarError, RarResult};
-use crate::format::shared::write_ops::archive_name_from_path;
+use crate::format::dispatch::write::archive_name_from_path;
 use crate::model::FileHeader;
 use crate::version::LegacyCodec;
 /// RAR4 solid-chain bookkeeping for one member: returns whether the
@@ -130,7 +130,7 @@ pub(crate) fn add_file_rar4(
     let file_size = meta.len();
     // Preserve the host's metadata and its encoding in both header and model.
     let attr = crate::platform::rar4_file_attributes(&meta, cx.write_ctx().meta.ignore_attributes);
-    let (mtime, full_mtime_ns) = crate::format::shared::write_ops::mtime_secs_nanos(&meta);
+    let (mtime, full_mtime_ns) = crate::format::dispatch::write::mtime_secs_nanos(&meta);
     let name = match arcname {
         Some(s) => s.to_string(),
         None => archive_name_from_path(path)?,
@@ -278,7 +278,7 @@ fn embed_legacy_main_comment(cx: &mut dyn Engine) -> RarResult<()> {
     header[5..7].copy_from_slice(&head_size.to_le_bytes());
     // The header CRC of a comment-carrying main header still covers only the
     // fixed 13 bytes (the nested block carries its own CRC).
-    let crc = crate::format::shared::checksum::header_crc16(&header[2..]);
+    let crc = crate::format::dispatch::legacy_checksum::header_crc16(&header[2..]);
     header[..2].copy_from_slice(&crc.to_le_bytes());
 
     let stream = cx.stream_mut()?;
@@ -593,10 +593,10 @@ pub(crate) fn add_rar4_data(
     // (0x30 = store, 0x31–0x35 = m1–m5); `packed` is what the write
     // pipeline emits; `file_size` is always the original size.
     if cx.write_ctx().solid.mode {
-        crate::format::shared::write_ops::reset_solid_chain_on_extension_change(cx, &name);
+        crate::format::dispatch::write::reset_solid_chain_on_extension_change(cx, &name);
     }
     let (packed, method) = if !rar4_solid_never_stores(cx, level)
-        && crate::format::shared::write_ops::whole_member_is_incompressible(&data, level)
+        && crate::format::dispatch::write::whole_member_is_incompressible(&data, level)
     {
         // Random-data members would only build an O(input) token
         // vector: store them (the RAR5 path stores them too). A RAR29

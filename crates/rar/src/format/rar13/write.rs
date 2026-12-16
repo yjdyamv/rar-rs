@@ -34,7 +34,7 @@ use super::{
 use crate::codec::legacy::rar15::encoder::{EncodeOptions, Unpack15Encoder};
 use crate::engine::{Engine, EntryMetadata, LegacySolidEncoder, STREAM_COMPRESS_THRESHOLD};
 use crate::error::{RarError, RarResult};
-use crate::format::shared::engine::{CountingWriter, SpillGuard};
+use crate::format::dispatch::io_adapters::{CountingWriter, SpillGuard};
 use crate::model::DataChunk;
 
 /// The RAR 1.4 encoder policy for a compression level, mirroring the
@@ -255,7 +255,7 @@ pub(crate) fn add_rar13_data(
 
     let unpacked = data.len() as u64;
     let is_directory = name.ends_with('/');
-    let file_time = crate::format::shared::legacy_time::unix_to_dos_time(mtime);
+    let file_time = crate::format::dispatch::dos_time::unix_to_dos_time(mtime);
     if is_directory {
         let member = MemberHeader {
             name: &name,
@@ -271,9 +271,9 @@ pub(crate) fn add_rar13_data(
         return write_rar13_member(cx, &member, &[]);
     }
 
-    let file_crc = crate::format::shared::checksum::rolling_sum_u16(&data);
+    let file_crc = crate::format::dispatch::legacy_checksum::rolling_sum_u16(&data);
     let store_incompressible = !cx.write_ctx().solid.mode
-        && crate::format::shared::write_ops::whole_member_is_incompressible(&data, level);
+        && crate::format::dispatch::write::whole_member_is_incompressible(&data, level);
     let (payload, method) = if level == 0 || data.is_empty() || store_incompressible {
         (data, METHOD_STORE)
     } else if cx.write_ctx().solid.mode {
@@ -355,7 +355,7 @@ fn add_rar13_file_streaming(
     cx.check_cancel()?;
     super::create::ensure_member_size(file_size)?;
     emit_rar13_main_header(cx)?;
-    let file_time = crate::format::shared::legacy_time::unix_to_dos_time(mtime);
+    let file_time = crate::format::dispatch::dos_time::unix_to_dos_time(mtime);
 
     // Pass 1: the whole-member checksum, which the file header needs
     // before the payload can be copied.
@@ -847,10 +847,10 @@ pub(crate) fn add_file_rar13(
     }
     let file_size = meta.len();
     super::create::ensure_member_size(file_size)?;
-    let (mtime, _) = crate::format::shared::write_ops::mtime_secs_nanos(&meta);
+    let (mtime, _) = crate::format::dispatch::write::mtime_secs_nanos(&meta);
     let name = match arcname {
         Some(name) => name.to_string(),
-        None => crate::format::shared::write_ops::archive_name_from_path(path)?,
+        None => crate::format::dispatch::write::archive_name_from_path(path)?,
     };
     let name = name.replace('\\', "/");
     // `Unpack15` is a whole-member codec, so a large member cannot be

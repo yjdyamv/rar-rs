@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::engine::Engine;
 use crate::error::{RarError, RarResult};
-use crate::format::shared::entry_ext::{
+use crate::format::dispatch::entry_view::{
     REDIR_FILE_COPY, REDIR_HARDLINK, REDIR_UNIX_SYMLINK, REDIR_WINDOWS_JUNCTION,
     REDIR_WINDOWS_SYMLINK, RedirectSpec,
 };
@@ -206,14 +206,14 @@ pub(crate) fn apply_member_times(
     // RAR5 regular members default to the Unix epoch when no time record
     // exists (like WinRAR); link redirects without one stay untouched.
     if plan.set_mtime
-        && crate::format::shared::entry_ext::file_header_has_mtime(hdr)
-        && let Some(mtime) = crate::format::shared::entry_ext::file_header_modified_time(hdr)
+        && crate::format::dispatch::entry_view::file_header_has_mtime(hdr)
+        && let Some(mtime) = crate::format::dispatch::entry_view::file_header_modified_time(hdr)
     {
         times = times.set_modified(mtime);
         any = true;
     }
     if plan.set_access_time
-        && let Some(accessed) = crate::format::shared::entry_ext::file_header_accessed_time(hdr)
+        && let Some(accessed) = crate::format::dispatch::entry_view::file_header_accessed_time(hdr)
     {
         times = times.set_accessed(accessed);
         any = true;
@@ -536,7 +536,7 @@ pub(crate) fn extract_redirection(
             let target_name = plan
                 .strip_path_prefix
                 .as_deref()
-                .map(crate::format::shared::extract::members::strip_prefix_shape)
+                .map(crate::format::dispatch::read::members::strip_prefix_shape)
                 .and_then(|prefix| {
                     (!prefix.is_empty()).then(|| {
                         redir

@@ -214,7 +214,7 @@
   目录位）。RAR4 的宿主与属性字段也走这里
   （`rar4_host_os`/`rar4_file_attributes`/`rar4_dir_attributes`：Unix 原始
   `st_mode` + host 3，Windows DOS 属性 + host 2；`-ai-` 用默认值）。
-- **ExtractionReport（`format/shared/extract/members.rs`，经
+- **ExtractionReport（`format/dispatch/read/members.rs`，经
   `archive/reader.rs`）** —
   抽取操作的唯一回报值（2026-09）：`written`（真正写出的文件与创建的链接，按归档序）+
   `skipped`（`-o-` 未动的成员，带目标路径）+

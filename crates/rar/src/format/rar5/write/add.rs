@@ -2,7 +2,7 @@
 //! `-ts`/`-ow` extra-record builders and the redirect writer.
 //!
 //! The format-neutral dispatchers live in
-//! `crate::format::shared::write_ops`; emission lives in [`super::emit`].
+//! `crate::format::dispatch::write_ops`; emission lives in [`super::emit`].
 
 mod filters;
 pub(super) mod meta;
@@ -27,15 +27,15 @@ use crate::format::rar5::headers::{
 use crate::format::rar5::{
     COMP_METHOD_STORE, FILE_FLAG_CRC32, FILE_FLAG_DIRECTORY, FILE_FLAG_TIME_UNIX, level_to_method,
 };
-use crate::format::shared::entry_ext::{REDIR_HARDLINK, REDIR_WINDOWS_JUNCTION};
-use crate::format::shared::write_ops::archive_name_from_path;
+use crate::format::dispatch::entry_view::{REDIR_HARDLINK, REDIR_WINDOWS_JUNCTION};
+use crate::format::dispatch::write::archive_name_from_path;
 use crate::model::FileHeader;
 
 use filters::{solid_dict_params, try_auto_filters, try_solid_filters};
 use meta::{mtime_record, owner_extra_for, rar5_time_fields, time_extra_for, unix_time_secs_u32};
 
 /// RAR5 filesystem-file member writer (the neutral dispatcher lives in
-/// `format::shared::write_ops`).
+/// `format::dispatch::write`).
 /// Worker budget for preparing one member.
 ///
 /// A build without the `parallel` feature has no pool, so it always asks for
@@ -165,7 +165,7 @@ pub(crate) fn add_file_rar5(
         )));
     }
     let file_size = meta.len();
-    let (mtime, mtime_ns) = crate::format::shared::write_ops::mtime_secs_nanos(&meta);
+    let (mtime, mtime_ns) = crate::format::dispatch::write::mtime_secs_nanos(&meta);
     let time_extra = time_extra_for(cx, &meta, path, mtime, mtime_ns);
     let owner_extra = owner_extra_for(cx, &meta);
 
@@ -203,7 +203,7 @@ pub(crate) fn add_file_rar5(
         // STORE is written by streaming the file directly: bounded
         // memory regardless of file size. Encrypted STORE is encrypted
         // on the fly with a chained CBC state (also bounded memory).
-        crate::format::shared::write_ops::reset_solid_chain(cx);
+        crate::format::dispatch::write::reset_solid_chain(cx);
         let cancel = cx.cancel_token();
         let (plain_crc, plain_blake) = hash_file(
             path,
@@ -236,7 +236,7 @@ pub(crate) fn add_file_rar5(
         // The streaming path also applies the `-se` extension reset;
         // run it before clamping so a fresh chain head keeps its own
         // dictionary (the later call inside is then a no-op).
-        crate::format::shared::write_ops::reset_solid_chain_on_extension_change(cx, &name);
+        crate::format::dispatch::write::reset_solid_chain_on_extension_change(cx, &name);
         let (dsl, dict_bytes) = solid_dict_params(cx, dsl, dict_bytes);
         return super::stream::add_file_streaming(
             cx,
@@ -298,7 +298,7 @@ pub(crate) fn add_file_rar5(
     };
 
     // WinRAR `-se`: reset the solid statistics when the extension changes.
-    crate::format::shared::write_ops::reset_solid_chain_on_extension_change(cx, &name);
+    crate::format::dispatch::write::reset_solid_chain_on_extension_change(cx, &name);
     let (dsl, dict_bytes) = solid_dict_params(cx, dsl, dict_bytes);
     let chain_solid = cx.begin_solid_member();
     let threads = member_threads(cx);
@@ -336,7 +336,7 @@ pub(crate) fn add_file_rar5(
         && (filtered.len() as u64) < file_size
     {
         if !solid_mode {
-            crate::format::shared::write_ops::reset_solid_chain(cx);
+            crate::format::dispatch::write::reset_solid_chain(cx);
         }
         fields.write_bytes(cx, &filtered, method, dsl, dict_bytes, chain_solid)?;
         super::stream::write_member_streams(cx, path)?;
@@ -419,7 +419,7 @@ pub(crate) fn add_file_rar5(
 
     if packed.len() as u64 >= file_size && !chain_compresses {
         // Compression is a net loss: fall back to streaming STORE.
-        crate::format::shared::write_ops::reset_solid_chain(cx);
+        crate::format::dispatch::write::reset_solid_chain(cx);
         let (plan, encr) = fields.stored_plan(&*cx, dict_bytes);
         super::stream::write_store_member(cx, path, plan, encr.as_ref())?;
         super::stream::write_member_streams(cx, path)?;
@@ -432,7 +432,7 @@ pub(crate) fn add_file_rar5(
     // Non-solid members use an independent LZ window: drop the
     // encoder state so the next member starts fresh.
     if !cx.write_ctx().solid.mode {
-        crate::format::shared::write_ops::reset_solid_chain(cx);
+        crate::format::dispatch::write::reset_solid_chain(cx);
     }
 
     cx.report_progress(file_size, file_size);
@@ -507,7 +507,7 @@ pub(crate) fn add_redirect_with_time(
             "add_redirect requires an archive being written",
         ));
     }
-    crate::format::shared::write_ops::reset_solid_chain(cx);
+    crate::format::dispatch::write::reset_solid_chain(cx);
     // A junction is a directory redirect; WinRAR flags it as one and drops the
     // (meaningless) CRC32, while a file symlink / hardlink keeps the CRC32.
     let is_directory = redir_type == REDIR_WINDOWS_JUNCTION;
@@ -577,7 +577,7 @@ pub(crate) fn add_redirect_with_time(
 
 /// Write one RAR5 directory header (FILE_HEAD with the directory flag).
 /// Shared by the neutral `add_directory_only` / `add_directory`
-/// dispatchers in `format::shared::write_ops`.
+/// dispatchers in `format::dispatch::write`.
 pub(crate) fn write_rar5_dir_entry(
     cx: &mut dyn Engine,
     name: &str,
@@ -633,7 +633,7 @@ pub(crate) fn write_rar5_dir_entry(
 }
 
 /// RAR5 raw-bytes member writer (the neutral `add_bytes` dispatcher
-/// lives in `format::shared::write_ops`).
+/// lives in `format::dispatch::write`).
 pub(crate) fn add_bytes_rar5(
     cx: &mut dyn Engine,
     arcname: &str,
@@ -667,7 +667,7 @@ pub(crate) fn add_bytes_rar5(
     let method = level_to_method(compression_level);
     cx.report_progress(0, data.len() as u64);
     if method == COMP_METHOD_STORE || sample_is_incompressible(data, method) {
-        crate::format::shared::write_ops::reset_solid_chain(cx);
+        crate::format::dispatch::write::reset_solid_chain(cx);
         fields.write_bytes_stored(cx, data, None)?;
     } else {
         let (dsl, dict_bytes) = dict_params_for(
@@ -679,7 +679,7 @@ pub(crate) fn add_bytes_rar5(
             DICT_BASE_FLOOR,
         );
         // WinRAR `-se`: reset the solid statistics when the extension changes.
-        crate::format::shared::write_ops::reset_solid_chain_on_extension_change(cx, &name);
+        crate::format::dispatch::write::reset_solid_chain_on_extension_change(cx, &name);
         let (dsl, dict_bytes) = solid_dict_params(cx, dsl, dict_bytes);
         let chain_solid = cx.write_ctx().solid.mode && cx.write_ctx().solid.encoder_state.is_some();
         if cx.write_ctx().solid.mode {
@@ -710,7 +710,7 @@ pub(crate) fn add_bytes_rar5(
             },
         )?;
         if packed.len() >= data.len() {
-            crate::format::shared::write_ops::reset_solid_chain(cx);
+            crate::format::dispatch::write::reset_solid_chain(cx);
             fields.write_bytes_stored(cx, data, None)?;
         } else {
             fields.write_bytes(cx, &packed, method, dsl, dict_bytes, chain_solid)?;

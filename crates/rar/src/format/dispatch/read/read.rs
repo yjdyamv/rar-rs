@@ -17,8 +17,8 @@ pub(crate) fn read_entry_at(
             "entry index is outside the current catalog",
         ));
     }
-    crate::format::shared::extract::members::validate_entry_limits(cx, target_idx, spec)?;
-    crate::format::shared::extract::decode_entry_at(cx, target_idx, spec)
+    crate::format::dispatch::read::members::validate_entry_limits(cx, target_idx, spec)?;
+    crate::format::dispatch::read::decode_entry_at(cx, target_idx, spec)
 }
 
 /// Stream an entry selected by its archive-order catalog index.
@@ -33,5 +33,5 @@ pub(crate) fn copy_entry_to_index(
             "entry index is outside the current catalog",
         ));
     }
-    crate::format::shared::extract::decode_entry_to(cx, target_idx, writer, spec)
+    crate::format::dispatch::read::decode_entry_to(cx, target_idx, writer, spec)
 }

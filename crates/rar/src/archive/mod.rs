@@ -8,7 +8,7 @@
 //!
 //! This module is intentionally a thin seam. Read/decode lives in
 //! `crate::format::rar5::extract` and `crate::format::rar4`, the write
-//! pipeline in `crate::format::shared` + `crate::format::{rar5,rar4}::write`,
+//! pipeline in `crate::format::dispatch` + `crate::format::{rar5,rar4}::write`,
 //! create/append finalization in `crate::archive::create`, and surgical
 //! edit transactions (delete/rename/comment/recovery) in
 //! `crate::archive::transaction`.
@@ -44,7 +44,7 @@ pub(crate) use crate::engine::{
 pub(crate) use crate::engine::BatchEntry;
 pub use crate::engine::discover_volumes;
 pub use crate::engine::{Checksum, EntryKind, EntryMetadata, RawTimes, StreamInfo};
-pub use crate::format::shared::extract::{ExtractionFailure, ExtractionReport};
+pub use crate::format::dispatch::read::{ExtractionFailure, ExtractionReport};
 pub(crate) use crate::fs::volume::{
     volume_base_of, volume_path, volume_path_padded, volume_path_rar4,
 };

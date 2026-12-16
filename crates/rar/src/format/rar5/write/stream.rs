@@ -18,7 +18,7 @@ use crate::engine::EntryMetadata;
 use crate::engine::MemberPlan;
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::{COMP_METHOD_STORE, FILE_FLAG_CRC32, FILE_FLAG_TIME_UNIX};
-use crate::format::shared::engine::{CountingWriter, CrcSink, ProgressWriter, SpillGuard};
+use crate::format::dispatch::io_adapters::{CountingWriter, CrcSink, ProgressWriter, SpillGuard};
 use crate::model::{DataChunk, FileHeader};
 use crate::options::FilterMode;
 
@@ -401,7 +401,7 @@ pub(super) fn add_file_streaming(
     // This is what makes >64 KiB match distances (WinRAR `-mcl`
     // long range search) work for large files.
     // WinRAR `-se`: reset the solid statistics when the extension changes.
-    crate::format::shared::write_ops::reset_solid_chain_on_extension_change(cx, name);
+    crate::format::dispatch::write::reset_solid_chain_on_extension_change(cx, name);
 
     // Automatic delta and x86 (E8/E8E9) filters for large members: the
     // scanners pick candidates from the head sample, and each candidate
@@ -572,7 +572,7 @@ pub(super) fn add_file_streaming(
     let x86_used = x86_filter_type.is_some();
     ensure_compatible_stream_filters(delta_used, x86_used)?;
     if delta_used || x86_used {
-        crate::format::shared::write_ops::reset_solid_chain(cx);
+        crate::format::dispatch::write::reset_solid_chain(cx);
     }
 
     let chain_solid = cx.begin_solid_member();
@@ -825,7 +825,7 @@ pub(super) fn add_file_streaming(
 
     if packed_size >= file_size {
         // Compression is a net loss: fall back to streaming STORE.
-        crate::format::shared::write_ops::reset_solid_chain(cx);
+        crate::format::dispatch::write::reset_solid_chain(cx);
         let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
             cx.password(),
             cx.kdf_strength(),
@@ -894,7 +894,7 @@ pub(super) fn add_file_streaming(
     // filtered member is also standalone (its window holds transformed
     // bytes, which must never seed the next solid member).
     if !cx.write_ctx().solid.mode || delta_used || x86_used {
-        crate::format::shared::write_ops::reset_solid_chain(cx);
+        crate::format::dispatch::write::reset_solid_chain(cx);
     }
     cx.report_progress(file_size, file_size);
     Ok(())

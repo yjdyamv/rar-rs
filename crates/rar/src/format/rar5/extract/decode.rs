@@ -13,7 +13,7 @@ use crate::codec::lzss_huff::DecoderState;
 use crate::engine::DecryptedPayload;
 use crate::engine::Engine;
 use crate::error::{RarError, RarResult};
-use crate::format::shared::stream_mut;
+use crate::format::dispatch::stream_mut;
 /// Write sink that computes CRC32 and optional BLAKE2sp over streamed
 /// output.
 struct IntegritySink<'a> {
@@ -330,7 +330,7 @@ fn prepare_member(
     idx: usize,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<bool> {
-    crate::format::shared::extract::members::validate_entry_limits(cx, idx, spec)?;
+    crate::format::dispatch::read::members::validate_entry_limits(cx, idx, spec)?;
     let _ = member_dict_window(cx, idx, spec)?; // enforces the -mdx cap
     let header = &cx.entries()[idx].header;
     if header.packed_size != 0 || header.unpacked_size != 0 {

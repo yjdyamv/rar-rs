@@ -38,7 +38,7 @@ pub(crate) fn prepare_rar4_file_member(
 ) -> RarResult<Rar4PreparedMember> {
     let meta = fs::metadata(path)?;
     let file_size = meta.len();
-    let (mtime, full_mtime_ns) = crate::format::shared::write_ops::mtime_secs_nanos(&meta);
+    let (mtime, full_mtime_ns) = crate::format::dispatch::write::mtime_secs_nanos(&meta);
     let mtime_ns = if precision_seconds { 0 } else { full_mtime_ns };
     let attr = crate::platform::rar4_file_attributes(&meta, ignore_attributes);
     let (ctime, atime) = crate::format::rar4::write::member_extra_times(
@@ -54,7 +54,7 @@ pub(crate) fn prepare_rar4_file_member(
     let file_crc = crate::crc32::crc32(&data);
 
     let (packed, method) =
-        if crate::format::shared::write_ops::whole_member_is_incompressible(&data, level) {
+        if crate::format::dispatch::write::whole_member_is_incompressible(&data, level) {
             (data, crate::format::rar4::RAR4_METHOD_STORE)
         } else if (1..=5).contains(&level) && codec != LegacyCodec::Rar29 {
             let packed = encode_legacy_codec_member(&data, level, codec, threads)?;
@@ -101,7 +101,7 @@ pub(crate) fn add_batch_parallel_rar4(
     entries: &[BatchEntry<'_>],
 ) -> RarResult<()> {
     use rayon::prelude::*;
-    crate::format::shared::write_ops::progress_set_batch_total(cx, entries)?;
+    crate::format::dispatch::write::progress_set_batch_total(cx, entries)?;
     let mut i = 0usize;
     while i < entries.len() {
         cx.check_cancel()?;
@@ -184,7 +184,7 @@ pub(crate) fn add_batch_parallel_rar4(
         }
         if i < entries.len() {
             cx.set_progress_member(i);
-            crate::format::shared::write_ops::add_batch_entry_sequential(cx, &entries[i])?;
+            crate::format::dispatch::write::add_batch_entry_sequential(cx, &entries[i])?;
             i += 1;
         }
     }

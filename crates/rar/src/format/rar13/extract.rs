@@ -6,7 +6,7 @@ use std::io::{Seek, SeekFrom};
 use super::{LHD_SPLIT_AFTER, LHD_SPLIT_BEFORE, MHD_SOLID, archive_comment, parse_volume};
 use crate::engine::Engine;
 use crate::error::{RarError, RarResult};
-use crate::format::shared::split::{SplitMerge, SplitMergeError};
+use crate::format::dispatch::split_member::{SplitMerge, SplitMergeError};
 
 /// Map the shared merge error to the RAR 1.3/1.4 texts.
 fn map_rar13_split_error(error: SplitMergeError) -> RarError {

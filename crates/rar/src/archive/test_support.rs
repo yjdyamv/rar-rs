@@ -1,7 +1,7 @@
 //! In-crate test helpers on the engine.
 //!
 //! These used to be `#[cfg(test)] pub fn` on `RarArchive` inside
-//! `format/shared/extract/read.rs` and `format/shared/write_ops.rs`. They
+//! `format/dispatch/read/read.rs` and `format/dispatch/write/mod.rs`. They
 //! are engine-side test support — the public surface reads through
 //! [`ArchiveReader`](crate::ArchiveReader) and writes through
 //! [`ArchiveWriter`](crate::ArchiveWriter) — and the archive tests call
@@ -57,7 +57,7 @@ impl RarArchive {
             .position(|e| e.name() == name)
             .ok_or_else(|| RarError::member_not_found(name.to_string()))?;
         let spec = crate::options::DecodeSpec::from_extract_options(&opts);
-        crate::format::shared::extract::read::read_entry_at(self, target_idx, &spec)
+        crate::format::dispatch::read::read::read_entry_at(self, target_idx, &spec)
     }
 
     /// Test the integrity of every member (like `rar t`): each member is
@@ -75,7 +75,7 @@ impl RarArchive {
                 continue;
             }
             checked += 1;
-            if crate::format::shared::extract::read::read_entry_at(
+            if crate::format::dispatch::read::read::read_entry_at(
                 self,
                 index,
                 &crate::options::DecodeSpec::default(),

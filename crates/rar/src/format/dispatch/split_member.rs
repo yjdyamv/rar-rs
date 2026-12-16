@@ -9,7 +9,7 @@
 //! [`SplitMergeError`] to its own message.
 
 use crate::engine::EntryMetadata;
-use crate::format::shared::extract::MAX_MEMBER_CHUNKS;
+use crate::format::dispatch::read::MAX_MEMBER_CHUNKS;
 
 /// Why a fragment could not be merged.
 #[derive(Debug, PartialEq, Eq)]

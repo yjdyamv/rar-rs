@@ -196,7 +196,7 @@ pub(crate) fn repack_solid_archive(
             // The catalog stores legacy DOS times as local-civil seconds;
             // the writer re-packs from a Unix instant.
             let mtime = if entry.header.format_version == 4 {
-                crate::format::shared::legacy_time::local_civil_to_epoch(entry.header.mtime)
+                crate::format::dispatch::dos_time::local_civil_to_epoch(entry.header.mtime)
             } else {
                 entry.header.mtime
             };
@@ -328,7 +328,7 @@ pub(crate) fn repack_solid_archive(
             install_durable(&tmp_path, &archive.path)?;
             summary.deleted = deleted_count;
             summary.renamed = renamed;
-            crate::format::shared::extract::open::open_read(archive)?;
+            crate::format::dispatch::read::open::open_read(archive)?;
             Ok(summary)
         }
         Err(error) => {
@@ -485,7 +485,7 @@ pub(crate) fn repack_multivolume_archive(
             .map(|(_, comment)| comment.clone())
             .unwrap_or_else(|| entry.header.comment.clone());
         let mtime = if entry.header.format_version == 4 {
-            crate::format::shared::legacy_time::local_civil_to_epoch(entry.header.mtime)
+            crate::format::dispatch::dos_time::local_civil_to_epoch(entry.header.mtime)
         } else {
             entry.header.mtime
         };
@@ -552,7 +552,7 @@ pub(crate) fn repack_multivolume_archive(
                         &crate::options::DecodeSpec::default(),
                     )?
                 } else {
-                    crate::format::shared::extract::read::read_entry_at(
+                    crate::format::dispatch::read::read::read_entry_at(
                         archive,
                         member.index,
                         &crate::options::DecodeSpec::default(),
@@ -613,7 +613,7 @@ pub(crate) fn repack_multivolume_archive(
                 if staged.entries[index].is_dir() {
                     continue;
                 }
-                crate::format::shared::extract::read::read_entry_at(
+                crate::format::dispatch::read::read::read_entry_at(
                     &mut staged,
                     index,
                     &crate::options::DecodeSpec::default(),
@@ -690,7 +690,7 @@ pub(crate) fn repack_multivolume_archive(
         }
         archive.path = finals[0].clone();
         archive.volume_paths = finals;
-        crate::format::shared::extract::open::open_read(archive)?;
+        crate::format::dispatch::read::open::open_read(archive)?;
         Ok(EditSummary {
             deleted: deleted_count,
             renamed,

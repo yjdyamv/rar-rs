@@ -16,7 +16,7 @@ use crate::format::rar5::{
 };
 #[cfg(test)]
 use crate::format::rar5::{BLOCK_TYPE_FILE_HEADER, BLOCK_TYPE_SERVICE_HEADER};
-use crate::format::shared::entry_ext::RedirectSpec;
+use crate::format::dispatch::entry_view::RedirectSpec;
 use crate::vint;
 
 /// Read one block header and verify its CRC32.
@@ -228,7 +228,7 @@ impl BlockCursor {
             return Ok(Some(meta));
         }
         if meta.raw.data_size > 0
-            && !crate::format::shared::seek_past_data_area(reader, meta.data_end, self.file_len)?
+            && !crate::format::dispatch::seek_past_data_area(reader, meta.data_end, self.file_len)?
         {
             self.done = true;
         }

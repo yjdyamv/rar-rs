@@ -20,8 +20,8 @@ mod read;
 pub(crate) mod write;
 use crate::engine::EntryMetadata;
 use crate::error::{RarError, RarResult};
-use crate::format::decode_system_ansi;
-use crate::format::shared::split::{SplitMerge, SplitMergeError};
+use crate::format::legacy_names::decode_system_ansi;
+use crate::format::dispatch::split_member::{SplitMerge, SplitMergeError};
 use crate::model::{DataChunk, FileHeader};
 use crate::options::MAX_METADATA_BYTES;
 pub(crate) use envelope::{EnvelopePolicy, Rar4Block, read_block, resync_block};
@@ -884,8 +884,8 @@ pub(crate) fn decode_file_name(raw: &[u8], flags: u16) -> String {
 
 /// Convert a RAR4 MS-DOS date/time (10/6/6 packed fields) to a Unix
 /// timestamp. The conversion is shared with RAR 1.3/1.4; see
-/// [`crate::format::shared::legacy_time::dos_time_to_unix`].
-pub(crate) use crate::format::shared::legacy_time::dos_time_to_unix;
+/// [`crate::format::dispatch::dos_time::dos_time_to_unix`].
+pub(crate) use crate::format::dispatch::dos_time::dos_time_to_unix;
 
 /// Whether a RAR4 member's payload uses the STORE method.
 pub(crate) fn is_stored(comp_method: u8) -> bool {

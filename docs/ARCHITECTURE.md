@@ -161,23 +161,24 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
   `payload.rs`（MemberDecoder）、`blake2sp.rs`（标量 + AVX2／SSE2／NEON
   内核）、`extract/` （读路径
   `open`/`solid`/`decode`/`verify`；`members`/`dest`/`read` 在
-  `format/shared/extract/`）、`write/{mod,add,emit,stream,batch,engine, filter_policy,layout}`。
+  `format/dispatch/read/`）、`write/{mod,add,emit,stream,batch,engine, filter_policy,layout}`。
 - `format/rar4/` — 内部：老容器族。`envelope.rs` 是块信封与 `-hp`
   头解密的**唯一读取器**；另有扫描 /
   头解析、解码门面。写侧按角色分文件：`write/{mod,member, emit,encode,stream,batch,cbc}`（与
   `format/rar5/write/` 同形）。
 - `format/rar13/` — 内部：DOS 时代 `RE~^` 容器。读取（旧命名分卷拼装）与创建
   （单卷 + `.rar/.rNN` 分卷、solid / 注释 / `-p`）。
-- `format/shared/` — 内部：跨格式读写。读编排（`extract/`：`open`/`members`/
+- `format/dispatch/` — 内部：跨格式派发与适配。读编排（`read/`：`open`/`members`/
   `dest`/`read` + 每操作唯一 family match，并行抽取仅 RAR5）、跨卷分片合并
-  （`split.rs`）、legacy 时间换算（`legacy_time.rs`；civil 原语在
-  `crate::civil_time`，经 `crate::internal::time` 门面使用）、跨族校验和（`checksum.rs`：RAR13 文件头与 RAR4 分卷片段共用的
-  16 位滚动和）、通用 writer 适配器（`engine.rs`）、流访问（`stream.rs`）、
-  格式中性成员写门面（`write_ops.rs`：`add*` 分发 + solid 链重置）。
+  （`split_member.rs`）、legacy 时间换算（`dos_time.rs`；civil 原语在
+  `crate::civil_time`，经 `crate::internal::time` 门面使用）、跨族校验和（`legacy_checksum.rs`：RAR13 文件头与 RAR4 分卷片段共用的
+  16 位滚动和）、通用 writer 适配器（`io_adapters.rs`）、流访问（`stream_access.rs`）、
+  格式中性成员写门面（`write/mod.rs`：`add*` 分发 + solid 链重置）、
+  格式侧条目视图（`entry_view.rs`）。
 
-`format/shared` 不是“与格式无关”，而是**派发与适配层**：跨族的 family
-match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
-的概念（redirect、STM/ADS、并行抽取、blake2 校验）经 `entry_ext` 与 `extract/*`
+`format/dispatch` 不是“与格式无关”，而是**派发与适配层**：跨族的 family
+match（`read/mod.rs`、`write/mod.rs`）集中在这里，RAR5-only
+的概念（redirect、STM/ADS、并行抽取、blake2 校验）经 `entry_view` 与 `read/*`
 适配。
 
 **多成员抽取的两个 owner。** 单次读取/抽取的策略由 `options/spec.rs` 的
@@ -241,7 +242,7 @@ match（`extract/mod.rs`、`write_ops.rs`）集中在这里，RAR5-only
 - `engine`/`codec`/`crypto`/`fs`/`model`/`options`/`detect`/`version` 等
   `format` 之下的层不得反向命名 `format`；
 - `format` 的族模块之间不互相取值（`checksum`、DOS 时间、`max_packed_bytes`
-  等跨族原语在 `format/shared`）；
+  等跨族原语在 `format/dispatch`）；
 - 角色门面（reader/writer/editor）不得命名
   `format`/`codec`/`crypto`/`recovery`，需要时经 `archive/ops.rs`
   的方法接缝转发；

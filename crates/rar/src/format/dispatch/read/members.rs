@@ -755,7 +755,7 @@ pub(crate) fn extract_indices(
 /// Make the catalog extractable from by replacing a quick-open catalog with
 /// the fully scanned one (which also carries the STM service records).
 fn prepare_extraction(cx: &mut dyn Engine) -> RarResult<()> {
-    crate::format::shared::extract::ensure_full_catalog(cx)
+    crate::format::dispatch::read::ensure_full_catalog(cx)
 }
 
 /// Extract one entry by its archive-order catalog index and return the path.
@@ -929,7 +929,7 @@ pub(crate) fn resolve_dest_path_with(
         let base = safe_name.rsplit('/').next().unwrap_or(&safe_name);
         (dest_dir.join(base), corrected)
     } else {
-        crate::format::shared::extract::dest::safe_dest_path_with_correction(
+        crate::format::dispatch::read::dest::safe_dest_path_with_correction(
             dest_dir,
             &member_name,
             options.safe_paths,
@@ -982,7 +982,7 @@ pub(crate) fn resolve_dest_path_with(
         match fs::metadata(&dest_path) {
             Ok(meta) => {
                 let newer = match (
-                    crate::format::shared::entry_ext::file_header_modified_time(&entry.header),
+                    crate::format::dispatch::entry_view::file_header_modified_time(&entry.header),
                     meta.modified().ok(),
                 ) {
                     (Some(archived), Some(dest_time)) => archived > dest_time,
@@ -1119,7 +1119,7 @@ fn resolve_member_target(
         // itself; the archived mode must not be applied to the caller's
         // directory.
         if dest_path.as_path() != dest_dir {
-            crate::format::shared::extract::dest::apply_member_attributes(
+            crate::format::dispatch::read::dest::apply_member_attributes(
                 &entry.header,
                 &dest_path,
                 plan,
@@ -1130,11 +1130,11 @@ fn resolve_member_target(
 
     // RAR5 redirect records (symlinks, hardlinks, file copies): the entry
     // carries no data, only the target reference. `-ol-` skips them entirely.
-    if let Some(redir) = crate::format::shared::entry_ext::redirect_of(entry) {
+    if let Some(redir) = crate::format::dispatch::entry_view::redirect_of(entry) {
         if plan.skip_links {
             return Ok(MemberTarget::Done(MemberOutcome::Ignored(dest_path)));
         }
-        return match crate::format::shared::extract::dest::extract_redirection(
+        return match crate::format::dispatch::read::dest::extract_redirection(
             dest_dir, &dest_path, &redir, plan,
         )? {
             Some(path) => Ok(MemberTarget::Done(MemberOutcome::Written {
@@ -1204,7 +1204,7 @@ fn extract_entry(
     let member_total = entry.header.unpacked_size;
     let materialized = materialize_member_file(&dest_path, keep_broken, |file| {
         let mut counted = MemberByteCounter::new(file, bytes, idx, member_total);
-        crate::format::shared::extract::decode_entry_to(cx, idx, &mut counted, &plan.decode)
+        crate::format::dispatch::read::decode_entry_to(cx, idx, &mut counted, &plan.decode)
             .map(|_| ())
     });
     if let Err(error) = materialized {
@@ -1240,14 +1240,14 @@ fn post_process_member(
 ) -> RarResult<()> {
     // Restore mtime (best-effort), including the nanosecond fraction
     // from the FILE_TIME extra record when present.
-    if crate::format::shared::entry_ext::file_header_has_mtime(&entry.header) {
-        crate::format::shared::extract::dest::apply_member_times(&entry.header, dest_path, plan);
+    if crate::format::dispatch::entry_view::file_header_has_mtime(&entry.header) {
+        crate::format::dispatch::read::dest::apply_member_times(&entry.header, dest_path, plan);
     }
     // Restore NTFS alternate data streams attached to this member
     // (no-op on non-Windows, like the reference extractor).
-    crate::format::shared::extract::dest::extract_member_streams(cx, idx, dest_path, &plan.decode)?;
-    crate::format::shared::extract::dest::propagate_member_mark_of_the_web(cx, dest_path, plan);
-    crate::format::shared::extract::dest::apply_member_attributes(&entry.header, dest_path, plan);
+    crate::format::dispatch::read::dest::extract_member_streams(cx, idx, dest_path, &plan.decode)?;
+    crate::format::dispatch::read::dest::propagate_member_mark_of_the_web(cx, dest_path, plan);
+    crate::format::dispatch::read::dest::apply_member_attributes(&entry.header, dest_path, plan);
     Ok(())
 }
 
@@ -1532,7 +1532,7 @@ fn pool_plan<'a>(
     count: usize,
     members: impl Iterator<Item = (usize, &'a crate::model::FileHeader)>,
 ) -> Option<PoolPlan> {
-    if !crate::format::shared::extract::supports_parallel_extract(cx)
+    if !crate::format::dispatch::read::supports_parallel_extract(cx)
         || count < PARALLEL_MIN_MEMBERS
         || cx.progress_handle().is_some()
         || spec.hooks.has_progress()

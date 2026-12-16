@@ -29,8 +29,8 @@ impl RarArchive {
         &mut self,
         indices: &[usize],
         spec: &DecodeSpec,
-    ) -> RarResult<Option<crate::format::shared::extract::members::VerifyBatch>> {
-        crate::format::shared::extract::members::verify_members_parallel(self, indices, spec)
+    ) -> RarResult<Option<crate::format::dispatch::read::members::VerifyBatch>> {
+        crate::format::dispatch::read::members::verify_members_parallel(self, indices, spec)
     }
 }
 
@@ -38,7 +38,7 @@ impl RarArchive {
     /// Make sure a quick-open catalog is completed before resolving member
     /// identities for extraction.
     pub(crate) fn ensure_extraction_catalog(&mut self) -> RarResult<()> {
-        crate::format::shared::extract::ensure_full_catalog(self)
+        crate::format::dispatch::read::ensure_full_catalog(self)
     }
 
     /// Read an entry selected by its archive-order catalog index.
@@ -47,7 +47,7 @@ impl RarArchive {
         target_idx: usize,
         spec: &DecodeSpec,
     ) -> RarResult<Vec<u8>> {
-        crate::format::shared::extract::read::read_entry_at(self, target_idx, spec)
+        crate::format::dispatch::read::read::read_entry_at(self, target_idx, spec)
     }
 
     /// Stream an entry selected by its archive-order catalog index.
@@ -57,7 +57,7 @@ impl RarArchive {
         writer: &mut dyn Write,
         spec: &DecodeSpec,
     ) -> RarResult<u64> {
-        crate::format::shared::extract::read::copy_entry_to_index(self, target_idx, writer, spec)
+        crate::format::dispatch::read::read::copy_entry_to_index(self, target_idx, writer, spec)
     }
 
     /// Extract every member, returning what was written and what the
@@ -67,7 +67,7 @@ impl RarArchive {
         dest_dir: impl AsRef<Path>,
         opts: crate::options::ExtractOptions,
     ) -> RarResult<ExtractionReport> {
-        crate::format::shared::extract::members::extract_all(self, dest_dir, opts)
+        crate::format::dispatch::read::members::extract_all(self, dest_dir, opts)
     }
 
     /// Extract the listed archive-order indices under one extraction run.
@@ -78,7 +78,7 @@ impl RarArchive {
         opts: crate::options::ExtractOptions,
     ) -> RarResult<ExtractionReport> {
         let plan = ExtractPlan::new(&opts);
-        crate::format::shared::extract::members::extract_indices(self, indices, dest_dir, &plan)
+        crate::format::dispatch::read::members::extract_indices(self, indices, dest_dir, &plan)
     }
 
     /// Extract one member selected by its archive-order catalog index.
@@ -89,7 +89,7 @@ impl RarArchive {
         opts: crate::options::ExtractOptions,
     ) -> RarResult<PathBuf> {
         let plan = ExtractPlan::new(&opts);
-        crate::format::shared::extract::members::extract_entry_at(self, idx, dest_dir, &plan)
+        crate::format::dispatch::read::members::extract_entry_at(self, idx, dest_dir, &plan)
     }
 
     /// Whether the archive's headers are encrypted (`-hp`).
@@ -98,7 +98,7 @@ impl RarArchive {
     /// main-header flag, RAR5 from the leading plaintext `ENCR` block. Reading
     /// it is a pure in-memory lookup.
     pub(crate) fn headers_encrypted(&self) -> bool {
-        crate::format::shared::extract::open::probe_header_encryption(self)
+        crate::format::dispatch::read::open::probe_header_encryption(self)
     }
 
     /// Run one single-member add and advance the progress slot afterwards.
@@ -125,7 +125,7 @@ impl RarArchive {
     /// family.
     pub(crate) fn add_bytes(&mut self, arcname: &str, data: &[u8], level: u8) -> RarResult<()> {
         self.with_single_member_progress_slot(|archive| {
-            crate::format::shared::write_ops::add_bytes(archive, arcname, data, level)
+            crate::format::dispatch::write::add_bytes(archive, arcname, data, level)
         })
     }
 
@@ -137,7 +137,7 @@ impl RarArchive {
         compression_level: u8,
     ) -> RarResult<()> {
         self.with_single_member_progress_slot(|archive| {
-            crate::format::shared::write_ops::add_path(archive, path, compression_level)
+            crate::format::dispatch::write::add_path(archive, path, compression_level)
         })
     }
 
@@ -149,20 +149,20 @@ impl RarArchive {
         compression_level: u8,
     ) -> RarResult<()> {
         self.with_single_member_progress_slot(|archive| {
-            crate::format::shared::write_ops::add_path_as(archive, path, arcname, compression_level)
+            crate::format::dispatch::write::add_path_as(archive, path, arcname, compression_level)
         })
     }
 
     /// Add a directory entry without recursing into its children.
     pub(crate) fn add_directory(&mut self, path: impl AsRef<Path>, arcname: &str) -> RarResult<()> {
         self.with_single_member_progress_slot(|archive| {
-            crate::format::shared::write_ops::add_directory(archive, path, arcname)
+            crate::format::dispatch::write::add_directory(archive, path, arcname)
         })
     }
 
     /// Add a whole batch of entries, preserving archive order.
     pub(crate) fn add_batch(&mut self, entries: &[BatchEntry<'_>]) -> RarResult<()> {
-        let result = crate::format::shared::write_ops::add_batch(self, entries);
+        let result = crate::format::dispatch::write::add_batch(self, entries);
         // The batch loop leaves the counter on the last member; the next
         // single add (a redirect, `-si`) owns the slot after the batch.
         if self.progress.is_some() {

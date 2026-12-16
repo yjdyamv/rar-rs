@@ -19,7 +19,7 @@ use crate::engine::{BatchPrepareCtx, PreparedEntry};
 use crate::error::RarError;
 use crate::error::RarResult;
 use crate::format::rar5::{COMP_METHOD_STORE, level_to_method};
-use crate::format::shared::write_ops::archive_name_from_path;
+use crate::format::dispatch::write::archive_name_from_path;
 use crate::hooks::ProgressHandle;
 use crate::parallel::BatchWorkerGuard;
 use crate::parallel::{PARALLEL_COMPRESS_MAX_MEMBER, PARALLEL_COMPRESS_WAVE_BUDGET};
@@ -47,14 +47,14 @@ fn member_mt_min_len(threads: usize, wave_len: usize) -> Option<usize> {
 /// RAR5 pooled batch writer.
 ///
 /// The eligibility gate and the format dispatch live in
-/// `shared::write_ops::add_batch_parallel`; this writes one wave at a time once
+/// `dispatch::write::add_batch_parallel`; this writes one wave at a time once
 /// that decided to. `add_batch_parallel_rar4` is its RAR4 sibling, so the two
 /// pooled writers share the suffix and the plain name belongs to the gate.
 pub(crate) fn add_batch_parallel_rar5(
     cx: &mut dyn Engine,
     entries: &[BatchEntry<'_>],
 ) -> RarResult<()> {
-    crate::format::shared::write_ops::progress_set_batch_total(cx, entries)?;
+    crate::format::dispatch::write::progress_set_batch_total(cx, entries)?;
     let progress = cx.progress_handle();
     let mut i = 0usize;
     while i < entries.len() {
@@ -111,7 +111,7 @@ pub(crate) fn add_batch_parallel_rar5(
                 let _ = (path, name, level, size);
             }
             cx.set_progress_member(i);
-            crate::format::shared::write_ops::add_batch_entry_sequential(cx, &entries[i])?;
+            crate::format::dispatch::write::add_batch_entry_sequential(cx, &entries[i])?;
             i += 1;
         }
     }
@@ -500,7 +500,7 @@ fn prepare_file_entry(
         )));
     }
     let file_size = meta.len();
-    let (mtime, mtime_ns) = crate::format::shared::write_ops::mtime_secs_nanos(&meta);
+    let (mtime, mtime_ns) = crate::format::dispatch::write::mtime_secs_nanos(&meta);
     let time_extra = time_extra_cfg(
         ctx.save_ctime,
         ctx.save_atime,

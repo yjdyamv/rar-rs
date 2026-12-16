@@ -3,7 +3,7 @@
 //!
 //! Everything a legacy archive needs to be listed or extracted lives here;
 //! the family-neutral orchestration is in
-//! [`crate::format::shared::extract`].
+//! [`crate::format::dispatch::extract`].
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -12,8 +12,8 @@ use super::{LegacyDecoder, MemberDecodeOptions, Rar4VolumeScan};
 use crate::detect::RAR4_SIGNATURE;
 use crate::engine::Engine;
 use crate::error::{RarError, RarResult};
-use crate::format::shared::extract::{MAX_CATALOG_ENTRIES, check_entry_cap};
-use crate::format::shared::stream_mut;
+use crate::format::dispatch::read::{MAX_CATALOG_ENTRIES, check_entry_cap};
+use crate::format::dispatch::stream_mut;
 use crate::model::FileHeader;
 use crate::version::LegacyCodec;
 
@@ -208,7 +208,7 @@ pub(crate) fn rar4_decode_solid_through(
 
     let mut target = Vec::new();
     for i in start_from..=target_idx {
-        crate::format::shared::extract::members::validate_entry_limits(cx, i, spec)?;
+        crate::format::dispatch::read::members::validate_entry_limits(cx, i, spec)?;
         let entry = cx.entries()[i].clone();
         if entry.is_dir() {
             continue;
@@ -271,7 +271,7 @@ pub(crate) fn decode_rar4_at(
     idx: usize,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<Vec<u8>> {
-    crate::format::shared::extract::members::validate_entry_limits(cx, idx, spec)?;
+    crate::format::dispatch::read::members::validate_entry_limits(cx, idx, spec)?;
     let hdr = cx.entries()[idx].header.clone();
     if is_rar4_solid_member(cx, idx) {
         let chain_start = rar4_find_chain_start(cx, idx);
@@ -298,7 +298,7 @@ pub(crate) fn decode_rar4_to(
     writer: &mut dyn Write,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<u64> {
-    crate::format::shared::extract::members::validate_entry_limits(cx, idx, spec)?;
+    crate::format::dispatch::read::members::validate_entry_limits(cx, idx, spec)?;
     let hdr = cx.entries()[idx].header.clone();
     if is_rar4_solid_member(cx, idx) {
         let chain_start = rar4_find_chain_start(cx, idx);
@@ -376,7 +376,7 @@ fn rar4_decode_member(
 /// (same rule the codec-level errors follow via `read::map_codec_error`).
 fn rar4_verify_crc(hdr: &FileHeader, data: &[u8]) -> RarResult<()> {
     let actual = if hdr.uses_rar13_checksum() {
-        u32::from(crate::format::shared::checksum::rolling_sum_u16(data))
+        u32::from(crate::format::dispatch::legacy_checksum::rolling_sum_u16(data))
     } else {
         super::member_crc(data)
     };

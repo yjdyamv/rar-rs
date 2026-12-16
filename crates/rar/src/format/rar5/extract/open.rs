@@ -13,7 +13,7 @@ use crate::format::rar5::{
     BLOCK_TYPE_ENCRYPT_HEADER, BLOCK_TYPE_END_ARCHIVE, BLOCK_TYPE_FILE_HEADER,
     BLOCK_TYPE_SERVICE_HEADER, MAX_METADATA_BYTES, RAR5_SIGNATURE,
 };
-use crate::format::shared::extract::{
+use crate::format::dispatch::read::{
     MAX_CATALOG_ENTRIES, MAX_MEMBER_CHUNKS, check_chunk_cap, check_entry_cap,
 };
 use crate::model::{DataChunk, FileHeader};
@@ -340,7 +340,7 @@ impl CatalogBuilder {
             }
 
             if raw.data_size > 0
-                && !crate::format::shared::seek_past_data_area(stream, meta.data_end, volume_len)?
+                && !crate::format::dispatch::seek_past_data_area(stream, meta.data_end, volume_len)?
             {
                 // The declared data area runs past the file: the member's
                 // payload was cut, which WinRAR reports as a truncated
@@ -544,7 +544,7 @@ fn try_quick_open_entries(cx: &mut dyn Engine) -> RarResult<bool> {
     // which sits behind the ENCR block when headers are encrypted.
     let qo_abs = main_start.saturating_add(qo_rel);
     let stream = cx.stream_mut()?;
-    let file_len = crate::format::shared::stream_len(stream)?;
+    let file_len = crate::format::dispatch::stream_len(stream)?;
     stream.seek(SeekFrom::Start(qo_abs))?;
     // A corrupt QO block (bad CRC, malformed header) must fall back to
     // the full scan like a corrupt payload does; only I/O errors
@@ -706,7 +706,7 @@ fn detect_qo_truncation(cx: &mut dyn Engine) -> RarResult<Option<String>> {
             return Ok(None);
         };
         let qo_abs = base.saturating_add(rel);
-        let len = crate::format::shared::stream_len(stream)?;
+        let len = crate::format::dispatch::stream_len(stream)?;
         if qo_abs >= len {
             return Ok(None);
         }
@@ -830,7 +830,7 @@ fn rebuild_catalog_capped(
         // it). Declared data areas are bounded against the real file: a
         // hostile vint size can exceed the filesystem's maximum offset,
         // where the skip seek fails on Linux instead of hitting EOF.
-        let volume_len = crate::format::shared::stream_len(cx.stream_mut()?)?;
+        let volume_len = crate::format::dispatch::stream_len(cx.stream_mut()?)?;
         let password = cx.password().map(str::to_owned);
         let cancel_token = cx.cancel_token();
         let cancel = cancel_token

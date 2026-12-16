@@ -1123,7 +1123,7 @@ use std::io::Write;
 pub fn insert_legacy_volume_recovery_record(path: impl AsRef<Path>, percent: u8) -> RarResult<()> {
     let path = path.as_ref();
     use crate::format::rar4::{ENDARC_HEAD, MHD_RECOVERY};
-    use crate::format::shared::checksum::header_crc16;
+    use crate::format::dispatch::legacy_checksum::header_crc16;
 
     let mut bytes = std::fs::read(path)?;
     // Signature is 7 bytes; a RAR4 main header is the fixed 13-byte block.
@@ -1181,7 +1181,7 @@ pub fn insert_legacy_volume_recovery_record(path: impl AsRef<Path>, percent: u8)
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |since| {
-            crate::format::shared::legacy_time::unix_to_dos_time(since.as_secs() as u32)
+            crate::format::dispatch::dos_time::unix_to_dos_time(since.as_secs() as u32)
         });
     let record = crate::recovery::legacy_rr::build_legacy_recovery_block_with_time(
         prefix,

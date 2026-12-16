@@ -15,7 +15,7 @@ use std::io::{Read, Seek, SeekFrom};
 use crate::detect::RAR13_SIGNATURE;
 use crate::engine::EntryMetadata;
 use crate::error::{RarError, RarResult};
-use crate::format::shared::extract::{MAX_CATALOG_ENTRIES, check_entry_cap};
+use crate::format::dispatch::read::{MAX_CATALOG_ENTRIES, check_entry_cap};
 use crate::model::{DataChunk, FileHeader};
 
 /// Main header flag: always set (the reference writer stamps `0x80`).
@@ -62,7 +62,7 @@ pub(crate) struct Volume {
 fn decode_name(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_string(),
-        Err(_) => crate::format::decode_system_ansi(bytes)
+        Err(_) => crate::format::legacy_names::decode_system_ansi(bytes)
             .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned()),
     }
 }
@@ -138,7 +138,7 @@ pub(crate) fn parse_volume(
             unpacked_size: u64::from(unp_size),
             packed_size: u64::from(pack_size),
             attributes: u64::from(file_attr),
-            mtime: crate::format::shared::legacy_time::dos_time_to_unix(file_time),
+            mtime: crate::format::dispatch::dos_time::dos_time_to_unix(file_time),
             crc32_val: Some(u32::from(file_crc)),
             comp_method: method.wrapping_sub(METHOD_STORE),
             comp_solid: lhd_flags & LHD_SOLID != 0,

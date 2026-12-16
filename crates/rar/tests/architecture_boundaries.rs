@@ -49,7 +49,7 @@ fn rar40_does_not_import_models_from_rar50_headers() {
 }
 
 /// The RAR5 read/write paths are self-contained: family dispatching lives in
-/// `format::shared::extract`, so no RAR5 source may reach into the legacy
+/// `format::dispatch::read`, so no RAR5 source may reach into the legacy
 /// families (the reverse direction is pinned by
 /// `rar40_does_not_import_models_from_rar50_headers`).
 #[test]

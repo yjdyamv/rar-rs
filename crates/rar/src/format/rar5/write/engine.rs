@@ -1,7 +1,7 @@
 //! RAR5 payload emission: the encrypted/plaintext stream selector and the
 //! arbitrary-range AES-256-CBC emitter used for byte-exact multi-volume
 //! splits. Counting/progress/CRC adapters are format-neutral and live in
-//! [`crate::format::shared::engine`].
+//! [`crate::format::dispatch::engine`].
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};

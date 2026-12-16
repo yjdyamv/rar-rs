@@ -86,7 +86,7 @@ impl RarArchive {
             return Ok(None);
         };
         let name = main.parsed.original_name.unwrap_or_default();
-        let Some(time) = crate::format::shared::entry_ext::unix_time(secs, ns) else {
+        let Some(time) = crate::format::dispatch::entry_view::unix_time(secs, ns) else {
             return Ok(None);
         };
         Ok((!name.is_empty()).then_some(super::ArchiveOrigin { name, time }))

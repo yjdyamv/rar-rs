@@ -19,7 +19,7 @@ use std::io::{Read, Seek};
 
 use crate::error::{RarError, RarResult};
 use crate::format::rar4::{COMM_HEAD, LONG_BLOCK, NEWSUB_HEAD};
-use crate::format::shared::checksum::header_crc16;
+use crate::format::dispatch::legacy_checksum::header_crc16;
 
 /// Header byte count of the legacy comment block (RAR 1.5/2.x): a nested
 /// `0x75` header with no name, whose payload follows immediately. It sits
