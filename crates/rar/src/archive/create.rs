@@ -280,7 +280,7 @@ impl RarArchive {
         let rec_count = if let Some(count) = self.recovery_volumes_count {
             count as usize
         } else if let Some(percent) = self.recovery_volumes_percent {
-            crate::recovery::rev50::plan_recovery_volume_count(nd, percent as u64)?
+            crate::recovery::volumes::rar5::plan_recovery_volume_count(nd, percent as u64)?
         } else if let Some((rec, data)) = self.write_ctx().output.recovery_ratio {
             // A deferred multi-volume append carries the set's old ratio: scale
             // it to the new data-volume count (full protection stays full; a
@@ -296,7 +296,7 @@ impl RarArchive {
         let staged: Vec<PathBuf> = (1..=nd)
             .map(|n| self.rar4_staged_volume_path(parent, tmp_base, n))
             .collect();
-        crate::recovery::rev50::build_recovery_volumes_for_set(&staged, rec_count)
+        crate::recovery::volumes::rar5::build_recovery_volumes_for_set(&staged, rec_count)
     }
 
     // ── Signature ──────────────────────────────────────────────────────────
@@ -493,7 +493,7 @@ fn recovery_install_paths(
         return Ok(Vec::new());
     }
     let names =
-        crate::recovery::rev3::canonical_recovery_names(final_base, revs, Some(part_width))?;
+        crate::recovery::volumes::rar4::canonical_recovery_names(final_base, revs, Some(part_width))?;
     Ok(revs
         .iter()
         .zip(names)

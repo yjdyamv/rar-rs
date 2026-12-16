@@ -25,7 +25,7 @@ libarchive RAR5 reader (BSD-2-Clause)
 
 rars (Apache-2.0)
   Ported from https://github.com/bitplane/rars at revision `c08a17b`: the RAR5
-  recovery-record codec (recovery/rar50/), BLAKE2sp (format/rar5/blake2sp.rs),
+  recovery-record codec (recovery/inline/rar5/), BLAKE2sp (format/rar5/blake2sp.rs),
   the RAR5 key-derivation and hash-key MAC patterns (crypto/rar50.rs), the x86
   filter scan (codec/primitives/filters.rs), the BT4 match finder
   (codec/primitives/match_finder.rs), the optimal parse and block splitter, the

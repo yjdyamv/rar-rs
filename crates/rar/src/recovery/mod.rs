@@ -1,24 +1,27 @@
 //! Recovery-record and recovery-volume support.
 //!
-//! RAR5 uses the 16-bit inline `RR` records (`rar50`) and the REV5 `.rev`
-//! container (`rev50`); the legacy RAR 1.5–4.x family uses NEWSUB `RR`
-//! records (`legacy`) and the GF(2^8) parity `.rev` files (`rev3`).
+//! RAR5 uses the 16-bit inline `RR` records (`inline/rar5`) and the REV5
+//! `.rev` container (`volumes/rar5`); the legacy RAR 1.5–4.x family uses
+//! NEWSUB `RR` records (`inline/rar4`) and the GF(2^8) parity `.rev` files
+//! (`volumes/rar4`).
 
 // Same rule as `format`: the tree is `pub(crate)` (ADR 0007 retired the
 // `raw` feature); a few wire-level helpers have no in-tree caller.
 
-pub mod inline;
-mod legacy;
-pub use legacy::DamagedSector;
+pub(crate) mod inline;
+pub(crate) mod parity;
+pub(crate) mod volumes;
+
+pub use inline::rar4::DamagedSector;
 #[cfg(test)]
-pub(crate) use legacy::{repair_legacy_archive_path, repair_legacy_archive_path_with_password};
+pub(crate) use inline::rar4::{repair_legacy_archive_path, repair_legacy_archive_path_with_password};
 
 /// Legacy recovery-record helpers (crate-internal): the RAR4 creation
 /// path (`archive/create.rs`) builds NEWSUB blocks through here, and the
 /// RAR4 edit path (`archive/rar4_edit/`) scans for an existing record
 /// to strip and rebuild.
 pub(crate) mod legacy_rr {
-    pub(crate) use super::legacy::{
+    pub(crate) use super::inline::rar4::{
         build_legacy_recovery_block, build_legacy_recovery_block_with_time, recovery_sector_count,
         scan_protect_file,
     };
@@ -26,14 +29,10 @@ pub(crate) mod legacy_rr {
     // goes through the password-aware file variant); the RAR4 edit tests
     // still use them to assert a record is present.
     #[cfg(test)]
-    pub(crate) use super::legacy::{
+    pub(crate) use super::inline::rar4::{
         build_legacy_protect_head_block, scan_protect, scan_protect_with_password,
     };
 }
-pub(crate) mod parity;
-pub mod rar50;
-pub(crate) mod rev3;
-pub mod rev50;
 
 use std::io::Read;
 use std::path::Path;
@@ -42,11 +41,11 @@ use crate::detect::{ArchiveFamily, SFX_SCAN_LIMIT, find_archive_start};
 use crate::error::{RarError, RarResult};
 use crate::options::{CancelToken, Hooks, Password};
 
-impl From<rar50::Error> for RarError {
-    fn from(e: rar50::Error) -> Self {
+impl From<inline::rar5::Error> for RarError {
+    fn from(e: inline::rar5::Error) -> Self {
         match e {
-            rar50::Error::Cancelled => RarError::Cancelled,
-            rar50::Error::NoRecoveryRecord => RarError::no_recovery_record(e.to_string()),
+            inline::rar5::Error::Cancelled => RarError::Cancelled,
+            inline::rar5::Error::NoRecoveryRecord => RarError::no_recovery_record(e.to_string()),
             other => RarError::Format(other.to_string()),
         }
     }
@@ -201,7 +200,7 @@ impl RepairReport {
 /// returned unchanged. Only RAR5 bytes are handled — use [`repair_archive`]
 /// for a path so RAR4/RAR5 can be dispatched automatically.
 pub fn repair_archive_bytes(input: &[u8]) -> RarResult<Vec<u8>> {
-    rar50::repair_inline_recovery_archive(input).map_err(RarError::from)
+    inline::rar5::repair_inline_recovery_archive(input).map_err(RarError::from)
 }
 
 /// Repair a damaged archive on disk (like `rar r`), automatically dispatching
@@ -231,7 +230,7 @@ pub fn repair_archive_with(
     let mut progress = options.progress_callback();
     match family {
         ArchiveFamily::Rar15To40 => {
-            let legacy = legacy::repair_legacy_archive_path_with_control(
+            let legacy = inline::rar4::repair_legacy_archive_path_with_control(
                 src,
                 dst,
                 options.password_str(),
@@ -260,7 +259,7 @@ pub fn repair_archive_with(
                     e
                 }
             })?;
-            let (repaired, record_truncated) = rar50::repair_inline_recovery_archive_path(
+            let (repaired, record_truncated) = inline::rar5::repair_inline_recovery_archive_path(
                 &mut input,
                 &mut output,
                 cancel,
@@ -313,7 +312,7 @@ pub fn rebuild_missing_volumes_with(
     let cancel_token = options.cancel_token();
     let cancel = cancel_token.as_ref().map(CancelToken::as_atomic);
     let mut progress = options.progress_callback();
-    rev50::rebuild_missing_volumes_with(first_volume.as_ref(), cancel, Some(&mut progress))
+    volumes::rar5::rebuild_missing_volumes_with(first_volume.as_ref(), cancel, Some(&mut progress))
 }
 
 /// Read just enough of `path` to identify its container family.

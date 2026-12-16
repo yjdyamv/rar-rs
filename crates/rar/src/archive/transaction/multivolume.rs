@@ -61,7 +61,7 @@ impl crate::format::rar5::payload::ChunkReader for VolumeReaders {
 fn rev_params_from_file(path: &Path) -> RarResult<(u32, u32)> {
     let data = std::fs::read(path)?;
     if data.len() < 8 + 4 + 4 + 1 + 2 + 2 + 2 + 4
-        || &data[..8] != crate::recovery::rev50::REV5_SIGNATURE
+        || &data[..8] != crate::recovery::volumes::rar5::REV5_SIGNATURE
     {
         return Err(RarError::format(format!(
             "{}: not a RAR5 recovery volume",
@@ -576,7 +576,7 @@ impl RarArchive {
                 let staged_data: Vec<PathBuf> =
                     install.iter().map(|(staged, _)| staged.clone()).collect();
                 let rec_count = (rec_count as usize).min(staged_data.len());
-                let written = crate::recovery::rev50::build_recovery_volumes_for_set(
+                let written = crate::recovery::volumes::rar5::build_recovery_volumes_for_set(
                     &staged_data,
                     rec_count,
                 )?;
@@ -594,7 +594,7 @@ impl RarArchive {
                 base,
                 false,
                 &keep,
-                &crate::recovery::rev3::rev_name_belongs_to_set,
+                &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
             );
             crate::fs::atomic::commit_files(parent, base, &install, &retire)?;
             self.volume_paths = final_volumes;

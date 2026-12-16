@@ -595,8 +595,8 @@ fn recovery_volumes_roundtrip_and_repair() {
         .collect();
     padded.insert(missing, payload.to_vec());
 
-    let gf = crate::recovery::rar50::shared_gf16();
-    let matrix = crate::recovery::rar50::make_encoder_matrix(padded.len(), 1).unwrap();
+    let gf = crate::recovery::inline::rar5::shared_gf16();
+    let matrix = crate::recovery::inline::rar5::make_encoder_matrix(padded.len(), 1).unwrap();
     let mut rebuilt = vec![0u8; maxlen];
     let denom = matrix[0][missing];
     for off in (0..maxlen).step_by(2) {
@@ -706,7 +706,7 @@ fn recovery_record_roundtrip_and_repair() {
     for pos in [100usize, 200, 300] {
         damaged[pos] ^= 0xFF;
     }
-    let repaired = crate::recovery::rar50::repair_inline_recovery_archive(&damaged).unwrap();
+    let repaired = crate::recovery::inline::rar5::repair_inline_recovery_archive(&damaged).unwrap();
     assert_eq!(repaired, raw, "repair must restore the original bytes");
     std::fs::remove_file(&path).ok();
 }
@@ -758,7 +758,7 @@ fn recovery_record_relocates_damaged_shards_from_twin_file_blocks() {
     for byte in damaged.iter_mut().take(s2 + gc).skip(s1) {
         *byte ^= 0xFF;
     }
-    let repaired = crate::recovery::rar50::repair_inline_recovery_archive(&damaged).unwrap();
+    let repaired = crate::recovery::inline::rar5::repair_inline_recovery_archive(&damaged).unwrap();
     assert_eq!(
         repaired, raw,
         "relocated repair must restore the original bytes"
@@ -803,7 +803,7 @@ fn recovery_record_refuses_damage_without_twin_or_parity_capacity() {
         *byte ^= 0xFF;
     }
     assert!(
-        crate::recovery::rar50::repair_inline_recovery_archive(&damaged).is_err(),
+        crate::recovery::inline::rar5::repair_inline_recovery_archive(&damaged).is_err(),
         "repair must refuse damage beyond parity capacity without a twin"
     );
     std::fs::remove_file(&path).ok();

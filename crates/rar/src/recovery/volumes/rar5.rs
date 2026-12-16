@@ -5,7 +5,7 @@
 //! recovery record (WinRAR's `-rv` switch). Each `.rev` file protects the
 //! whole volume set; up to `NR` missing/corrupt volumes can be rebuilt.
 
-use super::rar50::encode_parity_shards;
+use crate::recovery::inline::rar5::encode_parity_shards;
 use crate::error::{RarError, RarResult};
 use crate::io::read_up_to;
 use std::fs;
@@ -36,7 +36,7 @@ const REV5_HEADER_SLACK: u64 = 64;
 const CHUNK: u64 = 1024 * 1024;
 
 /// Refuse non-RAR5 volume sets: legacy RAR 1.5–4.x sets are dispatched to
-/// [`crate::recovery::rev3`] before this check runs, so anything still
+/// [`crate::recovery::volumes::rar4`] before this check runs, so anything still
 /// reaching it (e.g. a RAR 1.3/1.4 `RE~^` set) is unsupported here.
 fn ensure_rar5_volume_set(first_volume: &Path) -> RarResult<()> {
     let mut head = [0u8; 8];
@@ -303,11 +303,11 @@ fn rebuild_missing_volumes_chunked(
     mut progress: Option<&mut dyn FnMut(u64, u64)>,
     chunk: u64,
 ) -> RarResult<Vec<PathBuf>> {
-    use crate::recovery::rar50::reconstruct_data_shards;
+    use crate::recovery::inline::rar5::reconstruct_data_shards;
 
     // Legacy RAR 1.5–4.x sets use their own recovery-volume codec.
-    if crate::recovery::rev3::is_legacy_rev_set(first_volume)? {
-        return crate::recovery::rev3::rebuild_missing_volumes(first_volume, cancel, progress);
+    if crate::recovery::volumes::rar4::is_legacy_rev_set(first_volume)? {
+        return crate::recovery::volumes::rar4::rebuild_missing_volumes(first_volume, cancel, progress);
     }
 
     ensure_rar5_volume_set(first_volume)?;
@@ -596,8 +596,8 @@ fn build_recovery_volumes_for_set_chunked(
         return Ok(Vec::new());
     }
     // Legacy RAR 1.5–4.x sets use their own recovery-volume codec.
-    if crate::recovery::rev3::is_legacy_rev_set(&volume_paths[0])? {
-        return crate::recovery::rev3::build_recovery_volumes_for_set(volume_paths, rec_count);
+    if crate::recovery::volumes::rar4::is_legacy_rev_set(&volume_paths[0])? {
+        return crate::recovery::volumes::rar4::build_recovery_volumes_for_set(volume_paths, rec_count);
     }
     ensure_rar5_volume_set(&volume_paths[0])?;
     if nd > 65535 {

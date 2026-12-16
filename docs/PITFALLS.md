@@ -623,7 +623,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   字节盐）。两个容易改错的地方：暂存文件名是**计数器 + `create_new`**
   （`.name.N.tmp`，O_EXCL），可预测是有意的——预置同名文件/链接只会让调用失败并进位，
   换成随机名反而不利于崩溃后找回；恢复记录的 8 字节 nonce 也是**故意确定**的
-  （`crc64` of 首个 parity 分片，`recovery/rar50/encode.rs` 两处），官方用
+  （`crc64` of 首个 parity 分片，`recovery/inline/rar5/encode.rs` 两处），官方用
   `CryptGenRandom` 但 repair 会忽略该字段，写随机值只会让 `-rr` 输出不可复现。
   另外 `ThreadRng` 文档说明"fork 后不会自动重播种"：本库不在 `fork`
   后继续用同一个 `ThreadRng`（没有 fork 的服务端用法），若将来引入必须显式
@@ -973,7 +973,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   钉住，是照抄的模板；其余模块**清一个、钉一个**。
 - **算术用 `checked_*`/`saturating_*`**：来自文件头或用户 `-md` 的值不要裸
   `+ - * <<`；`block_start += 258`、`1usize << log`、`file_pow2 * 2`
-  都是这样来的。`recovery/legacy.rs` 第 238 行
+  都是这样来的。`recovery/inline/rar4.rs` 第 238 行
   `usize::try_from(..).unwrap_or(usize::MAX)` 是范例。
 - **32 位回归测试**：能在 64 位也成立的断言就别 `cfg`
   掉（`format/rar5/write/layout.rs` 的 multi-GiB 测试是无条件的）；只有 64
@@ -984,7 +984,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `(x & MASK) as u8`、`.min(u32::MAX) as u32`）。加 `#![deny]`
   前先清到零；热循环里的有界转换就地写
   `#[allow(clippy::cast_possible_truncation)] // 原因`。
-- **「解析成 `usize` 再 `ok()?`」同样是宽度陷阱**：`recovery/rev3/name.rs` 的
+- **「解析成 `usize` 再 `ok()?`」同样是宽度陷阱**：`recovery/volumes/rar4/name.rs` 的
   `trailing_groups` 把名字里的数字串
   `parse::<usize>()`，失败就整条候选丢弃。RAR4 多卷的暂存基名是
   `.{base}.rar4tmp-<hex>`，暂存 `.rev` 名再加恢复卷序号，数字串常有 13 位——64
@@ -992,7 +992,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   返回空、安装报
   `<staged>.rev: not a recovery-volume name`，`rar a -ma4 -v… -rv` 在 i686 上约
   1/25 概率失败（回归
-  `recovery::rev3::tests::old_trailer_names_survive_a_digit_run_past_usize`）。若调用方只关心「有没有数字串
+  `recovery::volumes::rar4::tests::old_trailer_names_survive_a_digit_run_past_usize`）。若调用方只关心「有没有数字串
   / 串是否为零」，用 `trailing_digits` 这种不转数值的扫描；确实要计数时再用
   `u64` 解析并显式限界。
 - **清点时按门禁的 cfg 扫**：`check` 用 `--target x86_64-unknown-linux-gnu`
@@ -1696,7 +1696,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `final_base`
   重算最终卷名，安装出去的归档名与用户输入完全一致；真正超长的**最终
   名**仍然拒绝（截断不是让人写出非法名字的许可）。 反例是 0.17.0 之前的
-  `.vn.rar4tmp-<hex>`：数字段落在**名字末尾**， `recovery::rev3::name` 的
+  `.vn.rar4tmp-<hex>`：数字段落在**名字末尾**， `recovery::volumes::rar4::name` 的
   `trailing_groups` 会把它当计数器解析成 `usize`，64
   位下解析成功但值从不被使用，32 位（i686 CI）下越界返回 `None`，整条 `.rev`
   候选被丢弃，`rar a -vn -rv2` 报 `not a recovery-volume name`（约 1/28 的 CI

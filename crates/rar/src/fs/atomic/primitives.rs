@@ -18,7 +18,7 @@ use crate::error::{RarError, RarResult};
 pub(crate) const COMPONENT_MAX: usize = 255;
 
 /// Extension every staged sibling carries. It sits last so a temporary name
-/// never ends in a digit run, which keeps `recovery::rev3::name` from reading
+/// never ends in a digit run, which keeps `recovery::volumes::rar4::name` from reading
 /// a counter off a staging name (see `docs/PITFALLS.md`). Its two characters
 /// also cap the collision counter at three digits.
 pub(crate) const TEMP_EXT: &str = ".tmp";

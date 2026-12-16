@@ -136,15 +136,15 @@
   复用同一份密钥（此前每成员派生 3–4 次），STM 服务记录走
   `generate_with_flags(.., ENCR_FLAG_CHECKSUM)`（2026-09）。
 - **Recovery record（恢复记录）** — 内联 "RR" 服务块，奇偶校验保护归档前缀
-  （GF(2^16) Cauchy 矩阵，见 `recovery/rar50/`：`plan`/`gf16`/`encode`/`repair`/
+  （GF(2^16) Cauchy 矩阵，见 `recovery/inline/rar5/`：`plan`/`gf16`/`encode`/`repair`/
   `stream` 角色模块）。**分卷时每卷各带一份**（2026-09-24 对拍官方 7.23： `-rr`
   配 `-v`，每卷记录只保护该卷自己的前缀，且卷内预留其字节以保证不超过
   `volume_size`）；创建与分卷重写共用卷收尾 `create.rs::finish_volume`。legacy
   RAR4 同形（每卷一条 NEWSUB `Protect+`）。
 - **Recovery volumes（.rev 恢复卷）** — 分卷集的 Reed-Solomon
   奇偶校验卷，可重建缺失/损坏卷（`rar rv`/`rc`）。RAR5 用 REV5
-  容器（`recovery/rev50.rs`，GF(2^16) Cauchy + 每卷 CRC/大小表）；RAR 1.5–4.x 用
-  `recovery/rev3/`（GF(2^8) `rs8.rs` + 名称/尾部元数据）：trailer 布局（末 7
+  容器（`recovery/volumes/rar5.rs`，GF(2^16) Cauchy + 每卷 CRC/大小表）；RAR 1.5–4.x 用
+  `recovery/volumes/rar4/`（GF(2^8) `rs8.rs` + 名称/尾部元数据）：trailer 布局（末 7
   字节 = `data-1/rec-1/index/CRC32`，只保护 `len-7`，重建尾 7 字节置零；新命名
   `base.partNN.rev`，老命名 `baseN.rev`）（`.rev` 文件名**解析** ASCII
   大小写不敏感，但候选要对现存数据卷评分，所以"这个名字属于哪个

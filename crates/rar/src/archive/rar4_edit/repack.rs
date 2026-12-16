@@ -641,7 +641,7 @@ pub(crate) fn repack_multivolume_archive(
             &base,
             true,
             &archive.volume_paths,
-            &crate::recovery::rev3::rev_name_belongs_to_set,
+            &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
         );
         // Keep the set's recovery *ratio*: a set with one `.rev` per data
         // volume stays fully protected after the repack, while a sparser set
@@ -661,11 +661,11 @@ pub(crate) fn repack_multivolume_archive(
             &base,
             true,
             &finals,
-            &crate::recovery::rev3::rev_name_belongs_to_set,
+            &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
         );
         crate::fs::atomic::commit_files(&parent, &base, &install, &retire)?;
         if !existing_revs.is_empty() {
-            match crate::recovery::rev3::build_recovery_volumes_for_set(&finals, recovery_count) {
+            match crate::recovery::volumes::rar4::build_recovery_volumes_for_set(&finals, recovery_count) {
                 Ok(written) => {
                     let retire: Vec<std::path::PathBuf> = existing_revs
                         .iter()

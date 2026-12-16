@@ -314,7 +314,7 @@ pub(crate) fn is_legacy_rev_set(path: &Path) -> RarResult<bool> {
     if read >= 8 && head == *crate::detect::RAR5_SIGNATURE {
         return Ok(false);
     }
-    if read >= 8 && head == *crate::recovery::rev50::REV5_SIGNATURE {
+    if read >= 8 && head == *crate::recovery::volumes::rar5::REV5_SIGNATURE {
         return Ok(false);
     }
     let is_rev = path
@@ -410,7 +410,7 @@ pub(super) fn is_rar5_recovery_volume(path: &Path) -> bool {
         Ok(file) => file,
         Err(_) => return false,
     };
-    matches!(file.read(&mut head), Ok(8)) && head == *crate::recovery::rev50::REV5_SIGNATURE
+    matches!(file.read(&mut head), Ok(8)) && head == *crate::recovery::volumes::rar5::REV5_SIGNATURE
 }
 
 /// Whether the staged `.rev` file at `path` uses the trailer layout (its

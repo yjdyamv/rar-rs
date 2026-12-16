@@ -196,7 +196,7 @@ pub(crate) fn apply_multivolume_edits(
         &base,
         true,
         &archive.volume_paths,
-        &crate::recovery::rev3::rev_name_belongs_to_set,
+        &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
     );
     if let Err(error) = commit_files(&parent, &base, &install, &[]) {
         for (tmp, _) in &install {
@@ -209,7 +209,7 @@ pub(crate) fn apply_multivolume_edits(
             .iter()
             .map(|(_, final_path)| final_path.clone())
             .collect();
-        match crate::recovery::rev3::build_recovery_volumes_for_set(&volumes, existing_revs.len()) {
+        match crate::recovery::volumes::rar4::build_recovery_volumes_for_set(&volumes, existing_revs.len()) {
             Ok(written) => {
                 // Parity files whose name shape or counts changed are retired
                 // in the same step, so no stale sibling is left behind (the
@@ -364,7 +364,7 @@ fn erase_rar4_archive(archive: &mut RarArchive, deleted: usize) -> RarResult<Edi
         &base,
         true,
         &retire,
-        &crate::recovery::rev3::rev_name_belongs_to_set,
+        &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
     ) {
         if !retire.contains(&stale) {
             retire.push(stale);

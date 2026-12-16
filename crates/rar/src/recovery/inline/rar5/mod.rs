@@ -14,6 +14,7 @@
 
 mod encode;
 mod gf16;
+pub(crate) mod insert;
 mod plan;
 mod repair;
 mod stream;

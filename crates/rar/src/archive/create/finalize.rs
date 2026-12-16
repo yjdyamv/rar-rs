@@ -57,7 +57,7 @@ impl RarArchive {
             return 0;
         };
         let Ok(payload) =
-            crate::recovery::rar50::inline_recovery_payload_len(prefix_len, u64::from(percent))
+            crate::recovery::inline::rar5::inline_recovery_payload_len(prefix_len, u64::from(percent))
         else {
             return 0;
         };
@@ -84,7 +84,7 @@ impl RarArchive {
         };
         let percent = u64::from(percent);
         let fits = |u: u64| {
-            crate::recovery::rar50::inline_recovery_payload_len(u, percent)
+            crate::recovery::inline::rar5::inline_recovery_payload_len(u, percent)
                 .map(|payload| u.saturating_add(payload).saturating_add(0x16) <= bound)
                 .unwrap_or(false)
         };
@@ -298,7 +298,7 @@ impl RarArchive {
                     final_base,
                     self.is_rar13_to40(),
                     &keep,
-                    &crate::recovery::rev3::rev_name_belongs_to_set,
+                    &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
                 );
                 let result = commit_files(parent, final_base, &install, &retire);
                 if result.is_ok() {
@@ -380,7 +380,7 @@ impl RarArchive {
         let rr_data = {
             let reader = std::fs::File::open(prefix_path)?;
             let mut limited = reader.take(archive_size);
-            crate::recovery::rar50::build_structural_inline_recovery_data_streaming(
+            crate::recovery::inline::rar5::build_structural_inline_recovery_data_streaming(
                 &mut limited,
                 archive_size,
                 percent,

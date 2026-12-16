@@ -33,15 +33,15 @@ against a checked-out `rars` tree.
 | `crates/rar/src/format/rar13/mod.rs`                     | `rar13.rs` (decode half: container read)                                  |
 | `crates/rar/src/format/rar13/write.rs`                   | `rar13.rs` (encode half: header layout, member write)                     |
 | `crates/rar/src/crypto/rar13.rs`                         | `crypto/rar13.rs`                                                         |
-| `crates/rar/src/recovery/rev3/rs8.rs`                    | `recovery/rar3.rs` (GF(2^8) RS codec)                                     |
-| `crates/rar/src/recovery/rev3/mod.rs`                    | `recovery/rar3.rs` + `.rev` layout knowledge                              |
+| `crates/rar/src/recovery/volumes/rar4/rs8.rs`                    | `recovery/rar3.rs` (GF(2^8) RS codec)                                     |
+| `crates/rar/src/recovery/volumes/rar4/mod.rs`                    | `recovery/rar3.rs` + `.rev` layout knowledge                              |
 | `crates/rar/src/codec/primitives/match_finder.rs`            | `codec/match_finder.rs` (LZMA BT4)                                        |
 | `crates/rar/src/codec/primitives/filters.rs`                 | `codec/filters.rs`, `x86_filter_scan.rs`, RAR4 audio gate                 |
 | `crates/rar/src/codec/lzss_huff/encoder/parse.rs` | `codec/rar50.rs` (`optimal_tokens` / `TokenPrices`)                       |
 | `crates/rar/src/format/rar5/blake2sp.rs`                 | `crates/rars/src/rar50/blake2sp.rs`                                       |
 | `crates/rar/src/crypto/rar50.rs`                         | RAR5 KDF / hash-key MAC patterns                                          |
-| `crates/rar/src/recovery/rar50/`                         | inline recovery-record codec (`codec/rar50.rs`; ported core in `gf16.rs`) |
-| `crates/rar/src/recovery/legacy.rs`                      | `repair_protect_head_bytes`                                               |
+| `crates/rar/src/recovery/inline/rar5/`                         | inline recovery-record codec (`codec/rar50.rs`; ported core in `gf16.rs`) |
+| `crates/rar/src/recovery/inline/rar4.rs`                      | `repair_protect_head_bytes`                                               |
 
 ## Test data
 

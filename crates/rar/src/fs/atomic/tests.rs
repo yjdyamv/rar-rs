@@ -999,7 +999,7 @@ fn create_temp_re_rolls_a_directory_holding_the_name() {
     assert_eq!(std::fs::read(blocked.join("kept")).unwrap(), b"x");
 }
 
-/// Temp names must not end in a digit run: `recovery::rev3` parses the tail of
+/// Temp names must not end in a digit run: `recovery::volumes::rar4` parses the tail of
 /// a `.rev` name as a volume counter, and a hex run of 11+ digits used to
 /// overflow a 32-bit `usize`. See `docs/PITFALLS.md` ("临时文件名只保证唯一性").
 #[test]

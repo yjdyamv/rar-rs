@@ -1,6 +1,6 @@
 //! Volume-set staging for the CLI's transactional rewrite flows.
 //!
-//! The volume-set copy knows RAR4 `.rev` naming (through `recovery::rev3`),
+//! The volume-set copy knows RAR4 `.rev` naming (through `recovery::volumes::rar4`),
 //! so it lives above both `fs` and `recovery` rather than in `fs::atomic`.
 
 use std::fs;
@@ -62,7 +62,7 @@ impl StagedVolumeSet {
                 &base,
                 true,
                 &volumes,
-                &crate::recovery::rev3::rev_name_belongs_to_set,
+                &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
             ) {
                 let is_rev = rev
                     .extension()
@@ -123,7 +123,7 @@ impl StagedVolumeSet {
                     .extension()
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("rev"));
                 if is_rev
-                    && crate::recovery::rev3::rev_name_belongs_to_set(
+                    && crate::recovery::volumes::rar4::rev_name_belongs_to_set(
                         &self.parent,
                         &self.base,
                         name,
@@ -140,7 +140,7 @@ impl StagedVolumeSet {
             &self.base,
             true,
             &keep,
-            &crate::recovery::rev3::rev_name_belongs_to_set,
+            &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
         );
         crate::fs::atomic::commit_files(&self.parent, &self.base, &install, &retire)?;
         Ok(())

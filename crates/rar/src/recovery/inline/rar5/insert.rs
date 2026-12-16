@@ -175,7 +175,7 @@ fn insert_volume_recovery_record_impl(
         let rr_data = {
             let mut reader = std::fs::File::open(&tmp)?;
             let mut limited = Read::by_ref(&mut reader).take(prefix_len);
-            crate::recovery::rar50::build_structural_inline_recovery_data_streaming(
+            crate::recovery::inline::rar5::build_structural_inline_recovery_data_streaming(
                 &mut limited,
                 prefix_len,
                 u64::from(percent),
@@ -248,100 +248,4 @@ fn locator_width(extra: &[u8]) -> Option<usize> {
         .quick_open
         .or(record.recovery)
         .map(|field| field.span.len())
-}
-
-/// Append an inline recovery record to the legacy RAR 1.5–4.x volume at
-/// `path`, the way `Rar.exe ch -rr` does on a set: only the opened volume
-/// changes and every other volume stays byte-identical.
-///
-/// RAR4 has no locator, so the only header change is the main header's
-/// `MHD_RECOVERY` flag and its 16-bit header CRC; the NEWSUB record lands
-/// between the member data and the end block.
-pub fn insert_legacy_volume_recovery_record(path: impl AsRef<Path>, percent: u8) -> RarResult<()> {
-    let path = path.as_ref();
-    use crate::format::rar4::{ENDARC_HEAD, MHD_RECOVERY};
-    use crate::format::shared::checksum::header_crc16;
-
-    let mut bytes = std::fs::read(path)?;
-    // Signature is 7 bytes; a RAR4 main header is the fixed 13-byte block.
-    const SIGNATURE: usize = 7;
-    const MAIN_HEADER: usize = 13;
-    if bytes.len() < SIGNATURE + MAIN_HEADER || bytes.get(SIGNATURE + 2) != Some(&0x73) {
-        return Err(RarError::format("not a RAR 1.5–4.x archive"));
-    }
-    let flags_at = SIGNATURE + 3;
-    let flags = u16::from_le_bytes([bytes[flags_at], bytes[flags_at + 1]]);
-    if flags & MHD_RECOVERY != 0 {
-        return Err(RarError::format("archive already has a recovery record"));
-    }
-
-    let end_start = {
-        let mut pos = SIGNATURE + MAIN_HEADER;
-        loop {
-            if pos + 7 > bytes.len() {
-                return Err(RarError::format(
-                    "volume has no end block; refusing to insert a recovery record",
-                ));
-            }
-            let head_type = bytes[pos + 2];
-            let block_flags = u16::from_le_bytes([bytes[pos + 3], bytes[pos + 4]]);
-            let head_size = usize::from(u16::from_le_bytes([bytes[pos + 5], bytes[pos + 6]]));
-            if head_type == ENDARC_HEAD {
-                break pos;
-            }
-            let add_size = if block_flags & 0x8000 != 0 {
-                let raw = bytes
-                    .get(pos + 7..pos + 11)
-                    .ok_or_else(|| RarError::format("truncated RAR4 block header"))?;
-                usize::try_from(u32::from_le_bytes(raw.try_into().unwrap()))
-                    .map_err(|_| RarError::format("RAR4 block size overflows host address space"))?
-            } else {
-                0
-            };
-            pos = pos
-                .checked_add(head_size)
-                .and_then(|value| value.checked_add(add_size))
-                .ok_or_else(|| RarError::format("RAR4 block offset overflows"))?;
-        }
-    };
-
-    // The header keeps its 13-byte size; only the flag and the CRC change.
-    let new_flags = flags | MHD_RECOVERY;
-    bytes[flags_at..flags_at + 2].copy_from_slice(&new_flags.to_le_bytes());
-    let crc = header_crc16(&bytes[SIGNATURE + 2..SIGNATURE + MAIN_HEADER]);
-    bytes[SIGNATURE..SIGNATURE + 2].copy_from_slice(&crc.to_le_bytes());
-
-    let prefix = &bytes[..end_start];
-    let rec_sectors = crate::recovery::legacy_rr::recovery_sector_count(prefix.len(), percent);
-    let file_time = std::fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |since| {
-            crate::format::shared::legacy_time::unix_to_dos_time(since.as_secs() as u32)
-        });
-    let record = crate::recovery::legacy_rr::build_legacy_recovery_block_with_time(
-        prefix,
-        rec_sectors,
-        file_time,
-    )?;
-
-    let tmp = path.with_file_name(format!(
-        ".{}.rr.tmp",
-        path.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    let result = (|| {
-        let mut out = std::fs::File::create(&tmp)?;
-        out.write_all(&bytes[..end_start])?;
-        out.write_all(&record)?;
-        out.write_all(&bytes[end_start..])?;
-        out.sync_all()?;
-        Ok(())
-    })();
-    if result.is_ok() {
-        std::fs::rename(&tmp, path)?;
-    } else {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
 }

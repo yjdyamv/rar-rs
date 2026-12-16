@@ -238,9 +238,9 @@ fn plain_volume_base(name: &str) -> Option<&str> {
 /// answer needs that family's `.rev` name grammar *and* the data-volume
 /// existence scoring that resolves ambiguous names (`set44_2_1.rev` reads as
 /// `set` + data 44 or `set4` + data 4) — knowledge owned by
-/// `recovery::rev3`, which this leaf module must not reach into. The caller
+/// `recovery::volumes::rar4`, which this leaf module must not reach into. The caller
 /// (`archive`, which may depend on both) passes
-/// [`crate::recovery::rev3::rev_name_belongs_to_set`]. RAR5 `.rev` names need
+/// [`crate::recovery::volumes::rar4::rev_name_belongs_to_set`]. RAR5 `.rev` names need
 /// no such help.
 pub(crate) fn stale_volume_paths(
     parent: &Path,
@@ -461,7 +461,7 @@ mod tests {
 
         let keep = vec![parent.join("set.rar"), parent.join("set.r00")];
         // The legacy `.rev` verdict is injected; the grammar and the
-        // ambiguity scoring that produce it are asserted in `recovery::rev3`
+        // ambiguity scoring that produce it are asserted in `recovery::volumes::rar4`
         // (see its `rev_name_belongs_to_set` tests). Here the verdict is a
         // stand-in so this test stays a test of the scan's mechanism.
         let claimed = [

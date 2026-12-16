@@ -152,7 +152,7 @@ pub use options::{
     parse_dict_size_rar4,
 };
 pub use parallel::{set_compression_threads, set_extraction_threads};
-pub use recovery::rev50::plan_recovery_volume_count;
+pub use recovery::volumes::rar5::plan_recovery_volume_count;
 pub use recovery::{
     DamagedSector, RecoveryOptions, RepairOutcome, RepairReport, rebuild_missing_volumes,
     rebuild_missing_volumes_with, repair_archive, repair_archive_bytes, repair_archive_with,
