@@ -1,6 +1,6 @@
 # rar-rs
 
-> Last verified: 2026-12-15; implementation details are authoritative in the
+> Last verified: 2026-12-17 @ `9e457a01`; implementation details are authoritative in the
 > source. The public API cleanup follows
 > [ADR 0013](docs/adr/0013-public-api-experience.md); see
 > [docs/MIGRATION.md](docs/MIGRATION.md) for the old-to-new name table.

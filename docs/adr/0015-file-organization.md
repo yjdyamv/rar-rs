@@ -1,7 +1,6 @@
 # ADR 0015: 文件组织与命名（按功能导航）
 
-- Status: accepted（2026-12-16
-  评审通过；已删除延后/不建议做的项，按本文开始实施）
+- Status: accepted（核心搬迁已落地；2026-12-17 列出余下结构性拆分见本文修订记录）
 - Date: 2026-12-15
 - Related:
   [ADR 0014](0014-internal-api-experience.md)（内部接口设计，本文承接其中尚未落地的模块改名）、[ADR 0008](0008-one-way-family-layering.md)（单向分层与
@@ -852,3 +851,5 @@ target；不移动 napi 手写 JS 入口。
 - 2026-12-16 二次修订：按评审结论删除“可延后事项”及目标树里的 crate
   目录改名、库测试聚合、napi `js/` 迁移；测试布局改为一文件一
   target（仅改名），Status 转 accepted，开始实施。
+
+- 2026-12-17 发版前修订：`format/rar5/payload.rs` → `format/rar5/read/payload.rs`、`archive/edit/rar5/solid.rs` → `solid_repack.rs`、`format/rar4/envelope.rs` → `format/rar4/headers/envelope.rs`（头解析暂留 `format/rar4/mod.rs`）、`engine/batch.rs` 拆出、`fuzz/src/bin/seeds.rs` 就位、`scripts/{ci/checks,ci/release,dev}/` 与 `.github/workflows/CI.yml`、`scripts/ci-lint.sh`、文档引用同步。以下目标项留待后续独立重构，不阻塞 `0.23.0`：`format/rar4/headers/parse.rs` 拆分、`format/dispatch/read` 的 `extract.rs`/`verify.rs` 拆分、`format/dispatch/write/{add,batch,solid}.rs` 拆分、CLI `cli/input/`、`cli/output/` 与 `archive_ops` 的目录重排、CLI 测试文件进一步合并重排。

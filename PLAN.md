@@ -1,9 +1,6 @@
 # rar-rs 计划
 
-> 最后核对：2026-12-13 @ `5225862e`；2026-12-14 @ `105f640b` 重新核对了一遍文中
-> 被反引号点名的符号（`try_solid_filters`、`solid_dict_params`、`LazySources`、
-> `volume_term`、`pad_volume_tail`、`entry_len_upper` 等）仍存在——那轮只做并行
-> 路径与文档的重构，行为与数字未变；实现细节以源码为准。
+> 最后核对：2026-12-17 @ `9e457a01`；实现细节以源码为准。
 
 本文件只留**下一步**与**当前判断**。规则、契约与「别改回去」的地雷在
 [`docs/PITFALLS.md`](docs/PITFALLS.md)；模块地图与设计不变量在
@@ -85,11 +82,11 @@
   每周定时重跑一次以接住新的 RustSec 公告；七目标 fuzz；取消钩子；QO
   快路径；流式修复； 零填充分卷。**发布路径不再只在打 tag
   时才第一次执行**：资产收集与 release notes 已抽成
-  `scripts/ci/collect-release-assets.sh` / `scripts/ci/release-notes.sh` 并由
-  `scripts/ci/test-release-scripts.sh` 用 fixture 在每次 push 上验证（addon /
+  `scripts/ci/release/collect-release-assets.sh` / `scripts/ci/release/release-notes.sh` 并由
+  `scripts/ci/release/test-release-scripts.sh` 用 fixture 在每次 push 上验证（addon /
   WASI 清单、跨 target 生成的 loader 一致性、license 扁平化碰撞、notes
   分组与上一个 tag 的取法）；`build` 的 9 条矩阵移入
-  `scripts/ci/build-matrix.js`，PR 只跑其中 1 条（带 `tsc` 类型闸门），每周
+  `scripts/ci/release/build-matrix.js`，PR 只跑其中 1 条（带 `tsc` 类型闸门），每周
   定时跑满 9 条 + wasi bundle。job 图、每个 job 允许证明什么、成本与取舍见
   `docs/ci.md`。
 - **格式对拍**：`crates/rar/tests/format_parity.rs` 把同一批载荷分别喂给我们的
@@ -341,7 +338,7 @@ MB/s。
 
 ## 已完成
 
-已发布 `0.15.1`–`0.21.0`（GitHub Releases、crates.io、npm
+已发布 `0.15.1`–`0.22.1`（GitHub Releases、crates.io、npm
 `@yjdyamv/rar-rs`、docs.rs 三个 crate 同步）；发布链路在 `v0.16.1`
 端到端验证。流水线、Trusted Publishing 与 npm 单包决策见
 [`docs/ci.md`](docs/ci.md)，语料与 `SA_REQUIRE_WINRAR` 见
@@ -414,14 +411,14 @@ MB/s。
 3. 本地跑测试闸门：`SA_REQUIRE_WINRAR=1 cargo test --workspace --all-features`
    （CI 只跑 smoke；不设这个变量时依赖官方工具的语料套件会静默跳过）。
 4. 确认三个 crate 目录里的 `LICENSE` / `NOTICE` / `THIRD_PARTY_LICENSES.md` /
-   `LICENSES/` 与根目录逐字节相同（`bash scripts/ci/check-crate-licenses.sh`）：
+   `LICENSES/` 与根目录逐字节相同（`bash scripts/ci/checks/check-crate-licenses.sh`）：
    `cargo package` 看不到根目录，缺副本就会发出一份没正文的许可声明。
 5. 打 tag `vX.Y.Z`（Release job 校验它等于 `crates/rar-napi` 的 Cargo.toml 与
    package.json）。
 6. **发 crates.io / npm 都不用手工**：tag 推上去后 `release` 发 GitHub 资产，
    紧接着 `publish` job 用 Trusted Publishing 换临时 token 跑
-   `scripts/ci/publish-crates.sh`（依赖顺序、轮询稀疏索引、已存在版本跳过），
-   `publish-npm` job 并行走 `scripts/ci/publish-npm.sh`（单包，全部平台二进制
+   `scripts/ci/release/publish-crates.sh`（依赖顺序、轮询稀疏索引、已存在版本跳过），
+   `publish-npm` job 并行走 `scripts/ci/release/publish-npm.sh`（单包，全部平台二进制
    在一个 tarball 里）。 只有**新名字首次**仍需手工/token：crates.io 要求 crate
    先存在才能挂可信 发布者（token 需 `publish-new`）；npm
    同理，`@yjdyamv/rar-rs` 首发已手工 完成，之后可挂 Trusted Publisher 去掉

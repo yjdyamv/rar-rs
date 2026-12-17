@@ -1,5 +1,7 @@
 # 库用法：常见任务
 
+> 最后核对：2026-12-17 @ `9e457a01`；实现细节以源码为准。
+
 面向 `rar-rs` crate 的使用者。命令行开关与退出码见 [`CLI.md`](CLI.md)；
 公开 API 的稳定性约定见 [`PITFALLS.md`](PITFALLS.md)，新旧名称对照见
 [`MIGRATION.md`](MIGRATION.md)。

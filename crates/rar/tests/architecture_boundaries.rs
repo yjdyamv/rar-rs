@@ -3,7 +3,7 @@
 //! The dependency direction is `archive` → `format` → `engine` →
 //! `{codec, crypto, fs, model, options}` (see `docs/ARCHITECTURE.md`), with
 //! `detect`/`version`/`vint` as root vocabulary. `archive` owns the
-//! method-shaped seam the facades call (`archive/ops.rs`); `format`'s family
+//! method-shaped seam the facades call (`archive/session/format_ops.rs`); `format`'s family
 //! code is free functions over `&mut dyn Engine`.
 //!
 //! These checks parse the shipped source, so a reference spelled inside an

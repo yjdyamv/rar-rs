@@ -1,6 +1,6 @@
 # ADR 0014: 内部接口的一致性、可扩展性与人体工学
 
-- Status: accepted（分批实施中）
+- Status: accepted（核心接口收敛已落地；余下文件级拆分见 ADR 0015 修订记录）
 - Date: 2026-12-15
 - Related:
   [ADR 0006](0006-public-api-convergence.md)（公开面收敛到角色门面）、[ADR 0007](0007-raw-feature-retired.md)（低层边界）、[ADR 0008](0008-one-way-family-layering.md)（单向分层与

@@ -98,10 +98,10 @@ permissions:
 
 # The rar-rs workspace ships a pure-Rust library (crates/rar), CLI
 # (crates/rar-cli) and the rar-rs-napi binding
-# (crates/rar-napi, native .node + wasm32-wasip1-threads). No npm package
-# is published: the VS Code consumer downloads the compiled artifacts from
-# the GitHub Release assets (tag v*), SHA-256 pinned in its installer —
-# every release ships a SHA-256SUMS manifest for that.
+# (crates/rar-napi, native .node + wasm32-wasip1-threads). CI publishes the
+# binding as one npm package (`@yjdyamv/rar-rs`) and uploads the compiled
+# artifacts as GitHub Release assets (tag v*); every release ships a
+# SHA-256SUMS manifest for consumers that pin digests.
 # The binding's JS tests run with `node --test` under crates/rar-napi; they are
 # a local gate, like the Rust suites.
 #
@@ -499,7 +499,7 @@ jobs:
   # Debian i386 packager: on x86_64 the same code is correct, and a release
   # build wraps silently instead of panicking. `crates/rar` carries
   # `#[cfg(target_pointer_width = "32")]` regression tests (rar29.rs,
-  # rar4_edit/layout.rs, the rar5 payload/quick_open caps, the decoder) that no
+  # archive/edit/rar4/layout.rs, the rar5 payload/quick_open caps, the decoder) that no
   # other job even compiles; this job is where they execute and fail.
   #
   # Linux/glibc i686 on purpose, not Windows x86: the fixes came from Debian's

@@ -1,6 +1,6 @@
 # 不变量与地雷（改代码前先看）
 
-> 最后核对：2026-12-15 @ `a07a94c3`；实现细节以源码为准。
+> 最后核对：2026-12-17 @ `9e457a01`；实现细节以源码为准。
 
 本文件是**长期规则**的单一来源：所有「改回去就是 bug」「看着像 bug 其实是设计」
 「与官方有意不同」的结论都收在这里，**一条一行**。这里的每条都由源码或测试钉住
@@ -310,7 +310,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   根本看不见（`t`/`x` 之所以 `All OK`
   是因为它们忽略未知块），读取侧也不认官方布局、还会把成员注释误当
   归档注释——回归
-  `rar4_edit::tests::basic::member_comment_uses_the_official_cmt_block_layout`。
+  `archive::edit::rar4::tests::basic::member_comment_uses_the_official_cmt_block_layout`。
   pre-RAR3（`unp_ver`<29）仍是嵌套 `COMM_HEAD` 布局，多卷成员注释继续拒绝。
   `-hp` 时头被 header 加密、payload 是自己的 AES
   流（与归档注释同一套两条加密层）。
@@ -385,7 +385,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   本身；带分隔符的掩码比**完整存储路径**，且**位于段首的 `*`
   会跨分隔符**（`src\*b.txt` 命中 `src/d/sub/b.txt`），跟在字面量后的 `*`
   不跨（`src/d/s*` 只命中 `src/d/sub`）。31 条掩码与 UnRAR 6.23 `lb`
-  逐条比对全部一致。实现在 `crates/rar-cli/src/selector.rs`（`mask_match` 的
+  逐条比对全部一致。实现在 `crates/rar-cli/src/cli/selector.rs`（`mask_match` 的
   `crosses` 判定 + `name_matches` 的两分支），单测
   `masks_match_the_stored_path_or_the_basename_but_never_a_subtree`。旧实现是「掩码一律再兜底比一次基本名」，会让
   `d*` 命中整棵子树，已废弃。
@@ -437,7 +437,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   整个消失，而我们只删文件、把目录留在原地（旧注释还写着「directories are left
   in place, like WinRAR」，是错的）。官方对「目录里还剩被 `-x`
   排除的文件」会打印 `Cannot delete src\sub` 与 `Directory is not empty`
-  并**保持 exit 0**，这一点也照做：`crates/rar-cli/src/cli/common.rs` 的
+  并**保持 exit 0**，这一点也照做：`crates/rar-cli/src/cli/parse.rs` 的
   `delete_empty_source_dirs` 按路径深度倒序 `remove_dir`，非空就静默跳过，`a` 与
   `u` 两条 `-df` 路径都接上了。契约
   `cli_delete_after_df_removes_empty_source_directories`。
@@ -979,7 +979,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   掉（`format/rar5/write/layout.rs` 的 multi-GiB 测试是无条件的）；只有 64
   位根本复现不了（如 `0xFFFF_FFFF + 258`）才
   `#[cfg(target_pointer_width = "32")]`——而每个这样的测试都必须有能跑它的 job。
-- **待清点（burndown）**：`codec/*`、`recovery/{legacy,rev50}.rs`、`format/rar5/write/*`
+- **待清点（burndown）**：`codec/*`、`recovery/{inline/rar4.rs,volumes/rar5.rs}`、`format/rar5/write/*`
   等仍有大量收窄（多数是有界安全的：位读取 `read_bits(8)? as u8`、掩码后的
   `(x & MASK) as u8`、`.min(u32::MAX) as u32`）。加 `#![deny]`
   前先清到零；热循环里的有界转换就地写
@@ -1100,7 +1100,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   的本地检查会**静默重写**那把锁——本地绿、CI 红，正是这么发生的。
 - **测试不在主 CI 里跑**：CI 的确定性 smoke 只跑库 `--all-features` 与 CLI
   `--bins --test cli_behavior`；**生成套件例外**——两个
-  job 都先 `python3 scripts/fetch_winrar.py` 拉官方工具再跑它们（Windows 带
+  job 都先 `python3 scripts/dev/fetch_winrar.py` 拉官方工具再跑它们（Windows 带
   `SA_REQUIRE_WINRAR=1`，Linux 因 2.90/3.00 无 Linux 版而允许自跳）。JS/WASI
   绑定套件仍是本地闸门。**改行为后本地必须自己跑受影响套件**——0.12.0 曾带着
   过期断言发布。
@@ -1147,8 +1147,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   回显反而看着正常—— GBK 往返）。要测 UTF-16 注释就把注释文件写成 **UTF-16LE +
   BOM**，工具会原样存； 断言用 `generate::comment_zh_text()`（UTF-8
   文本），不要用注释文件本身的字节。
-- **工具缓存只有一个下载入口**：`scripts/fetch_winrar.py`（Python 3 标准库，
-  Windows/macOS/Linux 同一份），`scripts/wsl/` 不再自带下载器。rarlab 的 Windows
+- **工具缓存只有一个下载入口**：`scripts/dev/fetch_winrar.py`（Python 3 标准库，
+  Windows/macOS/Linux 同一份），`scripts/dev/wsl/` 不再自带下载器。rarlab 的 Windows
   包是自解压 PE：**≤5.00 内嵌 RAR4、≥5.50 内嵌 RAR5**，只许用 7-Zip
   或（新到旧的）缓存 `Rar.exe` 解，**永不执行**——直接跑会启动安装程序；旧
   `Rar.exe` 只认得自己那代的载荷，所以要新版本先装。**Linux 只有 3.93+ 的
@@ -1269,7 +1269,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   %；指令级热点是链上那两次串行依赖访存。所以官方的 42.30 % 不是
   「更聪明的解析」，而是「候选更齐 + 判据更早」。方法见
   [ADR 0011](adr/0011-official-shaped-matcher.md)
-  的「采样剖析」一节（`scripts/winrar-profile/sample.ps1` + capstone
+  的「采样剖析」一节（`scripts/dev/winrar-profile/sample.ps1` + capstone
   归因，无需管理员/ETW）。
 - **「少搜一些」只剩比例换速度**：官方计数器驱动的快速模式在我们这里是
   `RAR_RS_STALL` （连续 N 个空位置后把步数上限降到

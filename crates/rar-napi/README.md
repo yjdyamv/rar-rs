@@ -216,8 +216,8 @@ npm run typecheck     # tsc --noEmit (checks rar-rs.d.ts against the API)
 generated. Keep `RarErrorCode` (in `rar-rs.d.ts`), `RAR_ERROR_CODES` (in
 `rar-rs.js`) and `STABLE_CODES` (in `src/error.rs`) in sync.
 
-Publishing is done by CI (`scripts/ci/publish-npm.sh`), which assembles this
-package from the release payload and the repository root README.
+Publishing is done by CI (`scripts/ci/release/publish-npm.sh`), which
+assembles this package from the release payload and the repository root README.
 
 ## License
 

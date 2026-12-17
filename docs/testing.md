@@ -1,6 +1,6 @@
 # Testing
 
-> Last verified: 2026-12-13 @ `5225862e`; every timing number here is a
+> Last verified: 2026-12-17 @ `9e457a01`; every timing number here is a
 > host-specific snapshot, not a contract.
 
 How the suite is organized, what it costs, and the traps to know before changing
@@ -47,7 +47,7 @@ release on a non-reproducible `memory access out of bounds`).
 
 Everything under "Running" above — the interop suites and the ignored codec
 matrix included — is still yours to run before tagging a release; the Linux half
-in one command is `bash scripts/wsl/ci-linux.sh` (WSL2 — it _is_ the Linux test
+in one command is `bash scripts/dev/wsl/ci-linux.sh` (WSL2 — it _is_ the Linux test
 gate now).
 
 `scripts/ci-lint.sh` runs the `check` job's static checks (fmt, the manifest
@@ -126,17 +126,17 @@ cargo deny --all-features --locked check
 ## Running the Linux half under WSL2
 
 WSL2 runs the job for real, including the official-tool interop suites.
-`scripts/wsl/` sets the box up and drives it:
+`scripts/dev/wsl/` sets the box up and drives it:
 
 ```sh
-sudo bash scripts/wsl/setup-apt.sh     # mirror + build-essential (root)
-bash scripts/wsl/setup-rust.sh         # toolchain, cargo/crates mirrors
-bash scripts/wsl/setup-node.sh         # Node 24 + npm mirror
+sudo bash scripts/dev/wsl/setup-apt.sh     # mirror + build-essential (root)
+bash scripts/dev/wsl/setup-rust.sh         # toolchain, cargo/crates mirrors
+bash scripts/dev/wsl/setup-node.sh         # Node 24 + npm mirror
 git clone /mnt/c/path/to/rar-rs ~/rar-rs   # ext4 target/ beats building there
-python3 scripts/fetch_winrar.py        # official rar 6.23 / unrar 7.23
+python3 scripts/dev/fetch_winrar.py        # official rar 6.23 / unrar 7.23
 cd ~/rar-rs
-bash scripts/wsl/ci-linux.sh           # the Linux gate: checks + tests + interop + bindings
-bash scripts/wsl/stage12-linux.sh      # legacy streaming vs official unrar
+bash scripts/dev/wsl/ci-linux.sh           # the Linux gate: checks + tests + interop + bindings
+bash scripts/dev/wsl/stage12-linux.sh      # legacy streaming vs official unrar
 ```
 
 `ci-linux.sh [FROM] [TO]` runs the Linux half from WSL2 (default `1 20`): `1-13`
@@ -177,9 +177,9 @@ Interop runs on Windows without installing WinRAR: `.cache/winrar/` (gitignored)
 holds console tools by version (`5-91/`, `6-23/`, `7-23/`). The split is not
 arbitrary — **7.23's `Rar.exe` neither creates `-ma4` nor repairs RAR4**, so
 RAR4 write/repair must be validated against **6.23**, while the read side is
-validated against **7.23** (`scripts/wsl/ci-linux.sh` uses exactly
+validated against **7.23** (`scripts/dev/wsl/ci-linux.sh` uses exactly
 `SA_OFFICIAL_RAR=rar623` + `SA_OFFICIAL_UNRAR=rar723`). Fetch the cache with
-`scripts/fetch_winrar.py`, or rely on WinRAR's default install path.
+`scripts/dev/fetch_winrar.py`, or rely on WinRAR's default install path.
 
 - `SA_WINRAR_DIR` — whole tool directory, for `rar-cli`'s `winrar_interop`.
 - `SA_OFFICIAL_RAR` / `SA_OFFICIAL_UNRAR` — explicit executables, for `rar-rs`'s
@@ -247,13 +247,13 @@ returns `None`, which the tests treat as "skip"; `SA_REQUIRE_WINRAR=1` turns
 both into a hard failure — use it to prove a run actually exercised the
 generated corpus.
 
-`scripts/fetch_winrar.py` (Python 3, standard library only) fills the cache from
+`scripts/dev/fetch_winrar.py` (Python 3, standard library only) fills the cache from
 rarlab and is the one place that maps a release to its installer:
 
 ```sh
-python3 scripts/fetch_winrar.py           # the releases the suites need
-python3 scripts/fetch_winrar.py --all     # every release the script knows
-python3 scripts/fetch_winrar.py --check   # verify a cache, download nothing
+python3 scripts/dev/fetch_winrar.py           # the releases the suites need
+python3 scripts/dev/fetch_winrar.py --all     # every release the script knows
+python3 scripts/dev/fetch_winrar.py --check   # verify a cache, download nothing
 ```
 
 **Behind a proxy, pass it explicitly.** `urllib.request.getproxies()` returns
@@ -265,7 +265,7 @@ and every download goes straight out (3 MB took minutes, then failed). Set
 
 ```sh
 HTTP_PROXY=http://127.0.0.1:7897 HTTPS_PROXY=http://127.0.0.1:7897 \
-  python3 scripts/fetch_winrar.py
+  python3 scripts/dev/fetch_winrar.py
 ```
 
 Both package shapes are self-extracting — the Windows installers are PE stubs
@@ -305,18 +305,18 @@ byte-level mutations of generated output (`generate::patch_unp_ver`,
 `tests/rar13_read.rs`) or by unit tests next to the decoder. `tests/data/` holds
 the two raw payload corpora (no archives); both are ours, and the provenance
 rows are in `THIRD_PARTY_LICENSES.md` under `## Test data`. The generated one
-(`dense-x86-prefix.bin`) is rebuilt by `scripts/gen-x86-fixture.sh` from
+(`dense-x86-prefix.bin`) is rebuilt by `scripts/dev/gen-x86-fixture.sh` from
 `scripts/fixtures/dense-x86-corpus.rs` when its shape needs to change.
 
 Consequence for CI: every job that needs the tools runs
-`scripts/fetch_winrar.py` first — `test` and `test-interop` (Ubuntu),
+`scripts/dev/fetch_winrar.py` first — `test` and `test-interop` (Ubuntu),
 `test-interop-windows` on every push, and `test-windows` only on
 tags/dispatches, where it runs the generated corpus. The interop jobs set
 `SA_REQUIRE_OFFICIAL` / `SA_REQUIRE_WINRAR`, so a missing tool fails instead of
 self-skipping; `test-windows` runs the corpus with `SA_REQUIRE_WINRAR=1` (a
 missing tool or a failed generation fails the job), while `test` (Ubuntu) runs
 the same corpus targets against the Linux builds without that flag because
-2.90/3.00 have no Linux release. `scripts/wsl/ci-linux.sh` still fetches the
+2.90/3.00 have no Linux release. `scripts/dev/wsl/ci-linux.sh` still fetches the
 tools for the local Linux gate.
 
 ## Why test targets are optimized

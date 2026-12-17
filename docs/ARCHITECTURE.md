@@ -1,6 +1,6 @@
 # 架构与模块布局
 
-> 最后核对：2026-12-16；实现细节以源码为准。
+> 最后核对：2026-12-17 @ `9e457a01`；实现细节以源码为准。
 
 库 crate `crates/rar`（crate 名 `rar-rs`）的模块地图与设计不变量。
 
@@ -19,7 +19,7 @@
 | ------------------- | --------------------------------------------------------------------------- |
 | `crates/rar`        | 库 crate `rar-rs`                                                           |
 | `crates/rar-cli`    | binary crate：`rar` / `unrar` / `rar-sfx`                                   |
-| `crates/rar-napi`   | napi-rs 绑定（原生 `.node` + `wasm32-wasip1-threads`）；不发 npm，CI 把产物 |
+| `crates/rar-napi`   | napi-rs 绑定（原生 `.node` + `wasm32-wasip1-threads`）；npm 单包 `@yjdyamv/rar-rs` |
 | `fuzz/`             | cargo-fuzz 目标，独立 crate（不是 workspace 成员）                          |
 | `crates/rar/tests/` | 集成测试；归档现场生成（`support/generate.rs`），`data/` 放原始载荷         |
 
@@ -34,9 +34,9 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 `vX.Y.Z` 要与 `crates/rar-napi` 的 Cargo.toml 与 package.json 对齐（Release job
 只校验这一处）。
 
-改版本号还要刷新 `Cargo.lock` 与 `fuzz/Cargo.lock`（两个 CI 检查都带
+改版本号还要刷新 `Cargo.lock`、`fuzz/Cargo.lock` 与 `crates/rar-napi/package-lock.json`（前两个 CI 检查都带
 `--locked`）。五者一致由 `check` job 的 "Workspace versions agree"
-步骤守住。**当前同为 `0.21.0`。**
+步骤守住。**当前同为 `0.23.0`。**
 
 ## 2 · 模块地图
 
@@ -147,7 +147,7 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 `archive` 与 `format` **之下**的共享词汇层（`engine` 只依赖
 `{codec, crypto, fs, model, options}`，绝不依赖 `archive`/`format`）：
 
-- `engine/ctx.rs` — `Engine` 族接口与 `Parts`
+- `engine/traits.rs` — `Engine` 族接口与 `Parts`
   拆借视图。接口按能力分为六个对象安全 trait：`EngineState`（状态块 +
   容器身份）、`CatalogOps`（成员目录）、
   `StreamOps`（底层流）、`HeaderCryptoOps`（存档级头加密 `-hp`）、`VolumeOps`
@@ -185,27 +185,27 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 ### 核心子系统
 
 - `format/rar5/` — 内部（`wire` 导出受支持子集）：常量与词汇（`mod.rs`）、
-  `create.rs`（字典字段策略）、
+  `policy.rs`（字典字段策略）、
   `headers/{parse,serialize,locator,quick_open,encrypt}`、
-  `payload.rs`（MemberDecoder）、`blake2sp.rs`（标量 + AVX2／SSE2／NEON
-  内核）、`extract/` （读路径
-  `open`/`solid`/`decode`/`verify`；`members`/`dest`/`read` 在
-  `format/dispatch/read/`）、`write/{mod,add,emit,stream,batch,engine, filter_policy,layout}`。
-- `format/rar4/` — 内部：老容器族。`envelope.rs` 是块信封与 `-hp`
-  头解密的**唯一读取器**；另有扫描 /
-  头解析、解码门面。写侧按角色分文件：`write/{mod,member, emit,encode,stream,batch,cbc}`（与
-  `format/rar5/write/` 同形）。
+  `read/{mod,open,decode,solid,verify,payload}`（`payload.rs` 是成员解码门面）、
+  `blake2sp.rs`（标量 + AVX2／SSE2／NEON 内核）、`sfx.rs`、`splice.rs` 与
+  `write/{mod,add,add/{filters,meta},emit,stream,batch,layout,filter_policy,cipher}`。
+- `format/rar4/` — 内部：老容器族。`headers/envelope.rs` 是块信封与 `-hp`
+  头解密的**唯一读取器**（头解析与词汇仍在 `mod.rs`）；读路径在
+  `read/{mod,decode}.rs`；写侧按角色分文件：
+  `write/{mod,add,emit,encode,stream,batch,cbc}.rs`（与
+  `format/rar5/write/` 同形）；`policy.rs` 校验写选项，`comment.rs` 管注释。
 - `format/rar13/` — 内部：DOS 时代 `RE~^` 容器。读取（旧命名分卷拼装）与创建
   （单卷 + `.rar/.rNN` 分卷、solid / 注释 / `-p`）。
 - `format/dispatch/` —
-  内部：跨格式派发与适配。读编排（`read/`：`open`/`members`/ `dest`/`read` +
+  内部：跨格式派发与适配。读编排（`read/{mod,open,lookup,members,dest}` +
   每操作唯一 family match，并行抽取仅 RAR5）、跨卷分片合并
   （`split_member.rs`）、legacy 时间换算（`dos_time.rs`；civil 原语在
   `crate::civil_time`，经 `crate::internal::time`
   门面使用）、跨族校验和（`legacy_checksum.rs`：RAR13 文件头与 RAR4
   分卷片段共用的 16 位滚动和）、通用 writer
   适配器（`io_adapters.rs`）、流访问（`stream_access.rs`）、
-  格式中性成员写门面（`write/mod.rs`：`add*` 分发 + solid 链重置）、
+  格式中性成员写门面（`write/mod.rs`：`add*` 分发 + batch + solid 链重置）、
   格式侧条目视图（`entry_view.rs`）。
 
 `format/dispatch` 不是“与格式无关”，而是**派发与适配层**：跨族的 family
@@ -215,7 +215,7 @@ match（`read/mod.rs`、`write/mod.rs`）集中在这里，RAR5-only
 
 **多成员抽取的两个 owner。** 单次读取/抽取的策略由 `options/spec.rs` 的
 `DecodeSpec` / `ExtractPlan` 显式传递，`ReadState` 不保存单次操作的选项；
-`extract/members.rs` 里的 `ExtractRun` 持有本次运行的预算、进度与报告，其
+`format/dispatch/read/members.rs` 里的 `ExtractRun` 持有本次运行的预算、进度与报告，其
 `finish_member` 按命名 `MemberOutcome` 落报告桶并应用 `error_policy`。整档路径与
 按 id 路径（`ArchiveReader::extract_ids_with` 经 `archive/session/format_ops.rs`
 进入同一 `ExtractRun`）都必须走 `finish_member`——两条循环各自实现一遍，
@@ -269,7 +269,7 @@ match（`read/mod.rs`、`write/mod.rs`）集中在这里，RAR5-only
 
 **分层单向。** 依赖方向 `archive` → `format` → `engine` → 底层
 （`codec`/`crypto`/`fs`/`model`/`options`），根级词汇 `detect`/`version`/`vint`
-/`time`/`error` 为叶子。具体约束：
+/`civil_time`/`error` 为叶子。具体约束：
 
 - `format` 不得命名 `archive`（族内读写全为取 `&mut dyn Engine` 的自由函数，
   旧的 `impl RarArchive` 块已清零），也不得通过 crate 根再导出绕过（签名表在
@@ -378,7 +378,7 @@ payload，结果与全扫一致；（c）全扫描若没走到 end-of-archive
 **多卷提交是一个事务。** `fs::atomic::commit_files` 先把已存在的目标卷 park
 到隐藏旁路，再安装暂存的卷集；任一步失败就整体回滚（安装过的退回暂存名、park
 的原件归位），所以失败的提交只呈现「完整新集」或「原样旧集」，不会新旧混排。
-`StagedSet::park` 还能把既有 final 按调用方命名入 journal（rev3 损坏卷 →
+`StagedSet::park` 还能把既有 final 按调用方命名入 journal（legacy `.rev` 损坏卷 →
 `*.bad`）：rollback 还原、成功保留，kill 落在 park 与 install 之间也由 recovery
 还原。更短的覆盖还会 retire 旧集的残留分卷与旧 `.rev`。提交写 journal +
 committed 标记，进程在 rename 序列中途被 kill
@@ -399,21 +399,20 @@ committed 标记，进程在 rename 序列中途被 kill
 
 CLI crate `crates/rar-cli` 产出 `rar`、`unrar` 与 `rar-sfx`：
 
-- `common.rs` — WinRAR 开关/配置兼容核心。
-- `input.rs` / `password.rs` / `output.rs` / `time.rs` / `conout.rs` /
-  `error.rs` / `listfile.rs` — 输入、口令、输出、时间、控制台、错误、`@listfile`
-  展开。
-- `selector.rs`（成员选择）、`name_policy.rs`（路径收集与掩码）、`ops.rs`
-  （`rar` / `unrar` 共享接缝：按领域拆到 `ops/open.rs` 的
-  `OpenPurpose`/`OpenedArchive`、`ops/diagnostics.rs` 的诊断与退出码、
-  `ops/extract.rs` 的提取/校验/打印、`ops/list.rs` 的 `l` / `v` / `lt`
-  表形态）。
-- `runtime.rs` — `CliContext`：每次运行的 `-limt` 取消令牌与累积诊断；打开、
-  创建、追加入口统一经它安装取消并合并 `OpenedArchive` 诊断。
+- `cli/mod.rs` — `#[doc(hidden)]` 共享层入口；`cli/archive_ops.rs` 持有
+  `rar`/`unrar` 共享归档操作，子模块 `archive_ops/{diagnostics,extract,list,open}.rs`
+  分别负责诊断、提取/校验/打印、列表与打开。
+- `cli/input.rs` / `cli/listfile.rs` / `cli/charset.rs` / `cli/password.rs` /
+  `cli/secret.rs` — 输入、`@listfile`、字符集、口令与密钥。
+- `cli/output.rs` / `cli/conout.rs` / `cli/progress.rs` — 输出、控制台与进度。
+- `cli/error.rs` / `cli/runtime.rs` / `cli/parse.rs` / `cli/name_policy.rs` /
+  `cli/selector.rs` / `cli/time.rs` / `cli/attrs.rs` / `cli/priority.rs` /
+  `cli/recycle.rs` — 退出码、运行上下文、开关/大小解析、路径与掩码、时间、
+  属性、优先级与回收站。
 - `bin/rar/` — 按角色拆分（`main` / `args` / `create` / `edit` / `update` /
   `list` / `extract` / `comment` / `recovery` / `sfx` / `filters` / `links` /
-  `log` / `transaction`）；`bin/unrar.rs` 是 `unrar` 入口，`bin/rar_sfx.rs` 是
-  自带的控制台 SFX 自解压存根。
+  `log` / `transaction`，`tests.rs` 放二进制侧单测）；`bin/unrar.rs` 是
+  `unrar` 入口，`bin/rar_sfx.rs` 是自带的控制台 SFX 自解压存根。
 
 测试：`crates/rar/tests/`（`rar5_roundtrip`、`format_assertions`、`edit`、
 `official_interop`、`rar4_*`、`rar13_*`、`cancel_flag`、`quick_open_listing`

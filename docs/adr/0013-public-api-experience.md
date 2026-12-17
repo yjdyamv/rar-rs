@@ -1,6 +1,6 @@
 # ADR 0013: 公开 API 的一致性、可扩展性与人体工学
 
-- Status: accepted (implemented; version bump pending)
+- Status: accepted (implemented in `0.23.0`)
 - Date: 2026-12-15
 - Related: [ADR 0002](0002-format-neutral-model-and-api-v2.md)（角色 facades /
   验证选项）、[ADR 0006](0006-public-api-convergence.md)（公开面收敛）、[ADR 0007](0007-raw-feature-retired.md)（低层面）、[ADR 0008](0008-one-way-family-layering.md)（单向分层）

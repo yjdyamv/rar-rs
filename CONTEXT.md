@@ -1,6 +1,6 @@
 # CONTEXT — rar-rs
 
-> 最后核对：2026-12-13 @ `5225862e`；实现细节以源码为准。
+> 最后核对：2026-12-17 @ `9e457a01`；实现细节以源码为准。
 
 领域词汇（本仓库术语的单一来源）。给架构审查和后续 skill 使用；新术语先查这里，
 模糊了就地改。非词汇信息（模块地图、工程状态、限制）不放这里，见文末指针。
@@ -31,7 +31,7 @@
   CRC32；末块携带（hash-key MAC 过的）明文 CRC，并携带完整 extra 记录。
 - **Solid chain（固态链）** — 连续压缩成员共享一个 LZ
   窗口；EncoderState/DecoderState 跨成员保持。单卷与分卷均已支持。
-- **SolidChainState（`archive/edit/rar5/solid.rs`）** — RAR5
+- **SolidChainState（`archive/edit/rar5/solid_repack.rs`）** — RAR5
   外科重写共享的固态链状态与管线：`start(window)` 按链头成员经
   `member_dict_window` 解析出的真实字典建共享 DecoderState/EncoderState（v70 按
   `dict_size_bytes`，非 4-bit 字段），`decode_member`（按成员声明窗口按需
@@ -67,7 +67,7 @@
   owner：`EMITTED_BLOCK_SIZE`（4 MiB）与 `find_block_end_adaptive` 同驻
   `codec/lzss_huff/encoder/parse/block.rs`，普通/滤波器、顺序/MT
   四条管线共用（`parse/` 另分 `collect.rs` 匹配收集与 `optimal.rs` 定价解析）。
-- **成员解码门面（`format/rar5/payload.rs`）** — 统一成员读/解码入口
+- **成员解码门面（`format/rar5/read/payload.rs`）** — 统一成员读/解码入口
   （`ChunkReader` trait + `read_packed` + `decode_member`），STORE
   直通与压缩解码共用；串行、并行（`extract_all_parallel`）与 RAR5
   外科重写三条路径都调它。
@@ -96,7 +96,7 @@
   `install_durable`、未提交时 Drop 自动清理（RAR5 单卷编辑重写、RAR5/legacy
   恢复修复走它）；`StagedSet` 是 journaled 多文件事务（开集时自动
   `recover_interrupted_commit`、`track`/`park`/`commit`、Drop 清理未提交
-  staged；`park` 先把既有 final 记入 journal 再改名，回滚还原、成功保留（rev3
+  staged；`park` 先把既有 final 记入 journal 再改名，回滚还原、成功保留（legacy `.rev`
   损坏卷 → `*.bad`），kill 落在 park 与 install 之间也由 recovery
   还原）。**`StagedCopy`（公开）** 是「拷贝原件 → 在副本上操作 → `commit` 一次
   durable 安装」的值：CLI `rar u`/`f`/`a` 的替换事务走它，未提交即 Drop
@@ -263,7 +263,7 @@
   标记（`napi/src/error.rs::CODE_MARKER`）， 手写入口 `rar-rs.js` 再水化成带
   `rarCode` 的 `RarError`——**生成的 `binding.*` 不参与这件事**（见 PITFALLS
   的分名规则）。
-- **ExtractRequest（`crates/rar-cli` ops.rs）** — 两二进制四个 `x`/`e`
+- **ExtractRequest（`crates/rar-cli/src/cli/archive_ops/extract.rs`）** — 两二进制四个 `x`/`e`
   臂的**唯一** 抽取请求值；落盘选项组装只此一处，`-so` 走 `extract_to_stdout`
   自己的选项。 **磁盘抽取是流式的，尺寸上限默认不限**（与官方一致），但可用
   `--max-unpacked` / `--max-total-unpacked` 收紧；字典上限始终保留（WinRAR
@@ -332,13 +332,14 @@
     两族都认（任意卷入口），
     新式集运行期（`rv`/`rc`/编辑）用**首卷**寻址（官方同）。solid repack
     重发成员时 **保留原 host_os 与原始属性字**（不按当前平台重算）。
-- **RAR4 block envelope（`format/rar4/envelope.rs`）** — RAR 1.5–4.x
+- **RAR4 block envelope（`format/rar4/headers/envelope.rs`）** — RAR 1.5–4.x
   块头的**唯一读取器**（2026-09）。`EnvelopePolicy` 四态：`SCAN`（校验
   CRC、不留原始字节：列表扫描）、`PLAN`（不校验、不留：头已被前次扫描校验过）、`EDIT`（不校验、**保留原始字节**：字节级重写）、`REPAIR`（不校验、不留：损坏归档扫描）。**`-hp`
   由调用方逐块闩锁后传 `encrypted`；加密块读越界一律
   `WrongPassword`，明文头读越界一律 `Format`。**
-  消费方：`mod.rs`（SCAN）、`rar4_edit/{layout,comment}.rs`（PLAN）、
-  `engine.rs`（EDIT）、`recovery/{legacy.rs,rev3}`（REPAIR；**rev3
+  消费方：`mod.rs`（SCAN）、`archive/edit/rar4/{layout,comment}.rs`（PLAN）、
+  `archive/edit/rar4/transaction.rs`（EDIT）、
+  `recovery/{inline/rar4.rs,volumes/rar4}`（REPAIR；**legacy `.rev`
   拿不到口令、按明文走，`-hp` 缺口已知不再修**）。
 - **Rar29Decoder（`codec/legacy/rar29/decoder.rs`）** — RAR 3.x/4.x（unp_ver ≥
   29）成员解码器（rars 解码半移植；位读器/规范 Huffman/滑窗走

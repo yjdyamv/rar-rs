@@ -1,8 +1,8 @@
 # Command-Line Reference
 
-> Last verified: 2026-12-13 @ `5225862e`; switch coverage is checked against the
+> Last verified: 2026-12-17 @ `9e457a01`; switch coverage is checked against the
 > clap surface, behavior against the tests and the official WinRAR 7.23 tools,
-> and the exit-code table against `src/error.rs`.
+> and the exit-code table against `crates/rar-cli/src/cli/error.rs`.
 
 rar-rs ships three binaries: `rar` and `unrar`, modelled on the WinRAR 7.x
 console tools, plus the bundled console self-extractor stub `rar-sfx`. Every
