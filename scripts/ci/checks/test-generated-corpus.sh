@@ -12,10 +12,10 @@
 # (2.90/3.00 have no Linux tarball and must keep skipping); `test-windows` sets
 # `SA_REQUIRE_WINRAR=1` so a gap fails instead.
 #
-# Usage: scripts/ci/test-generated-corpus.sh [extra cargo test args]
+# Usage: scripts/ci/checks/test-generated-corpus.sh [extra cargo test args]
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
+cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || exit 1
 
 targets=(
   rar4_read

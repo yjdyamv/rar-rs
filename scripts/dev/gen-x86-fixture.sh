@@ -15,10 +15,10 @@
 # shape of the corpus needs to change; the committed bytes are the fixture,
 # and the test does not depend on the compiler version.
 #
-# Usage: scripts/gen-x86-fixture.sh [output-path]
+# Usage: scripts/dev/gen-x86-fixture.sh [output-path]
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 
 out=${1:-crates/rar/tests/data/dense-x86-prefix.bin}
 size=129400

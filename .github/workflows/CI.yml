@@ -135,7 +135,7 @@ jobs:
         env:
           ACTIONLINT_VERSION: '1.7.12'
           ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-        run: bash scripts/ci/run-actionlint.sh
+        run: bash scripts/ci/checks/run-actionlint.sh
       # actionlint shellchecks the `run:` blocks in this file; this covers the
       # scripts those blocks call, which nothing else reads. `-S warning` is the
       # level where shellcheck finds defects instead of taste (at the default
@@ -150,7 +150,7 @@ jobs:
             echo "::error::shellcheck is not on PATH (apt-get install -y shellcheck)"
             exit 1
           }
-          shellcheck -S warning scripts/*.sh scripts/ci/*.sh scripts/wsl/*.sh
+          shellcheck -S warning scripts/*.sh scripts/ci/checks/*.sh scripts/ci/release/*.sh scripts/dev/*.sh scripts/dev/wsl/*.sh
       - name: Rehearse the release payload (fixtures)
         # The `release` job's two scripts run here first, against fixtures built
         # in a temp directory: the addon/WASI completeness rules, the identical-
@@ -158,7 +158,7 @@ jobs:
         # grouping all fail on a pull request instead of on a tag. Seconds, no
         # toolchain, and it covers the logic that used to be reachable only by
         # publishing.
-        run: bash scripts/ci/test-release-scripts.sh
+        run: bash scripts/ci/release/test-release-scripts.sh
       - name: Install rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -197,7 +197,7 @@ jobs:
         #
         # The check itself lives in the script so `scripts/ci-lint.sh` runs the
         # same grep instead of a hand-kept copy.
-        run: bash scripts/ci/check-host-paths.sh
+        run: bash scripts/ci/checks/check-host-paths.sh
       - name: Workspace versions agree
         # The release job only compares the tag against `crates/rar-napi`, so the
         # library and CLI drifted (0.1.2 vs the binding's 0.7.0). Everything here
@@ -206,7 +206,7 @@ jobs:
         # `release` passes the tag as an argument. Here it runs without one: the
         # five places must agree with each other, and `release` separately
         # proves they agree with the tag.
-        run: bash scripts/ci/check-versions.sh
+        run: bash scripts/ci/checks/check-versions.sh
       - name: Crate license texts match the root copies
         # `cargo package` only ships files under the package directory, so each
         # crate carries a copy of `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.md`
@@ -214,7 +214,7 @@ jobs:
         # publishes a crate whose license declaration has no text behind it —
         # and crates.io cannot take a tarball back. The comparison lives in the
         # script so `scripts/ci-lint.sh` runs the same one.
-        run: bash scripts/ci/check-crate-licenses.sh
+        run: bash scripts/ci/checks/check-crate-licenses.sh
       - name: Cargo check (rar-rs, wasm target, -D warnings)
         # The only `cargo check` left: clippy below already compiles the
         # workspace and every rar-rs feature combination, so a plain host check
@@ -255,7 +255,7 @@ jobs:
         # The library on its own, so each combination is seen in isolation. See
         # the script for why the workspace-wide check cannot cover this, and
         # why the all-features combination is already covered by it.
-        run: bash scripts/ci/clippy-feature-matrix.sh
+        run: bash scripts/ci/checks/clippy-feature-matrix.sh
       - name: Dependency advisories, licenses and sources
         # `cargo clippy` checks this tree; this checks the crates it pulls in:
         # RustSec advisories, the license allow-list and the registry sources,
@@ -311,20 +311,20 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .cache/winrar
-          key: winrar-tools-linux-${{ hashFiles('scripts/fetch_winrar.py') }}
+          key: winrar-tools-linux-${{ hashFiles('scripts/dev/fetch_winrar.py') }}
       - name: Fetch WinRAR test builds
         # The legacy suites build their archives at run time instead of shipping
         # blobs. rarlab published Linux tarballs from 3.93 on, so 2.90 and 3.00 —
         # and every recipe that needs them — self-skip here; `test-windows` runs
         # the full set.
-        run: python3 scripts/fetch_winrar.py
+        run: python3 scripts/dev/fetch_winrar.py
       - name: Verify WinRAR test builds
         # The suites self-skip on a missing tool, and this job has no
         # `SA_REQUIRE_WINRAR`, so a gap in the restored cache would quietly
         # reduce coverage instead of failing. `--check` reports the releases
         # this host has a build for (2.90/3.00 have no Linux tarball) and fails
         # on any other that is absent.
-        run: python3 scripts/fetch_winrar.py --check
+        run: python3 scripts/dev/fetch_winrar.py --check
       - name: Cargo test (library + CLI suites)
         # Tests are a local gate by default (see docs/testing.md), but a stale
         # test assertion shipped with 0.12.0 because nothing ran them here. This
@@ -366,7 +366,7 @@ jobs:
         # feature matrix in `check` keeps the scalar build compiling on every
         # push; the behaviour it runs, once a week and before a tag, is enough.
         if: github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/v')
-        run: bash scripts/ci/test-generated-corpus.sh
+        run: bash scripts/ci/checks/test-generated-corpus.sh
       - name: Setup node
         uses: actions/setup-node@v7
         with:
@@ -382,7 +382,7 @@ jobs:
         # variants, checksum failure, mirror race and the GITHUB_PATH export
         # that a previous release run got wrong. Unset GITHUB_PATH so the
         # fixture's fake zig is not appended to this job's real PATH.
-        run: env -u GITHUB_PATH REPO="$GITHUB_WORKSPACE" bash scripts/ci/test-install-zig.sh
+        run: env -u GITHUB_PATH REPO="$GITHUB_WORKSPACE" bash scripts/ci/release/test-install-zig.sh
   # The official rar/unrar cross-checks, split out of `test`: on its own the
   # suite runs in parallel with the one it was buried in, and `SA_REQUIRE_OFFICIAL`
   # turns a missing tool into a failure instead of the skip marker a bare run
@@ -411,13 +411,13 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .cache/winrar
-          key: winrar-tools-linux-${{ hashFiles('scripts/fetch_winrar.py') }}
+          key: winrar-tools-linux-${{ hashFiles('scripts/dev/fetch_winrar.py') }}
       - name: Fetch WinRAR test builds
-        run: python3 scripts/fetch_winrar.py
+        run: python3 scripts/dev/fetch_winrar.py
       - name: Verify WinRAR test builds
         # `SA_REQUIRE_OFFICIAL` above would fail on a missing binary; check the
         # cache right after the fetch so a gap names the release instead.
-        run: python3 scripts/fetch_winrar.py --check
+        run: python3 scripts/dev/fetch_winrar.py --check
       - name: Cargo test (official rar/unrar interop)
         run: cargo test -p rar-rs --test official_interop --locked
   # An outside consumer, not another view of our own assumptions: python-rarfile
@@ -737,18 +737,18 @@ jobs:
           # `-v2`: the previous entry restored without some releases even though
           # the fetch below reported success, and the `SA_REQUIRE_WINRAR` run
           # then hit the gap. A fresh key forces one clean fetch.
-          key: winrar-tools-v2-${{ hashFiles('scripts/fetch_winrar.py') }}
+          key: winrar-tools-v2-${{ hashFiles('scripts/dev/fetch_winrar.py') }}
       - name: Fetch WinRAR test builds
         # The legacy corpus builds its archives with the official tool at run
         # time instead of shipping blobs, so it needs the releases on disk.
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        run: python scripts/fetch_winrar.py
+        run: python scripts/dev/fetch_winrar.py
       - name: Verify WinRAR test builds
         # `SA_REQUIRE_WINRAR` turns a missing tool into a panic deep inside the
         # corpus generator. Check the cache right after the fetch so a gap names
         # the release instead.
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        run: python scripts/fetch_winrar.py --check
+        run: python scripts/dev/fetch_winrar.py --check
       - name: Cargo test (library unit tests)
         # The `#[cfg(windows)]` unit tests: clippy compiles them, only a run
         # executes them, and they are the part a pull request actually needs.
@@ -772,7 +772,7 @@ jobs:
         shell: bash
         env:
           SA_REQUIRE_WINRAR: "1"
-        run: bash scripts/ci/test-generated-corpus.sh
+        run: bash scripts/ci/checks/test-generated-corpus.sh
       - name: Cargo test (CLI switch contract)
         # Two steps, not one `run:` block. The default shell on a Windows runner
         # is `pwsh`, which has no `-e`: GitHub's wrapper only appends
@@ -811,14 +811,14 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .cache/winrar
-          key: winrar-tools-v2-${{ hashFiles('scripts/fetch_winrar.py') }}
+          key: winrar-tools-v2-${{ hashFiles('scripts/dev/fetch_winrar.py') }}
       - name: Fetch WinRAR test builds
-        run: python scripts/fetch_winrar.py
+        run: python scripts/dev/fetch_winrar.py
       - name: Verify WinRAR test builds
         # `SA_REQUIRE_OFFICIAL`/`SA_REQUIRE_WINRAR` turn a missing tool into a
         # panic deep inside a suite. Check the cache right after the fetch so a
         # gap names the release instead.
-        run: python scripts/fetch_winrar.py --check
+        run: python scripts/dev/fetch_winrar.py --check
       - name: Cargo test (official rar/unrar interop)
         # The same `SA_OFFICIAL_*` env the Linux `test-interop` sets, pointed at
         # the Windows builds (6-23 writes RAR4, 7-23 reads). `SA_REQUIRE_OFFICIAL=1`
@@ -838,7 +838,7 @@ jobs:
           SA_REQUIRE_WINRAR: "1"
         run: cargo test -p rar-cli --test winrar_interop --locked
   # Chooses the `build` matrix per event. The list itself lives in
-  # scripts/ci/build-matrix.js — one entry per shipped addon, one of them marked
+  # scripts/ci/release/build-matrix.js — one entry per shipped addon, one of them marked
   # `smoke` — so a pull request rehearses the release pipeline on a single
   # cheap target (native, no zig) and a tag builds all ten, from one source
   # that cannot drift.
@@ -863,7 +863,7 @@ jobs:
         # duplicated matrix into a named error instead of a phantom build.
         run: |
           node -e '
-            const all = require("./scripts/ci/build-matrix.js");
+            const all = require("./scripts/ci/release/build-matrix.js");
             const picked =
               process.env.EVENT_NAME === "pull_request" ? all.filter((s) => s.smoke) : all;
             if (picked.length === 0) throw new Error("no matrix entry selected");
@@ -931,7 +931,7 @@ jobs:
         # One step for both halves because they are only ever needed together:
         # `napi build -x` is cargo-zigbuild, which drives `zig`. The script
         # installs whichever half its version variable names, which is what lets
-        # `scripts/ci/test-install-zig.sh` exercise the zig half alone. Twenty
+        # `scripts/ci/release/test-install-zig.sh` exercise the zig half alone. Twenty
         # minutes covers a cold `cargo install cargo-zigbuild` (compiled from
         # source) and a 45 MB tarball behind a warm cache key; the job's own
         # 45-minute budget is the only limit that used to apply, so a hung
@@ -939,7 +939,7 @@ jobs:
         timeout-minutes: 20
         env:
           ZIG_HOME: ${{ runner.temp }}/zig
-        run: bash scripts/ci/install-musl-toolchain.sh
+        run: bash scripts/ci/release/install-musl-toolchain.sh
       - name: Install dependencies
         working-directory: crates/rar-napi
         run: npm ci
@@ -1146,7 +1146,7 @@ jobs:
         # Same five-field check as `check`, plus the tag: the checkout is the tag
         # itself, so this is the proof that the tag and every manifest agree. One
         # script, so the two jobs cannot parse the versions differently.
-        run: bash scripts/ci/check-versions.sh "${{ steps.tag.outputs.tag }}"
+        run: bash scripts/ci/checks/check-versions.sh "${{ steps.tag.outputs.tag }}"
         shell: bash
       - name: Download the native bindings
         # One directory per artifact, as the release's identity checks expect
@@ -1178,15 +1178,15 @@ jobs:
         # no collision when the license tree is flattened, and (with `--cli`)
         # one rar/unrar archive per CLI row. Inline, the first execution of that
         # logic was a tag; as a script it is fixture-tested on every push by
-        # scripts/ci/test-release-scripts.sh.
-        run: bash scripts/ci/collect-release-assets.sh --cli
+        # scripts/ci/release/test-release-scripts.sh.
+        run: bash scripts/ci/release/collect-release-assets.sh --cli
         shell: bash
       - name: Generate release notes from commits
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         # Also a script: the grouping, the re-release range (`--merged`) and the
         # first-release fallback are asserted by the same fixture test.
-        run: bash scripts/ci/release-notes.sh "$TAG" "$RUNNER_TEMP/release-notes.md"
+        run: bash scripts/ci/release/release-notes.sh "$TAG" "$RUNNER_TEMP/release-notes.md"
         shell: bash
       - name: Publish the GitHub Release
         env:
@@ -1216,7 +1216,7 @@ jobs:
   # Last, and only for a tag (or a dispatch that re-releases one): the version
   # already exists on the GitHub Release by the time this runs, so a matrix
   # failure never becomes a permanent crates.io version (those can only be
-  # yanked, never replaced). `scripts/ci/publish-crates.sh` does the ordering
+  # yanked, never replaced). `scripts/ci/release/publish-crates.sh` does the ordering
   # (`rar-rs` first, index polled between crates) and the idempotency
   # (versions already on the index are skipped), which is what makes a
   # `release_tag` dispatch a gap-filler rather than a failure.
@@ -1261,7 +1261,7 @@ jobs:
         # Same five-field check as `check` and `release`: publishing is the one
         # step that cannot be undone, so it re-runs the guard from the tag's own
         # checkout rather than trusting the earlier job's.
-        run: bash scripts/ci/check-versions.sh "${{ github.event.inputs.release_tag || github.ref_name }}"
+        run: bash scripts/ci/checks/check-versions.sh "${{ github.event.inputs.release_tag || github.ref_name }}"
         shell: bash
       - name: Mint a crates.io token for this workflow
         id: auth
@@ -1269,7 +1269,7 @@ jobs:
       - name: Publish the three crates in dependency order
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: bash scripts/ci/publish-crates.sh
+        run: bash scripts/ci/release/publish-crates.sh
         shell: bash
   publish-npm:
     name: Publish to npm (${{ github.event.inputs.release_tag || github.ref_name }})
@@ -1310,7 +1310,7 @@ jobs:
       - name: Verify the tag matches the workspace version
         # The npm version is the crate version, so this is the same guard the
         # crates.io job runs: publishing is what cannot be undone.
-        run: bash scripts/ci/check-versions.sh "${{ github.event.inputs.release_tag || github.ref_name }}"
+        run: bash scripts/ci/checks/check-versions.sh "${{ github.event.inputs.release_tag || github.ref_name }}"
         shell: bash
       - name: Download the native bindings
         uses: actions/download-artifact@v8
@@ -1325,7 +1325,7 @@ jobs:
       - name: Assemble the release payload
         # The same script and the same rules as `release`: the tarballs npm
         # serves and the assets the Release carries are one set of bytes.
-        run: bash scripts/ci/collect-release-assets.sh bindings wasm release .
+        run: bash scripts/ci/release/collect-release-assets.sh bindings wasm release .
         shell: bash
       - name: Publish the package that carries every platform binary
         # No `NODE_AUTH_TOKEN`: with `id-token: write` npm exchanges the workflow
@@ -1333,5 +1333,5 @@ jobs:
         # crates.io. `--provenance` signs the tarball with that identity.
         env:
           NPM_PUBLISH_FLAGS: --access public --provenance
-        run: bash scripts/ci/publish-npm.sh release
+        run: bash scripts/ci/release/publish-npm.sh release
         shell: bash

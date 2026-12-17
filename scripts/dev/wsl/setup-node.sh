@@ -8,7 +8,7 @@
 #
 # Idempotent, needs no root: Node lands in ~/.local/node.
 #
-# Usage: bash scripts/wsl/setup-node.sh
+# Usage: bash scripts/dev/wsl/setup-node.sh
 set -euo pipefail
 
 NODE_VERSION=${NODE_VERSION:-v24.21.0}
@@ -39,7 +39,7 @@ fi
 
 ln -sfn "$PREFIX/$DIR" "$PREFIX/node"
 
-marker="# rar-rs linux experiments: node (scripts/wsl/setup-node.sh)"
+marker="# rar-rs linux experiments: node (scripts/dev/wsl/setup-node.sh)"
 for rc in "$HOME/.bashrc" "$HOME/.profile"; do
   touch "$rc"
   if ! grep -qF "$marker" "$rc"; then

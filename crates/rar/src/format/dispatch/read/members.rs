@@ -1473,7 +1473,7 @@ fn decode_parallel_member(
         ParallelPayload::Modern(payload) => {
             let _ = capped_dict_bytes(hdr, spec.limits.max_dict_size)?;
             if hdr.packed_size != 0 || hdr.unpacked_size != 0 {
-                crate::format::rar5::payload::decode_member(hdr, payload, None, data)?;
+                crate::format::rar5::read::payload::decode_member(hdr, payload, None, data)?;
             }
             let crc = crc32fast::hash(data);
             let blake = hdr

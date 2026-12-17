@@ -12,7 +12,7 @@
 # their own copy of the grep.
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
+cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || exit 1
 
 patterns=$(mktemp)
 trap 'rm -f "$patterns"' EXIT

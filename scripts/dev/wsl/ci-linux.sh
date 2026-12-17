@@ -20,9 +20,9 @@
 # Not covered: the cross-target binding matrix (needs zig/cargo-zigbuild), the
 # Windows-only CLI suite (run it on Windows), and CI's log-only plumbing.
 #
-# Usage: scripts/wsl/ci-linux.sh [FROM] [TO]      (defaults: 1 19)
-# Prereqs: scripts/wsl/setup-{apt,rust,node}.sh, a repo clone (REPO=~ by
-#          default at ~/rar-rs), `python3 scripts/fetch_winrar.py 6-23 7-23`
+# Usage: scripts/dev/wsl/ci-linux.sh [FROM] [TO]      (defaults: 1 19)
+# Prereqs: scripts/dev/wsl/setup-{apt,rust,node}.sh, a repo clone (REPO=~ by
+#          default at ~/rar-rs), `python3 scripts/dev/fetch_winrar.py 6-23 7-23`
 #          for step 14, and
 #          cargo-deny (`cargo install cargo-deny --locked`) for step 12.
 #          Mirror rationale: docs/testing.md, "Running the Linux half under
@@ -31,7 +31,7 @@ set -uo pipefail
 
 REPO=${REPO:-$HOME/rar-rs}
 # Official tools live in the shared test cache, filled by
-# `python3 scripts/fetch_winrar.py` (see docs/testing.md).
+# `python3 scripts/dev/fetch_winrar.py` (see docs/testing.md).
 RARLAB=${RARLAB:-$REPO/.cache/winrar}
 FROM=${1:-1}
 TO=${2:-19}
@@ -174,7 +174,7 @@ if want 14; then
   step "14/20 official rar/unrar interop (rar 6.23 + unrar 7.23)"
   for tool in "$RARLAB/6-23/rar" "$RARLAB/7-23/unrar" "$RARLAB/6-23/default.sfx"; do
     if [ ! -x "$tool" ]; then
-      echo "!!! missing $tool -- run python3 scripts/fetch_winrar.py 6-23 7-23" >&2
+      echo "!!! missing $tool -- run python3 scripts/dev/fetch_winrar.py 6-23 7-23" >&2
       exit 1
     fi
   done

@@ -4,16 +4,16 @@
 # and `test`); the three share the checks that used to be hand-copied, so only
 # the orchestration below can drift:
 #
-#   scripts/ci/run-actionlint.sh           workflow-file lint (opt-in locally)
+#   scripts/ci/checks/run-actionlint.sh           workflow-file lint (opt-in locally)
 #                                          plus shellcheck over the shell scripts
-#   scripts/ci/check-host-paths.sh          host-path separator guard
-#   scripts/ci/check-crate-licenses.sh      the legal texts each crate ships
-#   scripts/ci/check-versions.sh            the five version-bearing places
-#   scripts/ci/clippy-feature-matrix.sh     rar-rs, the feature combinations the
+#   scripts/ci/checks/check-host-paths.sh          host-path separator guard
+#   scripts/ci/checks/check-crate-licenses.sh      the legal texts each crate ships
+#   scripts/ci/checks/check-versions.sh            the five version-bearing places
+#   scripts/ci/checks/clippy-feature-matrix.sh     rar-rs, the feature combinations the
 #                                          workspace build cannot cover
-#   scripts/ci/test-release-scripts.sh     the release asset rules + notes
+#   scripts/ci/release/test-release-scripts.sh     the release asset rules + notes
 #                                          grouping, against fixtures
-#   scripts/ci/test-generated-corpus.sh     the generated legacy-corpus suites
+#   scripts/ci/checks/test-generated-corpus.sh     the generated legacy-corpus suites
 #
 # It exists because the documented local gate (`cargo test --workspace
 # --all-features`, docs/testing.md) does not run the static checks — and a
@@ -31,7 +31,7 @@
 # 32-bit `test-i686` job (needs an `i686-unknown-linux-gnu` toolchain plus
 # `gcc-multilib`), the binding build / `tsc` matrix and the official-tool interop
 # suites. Markdown formatting is the one optional extra, under `dprint` below.
-# `scripts/wsl/ci-linux.sh` is the full Linux gate under WSL2; this script is
+# `scripts/dev/wsl/ci-linux.sh` is the full Linux gate under WSL2; this script is
 # the portable static gate that also runs on Windows Git Bash.
 #
 # Usage: scripts/ci-lint.sh [--no-tests]
@@ -70,13 +70,13 @@ run() {
 
 step "workflow files (actionlint)"
 # The one check `check` runs first and this script used to skip. It is opt-in
-# here because the pinned download in scripts/ci/run-actionlint.sh is a Linux
+# here because the pinned download in scripts/ci/checks/run-actionlint.sh is a Linux
 # tarball: with `actionlint` on PATH (or ACTIONLINT_BIN set) it runs, otherwise
 # it says so and moves on — the checks that follow do not depend on it.
 if [ -n "${ACTIONLINT_BIN:-}" ] || command -v actionlint >/dev/null 2>&1; then
   if [ -z "${ACTIONLINT_BIN:-}" ]; then ACTIONLINT_BIN=$(command -v actionlint); fi
   export ACTIONLINT_BIN
-  run bash scripts/ci/run-actionlint.sh
+  run bash scripts/ci/checks/run-actionlint.sh
 else
   echo "SKIP: actionlint not on PATH (set ACTIONLINT_BIN, or let CI run it)"
 fi
@@ -85,7 +85,7 @@ step "shell scripts (shellcheck)"
 # The scripts the workflows call. `-S warning` matches the CI step: at the
 # default style level shellcheck also flags deliberate constructs.
 if command -v shellcheck >/dev/null 2>&1; then
-  run shellcheck -S warning scripts/*.sh scripts/ci/*.sh scripts/wsl/*.sh
+  run shellcheck -S warning scripts/*.sh scripts/ci/checks/*.sh scripts/ci/release/*.sh scripts/dev/*.sh scripts/dev/wsl/*.sh
 else
   echo "SKIP: shellcheck not installed"
 fi
@@ -95,7 +95,7 @@ step "release payload (fixtures)"
 # grouping, against temp directories and a scratch git repo. Seconds, no
 # toolchain — and it is the only local way to exercise release-only logic
 # without cutting a tag.
-run bash scripts/ci/test-release-scripts.sh
+run bash scripts/ci/release/test-release-scripts.sh
 
 step "markdown (dprint, optional)"
 # No CI job runs this. It is a local habit, not a gate: `dprint` needs the npm
@@ -119,13 +119,13 @@ step "cargo fmt (fuzz)"
 run cargo fmt --manifest-path fuzz/Cargo.toml --check
 
 step "host-path separator guard"
-run bash scripts/ci/check-host-paths.sh
+run bash scripts/ci/checks/check-host-paths.sh
 
 step "workspace versions agree"
-run bash scripts/ci/check-versions.sh
+run bash scripts/ci/checks/check-versions.sh
 
 step "crate license texts match the root copies"
-run bash scripts/ci/check-crate-licenses.sh
+run bash scripts/ci/checks/check-crate-licenses.sh
 
 step "cargo check (rar-rs, wasm target, -D warnings)"
 RUSTFLAGS="-D warnings" run cargo check -p rar-rs --all-features \
@@ -143,7 +143,7 @@ step "clippy (workspace, all features and targets, -D warnings)"
 run cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
 
 step "clippy (rar-rs, the combinations the workspace build misses, -D warnings)"
-run bash scripts/ci/clippy-feature-matrix.sh
+run bash scripts/ci/checks/clippy-feature-matrix.sh
 
 step "cargo check (fuzz workspace)"
 run cargo check --manifest-path fuzz/Cargo.toml --all-targets --locked
@@ -180,7 +180,7 @@ if [ "$with_tests" -eq 1 ]; then
   run cargo test -p rar-rs-napi --lib --locked
 
   step "cargo test (generated legacy corpus; skips without the official tools)"
-  run bash scripts/ci/test-generated-corpus.sh
+  run bash scripts/ci/checks/test-generated-corpus.sh
 fi
 
 step "done"

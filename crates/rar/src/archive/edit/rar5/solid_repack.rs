@@ -13,7 +13,7 @@ use crate::engine::MemberPlan;
 use crate::error::RarResult;
 use crate::format::rar5::COMP_METHOD_STORE;
 use crate::format::rar5::headers::retain_extra_records;
-use crate::format::rar5::payload::ChunkReader;
+use crate::format::rar5::read::payload::ChunkReader;
 use crate::format::rar5::{EXTRA_FILE_ENCRYPTION, EXTRA_FILE_HASH, EXTRA_FILE_TIME};
 
 /// Shared window/encoder state of the solid chain being rewritten.
@@ -74,7 +74,7 @@ impl SolidChainState {
         }
         let payload = archive.read_member_packed(reader, idx)?;
         let mut raw_data = Vec::new();
-        crate::format::rar5::payload::decode_member(
+        crate::format::rar5::read::payload::decode_member(
             hdr,
             &payload,
             Some(&mut self.dec),
@@ -255,13 +255,13 @@ impl RarArchive {
     ) -> RarResult<DecryptedPayload> {
         let entry = &self.entries[idx];
         let hdr = &entry.header;
-        crate::format::rar5::payload::read_packed(
+        crate::format::rar5::read::payload::read_packed(
             reader,
             hdr,
             &entry.chunks,
             &hdr.name,
             self.password.as_deref(),
-            crate::format::rar5::payload::PayloadLimits {
+            crate::format::rar5::read::payload::PayloadLimits {
                 max_packed: crate::options::DecodeSpec::default().max_packed_bytes(),
                 max_kdf_strength: crate::crypto::MAX_KDF_COUNT_LOG,
                 allow_truncated: false,

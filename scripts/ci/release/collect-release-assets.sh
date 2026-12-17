@@ -5,7 +5,7 @@
 # exactly once, every WASI file present, the generated loader identical across
 # targets, and no collision when the `LICENSES/` tree is flattened into one
 # directory. It lived inline in the `release` job, where the only way to test it
-# was to publish; it is a script so `scripts/ci/test-release-scripts.sh` can run
+# was to publish; it is a script so `scripts/ci/release/test-release-scripts.sh` can run
 # it against fixtures on every push (and so a failed release can be reproduced
 # locally with the downloaded artifacts).
 #
@@ -55,7 +55,7 @@ EXPECTED_ADDONS=(
   rar-rs-napi.linux-arm64-musl.node
   rar-rs-napi.linux-arm-gnueabihf.node
 )
-# Every `cli` row of the build matrix (`scripts/ci/build-matrix.js`) has to
+# Every `cli` row of the build matrix (`scripts/ci/release/build-matrix.js`) has to
 # deliver its archive on a `--cli` run; the head of that file says which rows
 # build the CLI and why the other two do not.
 EXPECTED_CLI=(

@@ -1,6 +1,6 @@
 // Source for the dense x86-64 test corpus.
 //
-// `scripts/gen-x86-fixture.sh` compiles this file and keeps the first
+// `scripts/dev/gen-x86-fixture.sh` compiles this file and keeps the first
 // 129,400 bytes of the resulting PE — the headers plus roughly 128 KiB of
 // register-register code with disp32 operands. That prefix is what
 // `crates/rar/tests/data/dense-x86-prefix.bin` holds, and what the

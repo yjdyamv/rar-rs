@@ -9,7 +9,7 @@
 # Mirror choice and the measurements behind it: docs/testing.md,
 # "Running the Linux half under WSL2".
 #
-# Usage: sudo bash scripts/wsl/setup-apt.sh
+# Usage: sudo bash scripts/dev/wsl/setup-apt.sh
 set -euo pipefail
 
 if [ "$(id -u)" != 0 ]; then
@@ -26,7 +26,7 @@ SRC=/etc/apt/sources.list.d/ubuntu.sources
 
 [ -f "$SRC.orig" ] || cp -a "$SRC" "$SRC.orig"
 cat > "$SRC" <<EOF
-# Ubuntu package mirror: Aliyun, set by scripts/wsl/setup-apt.sh.
+# Ubuntu package mirror: Aliyun, set by scripts/dev/wsl/setup-apt.sh.
 # Original stock file: $SRC.orig
 Types: deb
 URIs: $MIRROR/

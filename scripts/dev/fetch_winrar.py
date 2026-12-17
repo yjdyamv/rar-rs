@@ -9,11 +9,11 @@ single place that knows which release serves which purpose; `docs/testing.md`
 documents the policy.
 
 Usage:
-    python3 scripts/fetch_winrar.py                # versions the suites need
-    python3 scripts/fetch_winrar.py 2-90 7-23      # explicit subset
-    python3 scripts/fetch_winrar.py --all          # every known release
-    python3 scripts/fetch_winrar.py --check        # verify, download nothing
-    python3 scripts/fetch_winrar.py --list         # print the table
+    python3 scripts/dev/fetch_winrar.py                # versions the suites need
+    python3 scripts/dev/fetch_winrar.py 2-90 7-23      # explicit subset
+    python3 scripts/dev/fetch_winrar.py --all          # every known release
+    python3 scripts/dev/fetch_winrar.py --check        # verify, download nothing
+    python3 scripts/dev/fetch_winrar.py --list         # print the table
 
 Environment:
     SA_WINRAR_CACHE  destination root (default: <repo>/.cache/winrar)

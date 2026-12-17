@@ -15,7 +15,7 @@
 # the mirror environment (`RUSTUP_DIST_SERVER` / `RUSTUP_UPDATE_ROOT`) and
 # `~/.cargo/env`.
 #
-# Usage: bash scripts/wsl/setup-rust.sh
+# Usage: bash scripts/dev/wsl/setup-rust.sh
 set -euo pipefail
 
 DIST_SERVER=${DIST_SERVER:-https://mirrors.cloud.tencent.com/rustup}
@@ -24,8 +24,8 @@ CRATES_REGISTRY=${CRATES_REGISTRY:-sparse+https://mirrors.aliyun.com/crates.io-i
 BOOTSTRAP=${BOOTSTRAP:-https://mirrors.ustc.edu.cn/rust-static/rustup/dist/x86_64-unknown-linux-gnu/rustup-init}
 WASM_TARGET=${WASM_TARGET:-wasm32-wasip1-threads}
 
-start_marker="# >>> rust mirrors (scripts/wsl/setup-rust.sh) >>>"
-end_marker="# <<< rust mirrors (scripts/wsl/setup-rust.sh) <<<"
+start_marker="# >>> rust mirrors (scripts/dev/wsl/setup-rust.sh) >>>"
+end_marker="# <<< rust mirrors (scripts/dev/wsl/setup-rust.sh) <<<"
 
 for rc in "$HOME/.bashrc" "$HOME/.profile"; do
   touch "$rc"

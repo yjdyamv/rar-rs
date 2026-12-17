@@ -14,7 +14,7 @@
 //! implemented Unpack15, Unpack20, Unpack29, and PPMd-compatible paths.
 
 pub(crate) mod comment;
-mod envelope;
+pub(crate) mod headers;
 
 pub(crate) mod read;
 pub(crate) mod write;
@@ -24,7 +24,7 @@ use crate::format::dispatch::split_member::{SplitMerge, SplitMergeError};
 use crate::format::legacy_names::decode_system_ansi;
 use crate::model::{DataChunk, FileHeader};
 use crate::options::MAX_METADATA_BYTES;
-pub(crate) use envelope::{EnvelopePolicy, Rar4Block, read_block, resync_block};
+pub(crate) use headers::envelope::{EnvelopePolicy, Rar4Block, read_block, resync_block};
 pub(crate) use read::decode::{
     MemberDecodeOptions, decode_member_bytes, decode_member_bytes_to, member_crc,
 };
@@ -255,7 +255,7 @@ impl Rar4VolumeScan {
                     self.damaged = true;
                     // A corrupt block invalidates any pending split fragment.
                     self.merge = SplitMerge::default();
-                    match envelope::resync_block(stream, block_start + 1)? {
+                    match headers::envelope::resync_block(stream, block_start + 1)? {
                         Some(block) => block,
                         None => break,
                     }
@@ -1236,7 +1236,7 @@ mod tests {
             ext_end,
             "the ext-time nibbles locate the comment, not the 0x75 byte"
         );
-        let block = envelope::read_envelope(0, header, u64::from(head_size), true, false)
+        let block = headers::envelope::read_envelope(0, header, u64::from(head_size), true, false)
             .expect("valid envelope and header CRC");
         let fh = parse_file_header(&block).expect("parse");
         assert_eq!(fh.comment.as_deref(), Some(&b"real comment"[..]));
@@ -1250,7 +1250,7 @@ mod tests {
         // A well-formed 13-byte MAIN header with its CRC corrupted.
         let mut main = crate::format::rar4::write::build_main_header(0).to_vec();
         main[0] ^= 0xff;
-        let err = envelope::read_envelope(0, main, 13, true, false).unwrap_err();
+        let err = headers::envelope::read_envelope(0, main, 13, true, false).unwrap_err();
         assert!(matches!(err, RarError::Crc { .. }), "got {err}");
 
         // head_size 7 + LONG_BLOCK: the ADD_SIZE field is out of bounds.
@@ -1260,7 +1260,8 @@ mod tests {
         short[3..5].copy_from_slice(&LONG_BLOCK.to_le_bytes());
         short[5..7].copy_from_slice(&7u16.to_le_bytes());
         for verify in [true, false] {
-            let err = envelope::read_envelope(0, short.clone(), 7, verify, false).unwrap_err();
+            let err =
+                headers::envelope::read_envelope(0, short.clone(), 7, verify, false).unwrap_err();
             assert!(
                 matches!(err, RarError::Format(_)),
                 "verify={verify}: expected a format error, got {err}"

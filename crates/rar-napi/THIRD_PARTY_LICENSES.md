@@ -51,7 +51,7 @@ committed — see `AGENTS.md`.
 
 | Path                                         | Source          | Terms          | How it is produced                                                                                                       |
 | -------------------------------------------- | --------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `crates/rar/tests/data/dense-x86-prefix.bin` | This repository | `BSD-2-Clause` | `scripts/gen-x86-fixture.sh` compiles `scripts/fixtures/dense-x86-corpus.rs` and keeps the first 129,400 bytes of the PE |
+| `crates/rar/tests/data/dense-x86-prefix.bin` | This repository | `BSD-2-Clause` | `scripts/dev/gen-x86-fixture.sh` compiles `scripts/fixtures/dense-x86-corpus.rs` and keeps the first 129,400 bytes of the PE |
 | `crates/rar/tests/data/tail-match-362.bin`   | This repository | `BSD-2-Clause` | Written for the tail-match test: a 362-byte JSON configuration fragment (rule names and globs only, no code)             |
 
 `dense-x86-prefix.bin` used to be the first 129,400 bytes of a real Windows

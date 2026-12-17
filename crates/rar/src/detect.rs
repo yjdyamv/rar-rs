@@ -173,7 +173,7 @@ fn read_vint(data: &[u8], offset: usize) -> Option<(u64, usize)> {
 /// The fixed RAR4 main header: `HEAD_CRC(2) HEAD_TYPE(1) HEAD_FLAGS(2)
 /// HEAD_SIZE(2)` plus the six reserved bytes. Also the only bytes `HEAD_CRC`
 /// covers when `MHD_COMMENT` is set — the coverage rule owned by
-/// `format::rar4::envelope::header_crc_end`.
+/// `format::rar4::headers::envelope::header_crc_end`.
 const RAR4_MAIN_HEADER_SIZE: usize = 13;
 
 /// `MHD_COMMENT`: a main header whose embedded comment follows the fixed

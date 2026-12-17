@@ -8,9 +8,9 @@
 # `t` (CRC) must succeed and `x` must reproduce the input byte-for-byte. This is
 # the Linux half of the matrix in PLAN.md; the Windows half uses WinRAR 7.23.
 #
-# Usage: scripts/wsl/stage12-linux.sh      (env: REPO, RARLAB, WORK, SIZE_MB)
+# Usage: scripts/dev/wsl/stage12-linux.sh      (env: REPO, RARLAB, WORK, SIZE_MB)
 # Prereqs: build with `cargo build --release -p rar-cli` (the script does it)
-#          and `python3 scripts/fetch_winrar.py 7-23` for the official unrar.
+#          and `python3 scripts/dev/fetch_winrar.py 7-23` for the official unrar.
 set -uo pipefail
 
 REPO=${REPO:-$HOME/rar-rs}
@@ -30,7 +30,7 @@ fi
 echo "=== build release CLI ==="
 cargo build --release -p rar-cli --locked 2>&1 | tail -2
 [ -x "$RAR" ] || { echo "missing $RAR" >&2; exit 1; }
-[ -x "$UNRAR" ] || { echo "missing $UNRAR -- run python3 scripts/fetch_winrar.py 7-23" >&2; exit 1; }
+[ -x "$UNRAR" ] || { echo "missing $UNRAR -- run python3 scripts/dev/fetch_winrar.py 7-23" >&2; exit 1; }
 "$UNRAR" | head -1
 
 rm -rf "$WORK"; mkdir -p "$WORK"; cd "$WORK" || exit 1

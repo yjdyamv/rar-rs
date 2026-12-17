@@ -33,7 +33,7 @@ impl VolumeReaders {
     }
 }
 
-impl crate::format::rar5::payload::ChunkReader for VolumeReaders {
+impl crate::format::rar5::read::payload::ChunkReader for VolumeReaders {
     fn read_chunk(&mut self, vol: usize, offset: u64, len: u64) -> RarResult<Vec<u8>> {
         let file = self
             .files
@@ -376,7 +376,7 @@ impl RarArchive {
         }
 
         let mut readers = VolumeReaders::new(orig_volumes);
-        let mut chain_state: Option<super::solid::SolidChainState> = None;
+        let mut chain_state: Option<super::solid_repack::SolidChainState> = None;
         let mut in_chain = false;
         let mut chain_end = usize::MAX;
         // Cursor into the sorted, disjoint affected-chain ranges.
@@ -399,7 +399,7 @@ impl RarArchive {
                 && let Some(&(s, e)) = chains.get(chain_cursor)
                 && s == idx
             {
-                chain_state = Some(super::solid::SolidChainState::start(
+                chain_state = Some(super::solid_repack::SolidChainState::start(
                     crate::format::rar5::read::decode::member_dict_window(
                         self,
                         idx,

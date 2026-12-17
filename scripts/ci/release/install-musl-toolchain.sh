@@ -7,7 +7,7 @@
 # the two halves are only ever needed together, from the same two matrix rows.
 # They used to be two scripts and two workflow steps; one step that installs
 # whichever half its version variable names is both shorter and testable
-# (`scripts/ci/test-install-zig.sh` exercises the zig half alone, with
+# (`scripts/ci/release/test-install-zig.sh` exercises the zig half alone, with
 # ZIG_VERSION/ZIG_SHA256 and no CARGO_ZIGBUILD_VERSION).
 #
 #   ZIG_VERSION / ZIG_SHA256      install `zig` (see below)
@@ -21,7 +21,7 @@
 #
 # Usage:
 #   ZIG_VERSION=0.14.0 ZIG_SHA256=<hash> CARGO_ZIGBUILD_VERSION=0.23.4 \
-#     bash scripts/ci/install-musl-toolchain.sh
+#     bash scripts/ci/release/install-musl-toolchain.sh
 set -euo pipefail
 
 if [ -z "${ZIG_VERSION:-}" ] && [ -z "${CARGO_ZIGBUILD_VERSION:-}" ]; then

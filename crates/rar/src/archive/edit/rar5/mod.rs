@@ -8,7 +8,7 @@
 //! - [`apply`] — edit entry points (plan, comment, lock check),
 //! - [`plan`] — the rewrite plan walker,
 //! - [`execute`] — plan execution and the copy pipeline,
-//! - [`solid`] — the shared solid-chain packed read / decode / recompress,
+//! - [`solid_repack`] — the shared solid-chain packed read / decode / recompress,
 //! - [`header`] — main-header rebuilding and locator/record helpers.
 
 mod apply;
@@ -16,7 +16,7 @@ mod execute;
 mod header;
 mod multivolume;
 mod plan;
-mod solid;
+mod solid_repack;
 #[cfg(test)]
 mod tests;
 

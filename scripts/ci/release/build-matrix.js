@@ -8,10 +8,10 @@
 // release. The workflow picks the entries with `node -e` in the `build-matrix`
 // job.
 //
-// Contract with the release: `scripts/ci/collect-release-assets.sh` lists the
+// Contract with the release: `scripts/ci/release/collect-release-assets.sh` lists the
 // same ten `addon` names — and, on a `--cli` run, the `cli` subset — and fails
 // if the downloaded artifacts do not match them exactly, so adding a platform
-// means adding it here *and* there, which `scripts/ci/test-release-scripts.sh`
+// means adding it here *and* there, which `scripts/ci/release/test-release-scripts.sh`
 // keeps honest.
 //
 // `cli` names the per-platform archive that carries the `rar` and `unrar`

@@ -103,7 +103,7 @@ fn decode_stream_payload(
 /// allocation (a crafted "STM" header could otherwise request a multi-TiB
 /// decode window), and the packed size is narrowed with `try_from` so 32-bit
 /// targets report an error instead of truncating.
-pub(crate) fn read_streams_with<R: crate::format::rar5::payload::ChunkReader + ?Sized>(
+pub(crate) fn read_streams_with<R: crate::format::rar5::read::payload::ChunkReader + ?Sized>(
     records: &[crate::engine::StreamRecord],
     reader: &mut R,
     password: Option<&str>,
@@ -233,7 +233,7 @@ pub(crate) fn read_member_streams(
         )
     };
     let p = cx.parts();
-    let mut reader = crate::format::rar5::payload::StreamReader {
+    let mut reader = crate::format::rar5::read::payload::StreamReader {
         stream: stream_mut(p.stream)?,
         volume_paths: p.volume_paths,
     };
@@ -268,17 +268,17 @@ pub(crate) fn read_packed_data(
     let allow_truncated = spec.allow_truncated;
     let entry = &p.entries[idx];
     let hdr = &entry.header;
-    let mut reader = crate::format::rar5::payload::StreamReader {
+    let mut reader = crate::format::rar5::read::payload::StreamReader {
         stream: stream_mut(p.stream)?,
         volume_paths: p.volume_paths,
     };
-    crate::format::rar5::payload::read_packed(
+    crate::format::rar5::read::payload::read_packed(
         &mut reader,
         hdr,
         &entry.chunks,
         &hdr.name,
         p.password,
-        crate::format::rar5::payload::PayloadLimits {
+        crate::format::rar5::read::payload::PayloadLimits {
             max_packed,
             max_kdf_strength,
             allow_truncated,
@@ -390,7 +390,7 @@ pub(crate) fn decode_file_at(
 
     let payload = read_packed_data(cx, idx, spec)?;
     let mut raw_data = Vec::new();
-    let decoded = crate::format::rar5::payload::decode_member(
+    let decoded = crate::format::rar5::read::payload::decode_member(
         &cx.entries()[idx].header,
         &payload,
         state,
@@ -444,7 +444,7 @@ pub(crate) fn decode_file_to(
     let want_blake = cx.entries()[idx].header.hash_value.is_some();
     let mut sink = IntegritySink::new(writer, want_blake);
 
-    let decoded = crate::format::rar5::payload::decode_member(
+    let decoded = crate::format::rar5::read::payload::decode_member(
         &cx.entries()[idx].header,
         &payload,
         state,

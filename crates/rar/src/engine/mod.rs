@@ -13,6 +13,7 @@
 
 use std::io::{Read, Seek, Write};
 
+mod batch;
 mod catalog;
 mod discovery;
 mod entry;
@@ -20,12 +21,12 @@ mod plan;
 mod state;
 mod traits;
 
+pub(crate) use batch::BatchEntry;
+#[cfg(feature = "parallel")]
+pub(crate) use batch::{BatchPrepareCtx, PreparedEntry};
 pub(crate) use catalog::Catalog;
 pub use catalog::EntryId;
 pub use discovery::discover_volumes;
-pub(crate) use entry::BatchEntry;
-#[cfg(feature = "parallel")]
-pub(crate) use entry::{BatchPrepareCtx, PreparedEntry};
 pub use entry::{Checksum, EntryKind, EntryMetadata, RawTimes, StreamInfo};
 pub(crate) use plan::MemberPlan;
 pub(crate) use state::{

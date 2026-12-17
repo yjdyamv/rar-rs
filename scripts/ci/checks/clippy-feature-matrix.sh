@@ -16,11 +16,11 @@
 # `parallel`-only build (where a gated item that needs the ungated one fails to
 # resolve).
 #
-# Shared by the `check` job and `scripts/ci-lint.sh`; `scripts/wsl/ci-linux.sh`
+# Shared by the `check` job and `scripts/ci-lint.sh`; `scripts/dev/wsl/ci-linux.sh`
 # keeps its own copy because it interleaves the loop with its step numbering.
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
+cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || exit 1
 
 for features in "" parallel; do
   printf '\n--- rar-rs features=%s\n' "${features:-<none>}"

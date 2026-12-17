@@ -12,12 +12,12 @@
 # had already drifted to 0.1.2 against the binding's 0.7.0 once. One script,
 # three callers.
 #
-# Usage: scripts/ci/check-versions.sh [expected-version]
+# Usage: scripts/ci/checks/check-versions.sh [expected-version]
 #   expected-version  also require every field to equal it; `release` passes
 #                     the git tag (minus its leading `v`).
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
+cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || exit 1
 
 # GitHub renders `::error::` as an annotation; everywhere else it is noise.
 fail() {

@@ -10,7 +10,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
-use super::{
+use super::super::{
     COMM_HEAD, FHD_COMMENT, FILE_HEAD, LONG_BLOCK, MAIN_HEAD, MARK_HEAD, MHD_COMMENT,
     file_header_crc_end, is_head_type,
 };

@@ -15,7 +15,7 @@
 #
 # A script rather than an inline step so the grouping, the previous-tag lookup
 # and the no-previous-tag fallback are covered by
-# `scripts/ci/test-release-scripts.sh` on every push.
+# `scripts/ci/release/test-release-scripts.sh` on every push.
 #
 # Usage: release-notes.sh TAG [OUT_FILE]
 #   OUT_FILE defaults to stdout. Missing previous tag = diff against the root

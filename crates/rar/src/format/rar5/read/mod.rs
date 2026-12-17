@@ -5,6 +5,7 @@
 //! - [`open`] — RAR5 full/quick scan and quick-open parsing,
 //! - [`solid`] — RAR5 solid-chain decode driver,
 //! - [`decode`] — packed-data assembly and member decoding,
+//! - [`payload`] — the member decode façade and chunk reader,
 //! - [`verify`] — integrity verification of decoded members.
 //!
 //! The family-neutral read orchestration (opening across families,
@@ -12,6 +13,7 @@
 
 pub(crate) mod decode;
 pub(crate) mod open;
+pub(crate) mod payload;
 pub(crate) mod solid;
 pub(crate) mod verify;
 

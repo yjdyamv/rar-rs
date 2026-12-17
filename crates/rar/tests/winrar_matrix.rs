@@ -34,13 +34,13 @@ fn expected_version(dir: &str) -> ArchiveVersion {
 #[test]
 fn fetch_script_lists_every_release_a_recipe_pins() {
     let script =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fetch_winrar.py");
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/dev/fetch_winrar.py");
     let source = std::fs::read_to_string(&script)
         .unwrap_or_else(|err| panic!("read {}: {err}", script.display()));
     let fetched: Vec<&str> = source
         .lines()
         .find_map(|line| line.split("\"SA_WINRAR_VERSIONS\", \"").nth(1))
-        .expect("scripts/fetch_winrar.py still spells the default list out as a literal")
+        .expect("scripts/dev/fetch_winrar.py still spells the default list out as a literal")
         .split('"')
         .next()
         .unwrap_or_default()
@@ -56,7 +56,7 @@ fn fetch_script_lists_every_release_a_recipe_pins() {
     ] {
         assert!(
             fetched.contains(&pinned),
-            "a recipe pins {pinned}, but scripts/fetch_winrar.py only downloads {fetched:?} \
+            "a recipe pins {pinned}, but scripts/dev/fetch_winrar.py only downloads {fetched:?} \
              by default — add it there so CI's SA_REQUIRE_WINRAR=1 run cannot panic on it"
         );
     }

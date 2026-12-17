@@ -57,23 +57,23 @@
 ### 测试
 
 - 缺 WinRAR 时官方工具套件跳过，不算跑过；要硬失败设 `SA_REQUIRE_WINRAR=1`。
-- 跑语料套件前先备好官方工具：`python3 scripts/fetch_winrar.py`（默认填到
+- 跑语料套件前先备好官方工具：`python3 scripts/dev/fetch_winrar.py`（默认填到
   `.cache/winrar`，路径可用 `SA_WINRAR_CACHE` / `SA_WINRAR_SRC` 改；`--check`
   只校验不下载，`--list` 打清单，`--all` 取全部版本）。
 
 ### 推送之前
 
 - 跑 `bash scripts/ci-lint.sh`；只看静态部分加 `--no-tests`。
-- 改了 `.github/workflows/` 再跑 `scripts/ci/run-actionlint.sh`。
-- 改了 `scripts/ci/` 里的发布脚本再跑 `scripts/ci/test-release-scripts.sh`。
+- 改了 `.github/workflows/` 再跑 `scripts/ci/checks/run-actionlint.sh`。
+- 改了 `scripts/ci/` 里的发布脚本再跑 `scripts/ci/release/test-release-scripts.sh`。
 - `ci-lint.sh` 打印 `SKIP:` 时不算通过。
 
 ### 必须一起改的地方
 
 - 版本号五处：`crates/rar/Cargo.toml`、`crates/rar-cli/Cargo.toml`、`crates/rar-napi/Cargo.toml`、`crates/rar-napi/package.json`、根
-  `Cargo.toml` 的 `rar-rs = { version = … }`；`scripts/ci/check-versions.sh`
+  `Cargo.toml` 的 `rar-rs = { version = … }`；`scripts/ci/checks/check-versions.sh`
   会比对。
-- `scripts/ci/build-matrix.js` 的 addon 清单与 `cli` 列，必须和
+- `scripts/ci/release/build-matrix.js` 的 addon 清单与 `cli` 列，必须和
   `collect-release-assets.sh` 的 `EXPECTED_ADDONS`、`EXPECTED_CLI`
   一致（`test-release-scripts.sh` 断言）。
 - `LICENSE`、`NOTICE`、`THIRD_PARTY_LICENSES.md`、`LICENSES/Apache-2.0.txt`
@@ -86,7 +86,7 @@
   `NOTICE`、`THIRD_PARTY_LICENSES.md`、`LICENSES`、`wasi-worker*.mjs`。
 - npm 只发 `@yjdyamv/rar-rs` 一个包，不拆平台包；不要提交
   `crates/rar-napi/npm/`。
-- 新增 crate 要加进 `scripts/ci/publish-crates.sh` 的 `CRATES`，并手工
+- 新增 crate 要加进 `scripts/ci/release/publish-crates.sh` 的 `CRATES`，并手工
   `cargo publish` 一次。
 - MSRV 1.95。
 - 不要提交 `crates/rar-napi/*.node`、`binding.js`、`binding.d.ts`。

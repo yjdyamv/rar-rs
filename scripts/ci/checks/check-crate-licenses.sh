@@ -15,7 +15,7 @@
 # Used by the `check` job and by `scripts/ci-lint.sh`.
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
+cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || exit 1
 
 # The texts a redistributor of any of the three crates must receive: the
 # project's own license, the attribution notice, the inventory of third-party

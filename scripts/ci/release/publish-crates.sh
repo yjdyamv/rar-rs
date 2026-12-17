@@ -14,11 +14,11 @@
 # (the `publish` job mints a short-lived one through OIDC; locally, use
 # `cargo login` or a token with `publish-new` + `publish-update`).
 #
-# Usage: scripts/ci/publish-crates.sh [--dry-run]
-#        scripts/ci/publish-crates.sh --index-path <crate-name>
+# Usage: scripts/ci/release/publish-crates.sh [--dry-run]
+#        scripts/ci/release/publish-crates.sh --index-path <crate-name>
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
+cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || exit 1
 
 INDEX_BASE="${CRATES_INDEX_BASE:-https://index.crates.io}"
 # Dependency order. Keep in sync with `crates/*/Cargo.toml`.

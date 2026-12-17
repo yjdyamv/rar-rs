@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regression tests for the zig half of scripts/ci/install-musl-toolchain.sh. A
+# Regression tests for the zig half of scripts/ci/release/install-musl-toolchain.sh. A
 # fixture tarball served over HTTP stands in for the real one, so every path
 # runs without a 47 MiB download. `CARGO_ZIGBUILD_VERSION` is left unset here,
 # which is what selects the zig half alone.
@@ -9,7 +9,7 @@
 # The GITHUB_PATH case guards the bug that made CI's build step fail: zig was
 # installed but never put on PATH for the later steps.
 #
-# Usage: bash scripts/ci/test-install-zig.sh
+# Usage: bash scripts/ci/release/test-install-zig.sh
 set -uo pipefail
 
 # A pinned port collides with the fixture server a previous aborted run left
@@ -22,7 +22,7 @@ OLD="zig-linux-x86_64-$VER.tar.xz"
 BASE="http://127.0.0.1:$PORT"
 
 cd "${REPO:-$HOME/rar-rs}" || exit 1
-script=scripts/ci/install-musl-toolchain.sh
+script=scripts/ci/release/install-musl-toolchain.sh
 
 rm -rf /tmp/srv /tmp/fx /tmp/zt* /tmp/ghpath
 mkdir -p "/tmp/srv/new/$VER" "/tmp/srv/old/$VER" "/tmp/srv/bad/$VER" "/tmp/fx/zig-x86_64-linux-$VER"

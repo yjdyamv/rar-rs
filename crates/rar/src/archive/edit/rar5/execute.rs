@@ -164,7 +164,7 @@ impl RarArchive {
         #[cfg(feature = "parallel")]
         let pipeline = pipeline_for(plan, src_path);
         let mut reader = File::open(src_path)?;
-        let mut chain: Option<super::solid::SolidChainState> = None;
+        let mut chain: Option<super::solid_repack::SolidChainState> = None;
         // Rewrite progress: `(processed_input_bytes, total_bytes)` where
         // total is the rewrite work (kept payload bytes + recompressed
         // input) and `processed` counts input bytes consumed, so the
@@ -248,7 +248,7 @@ impl RarArchive {
                     // reference a window the output no longer holds in that
                     // position.
                     if *chain_head || chain.is_none() {
-                        chain = Some(super::solid::SolidChainState::start(
+                        chain = Some(super::solid_repack::SolidChainState::start(
                             crate::format::rar5::read::decode::member_dict_window(
                                 self,
                                 *idx,
@@ -257,7 +257,7 @@ impl RarArchive {
                         )?);
                     }
                     let state = chain.as_mut().unwrap();
-                    let mut source = crate::format::rar5::payload::SingleFileReader {
+                    let mut source = crate::format::rar5::read::payload::SingleFileReader {
                         reader: &mut reader,
                     };
                     if *is_deleted {
@@ -284,7 +284,7 @@ impl RarArchive {
                         // started by the preceding recompresses, or start it
                         // here when this member is the chain head.
                         if chain.is_none() {
-                            chain = Some(super::solid::SolidChainState::start(
+                            chain = Some(super::solid_repack::SolidChainState::start(
                                 crate::format::rar5::read::decode::member_dict_window(
                                     self,
                                     *idx,
@@ -293,7 +293,7 @@ impl RarArchive {
                             )?);
                         }
                         let state = chain.as_mut().unwrap();
-                        let mut source = crate::format::rar5::payload::SingleFileReader {
+                        let mut source = crate::format::rar5::read::payload::SingleFileReader {
                             reader: &mut reader,
                         };
                         state.replace_solid_member(

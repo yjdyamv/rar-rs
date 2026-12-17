@@ -9,7 +9,7 @@
 # not discovered by the first tag. These scripts are pure filesystem/git logic plus a stubbed `gh`, so
 # seconds of fixtures here replace a ten-target rebuild.
 #
-# Run from anywhere: bash scripts/ci/test-release-scripts.sh
+# Run from anywhere: bash scripts/ci/release/test-release-scripts.sh
 set -euo pipefail
 export LC_ALL=C
 
@@ -348,7 +348,7 @@ fake_index="$tmp/fake-index"
 stub_bin="$tmp/bin"
 mkdir -p "$fake_index" "$stub_bin"
 tree_version=$(sed -n '/^\[package\]/,/^\[/{s/^version[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p}' \
-  "$here/../../crates/rar/Cargo.toml" | head -1)
+  "$here/../../../crates/rar/Cargo.toml" | head -1)
 printf '{"name":"rar-rs","vers":"%s"}\n' "$tree_version" >"$fake_index/rar-rs"
 cat >"$stub_bin/curl" <<'STUB'
 #!/usr/bin/env bash
@@ -366,7 +366,7 @@ check 'publish: still publishes the crates that are missing' 'would publish rar-
 # compile, test and release, and never reach the registry — the failure is
 # silent until someone tries to install the new name.
 script_crates=$(sed -n 's/^CRATES=(\(.*\))$/\1/p' "$publish" | tr ' ' '\n' | sort)
-workspace_crates=$(for manifest in "$here"/../../crates/*/Cargo.toml; do
+workspace_crates=$(for manifest in "$here"/../../../crates/*/Cargo.toml; do
   sed -n '/^\[package\]/,/^\[/{s/^name[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p}' "$manifest"
 done | sort)
 if [ "$script_crates" = "$workspace_crates" ]; then

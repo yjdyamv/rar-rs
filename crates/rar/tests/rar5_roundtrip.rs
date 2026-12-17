@@ -914,7 +914,7 @@ fn multi_chunk_compressed_file_roundtrips() {
 /// can price it.
 ///
 /// The fixture is the first 129,400 bytes of a PE built by
-/// `scripts/gen-x86-fixture.sh` from `scripts/fixtures/dense-x86-corpus.rs`:
+/// `scripts/dev/gen-x86-fixture.sh` from `scripts/fixtures/dense-x86-corpus.rs`:
 /// headers (which is what makes offset 0 a candidate) plus about 128 KiB of
 /// compiler-generated register-register code with disp32s, so a small
 /// dictionary slides over a stream that repeats instruction shapes at many

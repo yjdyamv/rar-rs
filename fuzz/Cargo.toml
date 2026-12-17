@@ -70,6 +70,6 @@ bench = false
 
 [[bin]]
 name = "seeds"
-path = "fuzz_targets/seeds.rs"
+path = "src/bin/seeds.rs"
 test = false
 bench = false

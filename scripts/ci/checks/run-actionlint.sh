@@ -9,7 +9,7 @@
 #
 # Integrity comes from the SHA-256 published in actionlint's own release
 # checksums, pinned in the workflow, not from the host: a substituted tarball
-# is a hard error. Same rule as scripts/ci/install-musl-toolchain.sh.
+# is a hard error. Same rule as scripts/ci/release/install-musl-toolchain.sh.
 #
 # Inputs (env):
 #   ACTIONLINT_BIN      use this binary instead of downloading (local runs)
@@ -18,7 +18,7 @@
 #                       https://github.com/rhysd/actionlint/releases/download/v<version>/actionlint_<version>_checksums.txt
 #   ACTIONLINT_DEST     where to unpack (default $RUNNER_TEMP/actionlint)
 #
-# Usage: bash scripts/ci/run-actionlint.sh [file ...]
+# Usage: bash scripts/ci/checks/run-actionlint.sh [file ...]
 #
 # With no arguments every `.github/workflows/*.yml` is checked; actionlint
 # takes files (not directories), so the glob is expanded here. The download is
