@@ -1,7 +1,7 @@
 //! DOS/Unix date formatting and -ts spec parsing.
 //!
 //! The civil/local-time primitives themselves live in the library
-//! ([`rar_rs::time`]): the CLI and the legacy format code need exactly the
+//! ([`rar_rs::internal::time`]): the CLI and the legacy format code need exactly the
 //! same offset and calendar math, and keeping two copies meant they could
 //! drift. Callers reach the library module directly (`rar_rs::internal::time::…`).
 

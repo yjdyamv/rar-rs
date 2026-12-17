@@ -227,8 +227,8 @@ pub fn value_options(cmd: &clap::Command) -> HashSet<String> {
 }
 
 /// Option names that may legitimately repeat: repeatable `Vec`-backed
-/// arguments (clap `Append`/`Count`) plus [`REPEATABLE_LONG`]. Everything else
-/// is collapsed to its last occurrence by [`dedupe_last_wins`], WinRAR's "the
+/// arguments (clap `Append`/`Count`) plus `REPEATABLE_LONG`. Everything else
+/// is collapsed to its last occurrence by `dedupe_last_wins`, WinRAR's "the
 /// last switch wins". Names are without the leading `--`.
 pub fn repeatable_names(cmd: &clap::Command) -> HashSet<String> {
     fn walk(cmd: &clap::Command, out: &mut HashSet<String>) {
@@ -999,7 +999,7 @@ const PREFIX_SWITCHES: &[(&str, &str)] = &[
 /// multi-character rar forms are mapped here; the single-character forms
 /// (`-m`, `-p`, `-v`, `-s`) keep their rar spelling via `short`.
 ///
-/// Simple spellings live in [`EXACT_SWITCHES`] and [`PREFIX_SWITCHES`]; only
+/// Simple spellings live in `EXACT_SWITCHES` and `PREFIX_SWITCHES`; only
 /// the three that need real logic stay as code below.
 /// Expand a combined `-id` switch into its letters.
 ///

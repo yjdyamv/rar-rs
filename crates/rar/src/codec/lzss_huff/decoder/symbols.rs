@@ -3,7 +3,7 @@
 //!
 //! [`SymbolReader`] owns block framing, checksum verification, Huffman table
 //! refresh, the distance cache and the last-length state, and yields resolved
-//! [`Symbol`]s. [`super::engine`] applies them to the window;
+//! [`Symbol`]s. [`super::api`] applies them to the window;
 //! [`super::analysis`] only counts them.
 
 use super::*;

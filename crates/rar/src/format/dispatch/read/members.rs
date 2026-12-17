@@ -297,7 +297,7 @@ where
 /// disagree with what landed on disk, unlike a caller-side prediction.
 ///
 /// `failures` is populated only under
-/// [`ExtractErrorPolicy::Collect`](crate::ExtractErrorPolicy::Collect); with
+/// [`ExtractErrorPolicy::Collect`]; with
 /// the default `Abort` policy the first failing member ends the run and is
 /// returned as the error instead, leaving no report to inspect.
 ///
@@ -318,7 +318,7 @@ pub struct ExtractionReport {
 }
 
 /// One member an extraction could not produce, under
-/// [`ExtractErrorPolicy::Collect`](crate::ExtractErrorPolicy::Collect).
+/// [`ExtractErrorPolicy::Collect`].
 ///
 /// Not `Clone`: an error can hold a non-clonable I/O source. Keep the failure
 /// in the report and borrow from it, or take it out with
@@ -436,7 +436,7 @@ impl ExtractionReport {
     /// Members this run could not extract, in archive order.
     ///
     /// Populated only under
-    /// [`ExtractErrorPolicy::Collect`](crate::ExtractErrorPolicy::Collect);
+    /// [`ExtractErrorPolicy::Collect`];
     /// the default `Abort` policy returns the first failure as an error
     /// instead, so a caller never sees a report that silently hid a failure.
     pub fn failures(&self) -> &[ExtractionFailure] {

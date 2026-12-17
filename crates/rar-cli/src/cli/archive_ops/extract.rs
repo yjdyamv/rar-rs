@@ -532,7 +532,7 @@ pub enum VersionSelection {
 }
 
 /// One extraction request: the four `x`/`e` arms of both binaries build this
-/// value and hand it to [`extract`], so the flag-to-options assembly for
+/// value and hand it to `extract`, so the flag-to-options assembly for
 /// disk extraction has one owner.
 // Deliberately not `Default`: every field is assembled from CLI switches, and
 // the one literal that ended in `..Default::default()` silently zeroed the

@@ -2,7 +2,7 @@
 //!
 //! The family-specific scan and member decode live in
 //! [`crate::format::rar5::read`], [`crate::format::rar4::read`] and
-//! [`crate::format::rar13::extract`]; this module owns the archive-level
+//! [`crate::format::rar13::read`]; this module owns the archive-level
 //! read policy (opening, destinations, extraction) and the single dispatch
 //! point per operation.
 

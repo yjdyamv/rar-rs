@@ -2,7 +2,7 @@
 //! bounded-memory writer adapters ([`io_adapters`]), the stream accessors
 //! ([`stream_mut`], [`stream_len`],
 //! [`seek_past_data_area`]), the format-neutral
-//! member entry points in [`write`], the cross-volume split merge
+//! member entry points in [`write`](mod@write), the cross-volume split merge
 //! ([`split_member`]), the shared legacy [`legacy_checksum`], DOS time fields
 //! ([`dos_time`]), format-side entry views ([`entry_view`]) and the
 //! family-neutral read orchestration in [`read`].
