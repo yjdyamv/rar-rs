@@ -42,7 +42,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CACHE = Path(os.environ.get("SA_WINRAR_CACHE") or REPO_ROOT / ".cache" / "winrar")
 SRC = Path(os.environ.get("SA_WINRAR_SRC") or REPO_ROOT / ".cache" / "winrar-src")
 BASE_URL = "https://www.rarlab.com/rar"
