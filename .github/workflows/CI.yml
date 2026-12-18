@@ -419,7 +419,11 @@ jobs:
         # cache right after the fetch so a gap names the release instead.
         run: python3 scripts/dev/fetch_winrar.py --check
       - name: Cargo test (official rar/unrar interop)
-        run: cargo test -p rar-rs --test official_interop --locked
+        # `edit` and `rar4_edge_cases` carry official-tool assertions gated on
+        # `SA_OFFICIAL_*`; without selecting them here those blocks self-skip in
+        # `test`, so run the same three official-gated targets as the local WSL
+        # gate.
+        run: cargo test -p rar-rs --locked --test official_interop --test edit --test rar4_edge_cases
   # An outside consumer, not another view of our own assumptions: python-rarfile
   # is the Debian package that reported the 0.17 regression (a Unix archive
   # whose regular-file attribute word shares bit 0x10 with the DOS directory
@@ -706,12 +710,20 @@ jobs:
           shared-key: windows
       - name: Clippy (workspace, all features and targets)
         run: cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
+      - name: Clippy (rar-rs, the combinations the workspace cannot cover)
+        # Same isolated feature matrix as Linux `check`: workspace-wide
+        # `--all-features` unifies features across crates, so Windows-only code
+        # under the ungated (`default = []`) or `parallel`-only combination is
+        # only linted here.
+        shell: bash
+        run: bash scripts/ci/checks/clippy-feature-matrix.sh
   # The `#[cfg(windows)]` code that only *running* executes: the CLI switch
-  # contract, the rar-rs unit and integration suites, the binding's
-  # `error.rs`/`guard.rs` tests, and — on tags/dispatches — the generated
-  # legacy corpus against the official Windows builds (`SA_REQUIRE_WINRAR=1`),
+  # contract, the rar-rs unit and integration suites (including the generated
+  # legacy corpus against the official Windows builds on every push), the
+  # binding's `error.rs`/`guard.rs` tests, and — on tags/dispatches — the
+  # generated corpus against a scalar library build (`SA_REQUIRE_WINRAR=1`),
   # the only place the RAR 1.5-4.x decode paths are exercised against real
-  # archives.
+  # archives with default features off.
   test-windows:
     name: Tests (windows)
     runs-on: windows-latest
@@ -727,11 +739,10 @@ jobs:
         with:
           shared-key: windows
       - name: Cache WinRAR test builds
-        # Release-shaped: the generated corpus below is the only consumer left
-        # here — the interop suites moved to `test-interop-windows`, which
-        # fetches every push. The four official releases are minutes of
-        # download, so only the release-shaped run pays for them.
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        # Every push: the full rar-rs suite below runs the generated legacy
+        # corpus, so it needs the releases on disk; the cache keeps an everyday
+        # run from re-downloading the four official builds. The interop suites
+        # live in `test-interop-windows`, which shares this cache key.
         uses: actions/cache@v6
         with:
           path: .cache/winrar
@@ -742,13 +753,11 @@ jobs:
       - name: Fetch WinRAR test builds
         # The legacy corpus builds its archives with the official tool at run
         # time instead of shipping blobs, so it needs the releases on disk.
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         run: python scripts/dev/fetch_winrar.py
       - name: Verify WinRAR test builds
-        # `SA_REQUIRE_WINRAR` turns a missing tool into a panic deep inside the
-        # corpus generator. Check the cache right after the fetch so a gap names
-        # the release instead.
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        # The corpus suites self-skip on a missing tool; check the cache right
+        # after the fetch so a gap names the release instead of quietly reducing
+        # the full rar-rs suite to a partial run.
         run: python scripts/dev/fetch_winrar.py --check
       - name: Cargo test (rar-rs unit + integration suites)
         # The whole rar-rs suite, matching Linux `test`: the `#[cfg(windows)]`
@@ -765,10 +774,11 @@ jobs:
         # would be the one combination no job executes. The feature only turns
         # on rayon, so this is a recompile, not a second suite.
         run: cargo test -p rar-rs --all-features --locked
-      - name: Cargo test (official-tool generated corpus)
-        # Still release-shaped: it generates and decodes its whole legacy set,
-        # which is worth a tag rather than every push (the interop suites moved
-        # to `test-interop-windows`, which does run every push).
+      - name: Cargo test (official-tool generated corpus, scalar features)
+        # The full rar-rs suite above already runs these suites under
+        # `--all-features` on every push; this release-shaped step adds the same
+        # assertions against a scalar library build (`default = []`), which
+        # needs a second compile and is worth a tag instead of every push.
         # `SA_REQUIRE_WINRAR=1` turns a missing tool or a failed generation into
         # a test failure, so this run proves the RAR 1.5-4.x decode coverage
         # actually ran rather than silently skipping.
@@ -826,13 +836,15 @@ jobs:
       - name: Cargo test (official rar/unrar interop)
         # The same `SA_OFFICIAL_*` env the Linux `test-interop` sets, pointed at
         # the Windows builds (6-23 writes RAR4, 7-23 reads). `SA_REQUIRE_OFFICIAL=1`
-        # turns a missing binary into a failure instead of a silent skip.
+        # turns a missing binary into a failure instead of a silent skip. Select
+        # all three official-gated targets, not only `official_interop`: `edit`
+        # and `rar4_edge_cases` otherwise self-skip in `test-windows`.
         env:
           SA_OFFICIAL_RAR: ${{ github.workspace }}/.cache/winrar/6-23/Rar.exe
           SA_OFFICIAL_UNRAR: ${{ github.workspace }}/.cache/winrar/7-23/UnRAR.exe
           SA_OFFICIAL_SFX: ${{ github.workspace }}/.cache/winrar/6-23/Default.SFX
           SA_REQUIRE_OFFICIAL: "1"
-        run: cargo test -p rar-rs --test official_interop --locked
+        run: cargo test -p rar-rs --locked --test official_interop --test edit --test rar4_edge_cases
       - name: Cargo test (WinRAR interop, rar-cli)
         # `rar-cli`'s Windows-native suite drives a real `WinRAR.exe`/`UnRAR.exe`
         # for the switch contract. `SA_WINRAR_DIR` is the fetched 7-23 dir;
