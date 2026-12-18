@@ -1,23 +1,23 @@
 # rar-rs 文档索引
 
-入口是仓库根 [`README.md`](../README.md)。本目录只放**长期有效**的文档；
-一次性审查、实施与调试过程不入库——结论归入长期文档，过程留在 git 提交信息。
+入口是仓库根
+[`README.md`](../README.md)。本目录只放**长期有效**的文档；一次性审查、实施与调试过程不入库——结论归入长期文档，过程留在
+git 提交信息。
 
 ## 阅读顺序
 
-1. [`../README.md`](../README.md) — 是什么、构建与快速上手。
-2. [`CLI.md`](CLI.md) — `rar` / `unrar` 命令、全量开关与退出码。
-3. [`USAGE.md`](USAGE.md) — 库的常见任务：选择成员、进度与取消、错误、编辑。
-4. [`ARCHITECTURE.md`](ARCHITECTURE.md) —
-   模块地图、分层、设计不变量、CLI/测试布局。
-5. [`../CONTEXT.md`](../CONTEXT.md) — 领域词汇（先查术语）。
-6. [`../PLAN.md`](../PLAN.md) — 下一步、开放议题与当前判断。
-7. [`PITFALLS.md`](PITFALLS.md) —
-   长期规则与「别改回去」的地雷，**改行为之前先读**。
-8. [`MIGRATION.md`](MIGRATION.md) — 公开 API 破坏性整理的新旧名称与选项对照。
-9. [`ci.md`](ci.md) — CI 的 job 图、每个 job 被允许证明什么、成本模型，以及
-   「刻意没有做什么」。改 `.github/workflows/` 之前先读。
-10. [`rar4-creation-spec.md`](rar4-creation-spec.md) — RAR4 创建的字节级行为。
+| #  | 文档                                             | 内容                                                                                                    |
+| -- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| 1  | [`../README.md`](../README.md)                   | 是什么、构建与快速上手                                                                                  |
+| 2  | [`CLI.md`](CLI.md)                               | `rar` / `unrar` 命令、全量开关与退出码                                                                  |
+| 3  | [`USAGE.md`](USAGE.md)                           | 库的常见任务：选择成员、进度与取消、错误、编辑                                                          |
+| 4  | [`ARCHITECTURE.md`](ARCHITECTURE.md)             | 模块地图、分层、设计不变量、CLI/测试布局                                                                |
+| 5  | [`../CONTEXT.md`](../CONTEXT.md)                 | 领域词汇（先查术语）                                                                                    |
+| 6  | [`../PLAN.md`](../PLAN.md)                       | 下一步、开放议题与当前判断                                                                              |
+| 7  | [`PITFALLS.md`](PITFALLS.md)                     | 长期规则与「别改回去」的地雷，**改行为之前先读**                                                        |
+| 8  | [`MIGRATION.md`](MIGRATION.md)                   | 公开 API 破坏性整理的新旧名称与选项对照                                                                 |
+| 9  | [`ci.md`](ci.md)                                 | CI 的 job 图、每个 job 允许证明什么、成本模型，以及「刻意没有做什么」；改 `.github/workflows/` 之前先读 |
+| 10 | [`rar4-creation-spec.md`](rar4-creation-spec.md) | RAR4 创建的字节级行为                                                                                   |
 
 ## 单一来源（谁负责什么）
 
@@ -39,8 +39,7 @@
 | 工作区内部接缝（自动生成快照，不承诺兼容）    | [`internal-api.txt`](internal-api.txt)（由 `crates/rar/tests/internal_api.rs` 校验）                                          |
 | 法务与许可                                    | [`../NOTICE`](../NOTICE) · [`../THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md) · [`../LICENSES/`](../LICENSES/)        |
 
-CI 的 job 图、每个 job 的职责与成本见 [`ci.md`](ci.md)（`.github/workflows/`
-的单一来源）。
+CI 的 job 图、职责与成本见 [`ci.md`](ci.md)（`.github/workflows/` 的单一来源）。
 
 ## 决策记录与议题
 
@@ -60,52 +59,45 @@ CI 的 job 图、每个 job 的职责与成本见 [`ci.md`](ci.md)（`.github/wo
   [0013 公开 API 的一致性、可扩展性与人体工学](adr/0013-public-api-experience.md)
   ·
   [0014 内部接口的一致性、可扩展性与人体工学](adr/0014-internal-api-experience.md)
-  · [0015 文件组织与命名（已接受）](adr/0015-file-organization.md) ·
-  迁移对照表见 [`MIGRATION.md`](MIGRATION.md)
+  · [0015 文件组织与命名（已接受）](adr/0015-file-organization.md)
+- **迁移对照**：[`MIGRATION.md`](MIGRATION.md)。
 - **议题**（`docs/issues/<feature>/`，只留未关闭的）：判决留在议题文件里；议题**关闭时**把结论并进
   [`../PLAN.md`](../PLAN.md)（下一步 / 已知小差异）或
-  [`PITFALLS.md`](PITFALLS.md)（长期规则）并删文件。当前没有未关闭议题
-  （`cli-parity/01` 的缺卷集结论已并入 `PLAN.md` 的「已对齐」）。
+  [`PITFALLS.md`](PITFALLS.md)（长期规则）并删文件。当前没有未关闭议题（`cli-parity/01`
+  的缺卷集结论已并入 `PLAN.md` 的「已对齐」）。
 - **规格**：[`rar4-creation-spec.md`](rar4-creation-spec.md) — RAR4
   创建行为与格式。
 
 ## 文档格式约定
 
-- **正文尽量每行 ≤ 80 列**，便于按列对照 review。代码块、表格、标题、HTML
+- 正文尽量每行 ≤ 80 列，便于按列对照 review；代码块、表格、标题、HTML
   块、链接定义与不可断的长 token（长
   URL、长行内代码、长路径/标识符串）不参与换行。
-- **没有 CI 门禁**（2026-11 决定）。`dprint` 曾在独立的 `Docs` workflow 里做
-  `check`，已移除：它每次要拉 npm 包与 `plugins.dprint.dev`
-  的插件，任一抖动就是与代码正确性无关的红；它的 markdown 插件按空白折行、不实现
-  CJK 断行（见下），对中文段落基本只制造噪声。配置仍在
-  [`dprint.json`](../dprint.json)（markdown 插件锁在
-  `0.31.1`、`lineWidth: 80`、`textWrap: always`、`newLineKind: lf`、
-  `wrapCodeSpans: false`），`npx dprint fmt` 想跑就跑；`scripts/ci-lint.sh` 只在
-  PATH 上有 `dprint` 时顺手 `check`，
-  失败只打 `WARN`、不中断后续的 fmt / clippy / deny / 测试（它不是门禁）。
-- **中文段落不要手工折行**：折行处的换行在渲染时是空格，会造成中文之间的假空格。需要窄
+- **没有 CI 门禁**（2026-11 决定）。`dprint` 配置仍在
+  [`dprint.json`](../dprint.json)（markdown 插件
+  `0.31.1`、`lineWidth: 80`、`textWrap: always`、`newLineKind: lf`、`wrapCodeSpans: false`）；`npx dprint fmt`
+  可选运行，`scripts/ci-lint.sh` 只在 PATH 上有 `dprint` 时顺手
+  `check`，失败只打 `WARN`、不中断后续 fmt / clippy / deny / 测试。
+- **中文段落不要手工折行**：折行处的换行在渲染时是空格，会造成中文之间的假空格；需要窄
   diff 时用 `dprint` 自己折。
 - **已知限制**：dprint 的 markdown 插件按空白折行，不实现 CJK/UAX #14 断行（见
-  [dprint-plugin-markdown #127][md127]），所以不含空白的纯中文长句只能靠作者在语义边界留空格；少量密集引用行可能超
+  [dprint-plugin-markdown #127][md127]），纯中文长句只能在语义边界留空格；少量密集引用行可能超
   80 列，属允许的例外。
 
 ## 文档真实性与时效
 
-每条实现性陈述都必须对得上源码或实测。**不加强制校验脚本**（项目决定）；由作者
-与评审按下述办法人工核对并留痕。
+每条实现性陈述都必须对得上源码或实测；**不加强制校验脚本**（项目决定），由作者与评审人工核对并留痕。
 
 - **留痕**：面向实现的文档（`README` / `CONTEXT` / `ARCHITECTURE` / `CLI` /
-  `testing` / `PITFALLS` / `rar4-creation-spec` / `ci.md`）在标题下标注
-  `最后核对：YYYY-MM-DD @ <短 commit>`。**改行为必须同步改对应 owner
-  文档并刷新日期；只改代码不改文档视为未完成。**
-- **怎么核对**（改文档或评审时逐项过）：
-  - 反引号里的仓库路径与代码符号 → 在源码里搜到；搜不到的必须**显式标注**历史名
-    / 已删除 / 被否方案 / 上游 rars 路径（写明「旧名」「已删」「未采用」）。
-  - CLI 开关与语义 → 对 `crates/rar-cli/src/bin/rar/args.rs` 的 clap 面与
-    `crates/rar-cli/tests/` 的断言。
-  - 常量与数值 → grep 源码常量定义，不凭记忆。
-  - 行为差异 / 退出码 → 用官方 WinRAR 7.23 实测。
-  - 基准 / 性能数字 → 是特定机器上的**快照**，必须给出可复现命令，不视为契约。
+  `testing` / `PITFALLS` / `rar4-creation-spec` /
+  `ci.md`）在标题下标注 `最后核对：YYYY-MM-DD @ <短 commit>`。**改行为必须同步改对应
+  owner 文档并刷新日期；只改代码不改文档视为未完成。**
+- **怎么核对**：反引号里的仓库路径与代码符号必须在源码中搜到，搜不到的显式标注历史名
+  / 已删除 / 被否方案 / 上游 rars 路径（「旧名」「已删」「未采用」）；CLI
+  开关与语义对 `crates/rar-cli/src/bin/rar/args.rs` 的 clap 面与
+  `crates/rar-cli/tests/` 断言；常量与数值 grep 源码定义，不凭记忆；行为差异 /
+  退出码用官方 WinRAR 7.23 实测；基准 /
+  性能数字是特定机器上的**快照**，必须给出可复现命令，不视为契约。
 - **时点记录不同**：`adr/` 与 `issues/` 是当时点的决策 /
   实验记录，允许保留旧名与已回退方案，但必须写清状态（accepted /
   superseded、废弃 / 负例）。

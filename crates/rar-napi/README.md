@@ -1,15 +1,14 @@
 # rar-rs for Node.js
 
 [`@yjdyamv/rar-rs`](https://www.npmjs.com/package/@yjdyamv/rar-rs) is the
-Node.js binding of **rar-rs**, a pure-Rust RAR toolkit: it creates, reads,
-extracts, tests, modifies and repairs **RAR5/RAR7** archives and legacy **RAR
-1.3–4.x** archives with **no external `rar`/`unrar` binary**.
+Node.js binding for **rar-rs**: it creates, reads, extracts, tests, modifies and
+repairs **RAR5/RAR7** archives and legacy **RAR 1.3–4.x** archives with **no
+external `rar`/`unrar` binary**. It is a [napi-rs](https://napi.rs) addon: a
+native `.node` on every supported platform, plus a WebAssembly (WASI) build for
+bundlers.
 
-It is a [napi-rs](https://napi.rs) addon: a native `.node` on every supported
-platform, plus a WebAssembly (WASI) build for bundlers.
-
-This README covers the package and how to build it. The full library/CLI
-documentation is the repository [README](../../README.md).
+> Package README. Full library and CLI documentation lives in the repository
+> [README](../../README.md).
 
 ## Install
 
@@ -92,8 +91,7 @@ try {
 
 ## Progress and cancellation
 
-The long-running calls take an optional `onProgress` callback and an
-`AbortSignal`:
+Long-running calls take an optional `onProgress` callback and an `AbortSignal`:
 
 ```js
 const ac = new AbortController()
@@ -130,12 +128,10 @@ either lands or fails); use `extractArchive` when you need progress.
 
 ### Entries (`EntryInput`)
 
-`kind` selects the shape:
-
 - `{ kind: 'file', path, name? }` — `name` defaults to the basename.
 - `{ kind: 'dir', path, name? }` — an explicit directory entry.
 - `{ kind: 'bytes', name, data }` — in-memory payload; `name` is required.
-- `{ kind: 'redirect', name, redirType, target }` — a link entry with no data;
+- `{ kind: 'redirect', name, redirType, target }` — link entry with no data;
   `redirType` is `1` Unix symlink, `2` Windows symlink, `3` Windows junction,
   `4` hardlink, `5` file copy. RAR5/RAR7 only.
 
@@ -143,8 +139,8 @@ either lands or fails); use `extractArchive` when you need progress.
 
 - `outPath`, `entries`, `level` (0–5, default 3).
 - `format` — `'rar5'` (default), `'rar7'`, `'rar4'`, `'rar2'`, `'rar15'`,
-  `'rar13'`. RAR5-only options are rejected for the legacy formats, and
-  `'rar13'` also rejects header encryption and recovery records/volumes.
+  `'rar13'`. RAR5-only options are rejected for legacy formats; `'rar13'` also
+  rejects header encryption and recovery records/volumes.
 - `password`, `encryptHeaders` — AES-256 file/header encryption.
 - `dictSize` — `-md` style (`'128k'`, `'1m'`, `'6m'`, or bytes).
 - `solid`, `solidReset` — `'continuous'` | `'volume'` | `'extension'`.
@@ -177,28 +173,26 @@ optional fields are `undefined` when the header does not record them.
 
 ## Passwords
 
-Every entry point takes `password` as a plain JS string. The binding copies it
-into a self-wiping buffer (`rar_rs::Password`) at the async boundary and zeroes
-that copy when the task finishes, so the Rust-side lifetime is as short as
-possible. A JavaScript string itself cannot be erased — strings are immutable
-and garbage-collected — and neither can a value that reached the process through
-`ps`; treat the JS-side copy as out of reach and keep it out of logs and heap
-snapshots.
+Every entry point takes `password` as a plain JS string. At the async boundary
+the binding copies it into a self-wiping buffer (`rar_rs::Password`) and zeroes
+that copy when the task finishes. JS strings cannot be erased (immutable and
+GC-managed), nor can values that reach the process through `ps`; treat the
+JS-side copy as out of reach and keep it out of logs and heap snapshots.
 
-Use `encryptHeaders: true` to also hide member names (that is `-hp` in the CLI,
-not a stronger cipher), and `kdfStrength: 15..=24` on create to raise the
+Use `encryptHeaders: true` to also hide member names (`-hp` in the CLI, not a
+stronger cipher), and `kdfStrength: 15..=24` on create to raise the
 offline-guessing cost above WinRAR's default of 15.
 
 ## Platforms
 
 Native targets: `x86_64`/`i686`/`aarch64` Windows (MSVC), `x86_64`/`aarch64`
 macOS, and `x86_64`/`aarch64`/`armv7` Linux (glibc and musl), plus
-`wasm32-wasip1-threads`. The target list in `package.json` (`napi.targets`) is
-the single source of truth.
+`wasm32-wasip1-threads`. `napi.targets` in `package.json` is the single source
+of truth.
 
 On Windows a **MSVC** target is required (Node is MSVC-built); a GNU-default
-host should build with `--target x86_64-pc-windows-msvc` — see the repository
-README.
+host should build with `--target x86_64-pc-windows-msvc` — see
+[docs/testing.md](../../docs/testing.md).
 
 ## Building from source
 
@@ -211,13 +205,14 @@ npm test              # node --test __test__/*.test.mjs
 npm run typecheck     # tsc --noEmit (checks rar-rs.d.ts against the API)
 ```
 
-`binding.js`/`binding.d.ts`/`*.node` are build artifacts (gitignored);
+`binding.js`/`binding.d.ts`/`*.node` are gitignored build artifacts;
 `rar-rs.js`/`rar-rs.d.ts` are the hand-written public surface and must not be
-generated. Keep `RarErrorCode` (in `rar-rs.d.ts`), `RAR_ERROR_CODES` (in
-`rar-rs.js`) and `STABLE_CODES` (in `src/error.rs`) in sync.
+generated. Keep `RarErrorCode` (`rar-rs.d.ts`), `RAR_ERROR_CODES` (`rar-rs.js`)
+and `STABLE_CODES` (`src/error.rs`) in sync.
 
-Publishing is done by CI (`scripts/ci/release/publish-npm.sh`), which
-assembles this package from the release payload and the repository root README.
+Publishing is done by CI (`scripts/ci/release/publish-npm.sh`), which stages the
+package from the release payload; this file is its npm README (the repository
+root README is only the fallback when it is absent).
 
 ## License
 
