@@ -5,7 +5,7 @@
 #![deny(clippy::cast_possible_truncation)] // the `-md` dictionary caps are u64; a 32-bit `usize` must not truncate them
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 use crate::error::{RarError, RarResult};
@@ -105,17 +105,21 @@ pub(crate) fn dict_params_for(
     }
 }
 
-/// Compute the plaintext CRC32 (and optional BLAKE2sp) of a file in a
-/// single streaming pass.
-pub(crate) fn hash_file(
-    path: &Path,
+/// Copy `source` to `dest` while computing its plaintext CRC32 (and optional
+/// BLAKE2sp) in one streaming pass. Used when a STORE member must be
+/// snapshotted (the multi-volume `-htb` case): the stored bytes and the header
+/// hash both come from the same immutable copy, so a concurrent in-place
+/// rewrite of the source cannot leave the archive with a stale checksum.
+pub(crate) fn copy_file_with_hash(
+    source: &Path,
     size: u64,
     want_blake: bool,
     cancel: Option<&std::sync::atomic::AtomicBool>,
+    dest: &mut File,
 ) -> RarResult<(u32, Option<[u8; 32]>)> {
     let mut crc = crc32fast::Hasher::new();
     let mut blake = want_blake.then(crate::format::rar5::blake2sp::Hasher::new);
-    let mut f = File::open(path)?;
+    let mut f = File::open(source)?;
     let mut buf = vec![0u8; 1 << 20];
     let mut total = 0u64;
     loop {
@@ -131,6 +135,7 @@ pub(crate) fn hash_file(
         if let Some(h) = blake.as_mut() {
             h.update(&buf[..n]);
         }
+        dest.write_all(&buf[..n])?;
     }
     if total != size {
         return Err(RarError::Io(io::Error::new(

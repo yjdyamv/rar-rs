@@ -10,6 +10,7 @@ use crate::model::FileHeader;
 /// Everything a member write needs besides the payload bytes: the file
 /// header fields and the extra records. Named so the serial, batch and
 /// streamed writers share one value instead of a positional slab.
+#[derive(Clone)]
 pub(crate) struct MemberPlan {
     pub(crate) name: String,
     pub(crate) unpacked_size: u64,

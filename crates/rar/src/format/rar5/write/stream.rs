@@ -6,7 +6,7 @@
 //! the `pub(super)` entry points.
 
 use std::fs::File;
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use super::cipher::payload_stream;
@@ -287,7 +287,8 @@ fn write_streamed_payload(
         plan,
         volume_size,
         fh_base,
-        |this, phase, offset, chunk_size, is_last| match phase {
+        false,
+        |this, _plan, phase, offset, chunk_size, is_last| match phase {
             SplitPhase::Crc => {
                 // For non-final chunks the header carries the CRC of this
                 // chunk's on-disk bytes (the ciphertext when encrypted),
@@ -334,6 +335,7 @@ fn write_streamed_payload(
                 let data_offset = stream.stream_position()? - chunk_size;
                 Ok(data_offset)
             }
+            SplitPhase::DeferredCrc => unreachable!("streamed non-STORE payload has known CRCs"),
         },
     )
 }
@@ -370,6 +372,405 @@ pub(super) fn write_store_member(
         unpacked_size,
         encr,
         progress,
+    )
+}
+
+/// Metadata for a filesystem member written as STORE.
+pub(super) struct StoreMember<'a> {
+    pub(super) name: &'a str,
+    pub(super) unpacked_size: u64,
+    pub(super) attrs: u64,
+    pub(super) mtime: u32,
+    pub(super) time_extra: Option<&'a [u8]>,
+    pub(super) owner_extra: Option<&'a [u8]>,
+    pub(super) dict_bytes: Option<u64>,
+}
+
+/// Build a STORE member plan from an already-fixed encryption session and
+/// plaintext hashes. The single-pass writer calls this twice: once with zero
+/// hashes to reserve a same-length placeholder header, and once after the
+/// payload stream with the real checksums for the backfilled header.
+fn build_store_plan(
+    spec: &StoreMember<'_>,
+    encr: Option<&crypto::MemberEncryption>,
+    plain_crc: u32,
+    plain_blake: Option<[u8; 32]>,
+) -> MemberPlan {
+    let (file_crc, extra_data, stored_hash) =
+        super::emit::payload_extra_and_crc_for_session(encr, plain_crc, plain_blake);
+    let mut plan = MemberPlan {
+        name: spec.name.to_string(),
+        unpacked_size: spec.unpacked_size,
+        file_crc,
+        method: COMP_METHOD_STORE,
+        dict_size_log: 0,
+        dict_size_bytes: spec.dict_bytes,
+        extra_data,
+        attrs: spec.attrs,
+        mtime: spec.mtime,
+        solid: false,
+        stored_hash,
+    };
+    plan.push_extra(spec.time_extra, spec.owner_extra);
+    if encr.is_none() {
+        // A plain STORE member declares no byte dictionary: the payload is
+        // stored, not decoded through a window.
+        plan.dict_size_bytes = None;
+    }
+    plan
+}
+
+/// A source file that hashes exactly the plaintext bytes it hands out.
+///
+/// The single-pass STORE writer wraps the source in this reader and feeds it
+/// through [`crate::format::rar5::write::cipher::PayloadStream`], so the
+/// header checksums cover the same bytes that land in the archive even if
+/// the file is rewritten in place while it is being written.
+struct HashingFile {
+    file: File,
+    crc: crc32fast::Hasher,
+    blake: Option<crate::format::rar5::blake2sp::Hasher>,
+    cancel: Option<crate::hooks::CancelToken>,
+    cancelled: bool,
+    read: u64,
+}
+
+impl HashingFile {
+    fn open(
+        path: &Path,
+        want_blake: bool,
+        cancel: Option<crate::hooks::CancelToken>,
+    ) -> RarResult<Self> {
+        Ok(Self {
+            file: File::open(path)?,
+            crc: crc32fast::Hasher::new(),
+            blake: want_blake.then(crate::format::rar5::blake2sp::Hasher::new),
+            cancel,
+            cancelled: false,
+            read: 0,
+        })
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+
+    /// Finalize the plaintext hashes. The source must have yielded exactly
+    /// `expected` bytes and hold no trailing bytes: a file that grew during
+    /// the write is reported as a size change, matching the old hash pass.
+    fn finish(mut self, expected: u64) -> RarResult<(u32, Option<[u8; 32]>)> {
+        if self.read != expected {
+            return Err(RarError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!(
+                    "file changed size while being archived: expected {expected} bytes, read {}",
+                    self.read
+                ),
+            )));
+        }
+        self.file.seek(SeekFrom::Start(expected))?;
+        let mut extra = [0u8; 1];
+        if self.file.read(&mut extra)? != 0 {
+            return Err(RarError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!(
+                    "file changed size while being archived: expected {expected} bytes, read more"
+                ),
+            )));
+        }
+        Ok((self.crc.finalize(), self.blake.map(|h| h.finalize())))
+    }
+}
+
+impl Read for HashingFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(crate::hooks::CancelToken::is_cancelled)
+        {
+            self.cancelled = true;
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "archive operation cancelled",
+            ));
+        }
+        let n = self.file.read(buf)?;
+        if n > 0 {
+            self.crc.update(&buf[..n]);
+            if let Some(h) = self.blake.as_mut() {
+                h.update(&buf[..n]);
+            }
+            self.read += n as u64;
+        }
+        Ok(n)
+    }
+}
+
+impl Seek for HashingFile {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.file.seek(pos)
+    }
+}
+
+/// Write adapter that hashes the bytes successfully handed to its inner
+/// writer: used for the per-volume ciphertext CRC while the STORE payload is
+/// streamed once.
+struct CrcWriter<'a> {
+    inner: &'a mut dyn Write,
+    hasher: &'a mut crc32fast::Hasher,
+}
+
+impl Write for CrcWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.hasher.update(&buf[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Snapshot a STORE source to a temporary spill file while hashing it, then
+/// stream the member from that immutable copy. The multi-volume plain `-htb`
+/// case needs the member's final BLAKE2sp hash in the first chunk's header
+/// before the payload finishes, so its header cannot be backfilled in place;
+/// the snapshot keeps the source single-read and checksum-consistent.
+fn snapshot_store_fallback(
+    cx: &mut dyn Engine,
+    path: &Path,
+    spec: &StoreMember<'_>,
+    want_blake: bool,
+) -> RarResult<()> {
+    let (spill_path, mut spill) = crate::fs::atomic::create_temp(cx.path())?;
+    let _guard = SpillGuard(spill_path.clone());
+    let cancel_token = cx.cancel_token();
+    let cancel = cancel_token
+        .as_ref()
+        .map(crate::hooks::CancelToken::as_atomic);
+    let (plain_crc, plain_blake) = super::layout::copy_file_with_hash(
+        path,
+        spec.unpacked_size,
+        want_blake,
+        cancel,
+        &mut spill,
+    )?;
+    drop(spill);
+    let plan = build_store_plan(spec, None, plain_crc, plain_blake);
+    write_store_member(cx, &spill_path, plan, None)
+}
+
+/// Write a filesystem STORE member from a single pass over the source.
+///
+/// The file is read once through a hashing reader while its bytes (plain or
+/// encrypted, split across volumes when requested) are emitted. Each member
+/// header is reserved with a same-length placeholder and backfilled with the
+/// final CRC/hash and, for encrypted members, the MAC'd checksum. With header
+/// encryption enabled the backfill simply writes a freshly encrypted header of
+/// the same on-disk length. This removes the old hash-then-reread race where
+/// an in-place rewrite between the two passes produced a wrong checksum.
+pub(super) fn write_store_file(
+    cx: &mut dyn Engine,
+    path: &Path,
+    spec: &StoreMember<'_>,
+) -> RarResult<()> {
+    let password = cx.password().map(str::to_owned);
+    let kdf_strength = cx.kdf_strength();
+    let encr = password
+        .as_deref()
+        .map(|pw| crypto::MemberEncryption::generate(pw, kdf_strength));
+    let want_blake = cx.write_ctx().meta.blake2;
+    let volume_size = cx.write_ctx().output.volume_size;
+    let plain_len = spec.unpacked_size;
+    let packed_size = match encr {
+        Some(_) => crypto::zero_padded_len(plain_len),
+        None => plain_len,
+    };
+    let progress = encr.is_none();
+    if volume_size.is_some() && encr.is_none() && want_blake {
+        return snapshot_store_fallback(cx, path, spec, want_blake);
+    }
+    let key_iv = encr.as_ref().map(|session| {
+        let (key, iv) = session.key_iv();
+        (*key, *iv)
+    });
+    let placeholder_plan =
+        build_store_plan(spec, encr.as_ref(), 0, want_blake.then_some([0u8; 32]));
+    let has_time_record = super::emit::file_time_record(&placeholder_plan.extra_data).is_some();
+    let (mtime, file_flags) = super::add::meta::rar5_time_fields(
+        cx,
+        placeholder_plan.mtime,
+        FILE_FLAG_TIME_UNIX | FILE_FLAG_CRC32,
+        has_time_record,
+    );
+    let fh_base_placeholder = placeholder_plan.file_header(packed_size, mtime, file_flags);
+    let mut write_src = payload_stream(&key_iv);
+    let mut source = HashingFile::open(path, want_blake, cx.cancel_token())?;
+
+    if volume_size.is_none() {
+        // ── Single-volume: reserve the header, stream once, backfill ──
+        let hdr_bytes = fh_base_placeholder.to_bytes();
+        cx.mark_quick_open_data(packed_size);
+        let header_start = cx.stream_mut()?.stream_position()?;
+        cx.write_block_header(&hdr_bytes)?;
+        let progress_member = cx.progress_member();
+        let progress_shared = cx.progress_handle();
+        let (written, result) = {
+            let stream = cx.stream_mut()?;
+            if progress {
+                let mut sink = ProgressWriter {
+                    inner: stream,
+                    total: plain_len,
+                    written: 0,
+                    member: progress_member,
+                    progress: progress_shared.clone(),
+                };
+                let result = write_src.emit_to(&mut source, plain_len, 0, packed_size, &mut sink);
+                (sink.written, result)
+            } else {
+                let mut counting = CountingWriter::new(stream);
+                let result =
+                    write_src.emit_to(&mut source, plain_len, 0, packed_size, &mut counting);
+                (counting.written(), result)
+            }
+        };
+        if let Err(err) = result {
+            if source.cancelled() {
+                return Err(RarError::Cancelled);
+            }
+            return Err(err);
+        }
+        if written != packed_size {
+            return Err(RarError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!(
+                    "file changed size while being archived: expected {packed_size} bytes, wrote {written}"
+                ),
+            )));
+        }
+        let (plain_crc, plain_blake) = source.finish(plain_len)?;
+        let final_plan = build_store_plan(spec, encr.as_ref(), plain_crc, plain_blake);
+        let (final_mtime, final_flags) = super::add::meta::rar5_time_fields(
+            cx,
+            final_plan.mtime,
+            FILE_FLAG_TIME_UNIX | FILE_FLAG_CRC32,
+            super::emit::file_time_record(&final_plan.extra_data).is_some(),
+        );
+        let final_fh = final_plan.file_header(packed_size, final_mtime, final_flags);
+        let final_hdr = final_fh.to_bytes();
+        if final_hdr.len() != hdr_bytes.len() {
+            return Err(RarError::format(
+                "internal error: deferred STORE header changed length",
+            ));
+        }
+        let end = cx.stream_mut()?.stream_position()?;
+        cx.stream_mut()?.seek(SeekFrom::Start(header_start))?;
+        cx.record_quick_open_entry(&final_hdr, packed_size)?;
+        cx.write_block_header(&final_hdr)?;
+        cx.stream_mut()?.seek(SeekFrom::Start(end))?;
+        let data_offset = end - packed_size;
+        cx.push_entry(EntryMetadata {
+            header: FileHeader {
+                data_offset,
+                ..final_fh
+            },
+            chunks: vec![DataChunk {
+                volume_index: 0,
+                data_offset,
+                packed_size,
+                crc32_val: Some(final_plan.file_crc),
+                is_final: true,
+                extra_data: final_plan.extra_data.clone(),
+            }],
+            damaged: false,
+        });
+        return Ok(());
+    }
+
+    // ── Multi-volume: each chunk reserves its header, then backfills it
+    // once the chunk's on-disk bytes (and, on the last chunk, the whole
+    // member hash) are known. The final chunk also refreshes the plan
+    // handed back to the split driver for the catalog entry.
+    let mut source = Some(source);
+    let progress_member = cx.progress_member();
+    let progress_shared = cx.progress_handle();
+    let mut chunk_crc = 0u32;
+    let mut phase = |this: &mut dyn Engine,
+                     plan: &mut MemberPlan,
+                     phase: SplitPhase,
+                     offset: u64,
+                     chunk_size: u64,
+                     is_last: bool|
+     -> RarResult<u64> {
+        match phase {
+            SplitPhase::Crc => Err(RarError::format(
+                "internal error: deferred STORE CRC requested before payload",
+            )),
+            SplitPhase::Write => {
+                let source = source.as_mut().ok_or_else(|| {
+                    RarError::format("internal error: STORE source already consumed")
+                })?;
+                let mut hasher = crc32fast::Hasher::new();
+                let result = {
+                    let stream = this.stream_mut()?;
+                    if progress {
+                        let mut progress_writer = ProgressWriter {
+                            inner: stream,
+                            total: plain_len,
+                            written: offset,
+                            member: progress_member,
+                            progress: progress_shared.clone(),
+                        };
+                        let mut sink = CrcWriter {
+                            inner: &mut progress_writer,
+                            hasher: &mut hasher,
+                        };
+                        write_src.emit_to(source, plain_len, offset, offset + chunk_size, &mut sink)
+                    } else {
+                        let mut sink = CrcWriter {
+                            inner: stream,
+                            hasher: &mut hasher,
+                        };
+                        write_src.emit_to(source, plain_len, offset, offset + chunk_size, &mut sink)
+                    }
+                };
+                if let Err(err) = result {
+                    if source.cancelled() {
+                        return Err(RarError::Cancelled);
+                    }
+                    return Err(err);
+                }
+                chunk_crc = hasher.finalize();
+                let stream = this.stream_mut()?;
+                let data_offset = stream.stream_position()? - chunk_size;
+                Ok(data_offset)
+            }
+            SplitPhase::DeferredCrc => {
+                if is_last {
+                    let source = source.take().ok_or_else(|| {
+                        RarError::format("internal error: deferred STORE source finished twice")
+                    })?;
+                    let (plain_crc, plain_blake) = source.finish(plain_len)?;
+                    let final_plan = build_store_plan(spec, encr.as_ref(), plain_crc, plain_blake);
+                    let file_crc = final_plan.file_crc;
+                    *plan = final_plan;
+                    Ok(file_crc as u64)
+                } else {
+                    Ok(chunk_crc as u64)
+                }
+            }
+        }
+    };
+    super::emit::write_split_member(
+        cx,
+        packed_size,
+        &placeholder_plan,
+        volume_size.unwrap(),
+        fh_base_placeholder,
+        true,
+        &mut phase,
     )
 }
 
@@ -824,29 +1225,22 @@ pub(super) fn add_file_streaming(
     let plain_blake = blake_hasher.map(|h| h.finalize());
 
     if packed_size >= file_size {
-        // Compression is a net loss: fall back to streaming STORE.
+        // Compression is a net loss: fall back to single-pass streaming STORE
+        // (the source is reread and hashed together, never a stale CRC).
         crate::format::dispatch::write::reset_solid_chain(cx);
-        let (header_crc, extra_data, stored_hash, encr) = super::emit::payload_extra_and_crc(
-            cx.password(),
-            cx.kdf_strength(),
-            plain_crc,
-            plain_blake,
-        );
-        let mut plan = MemberPlan {
-            name: name.to_string(),
-            unpacked_size: file_size,
-            file_crc: header_crc,
-            method: COMP_METHOD_STORE,
-            dict_size_log: 0,
-            dict_size_bytes: dict_bytes,
-            extra_data,
-            attrs,
-            mtime,
-            solid: false,
-            stored_hash,
-        };
-        plan.push_extra(time_extra.as_deref(), owner_extra.as_deref());
-        write_store_member(cx, path, plan, encr.as_ref())?;
+        write_store_file(
+            cx,
+            path,
+            &StoreMember {
+                name,
+                unpacked_size: file_size,
+                attrs,
+                mtime,
+                time_extra: time_extra.as_deref(),
+                owner_extra: owner_extra.as_deref(),
+                dict_bytes,
+            },
+        )?;
         write_member_streams(cx, path)?;
         cx.report_progress(file_size, file_size);
         return Ok(());

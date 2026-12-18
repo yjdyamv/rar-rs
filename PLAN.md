@@ -1,6 +1,6 @@
 # rar-rs 计划
 
-> 最后核对：2026-12-17 @ `9e457a01`；实现细节以源码为准。
+> 最后核对：2026-12-18 @ `1469d688`；实现细节以源码为准。
 
 本文件只留**下一步**与**当前判断**。规则、契约与「别改回去」的地雷在
 [`docs/PITFALLS.md`](docs/PITFALLS.md)；模块地图与设计不变量在
@@ -22,7 +22,7 @@
 | 性能             | 已结案，结论留档（含「已否决方向」表）          |
 | 功能缺口         | 2 项均标 `[x]` 实现，按需、不阻塞发布；结论留档 |
 | 有意不做         | 设计决定，别当缺口修（已拒绝）                  |
-| 暂缓             | STORE 成员竞态：等决策，不自行推进              |
+| 暂缓             | 无                                              |
 | 已完成           | 发布记录（`0.15.1`–`0.22.1` 等）                |
 | 开放议题         | 无（上一轮已关闭并入「已对齐」）                |
 | 一致拒绝         | 官方拒绝而我们支持的判决，别"修"（已决）        |
@@ -80,6 +80,14 @@
   38,681,741 → 37,761,273 B（−2.4%，且优于官方固实的 37,222,347 与自己的非固实
   37,518,912）。回归
   `rar5_roundtrip::solid_multivolume_roundtrips_with_exact_volumes`。
+- **RAR5 STORE 单遍写入**（2026-12-18）：文件成员 STORE（含探测 STORE、
+  压缩回退、大档流式回退、分卷）不再先 `hash_file` 再重开同一路径；源文件经
+  `HashingFile` 单遍读，边写边算 CRC/BLAKE2 与密文块 CRC，成员头先写同长占位头
+  再回填最终头（`-hp` 重加密同长头），QO 记录与目录项取回填后的最终头，分卷在
+  卷收尾前完成回填。多卷明文 `-htb` 的首块头需在载荷结束前带最终 BLAKE2sp，
+  走一次临时溢出快照（复制与哈希同遍）后流式写。修复同尺寸改写导致的旧
+  CRC/BLAKE2 竞态；回归
+  `rar5_roundtrip::store_member_checksums_follow_a_source_rewritten_mid_write`。
 - **对外两组 API**：Rust 库是角色门面（`ArchiveReader` / `ArchiveWriter` /
   `ArchiveEditor`）；Node 绑定（`crates/rar-napi`）**手写入口 `rar-rs.js` +
   `rar-rs.d.ts`**，生成物只叫 `binding.*`，`tsc --noEmit` 在 CI
@@ -352,9 +360,7 @@ ms。当前本机（第 1–24 项落地后）text 315 / mixed 336 / code-ish 26
 
 ### 暂缓（等决策，不自行推进）
 
-- **STORE 成员竞态**：单遍 STORE 先 `hash_file`
-  再重读同一路径，同尺寸改写真可能写出旧 CRC/BLAKE2；回填头需要 patching（`-hp`
-  还要重加密），已接受。
+无。
 
 ## 已完成
 

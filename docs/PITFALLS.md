@@ -1,6 +1,6 @@
 # 不变量与地雷（改代码前先看）
 
-> 最后核对：2026-12-17 @ `9e457a01`；实现细节以源码为准。
+> 最后核对：2026-12-18 @ `1469d688`；实现细节以源码为准。
 
 本文件是**长期规则**的单一来源：所有「改回去就是 bug」「看着像 bug 其实是设计」
 「与官方有意不同」的结论都收在这里，**一条一行**。每条都由源码或测试钉住
@@ -133,7 +133,7 @@ CHANGELOG。
   `validate_rar4_only` 拒掉）。
 - **自动规则要在每条发射路径上打点**：RAR5 有三处把成员数据写进当前卷，每处都
   必须先调 `mark_quick_open_data`（`emit::write_file_entry` 的单卷分支、
-  `emit::write_split_member` 的每块预算之前、`stream::write_streamed_payload` 的
+  `emit::write_split_member` 的每块预算之前、`stream::write_store_file` 的
   STORE 单卷分支），漏一处就出现「CLI 建出来有 QO 记录、库 API 建出来没有」
   这种同参数不同字节的诡异现象（STORE 走的是 `stream` 而不是
   `emit`，最容易漏）。 分卷路径要在 `volume_tail_reserve`
@@ -160,6 +160,13 @@ CHANGELOG。
   area 都用归档密钥封装（读取时先从首个 ENCR 块取密钥）。契约
   `open_quick_lists_header_encrypted_archives` /
   `quick_open_combines_with_header_encryption`。
+- **STORE 成员单遍写、头后回填**：文件 STORE（含探测 STORE、压缩回退、大档
+  流式回退、分卷）只读源一次，`HashingFile` 边读边算 CRC/BLAKE2/密文块 CRC，
+  先写同长占位头再回填最终头（`-hp` 重加密同长头）；QO 记录与目录项必须用回填后
+  的头，分卷在卷收尾前回填。占位与最终头长度必须相等（BLAKE2 记录有无由
+  `want_blake` 决定，值固定 32 字节）。多卷明文 `-htb` 的首块头在载荷结束前就
+  要终值哈希，走临时溢出快照（复制与哈希同遍）避免竞态。回归
+  `rar5_roundtrip::store_member_checksums_follow_a_source_rewritten_mid_write`。
 - **RAR5 时间载体二选一**：头内 4 字节 mtime（`FILE_FLAG_TIME_UNIX`）**或**
   FILE_TIME extra 记录，绝不同时写；有记录就清头内标志（redirect
   与多卷分片头同规则）。契约

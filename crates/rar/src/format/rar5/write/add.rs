@@ -13,7 +13,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use super::layout::{
-    DICT_BASE_FLOOR, SAMPLE_PROBE_HEAD, dict_params_for, hash_file, sample_is_incompressible,
+    DICT_BASE_FLOOR, SAMPLE_PROBE_HEAD, dict_params_for, sample_is_incompressible,
     sample_is_incompressible_stream,
 };
 use crate::codec::lzss_huff;
@@ -146,7 +146,14 @@ impl MemberFields<'_> {
         payload: &[u8],
         dict_bytes: Option<u64>,
     ) -> RarResult<()> {
-        self.write_bytes(cx, payload, COMP_METHOD_STORE, 0, dict_bytes, false)
+        let (mut plan, encr) = self.stored_plan(cx, dict_bytes);
+        if encr.is_none() {
+            // Plain STORE members declare no byte dictionary, matching the
+            // streaming writer's header.
+            plan.dict_size_bytes = None;
+        }
+        let packed = super::emit::encrypt_payload_with(encr.as_ref(), payload);
+        super::emit::write_file_entry(cx, &plan, &packed)
     }
 }
 
@@ -200,29 +207,24 @@ pub(crate) fn add_file_rar5(
         DICT_BASE_FLOOR,
     );
     if method == COMP_METHOD_STORE || probe_incompressible {
-        // STORE is written by streaming the file directly: bounded
-        // memory regardless of file size. Encrypted STORE is encrypted
-        // on the fly with a chained CBC state (also bounded memory).
+        // STORE is written in one pass over the file: bounded memory
+        // regardless of file size, and the header checksums always describe
+        // the exact bytes stored even if the source is rewritten mid-write.
+        // Encrypted STORE is encrypted on the fly with a chained CBC state.
         crate::format::dispatch::write::reset_solid_chain(cx);
-        let cancel = cx.cancel_token();
-        let (plain_crc, plain_blake) = hash_file(
+        super::stream::write_store_file(
+            cx,
             path,
-            file_size,
-            cx.write_ctx().meta.blake2,
-            cancel.as_ref().map(crate::hooks::CancelToken::as_atomic),
+            &super::stream::StoreMember {
+                name: &name,
+                unpacked_size: file_size,
+                attrs,
+                mtime,
+                time_extra: time_extra.as_deref(),
+                owner_extra: owner_extra.as_deref(),
+                dict_bytes,
+            },
         )?;
-        let fields = MemberFields {
-            name: &name,
-            unpacked_size: file_size,
-            plain_crc,
-            plain_blake,
-            attrs,
-            mtime,
-            time_extra: time_extra.as_deref(),
-            owner_extra: owner_extra.as_deref(),
-        };
-        let (plan, encr) = fields.stored_plan(&*cx, dict_bytes);
-        super::stream::write_store_member(cx, path, plan, encr.as_ref())?;
         super::stream::write_member_streams(cx, path)?;
         cx.report_progress(file_size, file_size);
         return Ok(());
@@ -418,10 +420,10 @@ pub(crate) fn add_file_rar5(
     }
 
     if packed.len() as u64 >= file_size && !chain_compresses {
-        // Compression is a net loss: fall back to streaming STORE.
+        // Compression is a net loss: fall back to STORE from the buffer we
+        // already read and hashed (no second read of the source path).
         crate::format::dispatch::write::reset_solid_chain(cx);
-        let (plan, encr) = fields.stored_plan(&*cx, dict_bytes);
-        super::stream::write_store_member(cx, path, plan, encr.as_ref())?;
+        fields.write_bytes_stored(cx, &whole, dict_bytes)?;
         super::stream::write_member_streams(cx, path)?;
         cx.report_progress(file_size, file_size);
         return Ok(());

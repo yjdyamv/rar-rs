@@ -3,7 +3,6 @@
 //! splits. Counting/progress/CRC adapters are format-neutral and live in
 //! [`crate::format::dispatch::io_adapters`].
 
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use crate::crypto;
@@ -30,9 +29,9 @@ impl PayloadStream {
     /// emitted are the member's on-disk data (the ciphertext when
     /// encrypted). Ranges must be issued in ascending order covering
     /// `[0, packed_len)` exactly.
-    pub(crate) fn emit_to(
+    pub(crate) fn emit_to<R: Read + Seek + ?Sized>(
         &mut self,
-        reader: &mut File,
+        reader: &mut R,
         plain_len: u64,
         start: u64,
         end: u64,
@@ -94,9 +93,9 @@ impl CbcRangeEmitter {
     /// Emit the ciphertext for plaintext range `[start, end)` of a member
     /// with `plain_len` plaintext bytes, zero-padding the member's final
     /// partial block (RAR5 padding). Emits exactly `end - start` bytes.
-    pub(crate) fn emit_to(
+    pub(crate) fn emit_to<R: Read + Seek + ?Sized>(
         &mut self,
-        reader: &mut File,
+        reader: &mut R,
         plain_len: u64,
         start: u64,
         end: u64,

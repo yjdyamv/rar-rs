@@ -1,6 +1,6 @@
 # CONTEXT — rar-rs
 
-> 最后核对：2026-12-17 @ `9e457a01`；实现细节以源码为准。
+> 最后核对：2026-12-18 @ `1469d688`；实现细节以源码为准。
 
 本文件是仓库领域词汇的单一来源，供架构审查与后续 skill
 使用；新术语先查此处，定义模糊时就地更新。非词汇信息（模块地图、工程状态、限制）见文末指针。术语按主题分组。
@@ -81,10 +81,13 @@
 - **Streaming payload（流式负载）** —
   `write_streamed_payload`（`format/rar5/write/stream.rs`）：统一流式写路径（单卷/分卷 +
   可选流式 AES-256-CBC）；`write_store_member` 是其 STORE 特例（明文 STORE
-  不声明字节字典，与旧 `write_stored_file` 一致）。
+  不声明字节字典，与旧 `write_stored_file` 一致）。**单遍 STORE** 走
+  `write_store_file`：`HashingFile` 单遍读源文件，同长占位头在载荷后回填最终
+  CRC/BLAKE2/密文块 CRC（`-hp` 重加密），多卷明文 `-htb` 首块需终值哈希时回退
+  到临时溢出快照 + `write_store_member`。
 - **MemberPlan（`engine/plan.rs`）** — 成员发射的命名值：文件头字段 + extra
   记录（`push_extra` 追加 FILE_TIME/OWNER）；内存 `write_file_entry`、流式
-  `write_streamed_payload`、`write_store_member`
+  `write_streamed_payload`、`write_store_file`/`write_store_member`
   与多卷切分共用同一引用，`PreparedEntry`（batch）= plan + payload，原
   `SplitParams` 已并入（2026-09）。零长度成员（空文件经流式 STORE
   路径）也发射文件头（`write_split_member` 的空成员特例）；成员首个 chunk

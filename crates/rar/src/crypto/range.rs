@@ -8,7 +8,6 @@
 //! same for RAR4 and RAR5 — only the cipher and the sink differ — so the loop
 //! lives here once.
 
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 
 use crate::error::{RarError, RarResult};
@@ -41,9 +40,9 @@ impl RangeState {
     /// exactly, so the boundary bytes can be carried forward. `encrypt` runs on
     /// each freshly read block; `emit` receives exactly the bytes of this
     /// range.
-    pub(crate) fn emit_to(
+    pub(crate) fn emit_to<R: Read + Seek + ?Sized>(
         &mut self,
-        reader: &mut File,
+        reader: &mut R,
         plain_len: u64,
         start: u64,
         end: u64,

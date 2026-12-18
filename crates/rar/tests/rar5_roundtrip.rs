@@ -1749,6 +1749,66 @@ fn truncated_recovery_volume_errors_instead_of_panicking() {
     assert!(rar_rs::rebuild_missing_volumes(&base).is_err());
 }
 
+/// A STORE member's header checksums must describe the bytes actually stored:
+/// rewriting the source in place after the write has started must not leave a
+/// stale CRC/BLAKE2sp from a separate hash pass. The progress callback fires
+/// after the first stored chunk, rewrites the remaining bytes, and the archive
+/// must still verify because the single pass hashes what it reads.
+#[test]
+fn store_member_checksums_follow_a_source_rewritten_mid_write() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for (volume_size, blake2) in [
+        (None, false),
+        (Some(64 * 1024), false),
+        (None, true),
+        (Some(64 * 1024), true),
+    ] {
+        let dir = make_temp_dir();
+        let source = dir.path().join("source.bin");
+        let base = dir.path().join("race.rar");
+        let old: Vec<u8> = (0..2 * 1024 * 1024u32)
+            .map(|i| ((i.wrapping_mul(7).wrapping_add(3)) % 251) as u8)
+            .collect();
+        let new: Vec<u8> = (0..old.len() as u32)
+            .map(|i| ((i.wrapping_mul(13).wrapping_add(5)) % 241) as u8)
+            .collect();
+        std::fs::write(&source, &old).unwrap();
+
+        let rewritten = Arc::new(AtomicBool::new(false));
+        let rewritten_cb = rewritten.clone();
+        let source_cb = source.clone();
+        let new_cb = new.clone();
+        let mut options = rar_rs::WriterOptions::default().with_progress(move |done, _| {
+            if done > 0 && !rewritten_cb.swap(true, Ordering::SeqCst) {
+                std::fs::write(&source_cb, &new_cb).unwrap();
+            }
+        });
+        if let Some(size) = volume_size {
+            options = options.volume_size(size);
+        }
+        if blake2 {
+            options = options.blake2(true);
+        }
+        {
+            let mut writer = ArchiveWriter::create_with(&base, options).unwrap();
+            writer.add_path_with(&source, opts(0)).unwrap();
+            writer.finish().unwrap();
+        }
+        assert!(
+            rewritten.load(Ordering::SeqCst),
+            "the progress callback must rewrite the source (volume={volume_size:?}, blake2={blake2})"
+        );
+        let mut reader = ArchiveReader::open(&base).unwrap();
+        let report = reader.verify().unwrap();
+        assert!(
+            report.is_ok(),
+            "STORE checksum must match stored bytes (volume={volume_size:?}, blake2={blake2}): {:?}",
+            report.failures()
+        );
+    }
+}
+
 /// WinRAR repeats the FILE_TIME record on every chunk so each volume's own
 /// header is self-describing; middle chunks must not be bare.
 #[test]
