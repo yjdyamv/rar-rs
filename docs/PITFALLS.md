@@ -1,6 +1,6 @@
 # 不变量与地雷（改代码前先看）
 
-> 最后核对：2026-12-18 @ `0a733b36`；实现细节以源码为准。
+> 最后核对：2026-12-18 @ `76942f82`；实现细节以源码为准。
 
 本文件是**长期规则**的单一来源：所有「改回去就是 bug」「看着像 bug 其实是设计」
 「与官方有意不同」的结论都收在这里，**一条一行**。每条都由源码或测试钉住
@@ -750,9 +750,11 @@ CHANGELOG。
   1。判据不能用"没看到 ENDARC"： 官方接受**正好在两个块之间结束**的文件（缺整块
   ENDARC 不报），只在"还应有字节却 没了"时报——所以 RAR5 记在 `scan_source`
   两处（头解析跑到 EOF：
-  `stream_position() >= volume_len`；或声明的数据区越过文件末尾），RAR4 记在
-  `scan_volume` 两处（自包含成员的 `block.end() > volume_len`；只读到半截头时的
-  `truncated block header`），汇总进 `Rar4VolumeScan::truncated_tail`。RAR4 曾用
+  `stream_position() >= volume_len`；或声明的数据区越过文件末尾），RAR4 只记
+  自包含成员的 `block.end() > volume_len`，汇总进
+  `Rar4VolumeScan::truncated_tail`；尾部只剩半截块头（`truncated block header`，
+  例如 ENDARC 被削掉 1–6 字节）**不是**截断，而是 `trailing_header_damaged`
+  （见下）。RAR4 曾用
   `!saw_endarc`，那是错的：1.5/2.x 归档本来就不到 ENDARC（本仓库 `-ma15`/`-ma2`
   写出来也一样），整块 ENDARC 被削掉的文件也正好停在块边界，官方对两者都是静默退
   0——实测 `l`/`t` 曾对每个这种归档打 `Unexpected end of archive` 退 1。判据现在
@@ -782,24 +784,38 @@ CHANGELOG。
   3）。 RAR4 还有一处：声明的 packed 数据越过文件末尾时，`read_exact`
   原先直接包成 `RarError::Io`，CLI 打 `I/O error: failed to fill whole buffer`
   并退 2，官方是 `<成员> - checksum error` + `Unexpected end of archive` 退
-  3；现在 `read.rs` 的 `packed_read_error` 把 `UnexpectedEof` 换成
-  `Format("RAR4: <名字>: packed payload is truncated")`，正好命中 CLI 已有的
-  `checksum_failure` 识别。 `p` 另有一条：成员字节完好但 service 块被截断时，`p`
-  原先照样输出、退 0，官方退 1；现在 `cmd_print` 也调
-  `ops::report_truncated_service`，`finish_read` 给出 1。
-  仍存的两处已知差异：RAR4 被削到只剩最后 4 字节（ENDARC 头，实测 n−4 字节）时
-  我们报截断退 1、官方退 3 `Corrupt header is found`；RAR
-  1.3/1.4（`-ma13`）的成员
-  数据越过卷尾时我们的 `open` 直接失败，`t`/`x` 打 `Bad archive` 退
-  13，官方按成员报 checksum error 退 3 （该格式没有容错目录，`l` 仍能列出、退 0
-  并打一行诊断）。 回归用例同在
-  `crates/rar-cli/tests/cli_behavior/parity_extended.rs`：
+  3；现在 `read.rs` 的 `packed_read_error(hdr)` 把 `UnexpectedEof` 换成
+  `Format("RAR4: <名字>: packed payload is truncated")`（RAR 1.3 标签为
+  `RAR 1.3:`），正好命中 CLI 已有的 `checksum_failure` 识别。末块/块头边角：
+  - **RAR4 尾部半截块头**（剩 1–6 字节，或声明 `head_size` 越过 EOF，典型是削掉
+    ENDARC 头 1–6 字节）是损坏头不是截断：`scan_volume` 遇 `truncated block
+    header` 记 `Rar4VolumeScan::trailing_header_damaged` 并停止，不设
+    `truncated_tail`；它经 `ReadState`/`ArchiveHealth::trailing_header_damaged`/
+    `ArchiveReader::trailing_header_damaged()` 到 CLI，`report_damage` 打
+    `\r\nCorrupt header is found`（末行无换行）并退 3，`ArchiveDiagnostics` 的
+    `single_errors` 让 `t` 的 `Total errors` 计 1（不翻倍）。完整成员照常
+    列出/校验/抽取，整块 ENDARC 被削掉仍静默退 0，成员数据被削仍走
+    `Unexpected end of archive`。
+  - **RAR 1.3/1.4 成员数据越过卷尾**：`parse_volume` 不再在 `open` 时拒绝，仍把
+    条目发布进目录（官方无容错目录：`l` 静默退 0、列出成员）；`t`/`x`/`p` 解码
+    时读到真实 EOF，经 `packed_read_error` 报成员 `checksum error` 退 3（该族不
+    补 `Unexpected end of archive`，`t` 计 `Total errors: 1`）。CLI
+    `checksum_failure`/`report_member_failures` 用 `RAR 1.3:` 标签区分，所以
+    RAR4 的截断仍保留 `Unexpected end`。无加密 STORE 的截断读取会先把已读前缀
+    交给 writer 再报错，因此 `p` 与 `x -kb` 能输出/保留可读前缀。
+  - `p` 另有一条：成员字节完好但 service 块被截断时，`p` 原先照样输出、退 0，
+    官方退 1；现在 `cmd_print` 也调 `ops::report_truncated_service`，
+    `finish_read` 给出 1。
+  回归用例同在 `crates/rar-cli/tests/cli_behavior/parity_extended.rs`：
   `listing_a_truncated_archive_warns_instead_of_reporting_success`、
   `listing_a_truncated_solid_archive_warns`、
   `deleting_from_a_truncated_archive_warns_and_repairs_it`、
-  `extracting_a_truncated_archive_reports_it`。方法论：把每种写法的归档按
-  1/8、1/4…n−4 等十个切点各试
-  `l`/`t`/`x`，两工具逐项对比退出码——比盯单个样例容易发现问题。
+  `extracting_a_truncated_archive_reports_it`、
+  `rar4_partial_trailing_header_is_reported_as_corrupt_header`、
+  `rar13_member_data_past_volume_end_reports_checksum_error`；库侧
+  `rar13_read::rar14_truncated_payload_lists_and_fails_decode`。方法论：把每种
+  写法的归档按 1/8、1/4…n−4 等十个切点各试 `l`/`t`/`x`，两工具逐项对比退出码
+  ——比盯单个样例容易发现问题。
 
 - **`unrar` 不是 `rar` 的别名，报表要各接一遍**：两个二进制共用
   `ops`，但列表/解压 各自的入口函数是分开写的。`rar`

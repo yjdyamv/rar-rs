@@ -1,6 +1,6 @@
 # Command-Line Reference
 
-> Last verified: 2026-12-17 @ `9e457a01`; switch coverage is checked against the
+> Last verified: 2026-12-18 @ `76942f82`; switch coverage is checked against the
 > clap surface, behavior against the tests and the official WinRAR 7.23 tools,
 > and the exit-code table against `crates/rar-cli/src/cli/error.rs`.
 
@@ -545,7 +545,14 @@ exit 3.
 A corrupt end block is damage too: RAR5 prints `Corrupt header is found` on
 stderr and exits 3, RAR4 stays silent and exits 3 (official prints nothing for
 that block either), and the member list is still complete because the end
-block's body parses.
+block's body parses. A RAR4 archive that ends with an incomplete trailing
+block header (1–6 leftover bytes, e.g. a cut ENDARC header) reports
+`Corrupt header is found` on stderr and exits 3 for `l`/`t`/`x`; complete
+members still list/extract and `t` counts one error. RAR 1.3/1.4 member data
+past the volume end still lists on `l` (exit 0, silent), while `t`/`x`/`p`
+report that member's `checksum error` (no `Unexpected end of archive` line,
+`t` counts one error) and exit 3; for an unencrypted stored member `p` streams
+the readable prefix (and `-kb` keeps it on extraction).
 
 A damaged but readable archive follows the official report:
 `l`/`lt`/`lb`/`v`/`t`/`x`/`p` still list, verify and extract every member whose
