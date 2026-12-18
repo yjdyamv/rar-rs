@@ -707,10 +707,11 @@ jobs:
       - name: Clippy (workspace, all features and targets)
         run: cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
   # The `#[cfg(windows)]` code that only *running* executes: the CLI switch
-  # contract, the unit tests, the binding's `error.rs`/`guard.rs` tests, and —
-  # on tags/dispatches — the generated legacy corpus against the official
-  # Windows builds (`SA_REQUIRE_WINRAR=1`), the only place the RAR 1.5-4.x
-  # decode paths are exercised against real archives.
+  # contract, the rar-rs unit and integration suites, the binding's
+  # `error.rs`/`guard.rs` tests, and — on tags/dispatches — the generated
+  # legacy corpus against the official Windows builds (`SA_REQUIRE_WINRAR=1`),
+  # the only place the RAR 1.5-4.x decode paths are exercised against real
+  # archives.
   test-windows:
     name: Tests (windows)
     runs-on: windows-latest
@@ -749,18 +750,21 @@ jobs:
         # the release instead.
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         run: python scripts/dev/fetch_winrar.py --check
-      - name: Cargo test (library unit tests)
-        # The `#[cfg(windows)]` unit tests: clippy compiles them, only a run
-        # executes them, and they are the part a pull request actually needs.
+      - name: Cargo test (rar-rs unit + integration suites)
+        # The whole rar-rs suite, matching Linux `test`: the `#[cfg(windows)]`
+        # unit tests alone let an integration-test regression ship on Windows
+        # while only Linux ran it (`rar4_edge_cases` was the first such miss).
         # Split out of the corpus step so that step can be release-only without
-        # taking the unit tests with it.
+        # taking the tests with it; `official_interop` compiles but self-skips
+        # here without `SA_OFFICIAL_*` and runs for real in
+        # `test-interop-windows`.
         #
         # `--all-features` for the same reason `test` and `test-i686` pass it:
         # `default = []`, so without it the `parallel` feature's tests are built
         # by clippy and never run, and the Windows arms of the pooled paths
         # would be the one combination no job executes. The feature only turns
         # on rayon, so this is a recompile, not a second suite.
-        run: cargo test -p rar-rs --lib --all-features --locked
+        run: cargo test -p rar-rs --all-features --locked
       - name: Cargo test (official-tool generated corpus)
         # Still release-shaped: it generates and decodes its whole legacy set,
         # which is worth a tag rather than every push (the interop suites moved

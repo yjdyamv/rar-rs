@@ -91,6 +91,9 @@ fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
     // before it) is corrupt: report it instead of publishing an empty catalog
     // that makes `t`/`l` look successful. Salvage tolerates it by design.
     if !salvage && !saw_main {
+        if trailing_header_damaged {
+            return Err(RarError::format("RAR4: truncated block header"));
+        }
         return Err(RarError::format("RAR4: archive is missing its main header"));
     }
     cx.set_archive_solid(archive_solid);
