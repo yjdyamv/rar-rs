@@ -275,6 +275,7 @@ fn write_streamed_payload(
                 extra_data: plan.extra_data.clone(),
             }],
             damaged: false,
+            leading_chunk_missing: false,
         });
         return Ok(());
     }
@@ -685,6 +686,7 @@ pub(super) fn write_store_file(
                 extra_data: final_plan.extra_data.clone(),
             }],
             damaged: false,
+            leading_chunk_missing: false,
         });
         return Ok(());
     }

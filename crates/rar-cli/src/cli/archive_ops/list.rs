@@ -42,13 +42,9 @@ impl VolumeView {
                 })
             })
             .unwrap_or(0);
-        let number = if volumes.len() > 1 {
-            index + 1
-        } else {
-            opened
-                .and_then(|name| volume_number_from_name(&name.to_string_lossy()))
-                .unwrap_or(1)
-        };
+        let number = opened
+            .and_then(|name| volume_number_from_name(&name.to_string_lossy()))
+            .unwrap_or(index + 1);
         Self {
             index,
             count: volumes.len(),
@@ -80,22 +76,32 @@ impl VolumeView {
     /// split across volumes, the integer percentage otherwise.
     fn ratio_cell(&self, entry: &Entry<'_>, position: usize, packed: u64) -> String {
         let chunks = entry.chunks();
-        if self.count > 1 && chunks.len() > 1 {
+        let leading_missing = entry.metadata().starts_in_earlier_volume();
+        let continues = chunks.get(position).is_some_and(|chunk| !chunk.is_final);
+        if leading_missing {
+            return if continues {
+                "<->".to_string()
+            } else {
+                "<--".to_string()
+            };
+        }
+        if continues {
             return if position == 0 {
                 "-->".to_string()
-            } else if position + 1 == chunks.len() {
-                "<--".to_string()
             } else {
                 "<->".to_string()
             };
+        }
+        if position > 0 {
+            return "<--".to_string();
         }
         ratio_percent(entry.unpacked_size(), packed)
     }
 
     /// Whether this fragment starts the member in the opened volume; the
     /// totals rows count only those members, like WinRAR.
-    fn starts_here(&self, position: usize) -> bool {
-        position == 0
+    fn starts_here(&self, entry: &Entry<'_>, position: usize) -> bool {
+        position == 0 && !entry.metadata().starts_in_earlier_volume()
     }
 
     /// Whether the fragment is the member's last chunk (the one carrying
@@ -486,7 +492,7 @@ pub fn list_entries(
                 entry.unpacked_size(),
             );
         }
-        if view.starts_here(position) {
+        if view.starts_here(entry, position) {
             total_size += entry.unpacked_size();
             shown += 1;
         }
@@ -514,10 +520,11 @@ pub fn list_entries(
             );
         }
     }
-    // Legacy sets annotate the totals row like WinRAR (`volume N`); RAR5/RAR7
-    // leave the cell empty. A set missing a part keeps the annotation, which
-    // is why this asks the container rather than the number of files found.
-    let legacy = !matches!(rar.family(), rar_rs::detect::ArchiveFamily::Rar5Plus);
+    // RAR 1.5–4.x sets annotate the totals row like WinRAR (`volume N`);
+    // RAR 1.3/1.4, RAR5 and RAR7 leave the cell empty. A set missing a part
+    // keeps the annotation, which is why this asks the container rather than
+    // the number of files found.
+    let legacy = matches!(rar.family(), rar_rs::detect::ArchiveFamily::Rar15To40);
     let volume_cell = (legacy && (view.count > 1 || rar.is_volume_set()))
         .then(|| format!("volume {}", view.number));
     let volume_cell = volume_cell.as_deref().unwrap_or("");

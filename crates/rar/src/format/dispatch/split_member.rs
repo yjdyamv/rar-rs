@@ -114,6 +114,26 @@ impl SplitMerge {
         }
     }
 
+    /// Like [`Self::push`] for a salvage scan: a leading continuation whose
+    /// earlier fragments were not scanned (the caller opened a volume suffix
+    /// after a missing part) is kept as a member instead of failing.
+    pub(crate) fn push_salvage(
+        &mut self,
+        mut entry: EntryMetadata,
+        split_before: bool,
+        split_after: bool,
+    ) -> Result<Option<EntryMetadata>, SplitMergeError> {
+        if split_before && self.pending.is_none() {
+            entry.leading_chunk_missing = true;
+            if split_after {
+                self.pending = Some(entry);
+                return Ok(None);
+            }
+            return Ok(Some(entry));
+        }
+        self.push(entry, split_before, split_after)
+    }
+
     /// The member whose data continues in the next volume, if any: a
     /// per-member comment block that follows a volume's last fragment
     /// belongs to it.
@@ -169,6 +189,7 @@ mod tests {
                 extra_data: Vec::new(),
             }],
             damaged: false,
+            leading_chunk_missing: false,
         }
     }
 

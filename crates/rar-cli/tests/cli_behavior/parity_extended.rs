@@ -3988,6 +3988,340 @@ fn listing_an_incomplete_rar4_set_lists_what_the_volumes_carry() {
     assert!(stderr.contains("- checksum error"), "{stderr:?}");
 }
 
+/// Listing a volume set that lost an earlier part, using a volume after the
+/// hole, scans the present suffix starting at the named file (official lists
+/// that volume's own members, not the first volume's). Covers current RAR5,
+/// RAR4 with both volume naming styles, and RAR 1.3/1.4.
+#[test]
+fn listing_a_volume_after_a_hole_lists_that_volumes_members() {
+    struct Case {
+        label: &'static str,
+        flags: &'static [&'static str],
+        first: &'static str,
+        hole: &'static str,
+        after: &'static str,
+        tail: &'static str,
+        details_first: &'static str,
+        details_after: &'static str,
+        details_tail: &'static str,
+    }
+    let cases = [
+        Case {
+            label: "rar5",
+            flags: &[],
+            first: "set.part1.rar",
+            hole: "set.part2.rar",
+            after: "set.part3.rar",
+            tail: "set.part4.rar",
+            details_first: "Details: RAR 5, volume 1",
+            details_after: "Details: RAR 5, volume 3",
+            details_tail: "Details: RAR 5, volume 4",
+        },
+        Case {
+            label: "rar4",
+            flags: &["-ma4"],
+            first: "set.part1.rar",
+            hole: "set.part2.rar",
+            after: "set.part3.rar",
+            tail: "set.part4.rar",
+            details_first: "Details: RAR 4, volume",
+            details_after: "Details: RAR 4, volume",
+            details_tail: "Details: RAR 4, volume",
+        },
+        Case {
+            label: "rar4-old",
+            flags: &["-ma4", "-vn"],
+            first: "set.rar",
+            hole: "set.r00",
+            after: "set.r01",
+            tail: "set.r02",
+            details_first: "Details: RAR 4, volume",
+            details_after: "Details: RAR 4, volume",
+            details_tail: "Details: RAR 4, volume",
+        },
+        Case {
+            label: "rar13",
+            flags: &["-ma13"],
+            first: "set.rar",
+            hole: "set.r00",
+            after: "set.r01",
+            tail: "set.r02",
+            details_first: "Details: RAR 1.4, volume",
+            details_after: "Details: RAR 1.4, volume",
+            details_tail: "Details: RAR 1.4, volume",
+        },
+    ];
+    for Case {
+        label,
+        flags,
+        first,
+        hole,
+        after,
+        tail,
+        details_first,
+        details_after,
+        details_tail,
+    } in cases
+    {
+        let dir = make_temp_dir();
+        for name in ["f1.bin", "f2.bin", "f3.bin", "f4.bin", "f5.bin"] {
+            let data: Vec<u8> = (0..15_000u32)
+                .map(|i| (i.wrapping_mul(37).wrapping_add(name.len() as u32)) as u8)
+                .collect();
+            std::fs::write(dir.path().join(name), data).unwrap();
+        }
+        let archive = dir.path().join("set.rar");
+        let mut command = std::process::Command::new(RAR_CLI);
+        command.args(["a", "-idq", "-m0", "-v20k"]);
+        command.args(flags);
+        command
+            .arg(&archive)
+            .args(["f1.bin", "f2.bin", "f3.bin", "f4.bin", "f5.bin"]);
+        assert!(
+            command.current_dir(dir.path()).status().unwrap().success(),
+            "{label}: create"
+        );
+        std::fs::remove_file(dir.path().join(hole)).unwrap();
+
+        let run = |args: &[&str]| {
+            std::process::Command::new(RAR_CLI)
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+        };
+        let bare_names = |output: &std::process::Output| -> Vec<String> {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(|line| line.trim().replace('\\', "/"))
+                .filter(|line| !line.is_empty())
+                .collect()
+        };
+
+        // The first volume still shows the members that begin there; the one
+        // continuing into the missing part carries the `-->` marker.
+        let first_list = run(&["l", first]);
+        assert_eq!(first_list.status.code(), Some(0), "{label}: {first_list:?}");
+        let first_stdout = String::from_utf8_lossy(&first_list.stdout);
+        assert!(
+            first_stdout.contains(details_first),
+            "{label}: {first_stdout}"
+        );
+        assert!(
+            first_stdout.contains("f1.bin")
+                && first_stdout.contains("f2.bin")
+                && !first_stdout.contains("f3.bin"),
+            "{label}: {first_stdout}"
+        );
+        let first_verbose = run(&["v", first]);
+        assert_eq!(
+            first_verbose.status.code(),
+            Some(0),
+            "{label}: {first_verbose:?}"
+        );
+        let first_verbose_stdout = String::from_utf8_lossy(&first_verbose.stdout);
+        assert!(
+            first_verbose_stdout
+                .lines()
+                .any(|line| line.contains("f2.bin") && line.contains("-->")),
+            "{label}: {first_verbose_stdout}"
+        );
+        // Testing the first volume must still report the missing next part
+        // and exit 6 (the salvage catalog is for listing/printing only).
+        let first_test = run(&["t", first]);
+        assert_eq!(first_test.status.code(), Some(6), "{label}: {first_test:?}");
+        let first_test_stderr = String::from_utf8_lossy(&first_test.stderr);
+        assert!(
+            first_test_stderr.contains("Cannot find volume") && first_test_stderr.contains(hole),
+            "{label}: {first_test_stderr}"
+        );
+
+        let bare = run(&["lb", after]);
+        assert_eq!(bare.status.code(), Some(0), "{label}: {bare:?}");
+        assert!(bare.stderr.is_empty(), "{label}: {bare:?}");
+        assert_eq!(bare_names(&bare), ["f3.bin", "f4.bin", "f5.bin"], "{label}");
+
+        let listed = run(&["l", after]);
+        assert_eq!(listed.status.code(), Some(0), "{label}: {listed:?}");
+        assert!(listed.stderr.is_empty(), "{label}: {listed:?}");
+        let stdout = String::from_utf8_lossy(&listed.stdout);
+        assert!(
+            stdout.contains("f3.bin")
+                && stdout.contains("f4.bin")
+                && stdout.contains("f5.bin")
+                && stdout.contains(details_after),
+            "{label}: {stdout}"
+        );
+        assert!(
+            !stdout.contains("f1.bin") && !stdout.contains("f2.bin"),
+            "{label}: {stdout}"
+        );
+        if label == "rar13" {
+            // RAR 1.3/1.4 labels the header as a volume but leaves the
+            // totals row's volume cell empty, unlike RAR 1.5–4.x.
+            assert!(!stdout.contains("volume 3"), "{label}: {stdout}");
+        } else {
+            assert!(stdout.contains("volume 3"), "{label}: {stdout}");
+        }
+
+        // Verbose listing: the leading orphan `<--`, the whole middle member
+        // `100%`, and the trailing fragment `-->`.
+        let verbose = run(&["v", after]);
+        assert_eq!(verbose.status.code(), Some(0), "{label}: {verbose:?}");
+        let verbose_stdout = String::from_utf8_lossy(&verbose.stdout);
+        assert!(
+            verbose_stdout
+                .lines()
+                .any(|line| line.contains("f3.bin") && line.contains("<--")),
+            "{label}: {verbose_stdout}"
+        );
+        assert!(
+            verbose_stdout
+                .lines()
+                .any(|line| line.contains("f4.bin") && line.contains("100%")),
+            "{label}: {verbose_stdout}"
+        );
+        assert!(
+            verbose_stdout
+                .lines()
+                .any(|line| line.contains("f5.bin") && line.contains("-->")),
+            "{label}: {verbose_stdout}"
+        );
+
+        let tail_bare = run(&["lb", tail]);
+        assert_eq!(tail_bare.status.code(), Some(0), "{label}: {tail_bare:?}");
+        assert_eq!(bare_names(&tail_bare), ["f5.bin"], "{label}");
+
+        let tail_list = run(&["l", tail]);
+        assert_eq!(tail_list.status.code(), Some(0), "{label}: {tail_list:?}");
+        let tail_stdout = String::from_utf8_lossy(&tail_list.stdout);
+        assert!(
+            tail_stdout.contains("f5.bin")
+                && !tail_stdout.contains("f1.bin")
+                && tail_stdout.contains(details_tail),
+            "{label}: {tail_stdout}"
+        );
+        assert!(
+            tail_stdout.lines().any(|line| line.contains("..A....")),
+            "{label}: {tail_stdout}"
+        );
+        if label == "rar13" {
+            assert!(!tail_stdout.contains("volume 4"), "{label}: {tail_stdout}");
+        } else {
+            assert!(tail_stdout.contains("volume 4"), "{label}: {tail_stdout}");
+        }
+
+        let tail_verbose = run(&["v", tail]);
+        assert_eq!(
+            tail_verbose.status.code(),
+            Some(0),
+            "{label}: {tail_verbose:?}"
+        );
+        let tail_verbose_stdout = String::from_utf8_lossy(&tail_verbose.stdout);
+        assert!(
+            tail_verbose_stdout
+                .lines()
+                .any(|line| line.contains("f5.bin") && line.contains("<--")),
+            "{label}: {tail_verbose_stdout}"
+        );
+    }
+}
+
+/// Collecting sources moves a duplicate to its latest position, not just
+/// dropping the repeat. The shared collector feeds `a`, `u`, and `f`; these
+/// CLI checks lock the observable archive order for all three (`u` adds new
+/// files, `f` rejects the in-place path on a RAR4 archive and appends).
+#[test]
+fn duplicate_explicit_and_directory_member_keeps_the_last_position() {
+    let run = |dir: &std::path::Path, args: &[&str]| -> std::process::Output {
+        std::process::Command::new(RAR_CLI)
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+    };
+    let names = |output: &std::process::Output| -> Vec<String> {
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|line| line.trim().replace('\\', "/"))
+            .filter(|line| !line.is_empty())
+            .collect()
+    };
+
+    // `a`
+    let dir = make_temp_dir();
+    std::fs::create_dir_all(dir.path().join("d")).unwrap();
+    std::fs::write(dir.path().join("b.txt"), b"b").unwrap();
+    std::fs::write(dir.path().join("d/f.txt"), b"f").unwrap();
+    std::fs::write(dir.path().join("d/g.txt"), b"g").unwrap();
+    let created = run(
+        dir.path(),
+        &[
+            "a", "-idq", "-m0", "-ds", "dup.rar", "d/f.txt", "b.txt", "d",
+        ],
+    );
+    assert!(created.status.success(), "{created:?}");
+    let listed = run(dir.path(), &["lb", "dup.rar"]);
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    assert_eq!(names(&listed), ["b.txt", "d/f.txt", "d/g.txt", "d"]);
+
+    // `u` (fresh members appended to an existing archive)
+    let dir = make_temp_dir();
+    std::fs::create_dir_all(dir.path().join("d")).unwrap();
+    std::fs::write(dir.path().join("old.txt"), b"old").unwrap();
+    std::fs::write(dir.path().join("b.txt"), b"b").unwrap();
+    std::fs::write(dir.path().join("d/f.txt"), b"f").unwrap();
+    std::fs::write(dir.path().join("d/g.txt"), b"g").unwrap();
+    let created = run(dir.path(), &["a", "-idq", "-m0", "upd.rar", "old.txt"]);
+    assert!(created.status.success(), "{created:?}");
+    let updated = run(
+        dir.path(),
+        &[
+            "u", "-idq", "-m0", "-ds", "upd.rar", "d/f.txt", "b.txt", "d",
+        ],
+    );
+    assert!(updated.status.success(), "{updated:?}");
+    let listed = run(dir.path(), &["lb", "upd.rar"]);
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    assert_eq!(
+        names(&listed),
+        ["old.txt", "b.txt", "d/f.txt", "d/g.txt", "d"]
+    );
+
+    // `f` on a RAR4 archive: the replacement falls back to delete + append,
+    // so the collected order is what ends up in the archive.
+    let dir = make_temp_dir();
+    std::fs::create_dir_all(dir.path().join("d")).unwrap();
+    for name in ["b.txt", "d/f.txt", "d/g.txt"] {
+        std::fs::write(dir.path().join(name), b"old").unwrap();
+    }
+    let created = run(
+        dir.path(),
+        &[
+            "a", "-idq", "-ma4", "-m0", "-ds", "fres.rar", "b.txt", "d/f.txt", "d/g.txt",
+        ],
+    );
+    assert!(created.status.success(), "{created:?}");
+    let base = std::time::SystemTime::now();
+    for (index, name) in ["b.txt", "d/f.txt", "d/g.txt"].into_iter().enumerate() {
+        let path = dir.path().join(name);
+        std::fs::write(&path, format!("new {index}")).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(base + std::time::Duration::from_secs(60 * (index as u64 + 2)))
+            .unwrap();
+    }
+    let freshened = run(
+        dir.path(),
+        &[
+            "f", "-idq", "-ma4", "-m0", "-ds", "fres.rar", "d/f.txt", "b.txt", "d",
+        ],
+    );
+    assert!(freshened.status.success(), "{freshened:?}");
+    let listed = run(dir.path(), &["lb", "fres.rar"]);
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    assert_eq!(names(&listed), ["b.txt", "d/f.txt", "d/g.txt"]);
+}
+
 /// An archive cut inside a member still lists the members before the cut, but
 /// official `l` warns and exits 1 instead of reporting success — the listing
 /// is a prefix, not the archive. The notice goes to stderr, once for RAR4 and

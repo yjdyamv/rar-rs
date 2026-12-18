@@ -896,6 +896,7 @@ fn push_rar13_entry(
         },
         chunks,
         damaged: false,
+        leading_chunk_missing: false,
     });
     Ok(())
 }

@@ -60,6 +60,10 @@ pub struct EntryMetadata {
     /// said, and the member's data may or may not read back. Only a salvage
     /// scan produces such entries; every other constructor sets `false`.
     pub(crate) damaged: bool,
+    /// Set when the catalog was built from a later volume after an earlier
+    /// part was missing, so the member's first fragments were not scanned
+    /// (its first catalogued chunk is not where the member really starts).
+    pub(crate) leading_chunk_missing: bool,
 }
 
 impl EntryMetadata {
@@ -119,6 +123,12 @@ impl EntryMetadata {
     /// still read back intact.
     pub fn damaged(&self) -> bool {
         self.damaged
+    }
+
+    /// Whether this member began in an earlier volume that was not part of
+    /// the opened volume suffix (its leading chunks are missing).
+    pub fn starts_in_earlier_volume(&self) -> bool {
+        self.leading_chunk_missing
     }
 
     /// Stored CRC32, when the member carries one.
@@ -358,6 +368,7 @@ mod tests {
             header,
             chunks: Vec::new(),
             damaged: false,
+            leading_chunk_missing: false,
         }
     }
 

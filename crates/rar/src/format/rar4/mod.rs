@@ -331,15 +331,18 @@ impl Rar4VolumeScan {
                         header: fh,
                         chunks: vec![chunk],
                         damaged: block.damaged,
+                        leading_chunk_missing: false,
                     };
                     if block.damaged {
                         self.damaged = true;
                     }
-                    if let Some(done) = self
-                        .merge
-                        .push(entry, split_before, split_after)
-                        .map_err(map_rar4_split_error)?
-                    {
+                    let merged = if salvage {
+                        self.merge.push_salvage(entry, split_before, split_after)
+                    } else {
+                        self.merge.push(entry, split_before, split_after)
+                    }
+                    .map_err(map_rar4_split_error)?;
+                    if let Some(done) = merged {
                         out.push(done);
                     }
                 }

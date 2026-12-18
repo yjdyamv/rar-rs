@@ -410,10 +410,13 @@ CHANGELOG。
   前缀）升序、同基本名再按**大小**升序、最后按全名；目录条目全部排在文件之后，
   且**按深度降序**（`a/b/c` 在 `a/b` 之前，同深度仍按上面的键）。`update`/
   `freshen` 追加的成员同样按扩展名键排序（`-m0`、非 solid 也一样），但**不看
-  `rarfiles.lst`**（实测）。契约：`cli_solid_members_follow_winrars_group_order`、
-  `cli_stored_and_no_sort_keep_the_input_order`、`cli_update_appends_members_in_winrars_order`。
-  已知残余差异：同一文件既作为显式参数、又落在目录参数里时，官方按 `-o+` 的
-  覆盖语义把它**移到末尾**，我们保留原位。
+  `rarfiles.lst`**（实测）；`-ds` 关掉文件排序时，目录条目仍排在最后、深度降序。
+  同一文件既作为显式参数、又落在目录参数里时，按官方 `-o+` 的覆盖语义**移到
+  最后一次出现的位置**（不保留原位）。契约：
+  `cli_solid_members_follow_winrars_group_order`、
+  `cli_stored_and_no_sort_keep_the_input_order`、
+  `cli_update_appends_members_in_winrars_order`、
+  `duplicate_explicit_and_directory_member_keeps_the_last_position`。
 - **目录成员不带尾分隔符**：RAR5 用 `FILE_FLAG_DIRECTORY`、RAR4 用 `0x10`
   属性位标记目录，名字本身就是 `sub`（不是 `sub/`）。我们旧版 RAR5 写入器补了
   `/`，`lb` 会打出 `sub\`；2026-10-27 修正，`rename_entries` 对源名字带斜杠的
@@ -714,17 +717,27 @@ CHANGELOG。
   `p` 与官方逐字节相同（同一 fixture 204 368 B），不再需要把解密
   改造成跨卷流式。
   列表的卷号标签**不能**用"磁盘上找到几卷"来判：`discover_volumes` 遇洞即停，
-  缺中间卷时只会返回 `part1`，于是 `Details:` 丢
-  `, volume`、表尾卷号列为空，而官方 照旧标（6.23 实测
+  缺中间卷时 `part1` 只发现洞前的 prefix，于是 `Details:` 丢
+  `, volume`、表尾卷号列为空，而官方照旧标（6.23 实测
   `Details: RAR 4, volume` + `volume 1`）。判据是容器自己的位
   （`ReadState::volume_set`，RAR4 `MHD_VOLUME` / RAR5
   `ARCHIVE_FLAG_VOLUME`）加上
   被给到的那一卷的**文件名号**（`ops::volume_number_from_name`，`part4` → 4、
-  旧编号 `set.r00` → 2）——位置法在缺洞后就不准了。 分卷扫描的 `finish`
-  也要分严格/容错：严格扫描把仍挂起的成员报成
-  `split member … is missing its final volume`，容错扫描则把这个截断成员**发布**进目录——官方
-  `l` 正是 照成员头里的名字与大小列出一行、退 0，而 `t`/`x` 在 CLI
-  层因缺卷拒绝（RAR4 与 RAR5 一致，7.23 实测）。 `ch`/`rr`/`cw`
+  旧编号 `set.r00` → 2）——位置法在缺洞后就不准了。RAR 1.3/1.4 表头照官方
+  保留 `, volume`、但表尾卷号列留空；RAR 1.5–4.x（新旧编号都一样）表尾打印
+  `volume N`。用洞后的卷名打开时（`l part3` / `l set.r01`）官方扫描
+  **从被点名的那卷开始的在场后缀**，列的是那一卷自己的成员而不是 `part1`
+  的；`discover_volumes` 因此保留洞前 prefix（被点名卷在 prefix 内）或返回
+  从被点名卷起的后缀，被点名的卷文件不存在时只返回该路径本身、让打开失败，
+  不静默退回前面某卷（回归：`listing_a_volume_after_a_hole_lists_that_volumes_members`）。
+  分卷扫描的 `finish` 也要分严格/容错：严格扫描把仍挂起的成员报成
+  `split member … is missing its final volume`，容错扫描则把这个截断成员**发布**进目录；
+  洞后第一段是无头延续时，容错扫描同样发布它并置
+  `EntryMetadata::leading_chunk_missing`（公开读作 `starts_in_earlier_volume()`），
+  `l`/`v` 据此把该片段排除在起始成员合计外并显示 `<--`/`<->` 箭头。RAR5、RAR4
+  与 RAR 1.3/1.4 的容错扫描都这样做（RAR13 只做缺卷边界的残片发布、不重同步
+  坏头）——官方 `l` 正是照成员头里的名字与大小列出一行、退 0，而 `t`/`x` 在 CLI
+  层因缺卷拒绝（7.23 实测）。 `ch`/`rr`/`cw`
   在缺卷集上是**单卷**操作，不是集级重打包：官方 6.23/7.23 实测
   `ch -rr`、`ch -z` 只改被给到的那一卷、退 0 打 `Done`，`cw` 照常读出注释。为此
   `ch` 有两条旁路（`crates/rar-cli/src/bin/rar/edit.rs` 的 `recovery_only` /
@@ -888,8 +901,9 @@ CHANGELOG。
   却已替换原档，违反「失败的重写不动原档」。回归：`crates/rar/tests/corruption.rs`（`damaged_archives_survive_the_operation_battery`、`multivolume_damage_survives_edits`）。
 - **无 ENDARC 的老归档（RAR
   2.9）可编辑**：以最后一个块的结束为重建插入点，重写时补一条新 ENDARC。
-- **`rar r` 的打捞扫描只覆盖 RAR5 与 RAR4 且仅非
-  `-hp`**（加密流的块头无法廉价探测），RAR 1.3/1.4 无打捞。
+- **`rar r` 的损坏头打捞扫描只覆盖 RAR5 与 RAR4 且仅非
+  `-hp`**（加密流的块头无法廉价探测）；RAR 1.3/1.4 没有坏头重同步，
+  `open_salvage` 对它只发布缺卷边界的残片，供缺卷 `l`/`v` 列目录。
 - **损坏的明文头是「报告」，不是「丢弃」**：打捞扫描（`ScanStrategy` 之外的
   `ArchiveReader::open_salvage`）里，块头 CRC
   对不上但**块体仍能解析**时，不许把它当垃圾跳过——官方 7.23

@@ -177,12 +177,6 @@ pub struct Collection {
     pub missing_args: Vec<String>,
 }
 
-impl Collection {
-    fn push(&mut self, member: Collected) {
-        self.members.push(member);
-    }
-}
-
 /// One mask segment: a literal path component or a wildcard pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Seg {
@@ -421,6 +415,10 @@ impl WalkCtx<'_> {
         self.store_links || self.skip_links
     }
 
+    fn push_collected(&mut self, member: Collected) {
+        push_dedup(&mut self.out.members, self.added, member);
+    }
+
     fn push_member(&mut self, path: &Path, rel: &str, is_dir: bool) -> bool {
         let kept = if is_dir {
             self.policy.dir_entry_kept(rel)
@@ -430,18 +428,24 @@ impl WalkCtx<'_> {
         if !kept || is_dir && self.policy.basename_only {
             return false;
         }
-        if self.added.insert(path.to_path_buf()) {
-            self.out.push(Collected {
-                path: path.to_path_buf(),
-                name: self.policy.stored_name(rel),
-                is_dir,
-                level: self.level,
-            });
-            true
-        } else {
-            false
-        }
+        self.push_collected(Collected {
+            path: path.to_path_buf(),
+            name: self.policy.stored_name(rel),
+            is_dir,
+            level: self.level,
+        });
+        true
     }
+}
+
+/// Add a collected member unless its source path was already seen; a repeat
+/// moves the earlier entry to the end, matching WinRAR's overwrite (`-o+`)
+/// semantics for a file named both explicitly and through a directory.
+fn push_dedup(pending: &mut Vec<Collected>, added: &mut HashSet<PathBuf>, member: Collected) {
+    if !added.insert(member.path.clone()) {
+        pending.retain(|existing| existing.path != member.path);
+    }
+    pending.push(member);
 }
 
 /// Add one command-line argument: a plain path or a wildcard mask.
@@ -487,8 +491,8 @@ fn add_argument(ctx: &mut WalkCtx<'_>, arg: &str, base: Option<&Path>) -> Result
         } else {
             ctx.policy.stored_name(&rel)
         };
-        if ctx.policy.file_kept(&rel) && ctx.added.insert(path.clone()) {
-            ctx.out.push(Collected {
+        if ctx.policy.file_kept(&rel) {
+            ctx.push_collected(Collected {
                 path,
                 name,
                 is_dir: false,
@@ -509,10 +513,11 @@ fn add_argument(ctx: &mut WalkCtx<'_>, arg: &str, base: Option<&Path>) -> Result
     }
     // A `.`/`./` argument names the current directory itself, which has no
     // stored name: skip its directory entry, only its children are stored.
-    if !rel.is_empty() && ctx.policy.dir_entry_kept(&rel) && ctx.added.insert(path.clone()) {
-        ctx.out.push(Collected {
+    if !rel.is_empty() && ctx.policy.dir_entry_kept(&rel) {
+        let name = ctx.policy.stored_name(&rel);
+        ctx.push_collected(Collected {
             path: path.clone(),
-            name: ctx.policy.stored_name(&rel),
+            name,
             is_dir: true,
             level: ctx.level,
         });
@@ -1044,13 +1049,17 @@ fn walk_directory(
             if policy.dir_subtree_skipped(&rel) {
                 continue;
             }
-            if policy.dir_entry_kept(&rel) && added.insert(child.path()) {
-                pending.push(Collected {
-                    path: child.path(),
-                    name: policy.stored_name(&rel),
-                    is_dir: true,
-                    level,
-                });
+            if policy.dir_entry_kept(&rel) {
+                push_dedup(
+                    pending,
+                    added,
+                    Collected {
+                        path: child.path(),
+                        name: policy.stored_name(&rel),
+                        is_dir: true,
+                        level,
+                    },
+                );
             }
             if !policy.no_recurse {
                 walk_directory(
@@ -1064,13 +1073,17 @@ fn walk_directory(
                     added,
                 )?;
             }
-        } else if policy.file_kept(&rel) && added.insert(child.path()) {
-            pending.push(Collected {
-                path: child.path(),
-                name: policy.stored_name(&rel),
-                is_dir: false,
-                level,
-            });
+        } else if policy.file_kept(&rel) {
+            push_dedup(
+                pending,
+                added,
+                Collected {
+                    path: child.path(),
+                    name: policy.stored_name(&rel),
+                    is_dir: false,
+                    level,
+                },
+            );
         }
     }
     Ok(())
@@ -1540,6 +1553,38 @@ mod tests {
         assert_eq!(arg_to_name("C:\\Users\\x\\f.txt"), "Users/x/f.txt");
         assert_eq!(arg_to_name("C:/Users/x"), "Users/x");
         assert_eq!(arg_to_name("D:\\dir\\"), "dir");
+    }
+
+    #[test]
+    fn collect_moves_a_repeated_source_to_the_last_position() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("d")).unwrap();
+        std::fs::write(dir.path().join("b.txt"), b"b").unwrap();
+        std::fs::write(dir.path().join("d/f.txt"), b"f").unwrap();
+        std::fs::write(dir.path().join("d/g.txt"), b"g").unwrap();
+        let args = vec!["d/f.txt".to_string(), "b.txt".to_string(), "d".to_string()];
+        let collected = collect(
+            &NamePolicy::default(),
+            &args,
+            3,
+            false,
+            false,
+            Some(dir.path()),
+        )
+        .unwrap();
+        let order: Vec<String> = collected
+            .members
+            .iter()
+            .map(|member| {
+                member
+                    .path
+                    .strip_prefix(dir.path())
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        assert_eq!(order, ["b.txt", "d", "d/f.txt", "d/g.txt"]);
     }
 
     #[test]

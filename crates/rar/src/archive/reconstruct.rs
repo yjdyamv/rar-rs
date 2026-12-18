@@ -139,8 +139,9 @@ fn reconstruct_archive_impl(
     }
     // A damaged *header* fails the strict scan; retry tolerantly so the
     // members around the damage are still salvaged (WinRAR's `rar r`). If the
-    // salvage scan cannot run either (a legacy family, or an unreadable
-    // archive start), the original strict error is reported.
+    // salvage scan cannot run either (corrupt headers in a family without a
+    // tolerant walk, or an unreadable archive start), the original strict
+    // error is reported.
     let mut reader = match ArchiveReader::open_with(src, open) {
         Ok(reader) => reader,
         Err(strict) => {

@@ -271,6 +271,25 @@ impl CatalogBuilder {
                                 self.entries.push(self.pending.take().unwrap());
                                 self.last_file_index = Some(self.entries.len() - 1);
                             }
+                        } else if salvage {
+                            // A listing opened from a later volume after a
+                            // missing part still shows the continuation's
+                            // name/size: publish the observed chunks as an
+                            // entry marked as starting in an earlier volume.
+                            let mut entry = EntryMetadata {
+                                header: fh,
+                                chunks: vec![chunk],
+                                damaged: meta.damaged,
+                                leading_chunk_missing: true,
+                            };
+                            entry.header.packed_size =
+                                entry.chunks.iter().map(|c| c.packed_size).sum();
+                            if continues_to {
+                                self.pending = Some(entry);
+                            } else {
+                                self.entries.push(entry);
+                                self.last_file_index = Some(self.entries.len() - 1);
+                            }
                         } else {
                             // A continuation fragment with no start: the volume
                             // holding the member's first part is missing (or the
@@ -290,12 +309,14 @@ impl CatalogBuilder {
                             header: fh,
                             chunks: vec![chunk],
                             damaged: meta.damaged,
+                            leading_chunk_missing: false,
                         });
                     } else {
                         self.entries.push(EntryMetadata {
                             header: fh,
                             chunks: vec![chunk],
                             damaged: meta.damaged,
+                            leading_chunk_missing: false,
                         });
                         self.last_file_index = Some(self.entries.len() - 1);
                     }
@@ -992,18 +1013,21 @@ fn parse_quick_open_payload_capped(
         let data_offset = header_abs + header_bytes.len() as u64;
         // `stream_pos` carries the data-area offset, matching the full scan.
         let fh = FileHeader::from_raw(&raw, data_offset)?;
+        let continues_from = raw.flags & BLOCK_FLAG_DATA_CONTINUES != 0;
+        let continues_to = raw.flags & BLOCK_FLAG_DATA_CONTINUE_TO != 0;
         let chunk = DataChunk {
             volume_index: 0,
             data_offset,
             packed_size: fh.packed_size,
             crc32_val: fh.crc32_val,
-            is_final: true,
+            is_final: !continues_to,
             extra_data: fh.extra_data.clone(),
         };
         entries.push(EntryMetadata {
             header: fh,
             chunks: vec![chunk],
             damaged: false,
+            leading_chunk_missing: continues_from,
         });
     }
     Ok(entries)

@@ -195,11 +195,13 @@ impl ArchiveReader {
     /// Open a damaged archive without a password, tolerating corrupt
     /// plaintext block headers.
     ///
-    /// The RAR5 scan resyncs past a header whose CRC does not match and keeps
-    /// the members that still parse, which is what WinRAR does for every read
-    /// command: it prints `Corrupt header is found` and lists or extracts the
-    /// members around the damage (exit 3). Legacy containers and
-    /// header-encrypted archives have no tolerant walk and fail exactly like
+    /// The RAR5 and RAR4 scans resync past a header whose CRC does not match
+    /// and keep the members that still parse, which is what WinRAR does for
+    /// every read command: it prints `Corrupt header is found` and lists or
+    /// extracts the members around the damage (exit 3). RAR 1.3/1.4 has no
+    /// tolerant header walk; its salvage scan still publishes split-member
+    /// fragments at a missing-volume boundary (used to list a volume suffix),
+    /// while corrupt headers and header-encrypted archives fail exactly like
     /// [`ArchiveReader::open`]. [`ArchiveReader::salvage_damaged`] reports
     /// whether the scan actually had to resync, so a caller can decide between
     /// a warning and a clean result.

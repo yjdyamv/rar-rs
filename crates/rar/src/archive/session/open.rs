@@ -61,10 +61,11 @@ impl RarArchive {
         Ok(archive)
     }
 
-    /// Open a damaged RAR5 archive for reading, tolerating corrupt block
-    /// headers: the scan resyncs past them and the catalog keeps the members
-    /// that still parse. Used by `rar r`'s reconstruct fallback; other
-    /// families are rejected (see `open_read_salvage`).
+    /// Open a damaged archive for reading, tolerating corrupt block headers:
+    /// the RAR5/RAR4 scans resync past them and the catalog keeps the members
+    /// that still parse; RAR 1.3/1.4 instead only publishes split fragments at
+    /// a missing-volume boundary (see `open_read_salvage`). Used by `rar r`'s
+    /// reconstruct fallback and the CLI's listing/print fallback.
     pub(crate) fn open_salvage(path: impl AsRef<Path>, password: Option<&str>) -> RarResult<Self> {
         Self::open_salvage_with(path, password, crate::MAX_KDF_STRENGTH, None)
     }

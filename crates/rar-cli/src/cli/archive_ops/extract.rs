@@ -231,29 +231,63 @@ pub fn volume_number_from_name(name: &str) -> Option<usize> {
 pub fn missing_volume_after(first: &std::path::Path) -> Option<std::path::PathBuf> {
     let name = first.file_name()?.to_str()?;
     let lowered = name.to_ascii_lowercase();
-    let marker = lowered.find(".part")?;
-    let digits_start = marker + ".part".len();
-    let digits_len = lowered[digits_start..]
-        .bytes()
-        .take_while(u8::is_ascii_digit)
-        .count();
-    if digits_len == 0 {
+    if let Some(marker) = lowered.rfind(".part") {
+        let digits_start = marker + ".part".len();
+        let digits_len = lowered[digits_start..]
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        if digits_len > 0 {
+            let number: u64 = name[digits_start..digits_start + digits_len].parse().ok()?;
+            let width = digits_len;
+            let extension = &name[digits_start + digits_len..];
+            if !extension.starts_with('.') {
+                return None;
+            }
+            let next = format!(
+                "{}{:0width$}{}",
+                &name[..digits_start],
+                number + 1,
+                extension,
+                width = width
+            );
+            return Some(first.with_file_name(next));
+        }
+    }
+    if let Some(stem) = lowered.strip_suffix(".rar") {
+        // Old-style `.rar` / `.r00` / `.r01` … sets: the second volume is
+        // `.r00`, not a `.partN` name.
+        return Some(first.with_file_name(format!("{}.r00", &name[..stem.len()])));
+    }
+    let bytes = lowered.as_bytes();
+    if bytes.len() < 5
+        || bytes[bytes.len() - 4] != b'.'
+        || !(b'r'..=b'z').contains(&bytes[bytes.len() - 3])
+        || !bytes[bytes.len() - 2].is_ascii_digit()
+        || !bytes[bytes.len() - 1].is_ascii_digit()
+    {
         return None;
     }
-    let number: u64 = name[digits_start..digits_start + digits_len].parse().ok()?;
-    let width = digits_len;
-    let extension = &name[digits_start + digits_len..];
-    if !extension.starts_with('.') {
-        return None;
-    }
-    let next = format!(
-        "{}{:0width$}{}",
-        &name[..digits_start],
-        number + 1,
-        extension,
-        width = width
-    );
-    Some(first.with_file_name(next))
+    let stem_end = bytes.len() - 4;
+    let letter = bytes[bytes.len() - 3];
+    let number = bytes[bytes.len() - 2..]
+        .iter()
+        .fold(0u32, |acc, digit| acc * 10 + u32::from(digit - b'0'));
+    let (letter, number) = if number == 99 {
+        // `.r99` advances to `.s00`; past `.z99` there is no next name.
+        if letter >= b'z' {
+            return None;
+        }
+        (letter + 1, 0)
+    } else {
+        (letter, number + 1)
+    };
+    Some(first.with_file_name(format!(
+        "{}.{}{:02}",
+        &name[..stem_end],
+        char::from(letter),
+        number
+    )))
 }
 
 /// `.rev` recovery volumes that belong to the set whose first data volume is

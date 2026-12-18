@@ -411,15 +411,18 @@ ms。当前本机（第 1–24 项落地后）text 315 / mixed 336 / code-ish 26
 - **缺卷集**：严格 `t`/`x`/`p` 按缺卷拒绝、退 6；缺卷的 `p`
   流出在场卷的前缀（`-hp` 按整块截到 16 的倍数），`l` 退 0。`d`/`a` 退 4
   `Cannot modify volume`；`ch`/`rr`/`cw` 只改被给到的那一卷、退
-  0。实现与逐条坑见
-  [`PITFALLS.md`](docs/PITFALLS.md)「恢复与编辑」；**仍存一条**：用 `part1`
-  以外的卷 `l` 缺卷集时，我们列第 1 卷的成员，官方列该卷自己的。
+  0。用 `part1` 以外的卷 `l`/`v` 缺卷集时按官方扫描从被点名卷起的在场后缀，
+  列那一卷自己的成员（`part3`/`set.r01`；RAR5、RAR4、RAR 1.3/1.4 一致）。
+  实现与逐条坑见 [`PITFALLS.md`](docs/PITFALLS.md)「恢复与编辑」，
+  回归 `listing_a_volume_after_a_hole_lists_that_volumes_members`。
 - **`lb` 与分卷成员**：跨卷成员在首卷和每个后续卷各打印一次，官方 4.20/6.23/7.23
   同；`lb` 也接受套系基名（官方要求 `part1`，退 10），是有意宽松。测试
   `cli_bare_list_prints_split_member_on_every_volume`、`cli_behavior::volume_base_name::base_name_addresses_the_set_like_the_first_part`。
 - **`u`/`f` 成员顺序**：单卷 RAR5 就地替换被刷新成员（solid
-  链就地重压）；多卷、链接重定向、`-ver`、目录成员、重名回退「删旧+追加」。测试
-  `cli_update_keeps_refreshed_member_in_place`、`cli_update_solid_refresh_keeps_member_in_place`、`editor_replaces_a_member_in_place`、`editor_replaces_a_solid_member_in_place`。
+  链就地重压）；多卷、链接重定向、`-ver`、目录成员、重名回退「删旧+追加」。同一源
+  文件既是显式参数又在目录参数内时按官方 `-o+` 覆盖语义移到最后一次出现的位置；
+  `-ds` 关掉更新时的文件扩展名排序但目录条目仍排在最后、深度降序。测试
+  `cli_update_keeps_refreshed_member_in_place`、`cli_update_solid_refresh_keeps_member_in_place`、`editor_replaces_a_member_in_place`、`editor_replaces_a_solid_member_in_place`、`duplicate_explicit_and_directory_member_keeps_the_last_position`。
 - **`-oh` 硬链接声明大小**：redirect
   成员写目标文件大小（`LinkRedirect.size`），与官方 `lt` 逐字段一致；`-ol`
   符号链接元数据也逐字段一致。

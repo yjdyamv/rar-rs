@@ -162,6 +162,7 @@ pub(crate) fn parse_volume(
                 extra_data: Vec::new(),
             }],
             damaged: false,
+            leading_chunk_missing: false,
         });
         // A crafted file of minimum-size headers could otherwise expand
         // without bound (RAR4 and RAR5 apply the same ceiling).

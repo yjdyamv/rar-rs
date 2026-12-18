@@ -573,6 +573,7 @@ pub(crate) fn add_redirect_with_time(
         header: fh,
         chunks: Vec::new(),
         damaged: false,
+        leading_chunk_missing: false,
     });
     Ok(())
 }
@@ -630,6 +631,7 @@ pub(crate) fn write_rar5_dir_entry(
         header: fh,
         chunks: Vec::new(),
         damaged: false,
+        leading_chunk_missing: false,
     });
     Ok(())
 }

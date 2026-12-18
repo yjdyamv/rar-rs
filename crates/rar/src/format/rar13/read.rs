@@ -3,26 +3,33 @@
 use std::fs::File;
 use std::io::{Seek, SeekFrom};
 
-use super::{LHD_SPLIT_AFTER, LHD_SPLIT_BEFORE, MHD_SOLID, archive_comment, parse_volume};
+use super::{
+    LHD_SPLIT_AFTER, LHD_SPLIT_BEFORE, MHD_SOLID, MHD_VOLUME, archive_comment, parse_volume,
+};
 use crate::engine::Engine;
 use crate::error::{RarError, RarResult};
 use crate::format::dispatch::split_member::{SplitMerge, SplitMergeError};
 
 /// Map the shared merge error to the RAR 1.3/1.4 texts.
 fn map_rar13_split_error(error: SplitMergeError) -> RarError {
-    RarError::Format(match error {
+    match error {
+        SplitMergeError::MissingFinal { pending } => RarError::missing_volume(
+            pending.clone(),
+            format!("RAR 1.3: split member {pending} is missing its final volume"),
+        ),
         SplitMergeError::ContinuationWithoutStart { .. } => {
-            "RAR 1.3: split continuation without a start".into()
+            RarError::format("RAR 1.3: split continuation without a start")
         }
         SplitMergeError::Overlapping { .. } | SplitMergeError::Interrupted { .. } => {
-            "RAR 1.3: split member is interrupted by a regular entry".into()
+            RarError::format("RAR 1.3: split member is interrupted by a regular entry")
         }
-        SplitMergeError::MissingFinal { .. } => "RAR 1.3: split member is incomplete".into(),
-        SplitMergeError::PackedSizeOverflow { .. } => "RAR 1.3: split packed size overflow".into(),
-        SplitMergeError::ChunkCountExceeded { max, .. } => {
-            format!("RAR 1.3: split member exceeds the {max}-chunk ceiling")
+        SplitMergeError::PackedSizeOverflow { .. } => {
+            RarError::format("RAR 1.3: split packed size overflow")
         }
-    })
+        SplitMergeError::ChunkCountExceeded { max, .. } => RarError::format(format!(
+            "RAR 1.3: split member exceeds the {max}-chunk ceiling"
+        )),
+    }
 }
 
 /// Archive comment from the first volume's main-header extension.
@@ -35,6 +42,18 @@ pub(crate) fn rar13_archive_comment(cx: &dyn Engine) -> RarResult<Option<Vec<u8>
 /// merging split members across volumes (old-style `.rar`/`.r00`/`.r01`
 /// naming, discovered by `discover_volumes`).
 pub(crate) fn open_read_rar13(cx: &mut dyn Engine) -> RarResult<()> {
+    open_read_rar13_with(cx, false)
+}
+
+/// [`open_read_rar13`] for a salvage scan: a volume suffix that starts or
+/// ends inside a split member keeps the present fragments as an entry
+/// marked with its missing edge, so listings of a set with a missing part
+/// can show the members that volume carries.
+pub(crate) fn open_read_rar13_salvage(cx: &mut dyn Engine) -> RarResult<()> {
+    open_read_rar13_with(cx, true)
+}
+
+fn open_read_rar13_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
     cx.clear_catalog();
     cx.read_ctx_mut().streams.clear();
 
@@ -47,6 +66,7 @@ pub(crate) fn open_read_rar13(cx: &mut dyn Engine) -> RarResult<()> {
         let volume = parse_volume(&mut stream, offset, file_len)?;
         if vol_idx == 0 {
             cx.set_archive_solid(volume.flags & MHD_SOLID != 0);
+            cx.read_ctx_mut().volume_set = volume.flags & MHD_VOLUME != 0;
             let legacy = &mut cx.read_ctx_mut().legacy;
             legacy.rar13_flags = volume.flags;
             legacy.rar13_extra = volume.extra.clone();
@@ -58,13 +78,23 @@ pub(crate) fn open_read_rar13(cx: &mut dyn Engine) -> RarResult<()> {
             }
             let split_before = entry.header.flags & u64::from(LHD_SPLIT_BEFORE) != 0;
             let split_after = entry.header.flags & u64::from(LHD_SPLIT_AFTER) != 0;
-            if let Some(done) = merge
-                .push(entry, split_before, split_after)
-                .map_err(map_rar13_split_error)?
-            {
+            let merged = if salvage {
+                merge.push_salvage(entry, split_before, split_after)
+            } else {
+                merge.push(entry, split_before, split_after)
+            }
+            .map_err(map_rar13_split_error)?;
+            if let Some(done) = merged {
                 cx.push_entry(done);
             }
         }
     }
-    merge.finish().map_err(map_rar13_split_error)
+    if salvage {
+        if let Some(pending) = merge.take_pending() {
+            cx.push_entry(pending);
+        }
+        Ok(())
+    } else {
+        merge.finish().map_err(map_rar13_split_error)
+    }
 }

@@ -111,6 +111,7 @@ pub(super) fn push_rar4_entry(
         },
         chunks,
         damaged: false,
+        leading_chunk_missing: false,
     });
 }
 
@@ -786,6 +787,7 @@ pub(crate) fn write_rar4_dir_entry(
         },
         chunks: Vec::new(),
         damaged: false,
+        leading_chunk_missing: false,
     });
     Ok(())
 }

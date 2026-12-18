@@ -51,18 +51,15 @@ fn open_catalog(cx: &mut dyn Engine, depth: CatalogDepth) -> RarResult<()> {
 
 /// Open a damaged archive for reading, tolerating corrupt block headers: the
 /// RAR5 and RAR4 scanners resync past them and the catalog keeps the members
-/// that still parse. Used by `rar r`'s reconstruct fallback. RAR 1.3/1.4 has
-/// no tolerant walk (the official tool refuses it too).
+/// that still parse. RAR 1.3/1.4 has no tolerant header walk, but its salvage
+/// scan publishes split fragments at a missing-volume boundary so listings of
+/// a set with a hole still show the members its volumes carry.
 pub(crate) fn open_read_salvage(cx: &mut dyn Engine) -> RarResult<()> {
     open_common(cx)?;
     match cx.family() {
         ArchiveFamily::Rar5Plus => crate::format::rar5::read::open::rebuild_catalog_salvage(cx)?,
         ArchiveFamily::Rar15To40 => crate::format::rar4::read::open_read_rar4_salvage(cx)?,
-        ArchiveFamily::Rar13To14 => {
-            return Err(RarError::unsupported(
-                "salvage scan is not supported for RAR 1.3/1.4 archives",
-            ));
-        }
+        ArchiveFamily::Rar13To14 => crate::format::rar13::read::open_read_rar13_salvage(cx)?,
     }
     // A salvage scan recovered what it could, not the whole archive.
     cx.read_ctx_mut().catalog_complete = false;

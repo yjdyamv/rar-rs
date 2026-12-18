@@ -132,7 +132,9 @@ fn main() -> rar_rs::RarResult<()> {
   `&str`；建议调用方持有 `Password`，避免把明文散落在多个 `String`
   中。空密码等同于未设置。
 - 损坏的文件头可以走 `open_salvage` / `open_salvage_with_password` /
-  `open_salvage_with(path, SalvageOptions::new()...)`。
+  `open_salvage_with(path, SalvageOptions::new()...)`。RAR 1.3/1.4 没有坏头重同步，
+  但缺卷容错目录会保留分裂成员在场的残片，`EntryMetadata::starts_in_earlier_volume()`
+  标出首段在更早卷里缺失的条目。
 - `ArchiveReader::info()` 返回打开时一次填充的
   `ArchiveInfo`（`family`、`version`、`solid`、`volume_set`、`headers_encrypted`、`quick_open`、`health`），读取不做
   I/O。

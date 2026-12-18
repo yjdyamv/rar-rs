@@ -159,6 +159,7 @@ pub(crate) fn write_file_entry(
             },
             chunks: vec![chunk],
             damaged: false,
+            leading_chunk_missing: false,
         });
         return Ok(());
     }
@@ -212,6 +213,7 @@ pub(crate) fn write_file_entry(
             },
             chunks: vec![chunk],
             damaged: false,
+            leading_chunk_missing: false,
         });
         return Ok(());
     }
@@ -345,6 +347,7 @@ pub(super) fn write_split_member(
                     extra_data: plan.extra_data.clone(),
                 }],
                 damaged: false,
+                leading_chunk_missing: false,
             });
             return Ok(());
         }
@@ -367,6 +370,7 @@ pub(super) fn write_split_member(
                 extra_data: plan.extra_data.clone(),
             }],
             damaged: false,
+            leading_chunk_missing: false,
         });
         return Ok(());
     }
@@ -637,6 +641,7 @@ pub(super) fn write_split_member(
         header,
         chunks,
         damaged: false,
+        leading_chunk_missing: false,
     });
 
     Ok(())

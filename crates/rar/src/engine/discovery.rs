@@ -165,6 +165,80 @@ fn legacy_volume_base_os(name: &OsStr) -> Option<OsString> {
     crate::fs::volume::legacy_volume_base(&name.to_string_lossy()).map(OsString::from)
 }
 
+/// Part number in a `{base}.partN.<ext>` volume name.
+#[cfg(unix)]
+fn part_volume_number(name: &OsStr) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = name.as_bytes();
+    let stem = strip_archive_extension_bytes(bytes)?;
+    let lower = stem.to_ascii_lowercase();
+    const PART: &[u8] = b".part";
+    let position = lower
+        .windows(PART.len())
+        .rposition(|window| window == PART)?;
+    let tail = &lower[position + PART.len()..];
+    if tail.is_empty() || !tail.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(tail).ok()?.parse().ok()
+}
+
+#[cfg(not(unix))]
+fn part_volume_number(name: &OsStr) -> Option<u64> {
+    let text = name.to_string_lossy();
+    crate::fs::volume::extract_volume_base(&text)?;
+    let lower = text.to_ascii_lowercase();
+    let tail = lower.rsplit_once(".part")?.1;
+    let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// Volume number of a legacy `x.rar` (1) / `x.r00` (2) / … name.
+#[cfg(unix)]
+fn legacy_volume_number(name: &OsStr) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = name.as_bytes();
+    let lower = bytes.to_ascii_lowercase();
+    if lower.ends_with(b".rar") {
+        return Some(1);
+    }
+    if lower.len() >= 5
+        && lower[lower.len() - 4] == b'.'
+        && (b'r'..=b'z').contains(&lower[lower.len() - 3])
+        && lower[lower.len() - 2].is_ascii_digit()
+        && lower[lower.len() - 1].is_ascii_digit()
+    {
+        let letter = u64::from(lower[lower.len() - 3] - b'r');
+        let number =
+            u64::from((lower[lower.len() - 2] - b'0') * 10 + (lower[lower.len() - 1] - b'0'));
+        return Some(2 + letter * 100 + number);
+    }
+    None
+}
+
+#[cfg(not(unix))]
+fn legacy_volume_number(name: &OsStr) -> Option<u64> {
+    let lower = name.to_string_lossy().to_ascii_lowercase();
+    if lower.ends_with(".rar") {
+        return Some(1);
+    }
+    let bytes = lower.as_bytes();
+    if bytes.len() >= 5
+        && bytes[bytes.len() - 4] == b'.'
+        && (b'r'..=b'z').contains(&bytes[bytes.len() - 3])
+        && bytes[bytes.len() - 2].is_ascii_digit()
+        && bytes[bytes.len() - 1].is_ascii_digit()
+    {
+        let letter = u64::from(bytes[bytes.len() - 3] - b'r');
+        let number =
+            u64::from((bytes[bytes.len() - 2] - b'0') * 10 + (bytes[bytes.len() - 1] - b'0'));
+        return Some(2 + letter * 100 + number);
+    }
+    None
+}
+
 /// A `{base}.partN.rar` candidate, zero-padded to the set's digit width.
 fn part_volume_path(parent: &Path, base: &OsStr, number: u64, width: usize) -> PathBuf {
     let suffix = if width > 1 {
@@ -185,8 +259,11 @@ fn legacy_volume_path(parent: &Path, base: &OsStr, letter: u8, number: u8) -> Pa
 
 /// Discover all volumes of a multi-volume RAR5 or legacy archive.
 ///
-/// Given any volume path, returns a sorted list of all volume paths
-/// starting from the first. Handles the `.partN.rar` naming convention
+/// Given a volume path in a complete set, returns a sorted list of all volume
+/// paths starting from the first. When the named volume lies after a gap in
+/// the set, discovery instead returns the contiguous suffix starting at that
+/// volume, matching WinRAR (which lists the members the named volume carries).
+/// Handles the `.partN.rar` naming convention
 /// (zero-padded or not; WinRAR pads to the digit count of the total volume
 /// count, e.g. `part01..part15`) and the legacy naming used by RAR 1.5–3.x
 /// sets (first volume `x.rar`, then `x.r00`, `x.r01`, … `.r99`, then
@@ -231,42 +308,54 @@ pub fn discover_volumes(path: impl AsRef<Path>) -> Vec<PathBuf> {
             }
             None
         };
-        let mut volumes = Vec::new();
-        let mut n = 1u64;
-        loop {
-            let vol = if n == 1 {
-                first_volume(width)
-            } else {
-                index.resolve(&part_volume_path(parent, &base, n, width))
-            };
-            if let Some(vol) = vol {
-                volumes.push(vol);
-                n += 1;
-            } else {
-                break;
+        let scan_from = |start: u64, width: usize| -> Vec<PathBuf> {
+            let mut volumes = Vec::new();
+            let mut n = start.max(1);
+            loop {
+                let vol = if n == 1 {
+                    first_volume(width)
+                } else {
+                    index.resolve(&part_volume_path(parent, &base, n, width))
+                };
+                if let Some(vol) = vol {
+                    volumes.push(vol);
+                    n += 1;
+                } else {
+                    break;
+                }
             }
+            volumes
+        };
+        let requested_n = part_volume_number(file_name).unwrap_or(1);
+        let prefix = scan_from(1, width);
+        if !prefix.is_empty() && requested_n <= prefix.len() as u64 {
+            return prefix;
         }
-        if !volumes.is_empty() {
-            return volumes;
+        // The named volume is past a gap (or earlier parts are missing):
+        // official opens the present suffix starting at the file the caller
+        // named instead of silently falling back to the first prefix volume.
+        if index.resolve(path).is_some() {
+            let suffix = scan_from(requested_n, width);
+            if !suffix.is_empty() {
+                return suffix;
+            }
         }
         // Fall back to the unpadded enumeration (mixed/odd sets).
-        let mut n = 1u64;
-        loop {
-            let vol = if n == 1 {
-                first_volume(1)
-            } else {
-                index.resolve(&part_volume_path(parent, &base, n, 1))
-            };
-            if let Some(vol) = vol {
-                volumes.push(vol);
-                n += 1;
-            } else {
-                break;
+        if width != 1 {
+            let fallback = scan_from(1, 1);
+            if !fallback.is_empty() && requested_n <= fallback.len() as u64 {
+                return fallback;
+            }
+            if index.resolve(path).is_some() {
+                let suffix = scan_from(requested_n, 1);
+                if !suffix.is_empty() {
+                    return suffix;
+                }
             }
         }
-        if !volumes.is_empty() {
-            return volumes;
-        }
+        // A named part that does not exist must fail to open on its own path
+        // rather than opening some other volume of the set.
+        return vec![path.to_path_buf()];
     }
 
     // Legacy volume naming: x.rar, x.r00, x.r01, …; extension letters
@@ -297,8 +386,56 @@ pub fn discover_volumes(path: impl AsRef<Path>) -> Vec<PathBuf> {
                 break;
             }
         }
-        if found_any {
+        let requested_resolved = index.resolve(path);
+        let requested_in_prefix = requested_resolved.as_ref().is_some_and(|requested| {
+            volumes.iter().any(|volume| {
+                volume == requested
+                    || volume.file_name().is_some_and(|a| {
+                        requested.file_name().is_some_and(|b| {
+                            a.to_string_lossy()
+                                .eq_ignore_ascii_case(&b.to_string_lossy())
+                        })
+                    })
+            })
+        });
+        if found_any && requested_in_prefix {
             return volumes;
+        }
+        if let Some(requested) = requested_resolved.as_ref() {
+            let requested_n = legacy_volume_number(file_name).unwrap_or(1);
+            let mut suffix = Vec::new();
+            let mut n = requested_n;
+            loop {
+                let candidate = if n == 1 {
+                    parent.join(with_name_suffix(&base, ".rar"))
+                } else {
+                    let index_in_run = n - 2;
+                    legacy_volume_path(
+                        parent,
+                        &base,
+                        b'r' + (index_in_run / 100) as u8,
+                        (index_in_run % 100) as u8,
+                    )
+                };
+                let vol = index.resolve(&candidate);
+                if let Some(vol) = vol {
+                    suffix.push(vol);
+                    n += 1;
+                } else {
+                    break;
+                }
+            }
+            if !suffix.is_empty() {
+                return suffix;
+            }
+            return vec![requested.clone()];
+        }
+        // A named legacy volume that does not exist must fail to open on its
+        // own path rather than silently opening an earlier part. When no
+        // legacy volume exists at all, fall through to the `{base}.part1`
+        // inference below (the caller may have named the set's base).
+        if found_any {
+            return vec![path.to_path_buf()];
         }
     }
 
@@ -382,6 +519,42 @@ mod tests {
         let expected = ["set.part01.exe", "set.part02.rar", "set.part03.rar"];
         for start in ["set.part01.exe", "set.part02.rar", "set.rar"] {
             assert_eq!(names(&dir.path().join(start)), expected, "{start}");
+        }
+    }
+
+    #[test]
+    fn a_volume_after_a_hole_discovers_the_present_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["set.part1.rar", "set.part3.rar", "set.part4.rar"] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        assert_eq!(names(&dir.path().join("set.part1.rar")), ["set.part1.rar"]);
+        assert_eq!(
+            names(&dir.path().join("set.part3.rar")),
+            ["set.part3.rar", "set.part4.rar"]
+        );
+        assert_eq!(names(&dir.path().join("set.part4.rar")), ["set.part4.rar"]);
+        // A nonexistent part must not fall back to an earlier existing part.
+        assert_eq!(names(&dir.path().join("set.part2.rar")), ["set.part2.rar"]);
+    }
+
+    #[test]
+    fn a_legacy_volume_after_a_hole_discovers_the_present_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["set.rar", "set.r01", "set.r02"] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        assert_eq!(names(&dir.path().join("set.rar")), ["set.rar"]);
+        assert_eq!(names(&dir.path().join("set.r01")), ["set.r01", "set.r02"]);
+        assert_eq!(names(&dir.path().join("set.r02")), ["set.r02"]);
+        assert_eq!(names(&dir.path().join("set.r00")), ["set.r00"]);
+
+        // Once a full legacy set exists, naming any existing part returns the
+        // whole prefix, including from the last volume.
+        std::fs::write(dir.path().join("set.r00"), b"x").unwrap();
+        let all = ["set.rar", "set.r00", "set.r01", "set.r02"];
+        for start in all {
+            assert_eq!(names(&dir.path().join(start)), all, "{start}");
         }
     }
 }
