@@ -3,9 +3,9 @@
 > Last verified: 2026-12-17 @ `9e457a01`; every timing number here is a
 > host-specific snapshot, not a contract.
 
-How the suite is organized, what it costs, and the traps to know before changing
-it. For the CI side — the job graph, what each job is allowed to prove and what
-is deliberately not gated — see [`ci.md`](ci.md).
+Suite layout, cost and the traps to know before changing it. For the CI side —
+the job graph, what each job may prove and what is deliberately not gated — see
+[`ci.md`](ci.md).
 
 ## Running
 
@@ -15,10 +15,10 @@ cargo test --package rar-rs --lib           # library unit tests only
 cargo test --package rar-rs --lib -- archive::   # one module
 ```
 
-`cargo nextest run --workspace --all-features` also works, is roughly twice as
-fast (it parallelizes across test binaries instead of running them one after
-another) and prints a per-test timing report — the easiest way to find what got
-slow. It is a local convenience only.
+**Local convenience.** `cargo nextest run --workspace --all-features` also
+works, is roughly twice as fast (it parallelizes across test binaries instead of
+running them one after another) and prints a per-test timing report — the
+easiest way to find what got slow. It is a local convenience only.
 
 **This is the main gate.** CI runs a deterministic **smoke** subset in the
 `test` job — `cargo test -p rar-rs --all-features --locked`, the rar-cli
@@ -36,23 +36,23 @@ the job graph itself — every job, what it may prove and what it costs — is
   executed — which is how a dead progress tracker and a `Collect` policy that
   silently behaved like `Abort` reached main.
 - **The hermetic CLI targets are named explicitly.** `--bins` covers only the
-  unit tests inside the binaries, so `cli_behavior` (the WinRAR switch
-  contract, including the bare-relative-name regression that only surfaced on
-  Unix) is listed by name, so a new hermetic suite cannot silently stay out of
-  CI.
+  unit tests inside the binaries, so `cli_behavior` (the WinRAR switch contract,
+  including the bare-relative-name regression that only surfaced on Unix) is
+  listed by name, so a new hermetic suite cannot silently stay out of CI.
 
-The JS/WASI binding suites stay local on purpose: a red run must mean a
-compile/lint/test-fact failure, not a flake (the WASI suite once blocked a
-release on a non-reproducible `memory access out of bounds`).
+**Local-only binding suites.** The JS/WASI binding suites stay local on purpose:
+a red run must mean a compile/lint/test-fact failure, not a flake (the WASI
+suite once blocked a release on a non-reproducible
+`memory access out of bounds`).
 
-Everything under "Running" above — the interop suites and the ignored codec
-matrix included — is still yours to run before tagging a release; the Linux half
-in one command is `bash scripts/dev/wsl/ci-linux.sh` (WSL2 — it _is_ the Linux test
-gate now).
+**Before tagging a release,** everything under "Running" above — the interop
+suites and the ignored codec matrix included — is still yours to run; the Linux
+half in one command is `bash scripts/dev/wsl/ci-linux.sh` (WSL2 — it _is_ the
+Linux test gate now).
 
-`scripts/ci-lint.sh` runs the `check` job's static checks (fmt, the manifest
-guards, the version comparison, clippy, rustdoc（含私有项）, `cargo deny`,
-actionlint and shellcheck) plus the `test` job's targets in one command:
+**One local command.** `scripts/ci-lint.sh` runs the `check` job's static checks
+(fmt, the manifest guards, the version comparison, clippy, rustdoc（含私有项）,
+`cargo deny`, actionlint and shellcheck) plus the `test` job's targets:
 
 ```sh
 scripts/ci-lint.sh              # static checks + the `test` job's targets
@@ -67,7 +67,7 @@ copy-pasted now live in `scripts/ci/`, so only the orchestration can drift.
 
 ## The other two platforms
 
-`check`/`test` run on Linux and the `*-windows` jobs only cover Windows, so a
+`check`/`test` run on Linux and the `*-windows` jobs only cover Windows — a
 green run on one says nothing about the other two surfaces. They stay local and
 check-only (`clippy`/`check` do not link, so no cross toolchain is needed):
 
@@ -97,8 +97,9 @@ RUSTFLAGS="-D warnings" cargo check -p rar-rs --all-features \
   build script with `libnode.dll not found in any search path`. Select the MSVC
   toolchain (`rustup default stable-x86_64-pc-windows-msvc`) or pass
   `--target x86_64-pc-windows-msvc`; Linux and macOS need nothing, which is why
-  CI's `--workspace` jobs pass. The `wasm32-wasip1-threads` binding additionally
-  needs the `EMNAPI_LINK_DIR` that `napi build` injects, so build it with
+  CI's `--workspace` jobs pass.
+- **The `wasm32-wasip1-threads` binding** additionally needs the
+  `EMNAPI_LINK_DIR` that `napi build` injects, so build it with
   `npm run build:wasi` (`--target wasm32-wasip1-threads --no-js`, then
   `crates/rar-napi/scripts/patch-wasi-loader.mjs` — it must stay the last step:
   a later native `napi build` regenerates the loader unpatched, and the
@@ -107,16 +108,17 @@ RUSTFLAGS="-D warnings" cargo check -p rar-rs --all-features \
 
 ## Dependency gate
 
-`check` also runs `cargo deny --all-features --locked check` (the global flags
-go before the subcommand), which judges the _dependency graph_ rather than this
-tree: RustSec advisories, the license allow-list, the registry sources.
-Configuration and the rationale for each allowed license family live in the root
-[`deny.toml`](../deny.toml); a dependency under an unlisted license fails on
-purpose. In-tree `rars` ports are _not_ covered by that file — see
-[`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md). The advisory database
-moves without a commit, so the workflow also runs `check` on a weekly
-`schedule`; a push-only trigger would notice a new RustSec advisory only after
-the next unrelated change.
+**Scope.** `check` also runs `cargo deny --all-features --locked check` (the
+global flags go before the subcommand), which judges the _dependency graph_
+rather than this tree: RustSec advisories, the license allow-list and the
+registry sources. Configuration and the rationale for each allowed license
+family live in the root [`deny.toml`](../deny.toml); a dependency under an
+unlisted license fails on purpose. In-tree `rars` ports are _not_ covered by
+that file — see [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md).
+
+**Weekly schedule.** The advisory database moves without a commit, so the
+workflow also runs `check` on a weekly `schedule`; a push-only trigger would
+notice a new RustSec advisory only after the next unrelated change.
 
 ```sh
 cargo install cargo-deny --locked    # once
@@ -139,19 +141,20 @@ bash scripts/dev/wsl/ci-linux.sh           # the Linux gate: checks + tests + in
 bash scripts/dev/wsl/stage12-linux.sh      # legacy streaming vs official unrar
 ```
 
-`ci-linux.sh [FROM] [TO]` runs the Linux half from WSL2 (default `1 20`): `1-13`
-the checks and the workspace test suite (step 11 is the workspace tests, 12 the
-`cargo deny` gate, 13 rustdoc), `14` official interop, `15-19` the binding
-builds and JS tests, `20` the optional fuzz smoke. It used to mirror the
-workflow step for step; it is now the wider Linux gate — the full workspace
-suite, the official-tool interop and the binding suites, none of which CI runs.
-With the rarlab tools present it exports `SA_OFFICIAL_*`, so the interop suites
-run instead of skipping — including the binding test that otherwise reports
-`SA_OFFICIAL_UNRAR is not set` (59 passed, 0 skipped, instead of 58 + 1).
+**Steps.** `ci-linux.sh [FROM] [TO]` runs the Linux half from WSL2 (default
+`1 20`): `1-13` the checks and the workspace test suite (step 11 is the
+workspace tests, 12 the `cargo deny` gate, 13 rustdoc), `14` official interop,
+`15-19` the binding builds and JS tests, `20` the optional fuzz smoke. It used
+to mirror the workflow step for step; it is now the wider Linux gate — the full
+workspace suite, the official-tool interop and the binding suites, none of which
+CI runs. With the rarlab tools present it exports `SA_OFFICIAL_*`, so the
+interop suites run instead of skipping — including the binding test that
+otherwise reports `SA_OFFICIAL_UNRAR is not set` (59 passed, 0 skipped, instead
+of 58 + 1).
 
-Mirrors were picked from measurements on the author's box; re-measure before
-trusting them elsewhere. (2026-09-17: 8 MiB ranges of the real `rustc` tarball,
-a real crate download, a real `Packages.gz`.)
+**Mirrors.** Mirrors were picked from measurements on the author's box;
+re-measure before trusting them elsewhere. (2026-09-17: 8 MiB ranges of the real
+`rustc` tarball, a real crate download, a real `Packages.gz`.)
 
 | mirror  | toolchain | crate     | ubuntu    |
 | ------- | --------- | --------- | --------- |
@@ -162,24 +165,25 @@ a real crate download, a real `Packages.gz`.)
 | tuna    | 0.20 MB/s | 0.05 MB/s | 0.36 MB/s |
 | sustech | —         | —         | 1.96 MB/s |
 
-The scripts therefore use apt and crates.io from Aliyun, the toolchain from
-Tencent, `rustup-init` from USTC, Node 24 from Aliyun (the only mirror carrying
-it) and npm from `registry.npmmirror.com`. Why the others lose: Aliyun's rustup
-manifest is months stale and rewrites component URLs to itself (so
-`rustup target add wasm32-wasip1-threads` 404s there) and it has no
+**Chosen mirrors.** The scripts therefore use apt and crates.io from Aliyun, the
+toolchain from Tencent, `rustup-init` from USTC, Node 24 from Aliyun (the only
+mirror carrying it) and npm from `registry.npmmirror.com`. Why the others lose:
+Aliyun's rustup manifest is months stale and rewrites component URLs to itself
+(so `rustup target add wasm32-wasip1-threads` 404s there) and it has no
 `rustup-init`; NJU refuses crate downloads (403); TUNA/USTC/Tencent/NJU keep the
 manifests pointing at `static.rust-lang.org` (so they honour
 `RUSTUP_DIST_SERVER`); SUSTech has no Rust mirror.
 
 ## Official tools and the interop suites
 
-Interop runs on Windows without installing WinRAR: `.cache/winrar/` (gitignored)
-holds console tools by version (`5-91/`, `6-23/`, `7-23/`). The split is not
-arbitrary — **7.23's `Rar.exe` neither creates `-ma4` nor repairs RAR4**, so
-RAR4 write/repair must be validated against **6.23**, while the read side is
-validated against **7.23** (`scripts/dev/wsl/ci-linux.sh` uses exactly
-`SA_OFFICIAL_RAR=rar623` + `SA_OFFICIAL_UNRAR=rar723`). Fetch the cache with
-`scripts/dev/fetch_winrar.py`, or rely on WinRAR's default install path.
+**Cache layout.** Interop runs on Windows without installing WinRAR:
+`.cache/winrar/` (gitignored) holds console tools by version (`5-91/`, `6-23/`,
+`7-23/`). The split is not arbitrary — **7.23's `Rar.exe` neither creates `-ma4`
+nor repairs RAR4**, so RAR4 write/repair must be validated against **6.23**,
+while the read side is validated against **7.23** (`scripts/dev/wsl/ci-linux.sh`
+uses exactly `SA_OFFICIAL_RAR=rar623` + `SA_OFFICIAL_UNRAR=rar723`). Fetch the
+cache with `scripts/dev/fetch_winrar.py`, or rely on WinRAR's default install
+path.
 
 - `SA_WINRAR_DIR` — whole tool directory, for `rar-cli`'s `winrar_interop`.
 - `SA_OFFICIAL_RAR` / `SA_OFFICIAL_UNRAR` — explicit executables, for `rar-rs`'s
@@ -197,17 +201,19 @@ SA_OFFICIAL_UNRAR='C:\path\to\rar-rs\.cache\winrar\7-23\UnRAR.exe' \
   cargo test -p rar-rs --test official_interop
 ```
 
-A missing tool prints `SKIPPED` and the suite passes, and so does a tool that
-cannot be executed or do its job here — the `SA_OFFICIAL_*` suites probe the
-binary once (`official_tool`) and the WinRAR cache helpers do the same
-(`winrar_tool`), so a Windows build on a host without wine skips instead of
-panicking at the first spawn: the 2.90 build reads the leading `/` of a POSIX
-path as a switch (exit 7), and `-os` produces no NTFS stream where the
-filesystem has none. Those print `warning:` with the tool's own message and the
-test returns early — the archive under test is not implicated.
+**Skips and hard failures.** A missing tool prints `SKIPPED` and the suite
+passes, and so does a tool that cannot be executed or do its job here — the
+`SA_OFFICIAL_*` suites probe the binary once (`official_tool`) and the WinRAR
+cache helpers do the same (`winrar_tool`), so a Windows build on a host without
+wine skips instead of panicking at the first spawn: the 2.90 build reads the
+leading `/` of a POSIX path as a switch (exit 7), and `-os` produces no NTFS
+stream where the filesystem has none. Those print `warning:` with the tool's own
+message and the test returns early — the archive under test is not implicated.
 `SA_REQUIRE_WINRAR=1` / `SA_REQUIRE_OFFICIAL=1` turn every one of those into a
 hard failure, which is why the Windows jobs set them: that is the host where the
-tools run natively. **Pointing `SA_OFFICIAL_UNRAR` at 6.23 fails `v70::*` and
+tools run natively.
+
+**Version trap: pointing `SA_OFFICIAL_UNRAR` at 6.23 fails `v70::*` and
 `om_mark_of_the_web_matches_winrar`** — 6.23 predates RAR7 and its MOTW differs.
 That is a version difference, not a regression (confirmed on `1fbfaba`).
 
@@ -231,7 +237,7 @@ optional, and never a reference**:
 
 ## Generated test archives
 
-No archive files are committed. Legacy-format suites call
+**Generator.** No archive files are committed. Legacy-format suites call
 `crates/rar/tests/support/generate.rs`, which runs a cached `Rar.exe` in a fresh
 temp directory on deterministic payloads built in Rust, then hands back the
 archive path (memoized per recipe). `crates/rar/tests/support/corpus.rs` names
@@ -239,16 +245,17 @@ the recipes. `crates/rar/src/lib.rs` pulls the same file in as
 `pub(crate) mod test_winrar` (`#[path]`, `cfg(test)`), so in-crate tests reuse
 it instead of duplicating recipes.
 
-The cache is `.cache/winrar/<version>/` (gitignored): the Windows installers
-ship `Rar.exe` + `UnRAR.exe` + `Default.SFX`, the Linux tarballs `rar` +
-`unrar` + `default.sfx`, and both spellings are accepted. Override the root with
-`SA_WINRAR_CACHE`. Missing tool or failed generation prints `SKIP: …` and
-returns `None`, which the tests treat as "skip"; `SA_REQUIRE_WINRAR=1` turns
+**Cache.** The cache is `.cache/winrar/<version>/` (gitignored): the Windows
+installers ship `Rar.exe` + `UnRAR.exe` + `Default.SFX`, the Linux tarballs
+`rar` + `unrar` + `default.sfx`, and both spellings are accepted. Override the
+root with `SA_WINRAR_CACHE`. Missing tool or failed generation prints `SKIP: …`
+and returns `None`, which the tests treat as "skip"; `SA_REQUIRE_WINRAR=1` turns
 both into a hard failure — use it to prove a run actually exercised the
 generated corpus.
 
-`scripts/dev/fetch_winrar.py` (Python 3, standard library only) fills the cache from
-rarlab and is the one place that maps a release to its installer:
+**Fetcher.** `scripts/dev/fetch_winrar.py` (Python 3, standard library only)
+fills the cache from rarlab and is the one place that maps a release to its
+installer:
 
 ```sh
 python3 scripts/dev/fetch_winrar.py           # the releases the suites need
@@ -268,24 +275,24 @@ HTTP_PROXY=http://127.0.0.1:7897 HTTPS_PROXY=http://127.0.0.1:7897 \
   python3 scripts/dev/fetch_winrar.py
 ```
 
-Both package shapes are self-extracting — the Windows installers are PE stubs
-wrapping a RAR4 payload (up to 5.00) or a RAR5 payload (5.50 and newer), the
-Linux ones are plain `.tar.gz`. Extraction therefore goes through 7-Zip or a
-cached `Rar.exe`, newest release first, because an old release only understands
-the payload format of its own era. rarlab published Linux builds from 3.93 on,
-so `2-90` and `3-00` exist only for Windows: the recipes that need them
-(`corpus::rar20_*`, the RAR2 comment layout, `REV3_OLD`) self-skip on Linux,
-which is why the legacy `.rev` layout is _also_ covered by `REV3_LATE` (3.93) —
-a third naming shape that Linux can generate. The host OS field follows the
-writer as well — Windows builds stamp `host_os 2`, Linux ones `3` — so
-assertions about it are per-host. Our own RAR4 writer follows the running
-platform too (`platform::rar4_host_os`, with the raw `st_mode` in the attribute
-word on Unix), so against a native reference on the same host the `host_os`, the
-`attr` word and the file-header checksum covering them come out identical and
-`tests/format_parity.rs` compares those bytes like any other. The allowance in
-`only_the_host_fields_may_follow_the_platform` engages only when the two sides
-really name different hosts (a DOS build under Wine on Linux) and then masks
-`host_os`, `attr` and that checksum, nothing more.
+**Extraction and host fields.** Both package shapes are self-extracting — the
+Windows installers are PE stubs wrapping a RAR4 payload (up to 5.00) or a RAR5
+payload (5.50 and newer), the Linux ones are plain `.tar.gz`. Extraction
+therefore goes through 7-Zip or a cached `Rar.exe`, newest release first,
+because an old release only understands the payload format of its own era.
+rarlab published Linux builds from 3.93 on, so `2-90` and `3-00` exist only for
+Windows: the recipes that need them (`corpus::rar20_*`, the RAR2 comment layout,
+`REV3_OLD`) self-skip on Linux, which is why the legacy `.rev` layout is _also_
+covered by `REV3_LATE` (3.93) — a third naming shape that Linux can generate.
+The host OS field follows the writer as well — Windows builds stamp `host_os 2`,
+Linux ones `3` — so assertions about it are per-host. Our own RAR4 writer
+follows the running platform too (`platform::rar4_host_os`, with the raw
+`st_mode` in the attribute word on Unix), so against a native reference on the
+same host the `host_os`, the `attr` word and the file-header checksum covering
+them come out identical and `tests/format_parity.rs` compares those bytes like
+any other. The allowance in `only_the_host_fields_may_follow_the_platform`
+engages only when the two sides really name different hosts (a DOS build under
+Wine on Linux) and then masks `host_os`, `attr` and that checksum, nothing more.
 
 Which release serves which format (the _newest_ one that still supports it):
 
@@ -299,16 +306,17 @@ Which release serves which format (the _newest_ one that still supports it):
 | per-file comments (`cf`)                      | `4-20`                   | `cf` was removed in 5.00                                                                                        |
 | RAR 1.3/1.4, v26/v36, v70                     | our writer               | no release writes them (`-ma14`/`-ma15`; `-ma*` else patches `unp_ver`)                                         |
 
-Shapes no writer can emit — a 64-channel delta record, a 32-bit encoded VM
-control word, a mutated `.rev` header, a truncated payload — are produced by
-byte-level mutations of generated output (`generate::patch_unp_ver`,
-`tests/rar13_read.rs`) or by unit tests next to the decoder. `tests/data/` holds
-the two raw payload corpora (no archives); both are ours, and the provenance
-rows are in `THIRD_PARTY_LICENSES.md` under `## Test data`. The generated one
-(`dense-x86-prefix.bin`) is rebuilt by `scripts/dev/gen-x86-fixture.sh` from
-`scripts/fixtures/dense-x86-corpus.rs` when its shape needs to change.
+**Synthetic shapes.** Shapes no writer can emit — a 64-channel delta record, a
+32-bit encoded VM control word, a mutated `.rev` header, a truncated payload —
+are produced by byte-level mutations of generated output
+(`generate::patch_unp_ver`, `tests/rar13_read.rs`) or by unit tests next to the
+decoder. `tests/data/` holds the two raw payload corpora (no archives); both are
+ours, and the provenance rows are in `THIRD_PARTY_LICENSES.md` under
+`## Test data`. The generated one (`dense-x86-prefix.bin`) is rebuilt by
+`scripts/dev/gen-x86-fixture.sh` from `scripts/fixtures/dense-x86-corpus.rs`
+when its shape needs to change.
 
-Consequence for CI: every job that needs the tools runs
+**Consequence for CI:** every job that needs the tools runs
 `scripts/dev/fetch_winrar.py` first — `test` and `test-interop` (Ubuntu),
 `test-interop-windows` on every push, and `test-windows` only on
 tags/dispatches, where it runs the generated corpus. The interop jobs set
@@ -326,15 +334,15 @@ tools for the local Linux gate.
 opt-level = 2
 ```
 
-The compression paths (match finding, PPMd, AES) are pure CPU work and ran an
-order of magnitude slower unoptimized: the full suite took ~9 minutes, now ~2.
-Only test targets are affected — `cargo build` keeps the debug profile — and
-`debug-assertions`/`overflow-checks` are still inherited from `dev`, so
-arithmetic panics and `debug_assert!` fire exactly as before.
+**Profile.** The compression paths (match finding, PPMd, AES) are pure CPU work
+and ran an order of magnitude slower unoptimized: the full suite took ~9
+minutes, now ~2. Only test targets are affected — `cargo build` keeps the debug
+profile — and `debug-assertions`/`overflow-checks` are still inherited from
+`dev`, so arithmetic panics and `debug_assert!` fire exactly as before.
 
 ## Profiling an encode
 
-The encoder carries phase timers
+**Phase timers.** The encoder carries phase timers
 (`crates/rar/src/codec/lzss_huff/encoder/profile.rs`), off unless
 `RAR_RS_PROFILE` is set. They cost one `OnceLock` load per block or position and
 are there because guessing which phase dominates was wrong twice:
@@ -350,26 +358,27 @@ RAR_RS_PROFILE=1 rar a -m3 -md32m -mt1 -idq -y /tmp/p.rar big.exe
 # PROF emit          114.4 ms (  2.6%)
 ```
 
-On `ntoskrnl.exe` (13.9 MB, `-m3`) the block collector is two thirds of the
-parse and the priced DP one fifth — the DP was assumed to be the hot spot.
-Counters are cumulative across the run (the last `total` line is the whole run),
-phases are exclusive.
+**Reading the output.** On `ntoskrnl.exe` (13.9 MB, `-m3`) the block collector
+is two thirds of the parse and the priced DP one fifth — the DP was assumed to
+be the hot spot. Counters are cumulative across the run (the last `total` line
+is the whole run), phases are exclusive.
 
-Measurement seams next to it, all defaulting to the shipped behaviour:
-`RAR_RS_CAP` caps how far a tree report is measured out (`NICE_MATCH_LENGTH`),
-`RAR_RS_COMMIT` sets the length at which the parse stops pricing covered bytes
-(64), `RAR_RS_NEAR` sets the near-window cap in KiBs (8192) — which is also the
-size of the tree's `son` array, so lowering it is the cheapest way to trade
-ratio for speed — and the existing `RAR_RS_SEQ_PRICE_TIER` sets the tree's
-candidate budget for `-m2`..`-m5`.
+**Measurement seams.** Measurement seams next to it, all defaulting to the
+shipped behaviour: `RAR_RS_CAP` caps how far a tree report is measured out
+(`NICE_MATCH_LENGTH`), `RAR_RS_COMMIT` sets the length at which the parse stops
+pricing covered bytes (64), `RAR_RS_NEAR` sets the near-window cap in KiBs
+(8192) — which is also the size of the tree's `son` array, so lowering it is the
+cheapest way to trade ratio for speed — and the existing `RAR_RS_SEQ_PRICE_TIER`
+sets the tree's candidate budget for `-m2`..`-m5`.
 
-Every `RAR_RS_*` lookup goes through `crate::tuning`, which snapshots the
-process environment on the first lookup and answers from that snapshot for the
-rest of the process. Export knobs before starting the process (or before the
-first call into the crate): a variable set later has no effect, and no knob can
-change the bytes written halfway through an archive. Each call site parses its
-own value and falls back to the built-in default when it is absent or
-unparsable; presence-only flags count an empty value as set, as `std::env` does.
+**Snapshot semantics.** Every `RAR_RS_*` lookup goes through `crate::tuning`,
+which snapshots the process environment on the first lookup and answers from
+that snapshot for the rest of the process. Export knobs before starting the
+process (or before the first call into the crate): a variable set later has no
+effect, and no knob can change the bytes written halfway through an archive.
+Each call site parses its own value and falls back to the built-in default when
+it is absent or unparsable; presence-only flags count an empty value as set, as
+`std::env` does.
 
 ## Where the time goes
 

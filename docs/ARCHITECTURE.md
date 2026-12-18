@@ -4,39 +4,40 @@
 
 库 crate `crates/rar`（crate 名 `rar-rs`）的模块地图与设计不变量。
 
-- 用户面向的概览：[`../README.md`](../README.md)
-- 磁盘格式权威参考：RAR4 创建见
-  [`rar4-creation-spec.md`](rar4-creation-spec.md)； RAR5/RAR7 以源码与
-  `crates/rar/tests/format_parity.rs` 对拍为准
-- 命令行面：[`CLI.md`](CLI.md)（含退出码表）
-- 长期规则与地雷：[`PITFALLS.md`](PITFALLS.md)（本文件只写**为什么**这么分层，
-  那条规则**是什么**在那边）
-- 工程状态与下一步：[`../PLAN.md`](../PLAN.md)（功能矩阵与限制在那边，本文件不复制）
+## 相关文档
+
+| 文档                                             | 内容                                                                                         |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| [`../README.md`](../README.md)                   | 用户面向的概览                                                                               |
+| [`rar4-creation-spec.md`](rar4-creation-spec.md) | 磁盘格式权威参考：RAR4 创建；RAR5/RAR7 以源码与 `crates/rar/tests/format_parity.rs` 对拍为准 |
+| [`CLI.md`](CLI.md)                               | 命令行面（含退出码表）                                                                       |
+| [`PITFALLS.md`](PITFALLS.md)                     | 长期规则与地雷（本文件只写**为什么**这么分层，那条规则**是什么**在那边）                     |
+| [`../PLAN.md`](../PLAN.md)                       | 工程状态与下一步（功能矩阵与限制在那边，本文件不复制）                                       |
 
 ## 1 · Workspace
 
-| 路径                | 作用                                                                        |
-| ------------------- | --------------------------------------------------------------------------- |
-| `crates/rar`        | 库 crate `rar-rs`                                                           |
-| `crates/rar-cli`    | binary crate：`rar` / `unrar` / `rar-sfx`                                   |
+| 路径                | 作用                                                                               |
+| ------------------- | ---------------------------------------------------------------------------------- |
+| `crates/rar`        | 库 crate `rar-rs`                                                                  |
+| `crates/rar-cli`    | binary crate：`rar` / `unrar` / `rar-sfx`                                          |
 | `crates/rar-napi`   | napi-rs 绑定（原生 `.node` + `wasm32-wasip1-threads`）；npm 单包 `@yjdyamv/rar-rs` |
-| `fuzz/`             | cargo-fuzz 目标，独立 crate（不是 workspace 成员）                          |
-| `crates/rar/tests/` | 集成测试；归档现场生成（`support/generate.rs`），`data/` 放原始载荷         |
+| `fuzz/`             | cargo-fuzz 目标，独立 crate（不是 workspace 成员）                                 |
+| `crates/rar/tests/` | 集成测试；归档现场生成（`support/generate.rs`），`data/` 放原始载荷                |
 
-三个 crate 都不依赖外部 RAR/UNRAR 二进制；库 crate 只用纯 Rust 基础依赖（CRC /
-AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
+**纯 Rust 依赖。** 三个 crate 都不依赖外部 RAR/UNRAR 二进制；库 crate 只用纯
+Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 
 **版本号一致（发布不变式）。** 必须相等的五处：三个 crate 的
 `[package] version`，`crates/rar-napi/package.json` 的 `version`，以及根
 `Cargo.toml` 的 `[workspace.dependencies] rar-rs` 的 `version`（不等时
-`cargo package` 直接拒绝）。 绑定产物（原生 `.node` 与 wasm）都出自
+`cargo package` 直接拒绝）。绑定产物（原生 `.node` 与 wasm）都出自
 `rar-rs-napi`，**没有独立版本号**——「napi 版本」就是「wasm 版本」。此外发布 tag
 `vX.Y.Z` 要与 `crates/rar-napi` 的 Cargo.toml 与 package.json 对齐（Release job
 只校验这一处）。
 
-改版本号还要刷新 `Cargo.lock`、`fuzz/Cargo.lock` 与 `crates/rar-napi/package-lock.json`（前两个 CI 检查都带
-`--locked`）。五者一致由 `check` job 的 "Workspace versions agree"
-步骤守住。**当前同为 `0.23.0`。**
+改版本号还要刷新 `Cargo.lock`、`fuzz/Cargo.lock` 与
+`crates/rar-napi/package-lock.json`（前两个 CI 检查都带 `--locked`）。五者一致由
+`check` job 的 "Workspace versions agree" 步骤守住。**当前同为 `0.23.0`。**
 
 ## 2 · 模块地图
 
@@ -61,6 +62,8 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 
 ### 门面与状态（顶层 + `archive/`）
 
+#### 顶层与 `archive/`
+
 - `lib.rs` — 公开面：角色门面 + 选项/错误/版本 + `wire` 工具箱（块信封 / varint
   / 模型结构 / 恢复构建 / 加密原语）。
 - `crc32.rs` — crate 级 CRC32（`pub(crate)`）。
@@ -71,73 +74,71 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
   `Drop`；构造与访问器在
   `session/open.rs`、`session/create.rs`、`session/state.rs`、`session/info.rs`
   清理（模块内部；公开面只有经 crate 根 `pub use` 的角色门面）。
-- `archive/session/services.rs` — 供 `Engine` trait 实现转发的**固有行为**方法
-  （`write_block_header`、`on_disk_header_len`、`handle_archive_encrypt_header`、
-  `start_next_volume[_rar13]`、`reset_catalog_token`、`check_cancel`、
-  `report_rewrite_progress`、`effective_threads`、`is_rar15_to40`/`is_rar13`/`is_rar13_to40`/`is_rar50_plus`
-  等）； `archive/session/engine_impl.rs` 是它的 trait 侧接口，两者都只是接缝。
-- `archive/edit/rar5/` — 手术式 delete / rename（字节级重写；
-  `apply`/`plan`/`execute`/`multivolume`/`solid`/`header` 角色模块）。
+- `archive/session/services.rs` — 供 `Engine` trait
+  实现转发的**固有行为**方法（`write_block_header`、`on_disk_header_len`、`handle_archive_encrypt_header`、`start_next_volume[_rar13]`、`reset_catalog_token`、`check_cancel`、`report_rewrite_progress`、`effective_threads`、`is_rar15_to40`/`is_rar13`/`is_rar13_to40`/`is_rar50_plus`
+  等）；`archive/session/engine_impl.rs` 是它的 trait 侧接口，两者都只是接缝。
 - `archive/session/write.rs` — 写生命周期（创建/append/finalize）。
-- `archive/reconstruct.rs` — 无恢复记录时 `rar r` 的成员级重建：逐个成员解码 +
-  校验，resync 越过损坏的明文头，产出 `rebuilt.<name>`；入口
-  `reconstruct_archive` / `reconstruct_archive_with`，报告
-  `ReconstructReport`。放在 `archive` 层 （非 `recovery`）因为重建编排
-  reader/writer 角色，而 `recovery` 不得依赖它。
 - `archive/session/format_ops.rs` — **方法形接缝**：角色门面与 crate
-  内测试仍按方法调用，
-  这里逐条转发到 `format` 的自由函数。
+  内测试仍按方法调用，这里逐条转发到 `format` 的自由函数。
+- `archive/edit/rar5/` — 手术式 delete /
+  rename（字节级重写；`apply`/`plan`/`execute`/`multivolume`/`solid`/`header`
+  角色模块）。
 - `archive/edit/rar4/` — RAR4 编辑（rename / delete / comment / RR / lock /
   append / solid repack，含
   `-hp`；`layout`/`headers`/`comment`/`transaction`/`repack` 角色模块）。
 - `archive/edit/rename.rs` — RAR4/RAR5 编辑共用的 rename-map
-  构建：目录重命名展开到
-  全部后代、名字规范化（尾斜杠约定），陈旧索引报 `StaleEntryId`。
+  构建：目录重命名展开到全部后代、名字规范化（尾斜杠约定），陈旧索引报
+  `StaleEntryId`。
+- `archive/reconstruct.rs` — 无恢复记录时 `rar r` 的成员级重建：逐个成员解码 +
+  校验，resync 越过损坏的明文头，产出 `rebuilt.<name>`；入口
+  `reconstruct_archive` / `reconstruct_archive_with`，报告
+  `ReconstructReport`。放在 `archive` 层（非 `recovery`）因为重建编排
+  reader/writer 角色，而 `recovery` 不得依赖它。
+
+#### 共享基础与底层模块
+
 - `model/` — 格式中立模型（`entry.rs` / `chunk.rs` /
   `redirect.rs`）；`RedirectType` 的线码校验在模型内直接构造 `RarError`，因此
   `model` 向根级叶子 `error` 有一条向下边（不是向上依赖），记录在
   `docs/dependency-matrix.txt`。
-- `version.rs` — `ArchiveVersion` 单一版本表（v14–v70）；`LegacyCodec`
-  （`pub(crate)`）折叠 legacy 别名并做读/写/repack/密码分派。
+- `version.rs` — `ArchiveVersion`
+  单一版本表（v14–v70）；`LegacyCodec`（`pub(crate)`）折叠 legacy
+  别名并做读/写/repack/密码分派。
 - `options.rs` / `error.rs` — 选项与错误。
+- `options/compression.rs` — `CompressionLevel` / `SolidMode` 等跨 `archive` 与
+  `format` 的压缩输入值类型，由门面重导出保持公开路径不变。
 - `hooks/` — 共享取消、回调槽、进度 tracker/handle 与成员字节计数（`CancelToken`
   仍由 `options` 公开重导出）；所有回调 panic 隔离与锁恢复只在这里实现一份。
-- `options/compression.rs` — `CompressionLevel` / `SolidMode` 等跨 `archive` 与
-  `format` 的压缩输入值类型，
-  由门面重导出保持公开路径不变。
 - `civil_time.rs` — legacy 民用时间原语（`days_from_civil` / `civil_from_days` /
   `epoch_to_local_civil` / `local_civil_to_epoch` / `local_civil_now`）。RAR
   1.3–4.x 头字段与 CLI 的 `-ts` 用同一份实现，不再两边各存一份；模块是
   `#[doc(hidden)]` 的，经 `crate::internal::time` 使用，不算公开面。
-- `fs/` — 原子暂存、有界读取、卷命名、安全路径。`fs/atomic/` 按角色分文件：
-  `primitives`（临时名与单文件安装）、`staged`（`StagedFile`/`StagedCopy`）、
-  `journal`（提交日志协议）、`set`（`StagedSet`/`commit_files`/恢复）。
-  `fs/windows.rs` 是 Windows NTFS 流与创建/访问时间的 FFI 叶子——格式层只调用它，
-  不直接碰 Win32。
-- `parallel.rs` — `parallel` 特性的 Rayon 池（线程数等旋钮经 `tuning` 读取，
-  不直接碰环境）。`compression_pool`
+- `fs/` — 原子暂存、有界读取、卷命名、安全路径。`fs/atomic/`
+  按角色分文件：`primitives`（临时名与单文件安装）、`staged`（`StagedFile`/`StagedCopy`）、`journal`（提交日志协议）、`set`（`StagedSet`/`commit_files`/恢复）。`fs/windows.rs`
+  是 Windows NTFS 流与创建/访问时间的 FFI 叶子——格式层只调用它，不直接碰 Win32。
+- `parallel.rs` — `parallel` 特性的 Rayon 池（线程数等旋钮经 `tuning`
+  读取，不直接碰环境）。`compression_pool`
   是进程全局默认池，`compression_pool_scoped(threads)` 是某份归档自己的池（`0` =
-  无归档级覆盖，回落到全局），成员级 MT 一律走后者。
-  并行实现和它加速的串行实现**同处一个文件**。池路径有两种契约，别混：
-  **成员级**（批量写、提取、校验，`add_batch_parallel` / `extract_all_parallel`
-  /
-  `verify_indices_parallel`）只改变"谁来算"，逐字节与串行路径相同，测试按字节比对；
-  **单个成员内部的切片 MT**（`encode_chunked_mt` /
-  `encode_with_filters_mt`）不是——
-  切片各自有界地解析（串行路径会一路下探哈希树），所以产出的流仍解出同样的字节，
-  但通常略大，极端输入下可能明显更大——比值实测记在 `MT_MIN_MEMBER_SIZE`（
-  `encoder/chunked.rs`）与 `use_mt`（`format/rar5/write/add.rs`）旁；
-  解出的字节必须与串行一致，这才是被测试比对的部分。
-  门有两种写法，都在调用点可见——`#[cfg(feature = "parallel")]` 标注整个函数
-  /`impl`/`struct`（池专属，非并行构建里不存在），或标注调用处的那一条语句；
-  两种写法都不拆文件。 `parallel.rs` 只含池与调度原语，不含算法。
-- `detect.rs` — **签名表的唯一归属** （RAR5/RAR4/RAR13 签名）与 SFX 扫描；
-  重新导出根级词汇 `version::ArchiveFamily` 供
+  无归档级覆盖，回落到全局），成员级 MT
+  一律走后者。并行实现和它加速的串行实现**同处一个文件**。池路径有两种契约，别混：
+  - **成员级**（批量写、提取、校验，`add_batch_parallel` /
+    `extract_all_parallel` /
+    `verify_indices_parallel`）只改变"谁来算"，逐字节与串行路径相同，测试按字节比对。
+  - **单个成员内部的切片 MT**（`encode_chunked_mt` /
+    `encode_with_filters_mt`）不是——切片各自有界地解析（串行路径会一路下探哈希树），所以产出的流仍解出同样的字节，但通常略大，极端输入下可能明显更大——比值实测记在
+    `MT_MIN_MEMBER_SIZE`（`encoder/chunked.rs`）与
+    `use_mt`（`format/rar5/write/add.rs`）旁；解出的字节必须与串行一致，这才是被测试比对的部分。
+  - 门有两种写法，都在调用点可见——`#[cfg(feature = "parallel")]`
+    标注整个函数/`impl`/`struct`（池专属，非并行构建里不存在），或标注调用处的那一条语句；两种写法都不拆文件。`parallel.rs`
+    只含池与调度原语，不含算法。
+- `detect.rs` — **签名表的唯一归属**（RAR5/RAR4/RAR13 签名）与 SFX
+  扫描；重新导出根级词汇 `version::ArchiveFamily` 供
   `ArchiveStart`/`find_archive_start` 使用（故有一条向下的 `detect -> version`
   边）。
-- `tuning.rs` — `RAR_RS_*` 调优旋钮的进程内冻结快照（`OnceLock` 缓存）：
-  `codec`、`format`、`parallel` 只经它读环境变量，保证一次操作内策略不变；
-  它不依赖任何上层模块，是 `std::env` 的唯一边界。
+- `tuning.rs` — `RAR_RS_*` 调优旋钮的进程内冻结快照（`OnceLock`
+  缓存）：`codec`、`format`、`parallel`
+  只经它读环境变量，保证一次操作内策略不变；它不依赖任何上层模块，是 `std::env`
+  的唯一边界。
 
 `name_policy`（`-ep` / `-x` / `-n` 的路径收集与掩码）**不在库里**，在
 `crates/rar-cli/src/cli/name_policy.rs`——CLI 是它唯一的消费者。
@@ -147,36 +148,36 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 `archive` 与 `format` **之下**的共享词汇层（`engine` 只依赖
 `{codec, crypto, fs, model, options}`，绝不依赖 `archive`/`format`）：
 
-- `engine/traits.rs` — `Engine` 族接口与 `Parts`
-  拆借视图。接口按能力分为六个对象安全 trait：`EngineState`（状态块 +
-  容器身份）、`CatalogOps`（成员目录）、
-  `StreamOps`（底层流）、`HeaderCryptoOps`（存档级头加密 `-hp`）、`VolumeOps`
-  （卷集与字节记账）、`WriteServices`（并行/进度/取消 + 单点写服务）； `Engine`
-  本身只剩一个 blanket impl 的总接口，因此族代码仍取 `cx: &mut dyn Engine`（只读
-  `&dyn Engine`）——**调用点不因分组而变化**，
-  分组只是把“每次调用属于哪种能力”写明，并允许需要时把上下文收窄为
-  `&mut (dyn CatalogOps + VolumeOps)`。 `format`
-  的族内读写实现都是**自由函数**，因此 `format` 从不命名
-  `RarArchive`。几个方法带**不变量**，让引擎而不是每个族写入器去维护：
-  `push_entry` / `clear_catalog` / `replace_catalog`（catalog 只能经引擎增删，
-  顺序与 payload-offset 身份不被绕过）、`bytes_written` / `add_bytes_written` /
-  `current_volume_index`（卷字节记账单一入口）、`record_quick_open_entry`、
-  `recovery_volume_reserve` /
-  `quick_open_volume_reserve`（卷尾记录的几何预算法，
-  族写入器把它们当不变量直接用）、 `begin_solid_member`（RAR5 链状态播种 +
-  成员帧开始）。`Parts` 一次借出同一结构体的不相交字段（`entries` + `stream` +
-  `read` + `password` + `cancel`），保留转换前的借用形状。
-  引擎**行为**（`write_block_header`、`start_next_volume`、`report_progress` …）
-  仍取整个 `Engine`，所以 `Parts` 借用在调用服务前结束。
+- `engine/traits.rs` — `Engine` 族接口与 `Parts` 拆借视图。
+  - 接口按能力分为六个对象安全 trait：`EngineState`（状态块 +
+    容器身份）、`CatalogOps`（成员目录）、`StreamOps`（底层流）、`HeaderCryptoOps`（存档级头加密
+    `-hp`）、`VolumeOps`（卷集与字节记账）、`WriteServices`（并行/进度/取消 +
+    单点写服务）。`Engine` 本身只剩一个 blanket impl 的总接口，因此族代码仍取
+    `cx: &mut dyn Engine`（只读
+    `&dyn Engine`）——**调用点不因分组而变化**，分组只是把“每次调用属于哪种能力”写明，并允许需要时把上下文收窄为
+    `&mut (dyn CatalogOps + VolumeOps)`。
+  - `format` 的族内读写实现都是**自由函数**，因此 `format` 从不命名
+    `RarArchive`。
+  - 以下方法带**不变量**，由引擎而不是每个族写入器维护：`push_entry` /
+    `clear_catalog` / `replace_catalog`（catalog 只能经引擎增删，顺序与
+    payload-offset 身份不被绕过）、`bytes_written` / `add_bytes_written` /
+    `current_volume_index`（卷字节记账单一入口）、`record_quick_open_entry`、`recovery_volume_reserve`
+    /
+    `quick_open_volume_reserve`（卷尾记录的几何预算法，族写入器把它们当不变量直接用）、`begin_solid_member`（RAR5
+    链状态播种 + 成员帧开始）。
+  - `Parts` 一次借出同一结构体的不相交字段（`entries` + `stream` + `read` +
+    `password` +
+    `cancel`），保留转换前的借用形状。引擎**行为**（`write_block_header`、`start_next_volume`、`report_progress`
+    …）仍取整个 `Engine`，所以 `Parts` 借用在调用服务前结束。
 - `engine/state.rs` — `ReadState`/`WriteState` 及其
   `solid`/`rar4`/`compression`/`meta`/`locator`/`output` 组，加
   `Mode`/`PendingCommit`/`StreamRecord`。
 - `engine/entry.rs` / `plan.rs` / `discovery.rs` — 成员条目（公开名
-  `EntryMetadata`，引擎内部别名 `ArchiveEntry`）/ `BatchEntry`、`MemberPlan` （+
+  `EntryMetadata`，引擎内部别名 `ArchiveEntry`）/ `BatchEntry`、`MemberPlan`（+
   `parallel` 下的 `PreparedEntry`）与分卷发现。
 - `EngineState::read_ctx` / `write_ctx` — 假定调用方已处于对应模式（读写在
-  `open` / `create` 入口确定）；族代码在错误模式下取状态会 panic，这是引擎与
-  族代码之间的内部契约，不来自用户输入。
+  `open` / `create` 入口确定）；族代码在错误模式下取状态会
+  panic，这是引擎与族代码之间的内部契约，不来自用户输入。
 
 依赖方向因此单向：`archive` → `format` → `engine`；反向命名由
 `tests/architecture_boundaries.rs` 钉住（`archive/session/engine_impl.rs` 是
@@ -184,29 +185,27 @@ AES / HMAC / SHA / rand / zeroize，`parallel` 可选）。
 
 ### 核心子系统
 
-- `format/rar5/` — 内部（`wire` 导出受支持子集）：常量与词汇（`mod.rs`）、
-  `policy.rs`（字典字段策略）、
-  `headers/{parse,serialize,locator,quick_open,encrypt}`、
-  `read/{mod,open,decode,solid,verify,payload}`（`payload.rs` 是成员解码门面）、
-  `blake2sp.rs`（标量 + AVX2／SSE2／NEON 内核）、`sfx.rs`、`splice.rs` 与
+- `format/rar5/` — 内部（`wire`
+  导出受支持子集）：常量与词汇（`mod.rs`）、`policy.rs`（字典字段策略）、`headers/{parse,serialize,locator,quick_open,encrypt}`、`read/{mod,open,decode,solid,verify,payload}`（`payload.rs`
+  是成员解码门面）、`blake2sp.rs`（标量 + AVX2／SSE2／NEON
+  内核）、`sfx.rs`、`splice.rs` 与
   `write/{mod,add,add/{filters,meta},emit,stream,batch,layout,filter_policy,cipher}`。
 - `format/rar4/` — 内部：老容器族。`headers/envelope.rs` 是块信封与 `-hp`
   头解密的**唯一读取器**（头解析与词汇仍在 `mod.rs`）；读路径在
-  `read/{mod,decode}.rs`；写侧按角色分文件：
-  `write/{mod,add,emit,encode,stream,batch,cbc}.rs`（与
+  `read/{mod,decode}.rs`；写侧按角色分文件：`write/{mod,add,emit,encode,stream,batch,cbc}.rs`（与
   `format/rar5/write/` 同形）；`policy.rs` 校验写选项，`comment.rs` 管注释。
-- `format/rar13/` — 内部：DOS 时代 `RE~^` 容器。读取（旧命名分卷拼装）与创建
-  （单卷 + `.rar/.rNN` 分卷、solid / 注释 / `-p`）。
+- `format/rar13/` — 内部：DOS 时代 `RE~^`
+  容器。读取（旧命名分卷拼装）与创建（单卷 + `.rar/.rNN` 分卷、solid / 注释 /
+  `-p`）。
 - `format/dispatch/` —
   内部：跨格式派发与适配。读编排（`read/{mod,open,lookup,members,dest}` +
-  每操作唯一 family match，并行抽取仅 RAR5）、跨卷分片合并
-  （`split_member.rs`）、legacy 时间换算（`dos_time.rs`；civil 原语在
-  `crate::civil_time`，经 `crate::internal::time`
-  门面使用）、跨族校验和（`legacy_checksum.rs`：RAR13 文件头与 RAR4
-  分卷片段共用的 16 位滚动和）、通用 writer
-  适配器（`io_adapters.rs`）、流访问（`stream_access.rs`）、
-  格式中性成员写门面（`write/mod.rs`：`add*` 分发 + batch + solid 链重置）、
-  格式侧条目视图（`entry_view.rs`）。
+  每操作唯一 family match，并行抽取仅
+  RAR5）、跨卷分片合并（`split_member.rs`）、legacy
+  时间换算（`dos_time.rs`；civil 原语在 `crate::civil_time`，经
+  `crate::internal::time` 门面使用）、跨族校验和（`legacy_checksum.rs`：RAR13
+  文件头与 RAR4 分卷片段共用的 16 位滚动和）、通用 writer
+  适配器（`io_adapters.rs`）、流访问（`stream_access.rs`）、格式中性成员写门面（`write/mod.rs`：`add*`
+  分发 + batch + solid 链重置）、格式侧条目视图（`entry_view.rs`）。
 
 `format/dispatch` 不是“与格式无关”，而是**派发与适配层**：跨族的 family
 match（`read/mod.rs`、`write/mod.rs`）集中在这里，RAR5-only
@@ -214,27 +213,27 @@ match（`read/mod.rs`、`write/mod.rs`）集中在这里，RAR5-only
 适配。
 
 **多成员抽取的两个 owner。** 单次读取/抽取的策略由 `options/spec.rs` 的
-`DecodeSpec` / `ExtractPlan` 显式传递，`ReadState` 不保存单次操作的选项；
-`format/dispatch/read/members.rs` 里的 `ExtractRun` 持有本次运行的预算、进度与报告，其
-`finish_member` 按命名 `MemberOutcome` 落报告桶并应用 `error_policy`。整档路径与
-按 id 路径（`ArchiveReader::extract_ids_with` 经 `archive/session/format_ops.rs`
-进入同一 `ExtractRun`）都必须走 `finish_member`——两条循环各自实现一遍，
-`Collect` 就会
-因为「id 列表是否恰好覆盖整档」而给出两种行为，那正是 CLI 每一次带选择器的
-`x`/`e` 会踩到的分支。`ExtractionFailure::index` 在两条路径上都是**目录序号**，
-不是 id 列表下标。
+`DecodeSpec` / `ExtractPlan` 显式传递，`ReadState`
+不保存单次操作的选项；`format/dispatch/read/members.rs` 里的 `ExtractRun`
+持有本次运行的预算、进度与报告，其 `finish_member` 按命名 `MemberOutcome`
+落报告桶并应用 `error_policy`。整档路径与按 id
+路径（`ArchiveReader::extract_ids_with` 经 `archive/session/format_ops.rs`
+进入同一 `ExtractRun`）都必须走 `finish_member`——两条循环各自实现一遍，`Collect`
+就会因为「id 列表是否恰好覆盖整档」而给出两种行为，那正是 CLI 每一次带选择器的
+`x`/`e` 会踩到的分支。`ExtractionFailure::index`
+在两条路径上都是**目录序号**，不是 id 列表下标。
 
-- `codec/lzss_huff/` — **公开**：RAR5 LZSS+Huffman 编解码器。 `codec/mod.rs`
+- `codec/lzss_huff/` — **公开**：RAR5 LZSS+Huffman 编解码器。`codec/mod.rs`
   重导出整个模块（`encode*` / `decode` / `DecodeOptions` / `analyze_stream` /
   `trace_stream` / `FilterSpec` / `EncodeOptions` / `DecoderState` 与 Huffman
   常量），crate 根再重导出 `EncodeOptions` / `DecodeOptions` / `DecoderState` /
-  `encode` / `decode` / `encode_chunked` （`parallel` 下 `EncoderState` /
+  `encode` / `decode` / `encode_chunked`（`parallel` 下 `EncoderState` /
   `encode_chunked_mt` 只在 `#[doc(hidden)] rar_rs::internal`）；`benches/`
   两者都用。`decode_standalone` 已从公开面删除，内部保留为 crate
   私有快捷路径。ADR 0003 决策 3 明确保留。
 - `codec/legacy/`、`codec/primitives/` — `pub(crate)`：老代编解码器与
-  PPMd；`lz.rs` （RAR20/RAR29 共享位读器、规范 Huffman、滑窗
-  history）、`encode_core.rs` （LENGTH/SHORT 表、槽查找、level 表
+  PPMd；`lz.rs`（RAR20/RAR29 共享位读器、规范 Huffman、滑窗
+  history）、`encode_core.rs`（LENGTH/SHORT 表、槽查找、level 表
   token）、bitstream / huffman / filters / incompressible / match_finder /
   window。
 - `crypto/` — 内部（AES/KDF 原语经 `wire` 导出）：`rar5`（AES-256-CBC + KDF +
@@ -245,34 +244,34 @@ match（`read/mod.rs`、`write/mod.rs`）集中在这里，RAR5-only
   `.rev`）、`volumes/rar4`（RAR 1.5–4.x `.rev`，GF(2^8)；同形分文件
   `trailer`/`name`/`layout`/`build`/`repair` +
   `rs8`）、`inline/rar4`（PROTECT_HEAD / NEWSUB 修复）。插入内联 RR 到 `-hp`
-  卷时经 `crypto` 重新封装主头与 RR 服务头（故 `recovery` 向 `crypto` 有一条
-  向下边）；写 RAR4 RR 时按写入平台盖 `host_os`（`platform::rar4_host_os()`，
-  故另有一条 `recovery` 向 `platform` 的边）；`RecoveryOptions` 复用 `options`
-  的 `Password`、`CancelToken` 与内部进度投影（故有一条 `recovery -> options`
-  的向下边）。受支持入口如 `repair_archive` /
-  `repair_archive_with`、`repair_archive_bytes`、 `rebuild_missing_volumes` /
-  `_with`；恢复卷构建
-  （`build_recovery_volumes_for_set`）与 inline RR
-  插入（`insert_*_recovery_record`） 作为格式级操作经 `wire` 导出。
+  卷时经 `crypto` 重新封装主头与 RR 服务头（故 `recovery` 向 `crypto`
+  有一条向下边）；写 RAR4 RR 时按写入平台盖
+  `host_os`（`platform::rar4_host_os()`，故另有一条 `recovery` 向 `platform`
+  的边）；`RecoveryOptions` 复用 `options` 的 `Password`、`CancelToken`
+  与内部进度投影（故有一条 `recovery -> options` 的向下边）。受支持入口如
+  `repair_archive` /
+  `repair_archive_with`、`repair_archive_bytes`、`rebuild_missing_volumes` /
+  `_with`；恢复卷构建（`build_recovery_volumes_for_set`）与 inline RR
+  插入（`insert_*_recovery_record`）作为格式级操作经 `wire` 导出。
 
 三棵树默认 `pub(crate)`（2026-09 删除 `raw` feature 后永久如此）：它们是 wire
 级与底层原语，不属于受支持的 API；外部真正需要的子集（块信封 + varint +
 模型结构 + 恢复构建 + 加密原语）经常驻 `wire` 模块导出。理由见
 [`adr/0007-raw-feature-retired.md`](adr/0007-raw-feature-retired.md)。
 
-**写路径。** `format/rar5/write/*` 增量发射块——`cipher.rs` 处理 payload 与
-（可选）CBC 发射，`layout.rs` 决定字典大小并探测 STORE 回退。
-`archive/edit/rar5/` 是手术路径：delete / rename 字节级复制保留的块、只重发射
-变更的块，丢弃内联恢复记录并重建 quick-open 记录。
+**写路径。** `format/rar5/write/*` 增量发射块——`cipher.rs` 处理 payload
+与（可选）CBC 发射，`layout.rs` 决定字典大小并探测 STORE
+回退。`archive/edit/rar5/` 是手术路径：delete / rename
+字节级复制保留的块、只重发射变更的块，丢弃内联恢复记录并重建 quick-open 记录。
 
 ## 3 · 设计不变量
 
-**分层单向。** 依赖方向 `archive` → `format` → `engine` → 底层
-（`codec`/`crypto`/`fs`/`model`/`options`），根级词汇 `detect`/`version`/`vint`
-/`civil_time`/`error` 为叶子。具体约束：
+**分层单向。** 依赖方向 `archive` → `format` → `engine` →
+底层（`codec`/`crypto`/`fs`/`model`/`options`），根级词汇
+`detect`/`version`/`vint`/`civil_time`/`error` 为叶子。具体约束：
 
-- `format` 不得命名 `archive`（族内读写全为取 `&mut dyn Engine` 的自由函数，
-  旧的 `impl RarArchive` 块已清零），也不得通过 crate 根再导出绕过（签名表在
+- `format` 不得命名 `archive`（族内读写全为取 `&mut dyn Engine` 的自由函数，旧的
+  `impl RarArchive` 块已清零），也不得通过 crate 根再导出绕过（签名表在
   `detect`，`DictionarySize`/`MAX_METADATA_BYTES` 在 `options`）；
 - `engine`/`codec`/`crypto`/`fs`/`model`/`options`/`detect`/`version` 等
   `format` 之下的层不得反向命名 `format`；
@@ -284,12 +283,13 @@ match（`read/mod.rs`、`write/mod.rs`）集中在这里，RAR5-only
 - `recovery` 在 `format` **之上**（复用 RAR4 信封 + `REPAIR` 策略），反向禁止。
 - 同一层内允许同级边：`codec` 只向 `options` 取过滤器策略，即
   `FilterOptions`/`FilterMode` 这对 `-mcd`/`-mce` 的 auto/disabled/forced 三态与
-  delta 声道。这三态是 CLI 语义的一部分，在 `codec` 里再抄一份枚举就会漂移，
-  故宁可保留这条同级边；`options` 反过来只向 `crypto` 取 KDF 强度上下限
-  （`ENCR_PBKDF2_ITER_LOG` 作默认、`MAX_KDF_COUNT_LOG` 作校验上限），因为
-  校验用的界必须与派生时真正执行的界是同一条常量，在 `options` 里重抄一个 24
-  就会漂移；同一个 `Password` 值的等值比较也用 `crypto::constant_time_eq`，
-  而不是另写一份逐字节比较。两条同级边都记在 `docs/dependency-matrix.txt`。
+  delta 声道。这三态是 CLI 语义的一部分，在 `codec`
+  里再抄一份枚举就会漂移，故宁可保留这条同级边；`options` 反过来只向 `crypto` 取
+  KDF 强度上下限（`ENCR_PBKDF2_ITER_LOG` 作默认、`MAX_KDF_COUNT_LOG`
+  作校验上限），因为校验用的界必须与派生时真正执行的界是同一条常量，在 `options`
+  里重抄一个 24 就会漂移；同一个 `Password` 值的等值比较也用
+  `crypto::constant_time_eq`，而不是另写一份逐字节比较。两条同级边都记在
+  `docs/dependency-matrix.txt`。
 
 以上每条都由 `tests/architecture_boundaries.rs` 在语法树层面钉住。
 
@@ -321,105 +321,105 @@ API，路径不承诺稳定。被多层同时需要的共享原语（`vint`）�
   `clamp(8 MiB × 线程数, 24 MiB, 64 MiB)` 切片、每片带 ≤ 8 MiB tail
   上下文；顺序路径每 4 MiB 读块立即 flush（≈ 4 MiB 读 + 1 MiB
   BufReader）；拷贝阶段 1 MiB。
-- 实测（release，1 GiB 高度可压成员，默认 32 MiB 字典）：m1 顺序峰值 ≈ 130 MB，
-  m3/m5 顺序 ≈ 365 MB（BT4 son 数组 + 长程采样历史为主），`-mt8` m3 ≈ 840 MB。
-  **内存与成员大小无关，但随线程数增长。**
-- 压缩发射块合并到 ≤ 4 MiB（每块独立 Huffman 表，符号流分布漂移时提前闭合）；
-  解析侧分块预算上限 128 KiB（`MAX_BLOCK_SIZE`，只为价格局部化）。
+- 实测（release，1 GiB 高度可压成员，默认 32 MiB 字典）：m1 顺序峰值 ≈ 130
+  MB，m3/m5 顺序 ≈ 365 MB（BT4 son 数组 + 长程采样历史为主），`-mt8` m3 ≈ 840
+  MB。**内存与成员大小无关，但随线程数增长。**
+- 压缩发射块合并到 ≤ 4 MiB（每块独立 Huffman
+  表，符号流分布漂移时提前闭合）；解析侧分块预算上限 128
+  KiB（`MAX_BLOCK_SIZE`，只为价格局部化）。
 - 内存 API（`encode()` / `encode_chunked`，ADR 0003 决策 3
   保留的公开面）仍物化输入与输出。提取侧对称：解码直接写目标并裁剪窗口（legacy
-  `MAX_HISTORY` 1/4 MiB， RAR5 = 字典），不物化成员。
-- RAR4 各代流式：v29 用其 LZ 流式引擎；v20 用**窗口多块**编码器
-  （`encode_member_windowed_streaming`，64 KiB 一块、块间位连续、`ParseState`
-  续传匹配状态）；v15 与 RAR13 用 `Unpack15Encoder::encode_member_streaming`
-  （单一自适应流改成增量编码：滚动窗口 + 一个读取块 + 前视，跨块续用自适应表，
-  字节与整成员编码相同）。加密由 `format/rar4/write/cbc.rs` 的**范围密码发射器**
-  分代发射，因此密码不再迫使成员进内存。
+  `MAX_HISTORY` 1/4 MiB，RAR5 = 字典），不物化成员。
+- RAR4 各代流式：v29 用其 LZ 流式引擎；v20
+  用**窗口多块**编码器（`encode_member_windowed_streaming`，64 KiB
+  一块、块间位连续、`ParseState` 续传匹配状态）；v15 与 RAR13 用
+  `Unpack15Encoder::encode_member_streaming`（单一自适应流改成增量编码：滚动窗口 +
+  一个读取块 + 前视，跨块续用自适应表，字节与整成员编码相同）。加密由
+  `format/rar4/write/cbc.rs`
+  的**范围密码发射器**分代发射，因此密码不再迫使成员进内存。
 
-**安全提取（默认开启）。** 名字清洗（拒绝 `..`、绝对路径、盘符 / UNC、NUL；
-Windows 上还拒绝尾点 / 尾空格、`:` 组件与保留设备名）→ 校验解析后的路径落在目标
-目录内（**先校验后建目录**）→ 单文件与总大小上限（CLI 可用 `--max-unpacked` /
-`--max-total-unpacked` 收紧）→ 临时兄弟文件 + 完整性校验后
-rename。链接目标同样过清洗与包含性校验：junction 重建为真 NTFS 挂载点，非 root
-提取时剥掉文件的 set-ID 位（同官方 UnRAR）。加密成员校验 MAC'd 校验和，损坏密文
-必定被检出。**只有对可信归档才应放宽这些默认。**
+**安全提取（默认开启）。** 名字清洗（拒绝 `..`、绝对路径、盘符 /
+UNC、NUL；Windows 上还拒绝尾点 / 尾空格、`:` 组件与保留设备名）→
+校验解析后的路径落在目标目录内（**先校验后建目录**）→ 单文件与总大小上限（CLI
+可用 `--max-unpacked` / `--max-total-unpacked` 收紧）→ 临时兄弟文件 +
+完整性校验后 rename。链接目标同样过清洗与包含性校验：junction 重建为真 NTFS
+挂载点，非 root 提取时剥掉文件的 set-ID 位（同官方 UnRAR）。加密成员校验 MAC'd
+校验和，损坏密文必定被检出。**只有对可信归档才应放宽这些默认。**
 
 **Solid 与 `-mt`（写路径）。** 连续压缩成员共享一个 LZ 窗口（更好的比率）。RAR5
 solid 链同样走 chunk 级 MT（`encode_chunked_mt`）：窗口经共享 tail
 与长距离表延续，只有解析层与顺序路径分歧（已文档化的小幅 ratio 差异）。非 solid
-成员各自独立窗口， `add_batch_parallel` 只在非 solid 时启用；RAR4 老编码器的
+成员各自独立窗口，`add_batch_parallel` 只在非 solid 时启用；RAR4 老编码器的
 solid 链保持串行。压缩性能的契约与已否决方向见 [`../PLAN.md`](../PLAN.md)
-的「性能」 段。每个成员级 MT 路径都经
+的「性能」段。每个成员级 MT 路径都经
 `parallel::compression_pool_scoped(归档线程数)`
 取池：批量波（`add_batch_parallel`）和单个成员内部的切片共用同一个池，所以归档自己的
 `-mt<N>` / `WriterOptions::thread_count`
 是整份归档压缩并发数的上界，不会在全局池上再叠一层；`threads = 0`
 表示没有归档级覆盖，回落到进程全局默认池。
 
-**Quick-open 与取消。** `open_quick` 只读主头 + QO 记录；没有 QO 时回退全扫。
-**QO 记录不是完整目录**：官方自动模式只缓存数据块 > 4096
+**Quick-open 与取消。** `open_quick` 只读主头 + QO 记录；没有 QO
+时回退全扫。**QO 记录不是完整目录**：官方自动模式只缓存数据块 > 4096
 字节的成员头（`-qo+ --quick-open`
-才全缓存），所以目录、空文件、小文件都不在记录里，全小成员的归档
-干脆没有记录。因此（a）读指定成员可用 `open_quick`（要的头按构造一定在记录里）；
-（b）列目录必须用 `ScanStrategy::QuickOpenComplete`（CLI 的 `l`/`lb`/`lt`/`i`
+才全缓存），所以目录、空文件、小文件都不在记录里，全小成员的归档干脆没有记录。因此（a）读指定成员可用
+`open_quick`（要的头按构造一定在记录里）；（b）列目录必须用
+`ScanStrategy::QuickOpenComplete`（CLI 的 `l`/`lb`/`lt`/`i`
 走这条）：先读记录，再用只读头的扫描补全，成本仍是 O(记录 + 头) 且不读
 payload，结果与全扫一致；（c）全扫描若没走到 end-of-archive
-块（截断归档）就记为不完整而不反复重扫（`ReadState::catalog_complete`）；
-（d）补全扫描失败但 QO 目录已在时保留它以给 `l` 结果——官方也这么列损坏归档
-（退出码 0）。长任务通过共享 `AtomicBool` 协作取消，下一个检查点返回
+块（截断归档）就记为不完整而不反复重扫（`ReadState::catalog_complete`）；（d）补全扫描失败但
+QO 目录已在时保留它以给 `l` 结果——官方也这么列损坏归档（退出码
+0）。长任务通过共享 `AtomicBool` 协作取消，下一个检查点返回
 `RarError::Cancelled`。
 
 **流式修复。** `repair_archive` / `repair_archive_with`
-在磁盘上修复受损归档（自动
-分派 RAR4/RAR5），内存里只持有恢复数据（不是整个归档），因此能修远大于 RAM
-的归档；
-完好时不写输出，失败时不留残留。RAR5 字节的内存修复是 `repair_archive_bytes`。
+在磁盘上修复受损归档（自动分派
+RAR4/RAR5），内存里只持有恢复数据（不是整个归档），因此能修远大于 RAM
+的归档；完好时不写输出，失败时不留残留。RAR5 字节的内存修复是
+`repair_archive_bytes`。
 
 **多卷提交是一个事务。** `fs::atomic::commit_files` 先把已存在的目标卷 park
 到隐藏旁路，再安装暂存的卷集；任一步失败就整体回滚（安装过的退回暂存名、park
-的原件归位），所以失败的提交只呈现「完整新集」或「原样旧集」，不会新旧混排。
-`StagedSet::park` 还能把既有 final 按调用方命名入 journal（legacy `.rev` 损坏卷 →
+的原件归位），所以失败的提交只呈现「完整新集」或「原样旧集」，不会新旧混排。`StagedSet::park`
+还能把既有 final 按调用方命名入 journal（legacy `.rev` 损坏卷 →
 `*.bad`）：rollback 还原、成功保留，kill 落在 park 与 install 之间也由 recovery
 还原。更短的覆盖还会 retire 旧集的残留分卷与旧 `.rev`。提交写 journal +
 committed 标记，进程在 rename 序列中途被 kill
-时，下次写打开会回滚未完成的提交或收尾已完成
-的提交（`atomic::recover_interrupted_commit`；**只在写路径触发**，读打开不动盘）。
+时，下次写打开会回滚未完成的提交或收尾已完成的提交（`atomic::recover_interrupted_commit`；**只在写路径触发**，读打开不动盘）。
 
 **失败即 abort（写路径）。** `ArchiveWriter` 与 `ArchiveEditor` 在任一 `?`
 早退时都不得提交半成品：多卷重写把挂载段拆成
 `write_staged_volume_set`，失败时在其外恢复 path/volume 状态、摘除 `pending`
 并清除暂存文件。契约由 `multivolume_edit_recovers_state_after_an_abort` 钉住。
 
-**目录记录是可选的，语义由 CLI 决定。** `-ed` 一个目录记录都不写（属性靠成员路径
-重建、时间丢失），`-ed1`
-只排除不含文件的目录（子树有文件的目录保留）。两者都只是
-「写不写目录条目」，不是过滤器。
+**目录记录是可选的，语义由 CLI 决定。** `-ed`
+一个目录记录都不写（属性靠成员路径重建、时间丢失），`-ed1`
+只排除不含文件的目录（子树有文件的目录保留）。两者都只是「写不写目录条目」，不是过滤器。
 
 ## 4 · CLI 与测试布局
 
 CLI crate `crates/rar-cli` 产出 `rar`、`unrar` 与 `rar-sfx`：
 
 - `cli/mod.rs` — `#[doc(hidden)]` 共享层入口；`cli/archive_ops.rs` 持有
-  `rar`/`unrar` 共享归档操作，子模块 `archive_ops/{diagnostics,extract,list,open}.rs`
+  `rar`/`unrar` 共享归档操作，子模块
+  `archive_ops/{diagnostics,extract,list,open}.rs`
   分别负责诊断、提取/校验/打印、列表与打开。
 - `cli/input.rs` / `cli/listfile.rs` / `cli/charset.rs` / `cli/password.rs` /
   `cli/secret.rs` — 输入、`@listfile`、字符集、口令与密钥。
 - `cli/output.rs` / `cli/conout.rs` / `cli/progress.rs` — 输出、控制台与进度。
 - `cli/error.rs` / `cli/runtime.rs` / `cli/parse.rs` / `cli/name_policy.rs` /
   `cli/selector.rs` / `cli/time.rs` / `cli/attrs.rs` / `cli/priority.rs` /
-  `cli/recycle.rs` — 退出码、运行上下文、开关/大小解析、路径与掩码、时间、
-  属性、优先级与回收站。
+  `cli/recycle.rs` —
+  退出码、运行上下文、开关/大小解析、路径与掩码、时间、属性、优先级与回收站。
 - `bin/rar/` — 按角色拆分（`main` / `args` / `create` / `edit` / `update` /
   `list` / `extract` / `comment` / `recovery` / `sfx` / `filters` / `links` /
-  `log` / `transaction`，`tests.rs` 放二进制侧单测）；`bin/unrar.rs` 是
-  `unrar` 入口，`bin/rar_sfx.rs` 是自带的控制台 SFX 自解压存根。
+  `log` / `transaction`，`tests.rs` 放二进制侧单测）；`bin/unrar.rs` 是 `unrar`
+  入口，`bin/rar_sfx.rs` 是自带的控制台 SFX 自解压存根。
 
-测试：`crates/rar/tests/`（`rar5_roundtrip`、`format_assertions`、`edit`、
-`official_interop`、`rar4_*`、`rar13_*`、`cancel_flag`、`quick_open_listing`
+测试：`crates/rar/tests/`（`rar5_roundtrip`、`format_assertions`、`edit`、`official_interop`、`rar4_*`、`rar13_*`、`cancel_flag`、`quick_open_listing`
 等；官方 rar/unrar 由 `SA_OFFICIAL_RAR` / `SA_OFFICIAL_UNRAR` 门控，legacy
-归档由 `.cache/winrar/` 里的官方工具现场生成，见 `support/generate.rs`）；
-`crates/rar-cli/tests/cli_behavior/` 与 `winrar_interop/`（按域拆分 +
-`support`，后者需本机 WinRAR）。怎么跑、耗时与坑见
+归档由 `.cache/winrar/` 里的官方工具现场生成，见
+`support/generate.rs`）；`crates/rar-cli/tests/cli_behavior/` 与
+`winrar_interop/`（按域拆分 + `support`，后者需本机 WinRAR）。怎么跑、耗时与坑见
 [`testing.md`](testing.md)；fuzz 目标见
 [`../fuzz/README.md`](../fuzz/README.md)；CI 见
 [`.github/workflows/CI.yml`](../.github/workflows/CI.yml)。

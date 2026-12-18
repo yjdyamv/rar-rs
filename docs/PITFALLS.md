@@ -3,14 +3,36 @@
 > 最后核对：2026-12-17 @ `9e457a01`；实现细节以源码为准。
 
 本文件是**长期规则**的单一来源：所有「改回去就是 bug」「看着像 bug 其实是设计」
-「与官方有意不同」的结论都收在这里，**一条一行**。这里的每条都由源码或测试钉住
+「与官方有意不同」的结论都收在这里，**一条一行**。每条都由源码或测试钉住
 （括号里是契约）；过程、日期、实测表与被否方案的论证留在 git 历史，本文件不维护
-CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
-契约」段）：库与绑定是同一套设计约束的两个出口，分散到两个文件只会让它们漂移。
+CHANGELOG。
 
-相关：[`../PLAN.md`](../PLAN.md)（下一步与开放议题）·
+**公开 API 的契约也在本文件**（「公开 API 契约」段）：库与绑定是同一套设计约束的
+两个出口，分散到两个文件只会让它们漂移。
+
+相关文档：[`../PLAN.md`](../PLAN.md)（下一步与开放议题）·
 [`ARCHITECTURE.md`](ARCHITECTURE.md)（模块地图与设计不变量）·
 [`CLI.md`](CLI.md)（命令行与退出码）· [`../CONTEXT.md`](../CONTEXT.md)（术语）。
+
+## 目录
+
+| 段落                                                  | 内容                                          |
+| ----------------------------------------------------- | --------------------------------------------- |
+| [字节对齐](#字节对齐与官方逐字节逐字段对拍)           | 与官方逐字节/逐字段对拍的格式、编码与对拍陷阱 |
+| [有意不追平官方](#有意不追平官方)                     | 官方缺陷、有意保留的差异与兼容口径            |
+| [RAR4 读取](#rar4-读取)                               | legacy 读取：目录标记、`lt` 与时间字段        |
+| [RAR5 解码](#rar5-解码)                               | 解码器取证、滤镜记录、队列与形态切换          |
+| [提取与安全](#提取与安全)                             | 路径、链接、覆盖、卷集、截断、只读与加密防护  |
+| [恢复与编辑](#恢复与编辑)                             | 恢复记录、重建、编辑原子性、注释与 SFX        |
+| [整数宽度（32 位目标）](#整数宽度32-位目标)           | i686 收窄规则、契约与 burndown                |
+| [工程与架构](#工程与架构)                             | 分层、选项、错误、MSRV、CI 与发布不变式       |
+| [压缩内核（匹配器与解析器）](#压缩内核匹配器与解析器) | BT4、DP、滤镜与匹配器实测                     |
+| [公开 API 契约（库与绑定）](#公开-api-契约库与绑定)   | 库/N-API 命名、取消、选项、错误与密码         |
+| [解码器与解析器热路径](#解码器与解析器热路径)         | RAR5/legacy 解码、RAR4 solid 搜索与 DP 解析   |
+| [并行抽取与落盘](#并行抽取与落盘)                     | 并行校验/抽取、临时文件、进度与报告           |
+| [绑定、构建与发布](#绑定构建与发布)                   | N-API/WASI 产物、仓库 URL 与 `.d.ts`          |
+| [短表、融合路径与成帧](#短表融合路径与成帧)           | ADR 0011 的短表、预取、融合与成帧实验         |
+| [MT 行索引与 solid 成员](#mt-行索引与-solid-成员)     | MT 行索引、solid 滤镜选择与相关对拍           |
 
 ## 字节对齐（与官方逐字节/逐字段对拍）
 
@@ -171,12 +193,14 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   CRC——按两侧实际字节差触发，不按 `cfg!(windows)` 猜。契约
   `crates/rar/tests/rar4_attributes.rs`（写侧字节、读侧 `st_mode` 低位、`CMT`
   块）与 `the_comment_block_follows_the_writer_host` 钉住两侧。
-- **RAR4 目录标记在头 flags（`0x00e0`），不在
-  attr**：RAR2+（`unp_ver>=20`）的目录把 flags 窗口位全置 7；attr 的 `0x10` 只是
-  DOS 属性，Unix `st_mode` 的低位也会撞上（`0o100664` 的 attr
-  `0x81b4`），拿它判目录会把普通文件当空目录（Debian #1156755，python-rarfile
-  语料）。读侧只在 `unp_ver<20` 时回落 attr；写侧 `add_bytes("name/")` 也必须发
-  `0x00e0`。契约 `rar4_is_directory` / `directory_flag_is_host_independent` /
+- **RAR4 目录标记在头 flags（`0x00e0`），不在 attr**：RAR2+（`unp_ver>=20`）的
+  目录把 flags 窗口位全置 7（`0x00e0`，全 7 即目录）；`file_attr & 0x10` 只是
+  DOS 属性，只在 `unp_ver<20` 时回落。读侧不按 host 分流：Unix `st_mode` 的低位
+  也会撞上 `0x10`（`0o100664` 的 attr `0x81b4`），拿它判目录会把普通文件读成
+  空目录（Debian #1156755，python-rarfile 语料），旧的 host 二选一实现则会把
+  OS/2/Mac 的目录读成 0 字节文件。写侧 `add_bytes("name/")` 也必须发 `0x00e0`。
+  契约 `rar4_is_directory` /
+  `directory_flag_is_host_independent`（覆盖两类宿主与 `unp_ver` 边界） /
   `add_bytes_directory_stamps_the_flags_marker`。
 - **`NOT_CONTENT_INDEXED`（`0x2000`）要保留**：官方只额外保留这一位，offline /
   pinned / unpinned / no-scrub 一律丢弃，不进子集。写、抽取、`lt` 首列的 `I`
@@ -249,6 +273,18 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `apply_filter_encode(..., &mut block.to_vec(), ...)` 多拷贝一遍 64 KiB；x86 的
   `e8_encode` 是原地变换再返回副本，用一块复用的 `scratch` 喂它即可。`-m3 -mt24`
   在 `ntoskrnl` 上 340 → 321 ms、十 DLL 固实语料 1901 → 1842 ms，比率完全不变。
+- **定位器位置以主头块起点为锚，不是 `签名 + 8`**：RAR5 主头的 locator 里 QO/RR
+  偏移相对「主头块起始位置」记数。头加密时 `ENCR` 块夹在签名与主头之间，按
+  `签名 + 8` 写会整整少掉这段长度（150 KB 的 `-hp` 归档差 38
+  B）。症状不是读不出来——顺序扫描兜底让 `x` 正常——而是 WinRAR 的 `r` 顺着
+  locator 找不到 RR，报 `Checksum error in the encrypted file`
+  后仍靠扫描修出文件却以 12 退出。读写两侧都要以主头块起点为基准。
+- **加密成员的 ENCR 记录只带口令校验位（flags = 0x01）**：WinRAR
+  自己写的成员头存的是明文 CRC/哈希。把校验位设成 `0x03`（再叠 `0x02` 的
+  hash-MAC 位）并用 KDF 哈希键去 MAC 存储的 CRC，会让**所有** `-p`/`-hp` 归档在
+  WinRAR 侧解压时报
+  `Checksum error in the encrypted file`，而我们自己的读取路径完全正常——自测发现不了。MAC
+  位只能显式要求（`generate_with_flags`）时用。
 
 ## 有意不追平官方
 
@@ -455,12 +491,10 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 
 ## RAR4 读取
 
-- **目录标志与 host 无关**：RAR2+（`unp_ver>=20`）只看 flags 的窗口位
-  `0x00e0`（全 7 即目录）；`file_attr & 0x10` 只在 `unp_ver<20` 时回落。读侧
-  不按 host 分流：Unix `st_mode` 低位与 DOS 位都可能撞上 `0x10`，拿 attr
-  判目录会把 普通文件（`0o100664`）读成空目录（Debian #1156755），旧的 host
-  二选一实现则会 把 OS/2/Mac 的目录读成 0 字节文件。契约
-  `directory_flag_is_host_independent` 覆盖两类宿主与 `unp_ver` 边界。
+- **目录标志与 host 无关**：规则与契约见上文「字节对齐」的 RAR4 目录标记条目
+  （`unp_ver>=20` 只看 flags `0x00e0`，attr `0x10` 仅在 `unp_ver<20` 回落；旧
+  host 二选一实现会把 OS/2/Mac 目录读成 0 字节文件；契约
+  `directory_flag_is_host_independent` 覆盖两类宿主与 `unp_ver` 边界）。
 - **`lt` 的 `Details:` 对 legacy 容器一律 `RAR 4`**（不论成员 `unp_ver`：`-ma15`
   的 v15 成员也是 `RAR 4`；RAR13 是 `RAR 1.4`、RAR5 是 `RAR 5`）——UnRAR 6.23
   实测。旧代码对 legacy 打 `RAR 1.5`。
@@ -733,15 +767,15 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   并退 2，官方是 `<成员> - checksum error` + `Unexpected end of archive` 退
   3；现在 `read.rs` 的 `packed_read_error` 把 `UnexpectedEof` 换成
   `Format("RAR4: <名字>: packed payload is truncated")`，正好命中 CLI 已有的
-  `checksum_failure` 识别。剩下唯一已知差异：RAR4 归档被削到只剩最后一截 ENDARC
-  头 （实测 n−4 字节）时我们报截断退 1，官方报 `Corrupt header is found` 退 3。
-  `p` 另有一条：成员字节完好但 service 块被截断时，`p` 原先照样输出、退
-  0，官方退 1； 现在 `cmd_print` 也调
+  `checksum_failure` 识别。 `p` 另有一条：成员字节完好但 service 块被截断时，`p`
+  原先照样输出、退 0，官方退 1；现在 `cmd_print` 也调
   `ops::report_truncated_service`，`finish_read` 给出 1。
-  仍存的两处已知差异：RAR4 被削到只剩最后 4 字节（ENDARC 头）时我们退 1、官方退
-  3 `Corrupt header is found`；RAR 1.3/1.4（`-ma13`）的成员数据越过卷尾时我们的
-  `open` 直接失败，`t`/`x` 打 `Bad archive` 退 13，官方按成员报 checksum error
-  退 3 （该格式没有容错目录，`l` 仍能列出、退 0 并打一行诊断）。 回归用例同在
+  仍存的两处已知差异：RAR4 被削到只剩最后 4 字节（ENDARC 头，实测 n−4 字节）时
+  我们报截断退 1、官方退 3 `Corrupt header is found`；RAR
+  1.3/1.4（`-ma13`）的成员
+  数据越过卷尾时我们的 `open` 直接失败，`t`/`x` 打 `Bad archive` 退
+  13，官方按成员报 checksum error 退 3 （该格式没有容错目录，`l` 仍能列出、退 0
+  并打一行诊断）。 回归用例同在
   `crates/rar-cli/tests/cli_behavior/parity_extended.rs`：
   `listing_a_truncated_archive_warns_instead_of_reporting_success`、
   `listing_a_truncated_solid_archive_warns`、
@@ -872,7 +906,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `CRC mismatch in block header`。 创建时每卷的文件头密文按 16
   字节对齐，而头部本身又按成员大小分档预留宽度，
   两个开销都要进卷预算（`header_encrypted_volumes_roundtrip_a_member_wider_than_a_size_tier`
-  用 1.5 MB 成员 + 256 KiB 卷钔住「每卷不超过请求尺寸」，
+  用 1.5 MB 成员 + 256 KiB 卷钉住「每卷不超过请求尺寸」，
   `official_unrar_validates_header_encrypted_volumes_with_wide_headers` 让官方
   UnRAR 解一遍）。
 - **RAR4 `-hp` 编辑**：改名/注释/锁定逐卷重写，`-hp`
@@ -904,7 +938,7 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   UTF-8 打印，所以管道里拿到的字节不同（同一个“中文注释”官方给
   `d6d0cec4d7a2cacd0a`、我们给 `e4b8ade69687e6b3a8e9878a0a`）。ASCII
   注释两边逐字节一致。判定一致性时比较写入的 payload
-  字节与控制台代码页，不要直接拿 `cw` 的管道输出 compared。
+  字节与控制台代码页，不要直接拿 `cw` 的管道输出来比较。
 - **分卷 append（RAR4/RAR5）是整集重打包，不是就地拼最后一卷**：`prepare_append`
   把整个卷集重写到暂存目录（原卷大小 = 除末卷外最小卷长、编号、固实标志、注释、
   逐卷 RR、`.rev` 比例），只留最后一卷的写入流打开，随后普通 `add` 追加；关闭时
@@ -1099,8 +1133,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `cannot update the lock file … because --locked was passed`；而不带 `--locked`
   的本地检查会**静默重写**那把锁——本地绿、CI 红，正是这么发生的。
 - **测试不在主 CI 里跑**：CI 的确定性 smoke 只跑库 `--all-features` 与 CLI
-  `--bins --test cli_behavior`；**生成套件例外**——两个
-  job 都先 `python3 scripts/dev/fetch_winrar.py` 拉官方工具再跑它们（Windows 带
+  `--bins --test cli_behavior`；**生成套件例外**——两个 job 都先
+  `python3 scripts/dev/fetch_winrar.py` 拉官方工具再跑它们（Windows 带
   `SA_REQUIRE_WINRAR=1`，Linux 因 2.90/3.00 无 Linux 版而允许自跳）。JS/WASI
   绑定套件仍是本地闸门。**改行为后本地必须自己跑受影响套件**——0.12.0 曾带着
   过期断言发布。
@@ -1148,8 +1182,8 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   BOM**，工具会原样存； 断言用 `generate::comment_zh_text()`（UTF-8
   文本），不要用注释文件本身的字节。
 - **工具缓存只有一个下载入口**：`scripts/dev/fetch_winrar.py`（Python 3 标准库，
-  Windows/macOS/Linux 同一份），`scripts/dev/wsl/` 不再自带下载器。rarlab 的 Windows
-  包是自解压 PE：**≤5.00 内嵌 RAR4、≥5.50 内嵌 RAR5**，只许用 7-Zip
+  Windows/macOS/Linux 同一份），`scripts/dev/wsl/` 不再自带下载器。rarlab 的
+  Windows 包是自解压 PE：**≤5.00 内嵌 RAR4、≥5.50 内嵌 RAR5**，只许用 7-Zip
   或（新到旧的）缓存 `Rar.exe` 解，**永不执行**——直接跑会启动安装程序；旧
   `Rar.exe` 只认得自己那代的载荷，所以要新版本先装。**Linux 只有 3.93+ 的
   tarball**，2.90/3.00 的配方在 Linux 自跳；且 Linux `rar` 写 `host_os = 3`
@@ -1449,10 +1483,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `ArchiveEditor::apply(EditPlan::set_comment(..))` 或 `set_volume_comment`。
   `EditOp::SetArchiveOrigin` 把 `-ams` 写入变成 plan 项，RAR4 不再静默忽略。
 - **低层 codec 与发现**：`DecodeOptions::new(method, unpacked_size, dictionary)`
-  - `decode(data, DecodeOptions)` 是唯一公开解码入口（`decode_standalone`
-    已删）； `ArchiveFamily` 与 `ArchiveVersion::family()` / `codec()` 同住
-    `version`， `detect::find_archive_start` 返回
-    `ArchiveStart { family, offset }`。
+  `decode(data, DecodeOptions)` 是唯一公开解码入口（`decode_standalone` 已删）；
+  `ArchiveFamily` 与 `ArchiveVersion::family()` / `codec()` 同住 `version`，
+  `detect::find_archive_start` 返回 `ArchiveStart { family, offset }`。
 - **错误类别必须一路传到消费者**：库的 `ErrorCode`（19
   类）是稳定分类，**不许**在某一层被压成"参数错/一般失败"两个桶——CLI 用它映射 11
   个退出码，绑定用它填 `RarError.rarCode`。napi-rs 只能经 `napi_create_error`
@@ -1497,6 +1530,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   逐成员基线留在 tracker 里，于是复用同一 options 值的两轮各自从 0 走到自己的
   `total`。同理，`bytes_total` 是**本轮将写的成员**之和：按 id
   抽取 时是被选中的那些，否则过滤抽取永远走不到 100%。
+
+## 解码器与解析器热路径
+
 - **RAR5
   解码热路径的四个不变量**：解码速度靠四处结构，改动前先想清楚谁在付钱——①`BitReader`
   是**移位寄存器**（`u64` 里高位是未消费比特，一次 8 字节大端装载能填进 7
@@ -1643,6 +1679,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   流 FNV 全等，`benches/ratiocheck.rs` 的 hash 列）， DP 阶段 −9.4%（wordtext
   m3）/ −9.6%（m5），端到端 wordtext m3 −8%、xml −6.4%、 dll-like −6.3%、x86syn
   −3.0%、text −1.4%、mixed/random 持平。
+
+## 并行抽取与落盘
+
 - **并行提取必须给逐成员语义让路**：开了进度回调、或策略不是 `Abort` 时，
   `extract_all_parallel` 一律返回 `None`
   退回串行——它先把所有成员解码完，"在第一个失败处停下"根本无法实现，与其猜不如让路。改这些条件前先想清楚顺序语义。
@@ -1660,9 +1699,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   ——不要让多个线程共享 `Engine`；RAR4 反过来：工作线程各自 `File::open` 卷 0，
   由 `decode_member_bytes` 按 chunk 打开后续卷，所以分卷/跨卷成员也能并行，且
   不需要预读负载。一个成员一份缓冲，哈希算完就丢，峰值内存是"RAR5 全部 packed
-  - 每线程一个解压缓冲"。错误按目录顺序汇总，`Cancelled` 仍然整体返回。门槛改 成
-    64 MiB 时 87 MB 的 DLL 档就不会走并行，`t` 从 205 ms 退回 ~330 ms——这是
-    故意调的，不要为了提高命中率去动内存预算。
+  每线程一个解压缓冲"。错误按目录顺序汇总，`Cancelled` 仍然整体返回。门槛改 成
+  64 MiB 时 87 MB 的 DLL 档就不会走并行，`t` 从 205 ms 退回 ~330 ms——这是
+  故意调的，不要为了提高命中率去动内存预算。
 - **整档 `x` 的并行路径是解码/落盘流水线**：工作线程解码后经**有界**
   `sync_channel` 交给主线程，主线程仍按目录顺序执行 `resolve_member_target` →
   `materialize_member_file` → `finish_member`，所以 `-o-`/`-or`/`-kb`/覆盖提示的
@@ -1743,6 +1782,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   `Clone` （共享回调槽），`PartialEq`
   是手写的——**比较时忽略进度/取消/卷提示句柄**， `same_policy_as()`
   是同一语义的显式写法。所有报告类型都带 `#[non_exhaustive]`。
+
+## 绑定、构建与发布
+
 - **生成物与手写物必须分名，别和生成器抢文件名**：`napi build --platform --js binding.js --dts binding.d.ts`
   决定生成物叫 `binding.*`；**手写入口是 `rar-rs.js`（错误再水化）+
   `rar-rs.d.ts`（公开类型）+ `wasi-path-map.cjs`**，它们必须跟踪、不能出现在
@@ -1776,6 +1818,9 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
 - **`.d.ts` 必须被编译**：`npm run typecheck`（`tsc --noEmit` 加
   `__test__/types.test-d.ts` 的编译期断言）是它的闸门，CI 在 build 之后运行。
   挡住的是：公开面里声明了实现没有的东西。
+
+## 短表、融合路径与成帧
+
 - **跳过位置要配「为每个位置都填」的短表**：照官方主循环实现「按匹配长度跳」后，我们拿到
   −37 % 时间，代价是 +2.9 pp 体积（44.82 % vs 41.89 %）；官方只付 0.4
   pp，因为它的 1/2/4
@@ -1919,15 +1964,3 @@ CHANGELOG。**公开 API 的契约也在本文件**（末尾「公开 API
   362–386 vs 基线同批次 374–460）。代价 DP 会用"短而近"换"长而远"，
   砍掉远候选等于砍掉它的选择空间。要照搬官方行为，得连解析形态一起换（见 ADR
   0012 的两段式），不能只搬退出条件。
-- **定位器位置以主头块起点为锚，不是 `签名 + 8`**：RAR5 主头的 locator 里 QO/RR
-  偏移相对「主头块起始位置」记数。头加密时 `ENCR` 块夹在签名与主头之间，按
-  `签名 + 8` 写会整整少掉这段长度（150 KB 的 `-hp` 归档差 38
-  B）。症状不是读不出来——顺序扫描兜底让 `x` 正常——而是 WinRAR 的 `r` 顺着
-  locator 找不到 RR，报 `Checksum error in the encrypted file`
-  后仍靠扫描修出文件却以 12 退出。读写两侧都要以主头块起点为基准。
-- **加密成员的 ENCR 记录只带口令校验位（flags = 0x01）**：WinRAR
-  自己写的成员头存的是明文 CRC/哈希。把校验位设成 `0x03`（再叠 `0x02` 的
-  hash-MAC 位）并用 KDF 哈希键去 MAC 存储的 CRC，会让**所有** `-p`/`-hp` 归档在
-  WinRAR 侧解压时报
-  `Checksum error in the encrypted file`，而我们自己的读取路径完全正常——自测发现不了。MAC
-  位只能显式要求（`generate_with_flags`）时用。

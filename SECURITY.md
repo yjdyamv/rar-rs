@@ -2,9 +2,10 @@
 
 ## Supported versions
 
-Security fixes target the latest released version and the current `main` branch.
-Older releases are not maintained separately unless a release note says
-otherwise.
+- **Latest release and `main`** — security fixes target the latest released
+  version and the current `main` branch.
+- **Older releases** — not maintained separately unless a release note says
+  otherwise.
 
 ## Reporting a vulnerability
 
@@ -29,10 +30,12 @@ potentially sensitive. Remove unrelated personal data before sharing samples.
 
 ## Scope and disclosure
 
-Parser and decoder robustness, extraction path safety, resource limits,
-cryptographic handling, archive rewrite integrity, CLI destructive operations,
-and native/WASI binding boundaries are in scope. Reports about the proprietary
-RAR/WinRAR products should be sent to their vendor instead.
+**In scope:** parser and decoder robustness, extraction path safety, resource
+limits, cryptographic handling, archive rewrite integrity, CLI destructive
+operations, and native/WASI binding boundaries.
+
+**Out of scope:** reports about the proprietary RAR/WinRAR products should be
+sent to their vendor instead.
 
 Maintainers will coordinate validation, remediation, release timing, and public
 disclosure with the reporter. No fixed response-time SLA is currently offered.

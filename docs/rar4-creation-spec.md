@@ -21,13 +21,15 @@ rar-rs 支持创建 RAR 1.5 / 2.x / 3.x-4.x（unp_ver
 | 多文件并行 batch                                                                                                     | ✅   |
 | solid 链 PPMd 模型延续（0x87 头）                                                                                    | ✅   |
 
-> PPMd 不是独立开关：`-m0` = STORE（WinRAR 定义）；PPMd 由 RAR29 编码器在
-> `-m4`/`-m5`（非 solid）按候选竞争，solid 链内作为与 LZ 并行的模型链、赢者推进
-> （见 `codec/legacy/rar29/encoder/`）。方法字节仍按 `-m`
-> 级写（`0x30+m`），块内首个标志位指示 PPMd。**续模型**：首个 PPMd
-> 成员发新模型头（0xA7），其后连续的 PPMd
-> 成员发续模型头（0x87）并共享模型，中间夹 LZ 成员则回到新模型；官方 6.23 与
-> 7.23 都能解出。**6.23 的 RAR4 写入器不产 PPMd，所以写入侧没有官方参考。**
+**PPMd 说明。**
+
+- 不是独立开关：`-m0` = STORE（WinRAR 定义）；PPMd 由 RAR29 编码器在
+  `-m4`/`-m5`（非 solid）按候选竞争，solid 链内作为与 LZ
+  并行的模型链、赢者推进（见 `codec/legacy/rar29/encoder/`）。
+- 方法字节仍按 `-m` 级写（`0x30+m`），块内首个标志位指示 PPMd。
+- **续模型**：首个 PPMd 成员发新模型头（0xA7），其后连续的 PPMd
+  成员发续模型头（0x87）并共享模型，中间夹 LZ 成员则回到新模型；官方 6.23 与
+  7.23 都能解出。**6.23 的 RAR4 写入器不产 PPMd，所以写入侧没有官方参考。**
 
 **Recovery volumes（`.rev`）** 两种布局均已支持；格式细节见
 [`../CONTEXT.md`](../CONTEXT.md) 的「Recovery volumes」条目。
@@ -42,11 +44,14 @@ rar-rs 支持创建 RAR 1.5 / 2.x / 3.x-4.x（unp_ver
 
 ## 验证
 
-端到端由测试锁定，不在此重述过程：`rar4_create.rs`（roundtrip、加密、多卷、solid、
-各级别、边界）、`winrar_interop/rar4_create.rs` 的
-`we_create_rar4_*`（m3/m5、solid PPMd、Delta、`-p`、`-hp`、`-rr` 双字节校验）与
-`cli_behavior/legacy.rs` 的 `cli_ma4_*`。耗时与跑法见
-[`testing.md`](testing.md)。
+端到端由测试锁定，不在此重述过程：
+
+- `rar4_create.rs`（roundtrip、加密、多卷、solid、各级别、边界）
+- `winrar_interop/rar4_create.rs` 的 `we_create_rar4_*`（m3/m5、solid
+  PPMd、Delta、`-p`、`-hp`、`-rr` 双字节校验）
+- `cli_behavior/legacy.rs` 的 `cli_ma4_*`
+
+耗时与跑法见 [`testing.md`](testing.md)。
 
 ## 架构设计
 
@@ -80,12 +85,12 @@ ArchiveWriter::close()
 [2B head_crc16] [1B head_type] [2B flags] [2B head_size] [body...]
 ```
 
-- solid 链**绝不落 STORE**（RAR29）：不可压或空成员照写压缩 method（packed 甚至
-  更大），目录的 method 写 `0x30`（无数据）但 flags 的窗口位写
+- solid 链**绝不落 STORE**（RAR29）：不可压或空成员照写压缩 method（packed
+  甚至更大），目录的 method 写 `0x30`（无数据）但 flags 的窗口位写
   `7`（`0x00e0`，目录标记），同样带 `FHD_SOLID`；链首之后每个成员都带
   `FHD_SOLID`（官方 6.23 `-ma4 -s` 实测；对拍见
-  `create_rar4_solid_never_stores_or_breaks`）。RAR 2.x/1.5 仍保留 STORE 短路
-  （0x33 之外的旧格式，另见
+  `create_rar4_solid_never_stores_or_breaks`）。RAR 2.x/1.5 仍保留 STORE
+  短路（0x33 之外的旧格式，另见
   `rar4_solid_store_fallback`）。这条曾是我们相对官方的 ratio 差异，2026-11-22
   已对齐。
 - CRC16：标准 CRC-32 截断为 16 位，存储在块的前 2 字节
@@ -97,7 +102,7 @@ ArchiveWriter::close()
 - head_size：包含 CRC + type + flags + size 自身的总头大小
 - ENDARC（0x7b）：单卷归档 7 字节（flags `0x4000`、head_size
   `0x0007`）；**多卷集**每卷 20 字节（flags
-  `0x400e | 0x0001`（非末卷）、head_size `0x0014`、 ENDARC 之前**整卷字节**的
+  `0x400e | 0x0001`（非末卷）、head_size `0x0014`、ENDARC 之前**整卷字节**的
   CRC-32、从 0 起的卷号、7 个零字节）。多卷集用零填充 `.partNN.rar`
   命名并给主头置 `MHD_NEWNUMBERING`（`-vn` 回旧式 `.rar`/`.rNN` 且不置该位）；20
   字节形式的零尾正是 `.rev` 选 trailer 布局的判据
@@ -125,8 +130,8 @@ ArchiveWriter::close()
 ```
 
 `4` 只属于 Mac OS 9 及更早（HFS 的 type/creator 时代）。macOS X 起是 Unix，所以
-macOS 和 FreeBSD 都写 `3`；官方的 macOS/FreeBSD 版是与 Linux 同一套 POSIX 代码，
-不写 `4`，写侧只有 `Windows→2` 与 `其余→3` 两种。
+macOS 和 FreeBSD 都写 `3`；官方的 macOS/FreeBSD 版是与 Linux 同一套 POSIX
+代码，不写 `4`，写侧只有 `Windows→2` 与 `其余→3` 两种。
 
 ### 编码器接口
 
@@ -141,25 +146,26 @@ FILE_HEAD，只含压缩数据流）。写管线负责：
 3. 构造 FILE_HEAD（含 packed_size、unpacked_size、CRC32）
 4. 写入 [FILE_HEAD + encrypted_data]
 
-RAR2 成员是**LZ 块序列**：块以主表符号 269（end-of-block）结束，下一块重新读
-表；块之间**位连续**（无字节对齐），因此整个成员是一条位流。整成员单遍编码器（<
+**RAR2 块序列。** RAR2 成员是**LZ 块序列**：块以主表符号
+269（end-of-block）结束，下一块重新读表；块之间**位连续**（无字节对齐），因此整个成员是一条位流。整成员单遍编码器（<
 64 MiB 的缓冲路径）只写一块；≥ `STREAM_COMPRESS_THRESHOLD` 的大成员由
-`codec/legacy/rar20/encoder.rs::encode_member_windowed_streaming` 每 64 KiB 写
-一块（有界内存），块间用 `ParseState` 续传 `old_offsets`/last-match——解码端
-这两个寄存器本来就不随块边界重置，所以与单块路径压缩率一致。因此**大成员产物
-与单块路径不同**（多块/多表），两者都被官方 UnRAR 7.23 接受。
+`codec/legacy/rar20/encoder.rs::encode_member_windowed_streaming` 每 64 KiB
+写一块（有界内存），块间用 `ParseState` 续传
+`old_offsets`/last-match——解码端这两个寄存器本来就不随块边界重置，所以与单块路径压缩率一致。因此**大成员产物与单块路径不同**（多块/多表），两者都被官方
+UnRAR 7.23 接受。
 
-`parallel` 下 ≥4 MiB 的成员（含 solid，每块 2 MiB）改走
-`codec/legacy/rar20/encoder.rs::encode_member_blocks`： 每块独立分析（每块 fresh
-`ParseState`，块窗口取 `history ++ input[..块首]` 的末尾）、
-建表与写块按块序串行，块分析在压缩池上并行；产物与串行块循环逐字节相同 （契约
-`block_mt_matches_sequential`）。v15 是单连续自适应流、无块边界，保持 单线程。
+**并行。** `parallel` 下 ≥4 MiB 的成员（含 solid，每块 2 MiB）改走
+`codec/legacy/rar20/encoder.rs::encode_member_blocks`：每块独立分析（每块 fresh
+`ParseState`，块窗口取 `history ++ input[..块首]`
+的末尾）、建表与写块按块序串行，块分析在压缩池上并行；产物与串行块循环逐字节相同（契约
+`block_mt_matches_sequential`）。v15 是单连续自适应流、无块边界，保持单线程。
 
-≥ 64 MiB 的成员统一走 spill 流式：v29 = LZ 流式引擎、v20 = 上面的窗口多块、 v15
-与 RAR13 = `Unpack15Encoder::encode_member_streaming`（v15 本来是整成员单遍
-自适应流，现改为增量：滚动窗口 ≤ 32 KiB + 一个读取块 + ≤ 259 B 前视，自适应表与
-flag 分组跨块续用，产物与整成员编码**逐字节相同**）；加密由范围发射器
-（`format/rar4/write/cbc.rs`）分代产生，所以大成员（含 `-p`）不再整块进内存。
+**大成员流式。** ≥ 64 MiB 的成员统一走 spill 流式：v29 = LZ 流式引擎、v20 =
+上面的窗口多块、v15 与 RAR13 = `Unpack15Encoder::encode_member_streaming`（v15
+本来是整成员单遍自适应流，现改为增量：滚动窗口 ≤ 32 KiB + 一个读取块 + ≤ 259 B
+前视，自适应表与 flag
+分组跨块续用，产物与整成员编码**逐字节相同**）；加密由范围发射器（`format/rar4/write/cbc.rs`）分代产生，所以大成员（含
+`-p`）不再整块进内存。
 
 ### 多卷切分
 
@@ -172,21 +178,22 @@ extra；每卷开头写 MAIN_HEAD。
 RAR4
 成员级加密（-p）按代分派（`format/rar4/write/encode.rs::rar4_member_encrypt`）：
 
-- **v29（RAR3/4，`crypto/rar4.rs`）**：每成员 8 字节随机 salt；密钥/IV 由 SHA-1
-  链式 KDF（`HASH_ROUNDS = 0x40000`）从口令 + salt 派生（AES-128-CBC，非
-  PBKDF2）；加密范围为 FILE_HEAD 中 `packed_size` 之后的头字段 +
-  数据区，未加密字段保持明文。
-- **v20（RAR2.x）**：块密码，16 字节对齐，无 salt。
-- **v15（RAR1.5）**：流式 XOR 密码，无 salt、无 padding。
+| 代                                  | 加密细节                                                                                                                                                                                                    |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **v29（RAR3/4，`crypto/rar4.rs`）** | 每成员 8 字节随机 salt；密钥/IV 由 SHA-1 链式 KDF（`HASH_ROUNDS = 0x40000`）从口令 + salt 派生（AES-128-CBC，非 PBKDF2）；加密范围为 FILE_HEAD 中 `packed_size` 之后的头字段 + 数据区，未加密字段保持明文。 |
+| **v20（RAR2.x）**                   | 块密码，16 字节对齐，无 salt。                                                                                                                                                                              |
+| **v15（RAR1.5）**                   | 流式 XOR 密码，无 salt、无 padding。                                                                                                                                                                        |
 
-仅 v29 置 `FHD_SALT`；v15/v20 只置 `FHD_PASSWORD`。`-hp` 头加密与成员版本无关，
-读写两侧统一 AES-128（`Rar30Cipher`），只加密头（每块 `[8B salt][密文]`）。
+仅 v29 置 `FHD_SALT`；v15/v20 只置 `FHD_PASSWORD`。`-hp`
+头加密与成员版本无关，读写两侧统一 AES-128（`Rar30Cipher`），只加密头（每块
+`[8B salt][密文]`）。
 
-大成员的流式发射用 `format/rar4/write/cbc.rs` 的**范围密码发射器**：
-`Rar4BlockRangeEmitter<C>`（v29/v20，按 16 字节分组、末块零填充、跨范围 carry）
-与 `Rar15RangeEmitter`（推进 XOR keystream，新增 `Rar15Cipher::skip`），接口是
-`Rar4RangeEmitter::emit_to(reader, plain_len, start, end, out)`，
-供单卷与分卷共用，因此 `-p` 不再迫使整个成员进内存。
+大成员的流式发射用 `format/rar4/write/cbc.rs`
+的**范围密码发射器**：`Rar4BlockRangeEmitter<C>`（v29/v20，按 16
+字节分组、末块零填充、跨范围 carry）与 `Rar15RangeEmitter`（推进 XOR
+keystream，新增 `Rar15Cipher::skip`），接口是
+`Rar4RangeEmitter::emit_to(reader, plain_len, start, end, out)`，供单卷与分卷共用，因此
+`-p` 不再迫使整个成员进内存。
 
 ### CLI 集成
 
@@ -211,17 +218,17 @@ rar a -ma4 -v1m archive.rar file1 file2
 在 `crates/rar-cli/src/bin/rar/{args,create}.rs` 中：
 
 - `archive_version()` 解析 `"4"` → `ArchiveVersion::V29`（旧
-  `archive_format_force_v70()`， 2026-09 收敛为单一版本表）
+  `archive_format_force_v70()`，2026-09 收敛为单一版本表）
 - `CreateOptions` 的 `compression` 字段类型为 `ArchiveVersion`（`"4"` →
   `V29`，字段原名 `format_version`，2026-09 与 `WriterOptions::compression`
   统一）
 - RAR4 不兼容的选项（quick_open、blake2、owner/streams、RAR5/RAR7 字典日志）在
   `-ma4` 时报错；`-md` 改为设置 RAR4 固定宽度窗口（64 KiB–4
-  MiB，按成员集需要封顶， 官方 `-md` 只降不升）；内联
+  MiB，按成员集需要封顶，官方 `-md` 只降不升）；内联
   RR（`-rr`）、头加密（`-hp`）与 `.rev`
   恢复卷（`-rv`/`rv`/`rc`，2026-09）**已支持**
 
 ## 测试策略
 
 测试布局与跑法归 [`testing.md`](testing.md)：RAR4 创建端的
-roundtrip、加密、多卷、 solid 与官方 WinRAR 6.23 对拍都在那里索引。
+roundtrip、加密、多卷、solid 与官方 WinRAR 6.23 对拍都在那里索引。

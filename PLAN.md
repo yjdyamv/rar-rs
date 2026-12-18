@@ -6,8 +6,27 @@
 [`docs/PITFALLS.md`](docs/PITFALLS.md)；模块地图与设计不变量在
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)；术语在
 [`CONTEXT.md`](CONTEXT.md)；命令行与退出码在
-[`docs/CLI.md`](docs/CLI.md)。**过程与逐批验证记录在 git 历史** （按主题
+[`docs/CLI.md`](docs/CLI.md)。**过程与逐批验证记录在 git 历史**（按主题
 `git log -- <path>`，按结论 `git log -S<string>`），本文件不维护 CHANGELOG。
+
+## 状态速览
+
+状态标记：`[x]` =
+已完成/已结案并保留结论；「有意不做」「已否决方向」「一致拒绝」=
+已拒绝；「暂缓」= 等决策；无标记待办 = 无。
+
+| 类别             | 当前状态                                        |
+| ---------------- | ----------------------------------------------- |
+| 待办（未完成项） | 无；性能 issue 09、04 均已结案，见「待办总览」  |
+| 已知差异         | 3 项均标 `[x]`（已实现/已量化，结论留档）       |
+| 性能             | 已结案，结论留档（含「已否决方向」表）          |
+| 功能缺口         | 2 项均标 `[x]` 实现，按需、不阻塞发布；结论留档 |
+| 有意不做         | 设计决定，别当缺口修（已拒绝）                  |
+| 暂缓             | STORE 成员竞态：等决策，不自行推进              |
+| 已完成           | 发布记录（`0.15.1`–`0.22.1` 等）                |
+| 开放议题         | 无（上一轮已关闭并入「已对齐」）                |
+| 一致拒绝         | 官方拒绝而我们支持的判决，别"修"（已决）        |
+| 已对齐           | 留存结论，防回归（历史结论）                    |
 
 ## 现状
 
@@ -22,18 +41,18 @@
 - **老容器族读取（RAR 1.3–4.x）**：三代解码器（RAR29/20/15）+ PPMd + 五大标准 VM
   过滤器 + 通用 RARVM 解释器，solid 链、分卷、`-hp`、各代数据解密。
 - **RAR4 创建全能力**：LZSS m1–m5 + PPMd + 六大标准 VM 过滤器 + `-hp` + 多卷 +
-  solid （链内亦应用 VM 过滤器与 PPMd 模型延续，且**绝不落
-  STORE**：不可压/空成员 照写压缩 method、目录亦带
-  `FHD_SOLID`，链首之后每个成员都续链，2026-11-22 对齐 官方 6.23）+ 并行 batch +
+  solid（链内亦应用 VM 过滤器与 PPMd 模型延续，且**绝不落
+  STORE**：不可压/空成员照写压缩 method、目录亦带
+  `FHD_SOLID`，链首之后每个成员都续链，2026-11-22 对齐官方 6.23）+ 并行 batch +
   单大成员块级 MT（v29 与 v20，字节同等）+ NEWSUB 恢复记录。能力表见
   [`docs/rar4-creation-spec.md`](docs/rar4-creation-spec.md)。
 - **RAR 1.3 / 1.4 / 1.5 / 2.x 创建**：`-ma13` / `-ma14` / `-ma15` / `-ma2`，含
-  solid、 `-p` / `-hp`、旧命名分卷、归档注释（`-ma15`/`-ma2` 把注释嵌进主头， 与
-  1.5/2.x 读取器同构，2.90 可原样读回；这类归档的注释只能创建时写，
-  编辑一律拒绝）。
+  solid、`-p` / `-hp`、旧命名分卷、归档注释（`-ma15`/`-ma2` 把注释嵌进主头，与
+  1.5/2.x 读取器同构，2.90
+  可原样读回；这类归档的注释只能创建时写，编辑一律拒绝）。
 - **RAR4 编辑全补**（ADR 0005）：头/块级操作 + 非 solid 块拷贝 + solid 整档
-  repack； `-hp` 与分卷（`rn`/`ch`/`k`/注释/`d` 整集重打包）均已支持；
-  PROTECT_HEAD（0x78）与 stored 成员混代的边角也已解除。
+  repack；`-hp` 与分卷（`rn`/`ch`/`k`/注释/`d`
+  整集重打包）均已支持；PROTECT_HEAD（0x78）与 stored 成员混代的边角也已解除。
 - **命令面**：官方 `rar` 全部命令（含 `rv` 补恢复卷、`lb/lt/vb/vt`
   列表变体）；官方 7.30 新增的 `la`/`va`/`lba`/`vba` 与服务块列表已接；`i`
   成员内容搜索（裸 `i` = 空标记命中全部、`ic`/`ih`/`it` 限定、`info`
@@ -47,18 +66,19 @@
   对缺失档建档、损坏/截断/缺卷诊断与退出码、SFX 裸模块识别（无覆盖 = 用法、退
   0）。
 - **成员顺序与目录形状对齐官方**：solid 归档按官方的分组规则排序（扩展名 →
-  基本名 → 大小 → 全名，目录条目排最后且深度降序），`update`/`freshen` 追加的
-  成员同样排序（`-m0`/`-ds` 保持收集顺序），目录成员不带尾分隔符（RAR5
-  `FILE_FLAG_DIRECTORY`、RAR4 `0x10`），`rarfiles.lst` 的优先级与子集规则照抄。
-  契约见 [`docs/PITFALLS.md`](docs/PITFALLS.md)「solid 成员的顺序」。
-- **solid 共享窗口按全批最大成员定档**（2026-11-21）：RAR5 solid 链的字典取
-  **全批最大成员**的 2× 档（`add_batch` 记 `CompressionSettings::dict_basis`，
-  `solid_dict_params` 据此建链首字典），与 WinRAR 一致（实测官方 2×600 KiB
-  的两个成员挑 `-md=2m` 而非请求的 32m，故是「最大成员」而非「首个成员」也不是
-  「总量」）；链内每个成员都声明链首字典（读者只按链首建一个窗口）。此前链首取
-  写完的**首个**成员，8 个 System32 DLL 的 `-s -md32m` 因此被压成 8m。实测 87 MB
-  语料 `-m3 -s -mt1` 38,681,741 → 37,761,273 B（−2.4%，且优于官方固实的
-  37,222,347 与自己的非固实 37,518,912）。回归
+  基本名 → 大小 → 全名，目录条目排最后且深度降序），`update`/`freshen`
+  追加的成员同样排序（`-m0`/`-ds` 保持收集顺序），目录成员不带尾分隔符（RAR5
+  `FILE_FLAG_DIRECTORY`、RAR4 `0x10`），`rarfiles.lst`
+  的优先级与子集规则照抄。契约见 [`docs/PITFALLS.md`](docs/PITFALLS.md)「solid
+  成员的顺序」。
+- **solid 共享窗口按全批最大成员定档**（2026-11-21）：RAR5 solid
+  链的字典取**全批最大成员**的 2× 档（`add_batch` 记
+  `CompressionSettings::dict_basis`，`solid_dict_params` 据此建链首字典），与
+  WinRAR 一致（实测官方 2×600 KiB 的两个成员挑 `-md=2m` 而非请求的
+  32m，故是「最大成员」而非「首个成员」也不是「总量」）；链内每个成员都声明链首字典（读者只按链首建一个窗口）。此前链首取写完的**首个**成员，8
+  个 System32 DLL 的 `-s -md32m` 因此被压成 8m。实测 87 MB 语料 `-m3 -s -mt1`
+  38,681,741 → 37,761,273 B（−2.4%，且优于官方固实的 37,222,347 与自己的非固实
+  37,518,912）。回归
   `rar5_roundtrip::solid_multivolume_roundtrips_with_exact_volumes`。
 - **对外两组 API**：Rust 库是角色门面（`ArchiveReader` / `ArchiveWriter` /
   `ArchiveEditor`）；Node 绑定（`crates/rar-napi`）**手写入口 `rar-rs.js` +
@@ -71,63 +91,67 @@
   移除（0.17 起它已是空开关：真正的 SIMD 路径只按 `cfg(target_arch)`
   编译），分支上还用 `--features simd` 的构建会直接失败。
 - **工程**：workspace 三 crate（`rar-cli` 产出 `rar`/`unrar`/`rar-sfx`
-  三个二进制）；CI 做 actionlint（workflow 文件本身）+ shellcheck
-  （`scripts/**/*.sh`）/ fmt / 路径分隔符守卫 / clippy `-D warnings` 与 rar-rs
-  各 feature 组合 / wasm 目标 `cargo check` / 确定性测试 smoke / 版本一致性 /
-  cargo deny / rustdoc / 声明的 MSRV（`rust-version = 1.95`， 用 1.95 真跑
-  `cargo check`），绑定侧的类型闸门 `tsc --noEmit` 在 build
+  三个二进制）；CI 做 actionlint（workflow 文件本身）+
+  shellcheck（`scripts/**/*.sh`）/ fmt / 路径分隔符守卫 / clippy `-D warnings`
+  与 rar-rs 各 feature 组合 / wasm 目标 `cargo check` / 确定性测试 smoke /
+  版本一致性 / cargo deny / rustdoc / 声明的 MSRV（`rust-version = 1.95`，用
+  1.95 真跑 `cargo check`），绑定侧的类型闸门 `tsc --noEmit` 在 build
   矩阵里跑一次（`test-napi` job 另在每次 push 上构建 debug addon、跑
   `__test__.mjs` 与 `tsc`）；另有两条 Windows job（`check-windows` = clippy
   全目标，`test-windows` = WinRAR 开关契约 + 绑定单元测试），cargo deny
   每周定时重跑一次以接住新的 RustSec 公告；七目标 fuzz；取消钩子；QO
-  快路径；流式修复； 零填充分卷。**发布路径不再只在打 tag
+  快路径；流式修复；零填充分卷。**发布路径不再只在打 tag
   时才第一次执行**：资产收集与 release notes 已抽成
-  `scripts/ci/release/collect-release-assets.sh` / `scripts/ci/release/release-notes.sh` 并由
-  `scripts/ci/release/test-release-scripts.sh` 用 fixture 在每次 push 上验证（addon /
-  WASI 清单、跨 target 生成的 loader 一致性、license 扁平化碰撞、notes
-  分组与上一个 tag 的取法）；`build` 的 9 条矩阵移入
-  `scripts/ci/release/build-matrix.js`，PR 只跑其中 1 条（带 `tsc` 类型闸门），每周
-  定时跑满 9 条 + wasi bundle。job 图、每个 job 允许证明什么、成本与取舍见
-  `docs/ci.md`。
+  `scripts/ci/release/collect-release-assets.sh` /
+  `scripts/ci/release/release-notes.sh` 并由
+  `scripts/ci/release/test-release-scripts.sh` 用 fixture 在每次 push
+  上验证（addon / WASI 清单、跨 target 生成的 loader 一致性、license
+  扁平化碰撞、notes 分组与上一个 tag 的取法）；`build` 的 9 条矩阵移入
+  `scripts/ci/release/build-matrix.js`，PR 只跑其中 1 条（带 `tsc`
+  类型闸门），每周定时跑满 9 条 + wasi bundle。job 图、每个 job
+  允许证明什么、成本与取舍见 `docs/ci.md`。
 - **格式对拍**：`crates/rar/tests/format_parity.rs` 把同一批载荷分别喂给我们的
-  writer 与官方 `Rar.exe`，逐块逐字段比对（自带 RAR4/RAR5 头解析器，不依赖库内
-  解析代码）：STORE 档要求整档逐字节相同（RAR5 / RAR4 / RAR2 三族），压缩档只放
-  过 pack 长度与覆盖它的校验和；另有 locator、QO、solid 链、RAR2 无 ENDARC
-  的专项 契约。分卷同样要求逐卷逐字节相同（RAR5 store、RAR4 新旧两套卷名、RAR2
-  两套卷名）； 加密成员只放过密文与 KDF 盐。`.rev` 由 `rar-cli`
-  侧对拍：同一份逐字节相同的 数据卷喂给两边的 `rv3`，产出的 `.rev`
-  必须逐字节相同，且两边 `rc` 都能补回
-  被删的中间卷（`rar5_recovery_volumes_match_winrar_byte_for_byte`）。
-  恢复记录 + 分卷（`-rr` + `-v`）只能字段级对拍：官方每卷预留并把剩余空间补零，
-  我方不补（`recovery_records_repeat_in_every_volume`）。
-- **主头 locator 与 QO 默认形态已对齐**：locator 偏移字段宽度按**输入总大小**
-  分档（CLI 把文件大小求和后交给 `WriterOptions::estimated_size`），默认 QO
-  按官方自动阀值（成员数据块 > 4096 字节）写，没挣到记录的卷仍预留 locator
-  （偏移 0），`-qo-` 才整条不写。契约
+  writer 与官方 `Rar.exe`，逐块逐字段比对（自带 RAR4/RAR5
+  头解析器，不依赖库内解析代码）：STORE 档要求整档逐字节相同（RAR5 / RAR4 / RAR2
+  三族），压缩档只放过 pack 长度与覆盖它的校验和；另有 locator、QO、solid
+  链、RAR2 无 ENDARC 的专项契约。分卷同样要求逐卷逐字节相同（RAR5 store、RAR4
+  新旧两套卷名、RAR2 两套卷名）；加密成员只放过密文与 KDF 盐。`.rev` 由
+  `rar-cli` 侧对拍：同一份逐字节相同的数据卷喂给两边的 `rv3`，产出的 `.rev`
+  必须逐字节相同，且两边 `rc`
+  都能补回被删的中间卷（`rar5_recovery_volumes_match_winrar_byte_for_byte`）。恢复记录 +
+  分卷（`-rr` +
+  `-v`）只能字段级对拍：官方每卷预留并把剩余空间补零，我方不补（`recovery_records_repeat_in_every_volume`）。
+- **主头 locator 与 QO 默认形态已对齐**：locator
+  偏移字段宽度按**输入总大小**分档（CLI 把文件大小求和后交给
+  `WriterOptions::estimated_size`），默认 QO 按官方自动阀值（成员数据块 > 4096
+  字节）写，没挣到记录的卷仍预留 locator（偏移 0），`-qo-` 才整条不写。契约
   `locator_width_follows_official_size_tiers` /
   `quick_open_automatic_matches_official`。
-- **测试归档零提交**：legacy 套件（RAR 1.3–4.x、`.rev`、VM 过滤器、恢复记录）
-  全部由 `.cache/winrar/` 的官方 `Rar.exe`
+- **测试归档零提交**：legacy 套件（RAR 1.3–4.x、`.rev`、VM
+  过滤器、恢复记录）全部由 `.cache/winrar/` 的官方 `Rar.exe`
   现场生成（`tests/support/generate.rs` + `corpus.rs`），RAR 1.3/1.4 与
   v26/v36/v70 用我们自己的 writer 或改 `unp_ver` 字节；`tests/data/`
-  只留两份原始载荷。代价：没有 tool cache 的机器上这些套件 打 `SKIP:`
+  只留两份原始载荷。代价：没有 tool cache 的机器上这些套件打 `SKIP:`
   跳过（本地闸门覆盖，CI smoke 不覆盖）。
 
 ## 下一步
 
+> 状态说明：以下 `[x]` 项均已完成/已结案并留存结论；未标 `[x]`
+> 的「有意不做」「暂缓」不是待办。
+
 ### 待办总览（未完成项）
 
 - **性能**：无未完成项——issue 09（DLL 单线程解析）与 issue
-  04（窗口级不可压缩跳过） 均于 2026-12-05 结案，结论见上面「性能」段与
-  [`docs/PITFALLS.md`](docs/PITFALLS.md) 「压缩内核」段。
+  04（窗口级不可压缩跳过）均于 2026-12-05 结案，结论见上面「性能」段与
+  [`docs/PITFALLS.md`](docs/PITFALLS.md)「压缩内核」段。
 
-### 已知差异（已量化；`-qo`/`-rr` 分卷已对齐）
+### 已知差异（均标 `[x]` 留档；已量化；`-qo`/`-rr` 分卷已对齐）
 
 - [x] **`-qo`/`-rr` + 分卷的「卷尾补零 /
       每卷预留量」**（**已实现并对拍**）：布局早已追平（每卷 QO 服务块 + 主头
       `LOCATOR`、条目 `rel` 重算，有官方 `UnRAR` 对拍）；卷尾 trailer
       的预留与补零也已逐卷一致。旧记录里的「末卷差 ~20–22 字节」「`-rr`
-      松弛量不规则」都是下面这套规则的副产物。 **机制（`Rar7.exe`
+      松弛量不规则」都是下面这套规则的副产物。**机制（`Rar7.exe`
       7-23）**：`FUN_14003631c(stream,size)` =
       `seek`+`SetEndOfFile`，把每个非末卷预分配到计划大小，扩出来的零就是卷尾；多卷驱动
       `FUN_14005be6c` 在 L428 对每卷调用它，大小取自
@@ -139,7 +163,7 @@
       RR 计划（data_shards 上限 200、`(2*pct*ds)/200`、group_count
       取偶、header_size=`ds*8+0x48`、shard=`blocks*header+gc`，与我们
       `plan_inline_recovery` 逐项一致）；`FUN_1400542cc` 发射 `{RB}` 块（magic
-      `7b52427d`、64 KiB 分块）。 **完整预算模型**（设 `V = volume_size`）：①
+      `7b52427d`、64 KiB 分块）。**完整预算模型**（设 `V = volume_size`）：①
       `bound = V − 8`（8 = RAR5 END；`-hp` 时 32）。② 无 `-rr` 时
       `term = bound`；有 `-rr` 时取满足
       `u + plan_inline_recovery(u,pct).payload_size() + 0x16 ≤ bound`
@@ -150,10 +174,10 @@
       `data = term − QO预留 − (8 签名 + 主头 + 文件头)`。⑤
       **补零规则**：`content = 8 + 主头 + 文件头 + data + QO实际 + RR实际 + END`；非末卷**当且仅当
       `V − content ≤ max(V/128, 1024)`** 时补零到 `V`，否则停在
-      `content`（末卷永不补）。 **对拍**（`-m0`
+      `content`（末卷永不补）。**对拍**（`-m0`
       STORE，`-v{32k…512k} × -rr{1..100}%`，取每例的非末卷）：实现后**卷文件大小
       / 成员 `data` / `content` 全部 1000/1000**。`-qo-` 无 RR
-      时本就逐字节相同。 **实现（2026-11-22）**：`volume_term()` 复刻
+      时本就逐字节相同。**实现（2026-11-22）**：`volume_term()` 复刻
       `FUN_14007de58` 的 term；`volume_tail_reserve()` 用
       `QO预留(+8) + (V − term)`；`pad_volume_tail()`
       复刻「`V − content ≤ max(V/128,1024)` 才补零」；顺带把服务块
@@ -161,44 +185,39 @@
       3 字节，QO 与 RR 都如此）。`format_parity` 的 `-rr`
       分卷用例已从「字段级」升级为「padding 与 chunk
       全等」，`cargo test --workspace --all-features` 全绿。取证过程在 git
-      历史；Ghidra 结论在 `Rar7.exe` 的 `rar5-volume` note。 RAR 1.5–4 的 `-rr`
+      历史；Ghidra 结论在 `Rar7.exe` 的 `rar5-volume` note。RAR 1.5–4 的 `-rr`
       分卷（2026-12-04）：非末卷同样留 18 字节松量并补零到卷大小（实测
       5%/10%/50% 与 200k 卷恒为 18），`total_blocks`/parity
       与官方逐字节相同；唯一残余是 legacy RR 头里未被读取的
       `file_crc`/`file_time` 字段（我们写 0）。
-
-- [x] **solid 里的滤波：换逐块选择器（2026-11-21）**：solid 成员改用非 solid 的
-      逐 64 KiB 块选择器（`best_combined_specs`），拿回整员探针漏掉的 x86——87 MB
-      DLL 语料 `-m3 -s -mt1` 37,761,273 → 37,167,723 B（比官方固实 37,222,347
+- [x] **solid 里的滤波：换逐块选择器（2026-11-21）**：solid 成员改用非 solid
+      的逐 64 KiB 块选择器（`best_combined_specs`），拿回整员探针漏掉的 x86——87
+      MB DLL 语料 `-m3 -s -mt1` 37,761,273 → 37,167,723 B（比官方固实 37,222,347
       小）。切换时暴露并修掉了一个链 bug：`try_solid_filters`
-      在共享链状态上编码，
-      候选**落败**时调用方的无滤波通路会从这个已被推进的状态继续编码，于是打包器
-      发出读端没见过的距离（`match distance 262144 exceeds the 65536-byte window`，
-      近随机成员首块 delta 假赢即可复现，单卷即触发）。现在落败候选**就地 reset
+      在共享链状态上编码，候选**落败**时调用方的无滤波通路会从这个已被推进的状态继续编码，于是打包器发出读端没见过的距离（`match distance 262144 exceeds the 65536-byte window`，近随机成员首块
+      delta 假赢即可复现，单卷即触发）。现在落败候选**就地 reset
       链状态**（链首字典保留），改走
-      STORE，不再产出坏档。逐块选择器**整员全否**时 回退整员探针
-      `solid_filter_specs`（覆盖率启发式漏掉某些 `E8 rel32` 串，整员
-      探针仍能选中）。回归：
-      `rar5_edge_cases::rar5_solid_filters::solid_archive_filters_are_applied_and_roundtrip`。
-
+      STORE，不再产出坏档。逐块选择器**整员全否**时回退整员探针
+      `solid_filter_specs`（覆盖率启发式漏掉某些 `E8 rel32`
+      串，整员探针仍能选中）。回归：`rar5_edge_cases::rar5_solid_filters::solid_archive_filters_are_applied_and_roundtrip`。
 - [x] **`-mt` 的 solid 体积差主要是 walk 解析档**（非 solid
       同样存在）：`-m3 -s -mt24` 41.4 MB vs `-mt1` 37.8 MB（官方 mt24 37.2
       MB）。MT 各档走 walk（`-m3` 位置链深度 8），顺序档走定价 DP，二者在 DLL
-      语料上差约 9%； `RAR_RS_MT_DP=1` 可把 MT 拉回 DP：`-m5 -s -mt24` 36.75
-      MB（官方 36.86 MB， 代价 1.6–2.1x 时间）。这是 issue 09/15
-      的已知权衡，不是 solid 特有。 **2026-12-05 把 DP
-      的候选收集改成按位置懒取**（`LazySources`：DP 走到哪儿
-      才问哪儿，`parse/optimal.rs`）：99.2 MB DLL 语料上重新量到 `-m5 -s -mt24`
-      25.70 MB / 6.98 s（walk 27.37 MB / 3.08 s，官方 24.86 MB / 2.6 s），
-      同名同档比改成懒取前快约 10%。DP 的 83% CPU 花在逐位收集上，而
-      `committed_through` 只跳过 24% 的位置（要长度 ≥64 才生效），所以懒取只是
-      削掉一部分，**DP 仍是官方的 2.7 倍时间，不默认开**，`RAR_RS_MT_DP=1`
-      留作追求比率的出口。
+      语料上差约 9%；`RAR_RS_MT_DP=1` 可把 MT 拉回 DP：`-m5 -s -mt24` 36.75
+      MB（官方 36.86 MB，代价 1.6–2.1x 时间）。这是 issue 09/15 的已知权衡，不是
+      solid 特有。**2026-12-05 把 DP
+      的候选收集改成按位置懒取**（`LazySources`：DP
+      走到哪儿才问哪儿，`parse/optimal.rs`）：99.2 MB DLL 语料上重新量到
+      `-m5 -s -mt24` 25.70 MB / 6.98 s（walk 27.37 MB / 3.08 s，官方 24.86 MB /
+      2.6 s），同名同档比改成懒取前快约 10%。DP 的 83% CPU 花在逐位收集上，而
+      `committed_through` 只跳过 24% 的位置（要长度 ≥64
+      才生效），所以懒取只是削掉一部分，**DP 仍是官方的 2.7
+      倍时间，不默认开**，`RAR_RS_MT_DP=1` 留作追求比率的出口。
 
 ### 性能（已结案，结论留档）
 
 **当前基线**（2026-11-17，`exp/non-dp-official-shape`；`ntoskrnl.exe` 13,917,568
-B、 `-md32m -mt24`，我们取三次最小、官方 7.23 取两次最小）：
+B、`-md32m -mt24`，我们取三次最小、官方 7.23 取两次最小）：
 
 | `-m` | 我们（内核镜像） | 官方 7.23       | dRatio   | 时间  |
 | ---- | ---------------- | --------------- | -------- | ----- |
@@ -214,21 +233,21 @@ B、 `-md32m -mt24`，我们取三次最小、官方 7.23 取两次最小）：
 1.6–2.1x。可达距离一律按 `-md` 整窗——32 KiB 前瞻在 9.2 MB markdown 上产出
 3,246,179 B，整窗只要 244,295 B。
 
-- `-m1`/`-m2` 比率好于官方；`-m4`/`-m5` 同档（1.03–1.05x）；`-m3` 慢 25%（付给
-  滤镜扫描）。markdown（9,251,209 B）与 Rust 源码（5,491,472 B）各档 ±0.8 pp、
-  0.9–1.3x。
+- `-m1`/`-m2` 比率好于官方；`-m4`/`-m5` 同档（1.03–1.05x）；`-m3` 慢
+  25%（付给滤镜扫描）。markdown（9,251,209 B）与 Rust 源码（5,491,472 B）各档
+  ±0.8 pp、0.9–1.3x。
 - `WALK_LAZY_MAX=64` 是最便宜的一档：各档比率再低 0.1–0.25 pp，`-m3`/`-m5` 各
   +12/+23 ms。
 - 判决规则（更近短匹配闸门、比特定价、收紧距离）三样实测为负，证据见
   [`docs/adr/0011-official-shaped-matcher.md`](docs/adr/0011-official-shaped-matcher.md)。
-- `-m1` 只在 kernel 上慢（1.52x；另两份 0.97/1.05x），差在每位置解析开销，不在
-  索引结构（官方也是 4 B/位置）。
-- 链不能分片建（markdown：精确 244,419 B，2 片 393,459，8 片 1,231,478），但头表
-  可按波序追加，输出逐字节不变；`LongRange::push`
+- `-m1` 只在 kernel 上慢（1.52x；另两份
+  0.97/1.05x），差在每位置解析开销，不在索引结构（官方也是 4 B/位置）。
+- 链不能分片建（markdown：精确 244,419 B，2 片 393,459，8 片
+  1,231,478），但头表可按波序追加，输出逐字节不变；`LongRange::push`
   推迟到确有下一成员，单成员不付。
-- DP 成本：collect 38%、DP 55%；每位置约 170 ns，两笔重复距离探测占 27%，只能减
-  不能删（并缓存/预取实测为负）。二进制语料反过来 collect 55–60%，中间档的瓶颈在
-  收集预算。
+- DP 成本：collect 38%、DP 55%；每位置约 170 ns，两笔重复距离探测占
+  27%，只能减不能删（并缓存/预取实测为负）。二进制语料反过来 collect
+  55–60%，中间档的瓶颈在收集预算。
 
 **压缩性能契约（动解析器之前先读）**
 
@@ -256,10 +275,10 @@ B、 `-md32m -mt24`，我们取三次最小、官方 7.23 取两次最小）：
 **已落地（别再重新论证）**
 
 - 01 matchless-block DP 快路径（字节相同）、02 collector fast-mode
-  门（`longest==0`， 阈值 256）、03 delta 候选通道 + 采样预门、05 流式路径 auto
-  delta/x86、08 持久树 跨 chunk 增长的损坏修复。
+  门（`longest==0`，阈值 256）、03 delta 候选通道 + 采样预门、05 流式路径 auto
+  delta/x86、08 持久树跨 chunk 增长的损坏修复。
 - 04 窗口级不可压缩跳过：`RAR_RS_SKIP_PCT`（默认 99）跳过纯字面量块；随机 64 MiB
-  `-s -m3` 6022 ms（mt8）/3131 ms（mt1）→ 585/1032 ms，32 MiB 4584 → 653 ms， 39
+  `-s -m3` 6022 ms（mt8）/3131 ms（mt1）→ 585/1032 ms，32 MiB 4584 → 653 ms，39
   MiB 混合 2772 → 517 ms，真实语料字节不变。防「随机 + 拷贝」膨胀靠
   `member_has_repeats` 与 `chunk_repeats_history` 双闸。
 - 11 BT4 首步 value-carry（−3.6%）、12 MT 近窗对齐（已被 13 取代）、13
@@ -267,9 +286,9 @@ B、 `-md32m -mt24`，我们取三次最小、官方 7.23 取两次最小）：
 - 09
   结构锁定：`HASH_BITS`/dict-log/提交阈值/近远带宽四个旋钮已验证弹回；两级近邻
   finder `RAR_RS_HASH4`/`RAR_RS_CHAIN` 更慢；`RAR_RS_CUT` 给出 cut16 44.76%/−12%
-  步、 cut8 45.40%/−37% 步；边际步成本 23.5 ns，2/4/8 通道交错不降反升。
+  步、cut8 45.40%/−37% 步；边际步成本 23.5 ns，2/4/8 通道交错不降反升。
 - 15 中间档梯度光滑（m1 54.40%/747 ms、cut4 48.87%/3472 ms、cut8 47.82%/4575
-  ms、 m2 46.87%/6621 ms），但**不做公开 `-m1.5`**，留测量开关
+  ms、m2 46.87%/6621 ms），但**不做公开 `-m1.5`**，留测量开关
   `RAR_RS_SEQ_PRICE_TIER=<cut>`。
 - 16 哈希链走查预取（提前载入下一候选，RAR4 `-m5` −26%、RAR5 `-m5` −18%，solid
   持平）、17 MT DP 块顺延价格表（text l3 −0.51pp、30 MB 文本 −0.6~0.8pp）。
@@ -277,8 +296,9 @@ B、 `-md32m -mt24`，我们取三次最小、官方 7.23 取两次最小）：
   → 60 MB/s）、19 符号流两笔结构账（`decode_bench` 总体 +9%、m5 −17%、text
   −15%）、20 `next_symbol` 不外联（+6~7%，asm 判据见 PITFALLS 第 ⑧ 条）、21
   `copy_match` 重叠倍增（13 MB 全零 −56%、`abcd` 重复 −25%；真实重叠仅 0.26%）。
-- 22 创建侧 DP 两笔账（−4.5~−8.9%，20 组归档 sha256 全等）、23 槽步进定价融合
-  （DP 阶段 −9.4%/−9.6%，端到端 wordtext m3 −8%、xml −6.4%、dll-like −6.3%）。
+- 22 创建侧 DP 两笔账（−4.5~−8.9%，20 组归档 sha256 全等）、23
+  槽步进定价融合（DP 阶段 −9.4%/−9.6%，端到端 wordtext m3 −8%、xml
+  −6.4%、dll-like −6.3%）。
 - 24 并行校验/解压：8 个 System32 DLL、87 MB、`-m3`，`t` 327 → 205 ms（官方 317
   ms），`x` 384 → 306 ms（官方 343 ms）；内存门槛按「RAR5 预读 packed + 解码缓冲
   ≤512 MiB」节流（`live_workers_for`），4×90 MB `t` 553–611 ms，8×90 MB 只够 3
@@ -288,40 +308,40 @@ B、 `-md32m -mt24`，我们取三次最小、官方 7.23 取两次最小）：
   4604 → 3502 ms，−24%，ratio 不变）。
 
 **解压基线**：`decode_bench` 自建语料纯解码落后官方 1.9–3.7x；21.33 MiB 真实档
-`t` 96.9/44.3 ms 对官方 112.3/51.7 ms（我们更快），`x` 修落盘后 107.9/55.2 ms。
-当前本机（第 1–24 项落地后）text 315 / mixed 336 / code-ish 266 MB/s，总体约 300
-MB/s。
+`t` 96.9/44.3 ms 对官方 112.3/51.7 ms（我们更快），`x` 修落盘后 107.9/55.2
+ms。当前本机（第 1–24 项落地后）text 315 / mixed 336 / code-ish 266 MB/s，总体约
+300 MB/s。
 
-### 功能缺口（按需，不阻塞发布）
+### 功能缺口（按需，不阻塞发布；2 项均已实现 `[x]`，结论留档）
 
-- [x] **RAR4 solid 归档 MT**：成员级并行不需要跨成员共享窗口——真正共享的是
-      *进入成员之前*的链状态，而每个候选（plain LZ / 逐个 `-mc` 过滤 / PPMd
-      试压）对它都只读，所以候选之间可以并行、胜负仍按串行顺序裁决，字节不变
-      （2026-10-27 已实现，`search_solid_member_parallel`，契约
+- [x] **RAR4 solid 归档
+      MT**：成员级并行不需要跨成员共享窗口——真正共享的是*进入成员之前*的链状态，而每个候选（plain
+      LZ / 逐个 `-mc` 过滤 / PPMd
+      试压）对它都只读，所以候选之间可以并行、胜负仍按串行顺序裁决，字节不变（2026-10-27
+      已实现，`search_solid_member_parallel`，契约
       `solid_search_parallel_matches_serial`）。30 MB 文本 solid m5：23.2 s →
       14–17 s（16 核）；剩下的差距在 match finder 本身（官方 1.0
       s），不是并行度。
 - [x] **无恢复记录时的重建改为原样搬块**（2026-11-17）：`rar r` 在既无 `.rev`
       也无内联记录时，先前是「逐成员解压、再以 STORE 重新加入」，528,797 B
-      的归档 重建出 665,288
-      B，成员的时间戳和属性也一并丢掉。现在先**解码验证**每个成员
-      （模块原有承诺，不信任仅头部 CRC
-      正确的块），通过后**原样拷贝该成员的头+数据 块**：RAR5
-      文件块是连续跨度且不存绝对偏移，所以搬块无需任何修正。实测同一 归档重建为
-      **528,663 B**（官方 528,789），成员时间戳逐字节保留。带坏头的
-      归档、以及任何无法用「重新打开并逐成员解码」验证的产物，一律退回到解码+STORE
+      的归档重建出 665,288
+      B，成员的时间戳和属性也一并丢掉。现在先**解码验证**每个成员（模块原有承诺，不信任仅头部
+      CRC 正确的块），通过后**原样拷贝该成员的头+数据块**：RAR5
+      文件块是连续跨度且不存绝对偏移，所以搬块无需任何修正。实测同一归档重建为
+      **528,663 B**（官方
+      528,789），成员时间戳逐字节保留。带坏头的归档、以及任何无法用「重新打开并逐成员解码」验证的产物，一律退回到解码+STORE
       路径（宁可变慢也不能搬错）；legacy 源仍走 STORE（`unp_ver` 20
-      的既有理由）。 测试
+      的既有理由）。测试
       `archive::reconstruct::tests::rebuild_keeps_the_members_compression`。
 
 ### 有意不做（设计决定，别当缺口修）
 
-- **v15 块级 MT**：RAR1.5 成员是单一连续自适应流（表逐 token 演化），成员内没有
-  可分块独立解码的边界，切块会改变甚至破坏码流——与 PPMd 同属结构不可行。v20 已做
-  块级 MT（`encode_member_blocks`，每块 fresh `ParseState` +
-  按序写位流，字节一致）， v29 早有块级 + 候选级 MT。
-- **PPMd
-  块级MT**：单自适应模型，切块会改变输出（结构上不可行）；成员级并行已有。
+- **v15 块级 MT**：RAR1.5 成员是单一连续自适应流（表逐 token
+  演化），成员内没有可分块独立解码的边界，切块会改变甚至破坏码流——与 PPMd
+  同属结构不可行。v20 已做块级 MT（`encode_member_blocks`，每块 fresh
+  `ParseState` + 按序写位流，字节一致），v29 早有块级 + 候选级 MT。
+- **PPMd 块级
+  MT**：单自适应模型，切块会改变输出（结构上不可行）；成员级并行已有。
 - **RAR13 非 solid 成员级 batch**：成本低但价值最低（DOS 时代格式）。
 - **把容器族 / recovery 做成编译期 feature**：不把 legacy 族（`codec/legacy` +
   `format/{rar13,rar4}`，21,000 行 ≈ 29%）或 recovery（`.rev`/RR，7,037 行 ≈
@@ -349,51 +369,45 @@ MB/s。
 `docs/issues/<feature>/` 只留**未关闭**议题；关闭时判决并入本文件或
 [`docs/PITFALLS.md`](docs/PITFALLS.md)，并删掉文件。
 
-无。上一轮关闭的「卷集缺一卷时的读写：静默成功与退出码」结论并入下方
-「已对齐」的**缺卷集语义**一条，文件已删除。
+无。上一轮关闭的「卷集缺一卷时的读写：静默成功与退出码」结论并入下方「已对齐」的**缺卷集语义**一条，文件已删除。
 
 ## 一致拒绝（别"修"）
 
-共同规则与实现坑见 [`docs/PITFALLS.md`](docs/PITFALLS.md)「有意不追平官方」与
-「恢复与编辑」；这里只留判决：
+共同规则与实现坑见
+[`docs/PITFALLS.md`](docs/PITFALLS.md)「有意不追平官方」与「恢复与编辑」；这里只留判决：
 
 - **分卷 append /
-  删除**：官方拒绝（`Cannot modify volume`），我们整集重打包，保留原卷
-  大小、编号、固实、注释、逐卷 RR 与 `.rev`；已有档的 `-v` 被忽略。测试
-  `multivolume_delete_*`。
+  删除**：官方拒绝（`Cannot modify volume`），我们整集重打包，保留原卷大小、编号、固实、注释、逐卷
+  RR 与 `.rev`；已有档的 `-v` 被忽略。测试 `multivolume_delete_*`。
 - **分卷 `-rr` /
-  `rar rr <set>`**：创建时每卷各带记录；编辑已带记录的卷集按原强度 逐卷重建（含
+  `rar rr <set>`**：创建时每卷各带记录；编辑已带记录的卷集按原强度逐卷重建（含
   `.rev`）。官方对自建卷集一律拒绝，我们支持。测试 `multivolume_rr_*`。
 - **PROTECT_HEAD（RAR 2.5）**：就地编辑/追加/重打包，按原强度重建为 NEWSUB
   `Protect+`。
 - **`-rv<N>`**：按请求如数生成（`-rv9` 出 9 个
-  `.rev`），总量逐字节一致；历史上截断到 数据卷数的 `.min(nd)` 已删。
+  `.rev`），总量逐字节一致；历史上截断到数据卷数的 `.min(nd)` 已删。
 - **恢复能力不足**：打印缺卷/恢复卷数并退 2，官方静默退 0。
 
 ### 已对齐（留存结论，防回归）
 
-- **缺卷集**：严格 `t`/`x`/`p` 按缺卷拒绝、退 6；缺卷的 `p` 流出在场卷的前缀
-  （`-hp` 按整块截到 16 的倍数），`l` 退 0。`d`/`a` 退 4
-  `Cannot modify volume`； `ch`/`rr`/`cw` 只改被给到的那一卷、退
+- **缺卷集**：严格 `t`/`x`/`p` 按缺卷拒绝、退 6；缺卷的 `p`
+  流出在场卷的前缀（`-hp` 按整块截到 16 的倍数），`l` 退 0。`d`/`a` 退 4
+  `Cannot modify volume`；`ch`/`rr`/`cw` 只改被给到的那一卷、退
   0。实现与逐条坑见
   [`PITFALLS.md`](docs/PITFALLS.md)「恢复与编辑」；**仍存一条**：用 `part1`
   以外的卷 `l` 缺卷集时，我们列第 1 卷的成员，官方列该卷自己的。
 - **`lb` 与分卷成员**：跨卷成员在首卷和每个后续卷各打印一次，官方 4.20/6.23/7.23
-  同；`lb` 也接受套系基名（官方要求 `part1`，退 10），是有意宽松。 测试
-  `cli_bare_list_prints_split_member_on_every_volume`、
-  `cli_behavior::volume_base_name::base_name_addresses_the_set_like_the_first_part`。
+  同；`lb` 也接受套系基名（官方要求 `part1`，退 10），是有意宽松。测试
+  `cli_bare_list_prints_split_member_on_every_volume`、`cli_behavior::volume_base_name::base_name_addresses_the_set_like_the_first_part`。
 - **`u`/`f` 成员顺序**：单卷 RAR5 就地替换被刷新成员（solid
   链就地重压）；多卷、链接重定向、`-ver`、目录成员、重名回退「删旧+追加」。测试
-  `cli_update_keeps_refreshed_member_in_place`、
-  `cli_update_solid_refresh_keeps_member_in_place`、
-  `editor_replaces_a_member_in_place`、`editor_replaces_a_solid_member_in_place`。
+  `cli_update_keeps_refreshed_member_in_place`、`cli_update_solid_refresh_keeps_member_in_place`、`editor_replaces_a_member_in_place`、`editor_replaces_a_solid_member_in_place`。
 - **`-oh` 硬链接声明大小**：redirect
-  成员写目标文件大小（`LinkRedirect.size`），与 官方 `lt` 逐字段一致；`-ol`
+  成员写目标文件大小（`LinkRedirect.size`），与官方 `lt` 逐字段一致；`-ol`
   符号链接元数据也逐字段一致。
 - **SFX 产物**：`rar s` 写 `<base>.exe`（3.93–7.23 同）；无 `-y` 不覆盖已有
   exe，`s-` 先校验合法主头再剥离，并识别 7 字节 RAR4 签名。测试
-  `cli_sfx_roundtrip_with_module`、 `cli_sfx_strip_rejects_non_archive`、
-  `cli_sfx_asks_before_replacing_an_existing_exe`、`cli_sfx_roundtrip_rar4`。
+  `cli_sfx_roundtrip_with_module`、`cli_sfx_strip_rejects_non_archive`、`cli_sfx_asks_before_replacing_an_existing_exe`、`cli_sfx_roundtrip_rar4`。
 - **文件头编码与 WinRAR 版本无关**：固定 mtime 下 RAR5 `-m0` 与 6.23/7.23 的
   sha256 相同；RAR4 文件头 4.20 与 6.23 逐字节相同。
 - **RAR4 奇数秒 EXTTIME**：按容器 `unp_ver` 决定，`-ma4` 写 2 字节
@@ -405,27 +419,28 @@ MB/s。
 1. 五处版本一致：`crates/rar`、`crates/rar-cli`、`crates/rar-napi` 的
    `[package] version`，`crates/rar-napi/package.json`，根 `Cargo.toml` 的
    `[workspace.dependencies] rar-rs`。
-2. 刷新 `Cargo.lock` 与 `fuzz/Cargo.lock`（两个 CI 检查都带 `--locked`）。
-   只改版本号时不要整个 `cargo update` fuzz 工作区——那会顺带升级一堆依赖， 把
-   `fuzz/Cargo.lock` 里 `rar-rs` 那一行的 version 改掉就够了。
-3. 本地跑测试闸门：`SA_REQUIRE_WINRAR=1 cargo test --workspace --all-features`
-   （CI 只跑 smoke；不设这个变量时依赖官方工具的语料套件会静默跳过）。
+2. 刷新 `Cargo.lock` 与 `fuzz/Cargo.lock`（两个 CI 检查都带
+   `--locked`）。只改版本号时不要整个 `cargo update` fuzz
+   工作区——那会顺带升级一堆依赖，把 `fuzz/Cargo.lock` 里 `rar-rs` 那一行的
+   version 改掉就够了。
+3. 本地跑测试闸门：`SA_REQUIRE_WINRAR=1 cargo test --workspace --all-features`（CI
+   只跑 smoke；不设这个变量时依赖官方工具的语料套件会静默跳过）。
 4. 确认三个 crate 目录里的 `LICENSE` / `NOTICE` / `THIRD_PARTY_LICENSES.md` /
-   `LICENSES/` 与根目录逐字节相同（`bash scripts/ci/checks/check-crate-licenses.sh`）：
-   `cargo package` 看不到根目录，缺副本就会发出一份没正文的许可声明。
+   `LICENSES/`
+   与根目录逐字节相同（`bash scripts/ci/checks/check-crate-licenses.sh`）：`cargo package`
+   看不到根目录，缺副本就会发出一份没正文的许可声明。
 5. 打 tag `vX.Y.Z`（Release job 校验它等于 `crates/rar-napi` 的 Cargo.toml 与
    package.json）。
-6. **发 crates.io / npm 都不用手工**：tag 推上去后 `release` 发 GitHub 资产，
-   紧接着 `publish` job 用 Trusted Publishing 换临时 token 跑
-   `scripts/ci/release/publish-crates.sh`（依赖顺序、轮询稀疏索引、已存在版本跳过），
-   `publish-npm` job 并行走 `scripts/ci/release/publish-npm.sh`（单包，全部平台二进制
-   在一个 tarball 里）。 只有**新名字首次**仍需手工/token：crates.io 要求 crate
-   先存在才能挂可信 发布者（token 需 `publish-new`）；npm
-   同理，`@yjdyamv/rar-rs` 首发已手工 完成，之后可挂 Trusted Publisher 去掉
-   `NPM_TOKEN`。 发布失败只需重跑 `workflow_dispatch` 带同一个
-   `release_tag`：已发出的版本 会被跳过。
-7. 发布后复核：`cargo install rar-cli --locked` 能装能跑、
-   `https://docs.rs/{rar-rs,rar-cli,rar-rs-napi}/X.Y.Z/<crate_with_underscores>/`
+6. **发 crates.io / npm 都不用手工**：tag 推上去后 `release` 发 GitHub
+   资产，紧接着 `publish` job 用 Trusted Publishing 换临时 token 跑
+   `scripts/ci/release/publish-crates.sh`（依赖顺序、轮询稀疏索引、已存在版本跳过），`publish-npm`
+   job 并行走 `scripts/ci/release/publish-npm.sh`（单包，全部平台二进制在一个
+   tarball 里）。只有**新名字首次**仍需手工/token：crates.io 要求 crate
+   先存在才能挂可信发布者（token 需 `publish-new`）；npm 同理，`@yjdyamv/rar-rs`
+   首发已手工完成，之后可挂 Trusted Publisher 去掉 `NPM_TOKEN`。发布失败只需重跑
+   `workflow_dispatch` 带同一个 `release_tag`：已发出的版本会被跳过。
+7. 发布后复核：`cargo install rar-cli --locked`
+   能装能跑、`https://docs.rs/{rar-rs,rar-cli,rar-rs-napi}/X.Y.Z/<crate_with_underscores>/`
    三条 200（`/status.json` 一律
    404，别拿它当判据）；`npm view @yjdyamv/rar-rs version` 与
    `npm i @yjdyamv/rar-rs` 后 `require('@yjdyamv/rar-rs')` 能加载。

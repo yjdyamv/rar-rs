@@ -1,9 +1,11 @@
 # 公开 API 迁移对照（ADR 0013）
 
-本次围绕 [ADR 0013](adr/0013-public-api-experience.md) 做了一次有意的破坏性
-整理：一次只保留一套主路径，删除旧别名；CLI、N-API、examples、fuzz
-与测试已同步。
-本次发布版本为 `0.23.0`。
+本次发布版本为 `0.23.0`，围绕 [ADR 0013](adr/0013-public-api-experience.md)
+做了一次有意的破坏性整理：
+
+- 一次只保留一套主路径，删除旧别名。
+- CLI、N-API、examples、fuzz 与测试已同步。
+- 下文按模块列出旧写法 → 新写法。
 
 ## 选项与取消
 
@@ -22,9 +24,12 @@
 | `ExtractionProgress` / `ExtractionCallback` / `ExtractionMemberBytes` 公开别名                                       | 已删除；用闭包捕获自己的 `Arc`                                                                                                                                                                        |
 | 所有选项结构体字面量                                                                                                 | 操作选项为私有字段 builder；固定值类型（`FilterOptions`、`MarkOfTheWeb`、`Password` 等）可继续用 `..Default::default()`                                                                               |
 
-所有 `*Options` 的 `PartialEq` 只比较策略，不比较回调/取消句柄；`same_policy_as`
-是同一语义的显式写法。新增的 `CancelToken` 有 `new` / `cancel` / `is_cancelled`
-/ `reset`，并实现 `From<Arc<AtomicBool>>`。
+**语义与 `CancelToken`**
+
+- 所有 `*Options` 的 `PartialEq`
+  只比较策略，不比较回调/取消句柄；`same_policy_as` 是同一语义的显式写法。
+- 新增的 `CancelToken` 有 `new` / `cancel` / `is_cancelled` / `reset`，并实现
+  `From<Arc<AtomicBool>>`。
 
 ## 读取、抽取与校验
 
@@ -35,10 +40,12 @@
 | 流式打印截断前缀（CLI `p`/`x -so`）的 `ExtractOptions::keep_broken(true)`                                         | `ReadOptions::allow_truncated(true)`；磁盘抽取仍用 `ExtractOptions::keep_broken` |
 | `read_entry_with_options` 等历史名字                                                                              | 公开读取方法统一为默认 + `_with(Options)`                                        |
 
-`ExtractOptions` 保留 `max_unpacked_bytes` / `max_total_unpacked_bytes` /
-`max_dict_size` / `max_kdf_strength` / `max_metadata_bytes` 等与 `ReadOptions`
-同名的 builder；两者内部共享一份读取限制投影，库默认仍是 4 GiB 成员 / 32 GiB
-总量。
+**读取限制**
+
+- `ExtractOptions` 保留 `max_unpacked_bytes` / `max_total_unpacked_bytes` /
+  `max_dict_size` / `max_kdf_strength` / `max_metadata_bytes` 等与 `ReadOptions`
+  同名的 builder。
+- 两者内部共享一份读取限制投影，库默认仍是 4 GiB 成员 / 32 GiB 总量。
 
 ## 成员与归档信息
 
@@ -71,9 +78,11 @@
 | `editor.delete_entries_with_progress(ids, cb)`                                                       | 构造 `EditPlan` 后 `editor.apply_with(plan, EditOptions::new().with_progress(cb))`                                                                                                                                                                              |
 | `EditPlan::replace(id, data, secs, nanos)`                                                           | `EditPlan::replace(id, data, SystemTime)`；原始秒/纳秒用 `replace_raw(id, data, secs, nanos)`                                                                                                                                                                   |
 
-编辑的取消/进度统一走 `EditOptions`；`apply(plan)`
-是默认入口，`apply_with(plan, options)` 是完整控制。RAR 1.5–4.x 上的
-`SetArchiveOrigin` 会明确报 `Unsupported`，不再静默忽略。
+**编辑入口与取消**
+
+- 编辑的取消/进度统一走 `EditOptions`。
+- `apply(plan)` 是默认入口，`apply_with(plan, options)` 是完整控制。
+- RAR 1.5–4.x 上的 `SetArchiveOrigin` 会明确报 `Unsupported`，不再静默忽略。
 
 ## 恢复、修复与重建
 
@@ -100,7 +109,8 @@
 | `CompressionLevel` 只能 `try_from(u8)`                             | 也实现 `Display` 与 `FromStr`（`"4".parse::<CompressionLevel>()`）                                                                                   |
 | `WriteMemberProgressCallback` 根导出                               | 已删除；写侧进度用 `WriterOptions` / `AppendOptions` 的闭包构造器                                                                                    |
 
-`docs/public-api.txt` 已刷新为本次整理后的公开面；旧名称（`ArchiveEntry`、
-`EntryRef`、`ArchiveMetadata`、`LegacyRepair`、`repair_archive_path*`、
-`reconstruct_archive_path*`、`repair_legacy_archive_path*`、`decode_standalone`
+**导出状态**
+
+`docs/public-api.txt`
+已刷新为本次整理后的公开面；旧名称（`ArchiveEntry`、`EntryRef`、`ArchiveMetadata`、`LegacyRepair`、`repair_archive_path*`、`reconstruct_archive_path*`、`repair_legacy_archive_path*`、`decode_standalone`
 等）不再导出。
