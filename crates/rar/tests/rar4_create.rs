@@ -3028,3 +3028,115 @@ fn rar4_volume_edit_rebuilds_the_legacy_recovery_volumes() {
     let id = reader.unique_entry("renamed.bin").unwrap();
     assert_eq!(reader.read_entry(id).unwrap(), content);
 }
+
+/// Rewrite the first `prefix_len` bytes of `source` in place on the first
+/// positive progress event. Returns the callback and the fired flag.
+fn rewrite_prefix_on_first_progress(
+    source: &std::path::Path,
+    prefix_len: usize,
+    seed: u64,
+) -> (
+    impl Fn(u64, u64) + Send + Sync + 'static,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let source = source.to_path_buf();
+    let fired = std::sync::Arc::new(AtomicBool::new(false));
+    let fired_cb = fired.clone();
+    let callback = move |done: u64, _total: u64| {
+        if done > 0 && !fired_cb.swap(true, Ordering::SeqCst) {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut state = seed;
+            let mut replacement = Vec::with_capacity(prefix_len);
+            for _ in 0..prefix_len {
+                state ^= state >> 12;
+                state ^= state << 25;
+                state ^= state >> 27;
+                replacement.push((state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) as u8);
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&source)
+                .unwrap();
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.write_all(&replacement).unwrap();
+            file.flush().unwrap();
+        }
+    };
+    (callback, fired)
+}
+
+/// Large RAR4 streamed STORE members (explicit level 0 and the compression
+/// fallback) must hash the bytes they actually emit: rewriting the source
+/// mid-write used to leave the old pass's CRC in the header.
+#[test]
+fn create_rar4_streamed_store_checksums_follow_a_source_rewritten_mid_write() {
+    use std::sync::atomic::Ordering;
+    let dir = make_temp_dir();
+    let size = 66 * 1024 * 1024usize;
+    let src = dir.path().join("race.bin");
+    let mut payload = vec![0u8; size];
+    let mut state = 0x9E37_9B97_7F4A_7C15u64;
+    for byte in payload.iter_mut() {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        *byte = (state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) as u8;
+    }
+    std::fs::write(&src, &payload).unwrap();
+
+    // Explicit -m0 STORE, encrypted and split across volumes: snapshot copy,
+    // cipher and split emitter all run from the spill.
+    let store = dir.path().join("race-store.rar");
+    let (callback, fired) =
+        rewrite_prefix_on_first_progress(&src, 4 * 1024 * 1024, 0x1234_5678_9ABC_DEF0);
+    let mut writer = ArchiveWriter::create_with(
+        &store,
+        WriterOptions::new()
+            .compression(ArchiveVersion::V29)
+            .password("pw")
+            .volume_size(16 * 1024 * 1024)
+            .with_progress(callback),
+    )
+    .unwrap();
+    writer.add_path_with(&src, ewo(0)).unwrap();
+    writer.finish().unwrap();
+    assert!(fired.load(Ordering::SeqCst), "progress callback must fire");
+    let mut reader = ArchiveReader::open_with(&store, OpenOptions::new().password("pw")).unwrap();
+    let report = reader.verify().unwrap();
+    assert!(
+        report.is_ok(),
+        "streamed STORE header CRC must match the stored bytes: {:?}",
+        report.failures()
+    );
+
+    // Compression that loses to STORE must snapshot once more instead of
+    // rereading the mutable source with the old compressed pass's CRC.
+    std::fs::write(&src, &payload).unwrap();
+    let fallback = dir.path().join("race-fallback.rar");
+    let (callback, fired) =
+        rewrite_prefix_on_first_progress(&src, 4 * 1024 * 1024, 0x0FED_CBA9_8765_4321);
+    let mut writer = ArchiveWriter::create_with(
+        &fallback,
+        WriterOptions::new()
+            .compression(ArchiveVersion::V29)
+            .with_progress(callback),
+    )
+    .unwrap();
+    writer.add_path_with(&src, ewo(1)).unwrap();
+    writer.finish().unwrap();
+    assert!(fired.load(Ordering::SeqCst), "progress callback must fire");
+    let mut reader = ArchiveReader::open(&fallback).unwrap();
+    let id = reader.unique_entry("race.bin").unwrap();
+    assert_eq!(
+        reader.entry(id).unwrap().method(),
+        0,
+        "incompressible data must take the STORE fallback"
+    );
+    let report = reader.verify().unwrap();
+    assert!(
+        report.is_ok(),
+        "fallback STORE header CRC must match the stored bytes: {:?}",
+        report.failures()
+    );
+}

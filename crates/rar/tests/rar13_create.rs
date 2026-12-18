@@ -530,3 +530,120 @@ fn rar5_rejects_a_queued_archive_comment() {
     let error = writer.set_archive_comment(b"nope".to_vec()).unwrap_err();
     assert!(matches!(error, RarError::Unsupported(_)), "{error:?}");
 }
+
+/// Rewrite the first `prefix_len` bytes of `source` in place on the first
+/// positive progress event. Returns the callback and the fired flag.
+fn rewrite_prefix_on_first_progress(
+    source: &std::path::Path,
+    prefix_len: usize,
+    seed: u64,
+) -> (
+    impl Fn(u64, u64) + Send + Sync + 'static,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let source = source.to_path_buf();
+    let fired = std::sync::Arc::new(AtomicBool::new(false));
+    let fired_cb = fired.clone();
+    let callback = move |done: u64, _total: u64| {
+        if done > 0 && !fired_cb.swap(true, Ordering::SeqCst) {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut state = seed;
+            let mut replacement = Vec::with_capacity(prefix_len);
+            for _ in 0..prefix_len {
+                state ^= state >> 12;
+                state ^= state << 25;
+                state ^= state >> 27;
+                replacement.push((state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) as u8);
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&source)
+                .unwrap();
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.write_all(&replacement).unwrap();
+            file.flush().unwrap();
+        }
+    };
+    (callback, fired)
+}
+
+/// RAR13's large-member streaming path computes its rolling checksum on the
+/// same source read that produces the payload (snapshot for STORE, encoder
+/// reader for compressed members); a mid-write rewrite must not leave a stale
+/// header checksum.
+#[test]
+fn rar13_streamed_store_checksum_follows_a_source_rewritten_mid_write() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let size = 66 * 1024 * 1024usize;
+    let src = dir.path().join("race.bin");
+    let mut payload = Vec::with_capacity(size);
+    let mut state = 0x9E37_9B97_7F4A_7C15u64;
+    for _ in 0..size {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        payload.push((state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) as u8);
+    }
+    std::fs::write(&src, &payload).unwrap();
+
+    let store_path = dir.path().join("race-store.rar");
+    let (callback, fired) =
+        rewrite_prefix_on_first_progress(&src, 4 * 1024 * 1024, 0x1234_5678_9ABC_DEF0);
+    let mut writer = ArchiveWriter::create_with(
+        &store_path,
+        writer_options().password("pw").with_progress(callback),
+    )
+    .unwrap();
+    writer.add_path_with(&src, level(0)).unwrap();
+    writer.finish().unwrap();
+    assert!(fired.load(Ordering::SeqCst), "progress callback must fire");
+    let mut reader =
+        ArchiveReader::open_with(&store_path, OpenOptions::new().password("pw")).unwrap();
+    let id = reader.unique_entry("race.bin").unwrap();
+    assert_eq!(reader.entry(id).unwrap().method(), 0);
+    let report = reader.verify().unwrap();
+    assert!(
+        report.is_ok(),
+        "streamed STORE checksum must match the stored bytes: {:?}",
+        report.failures()
+    );
+}
+
+#[test]
+fn rar13_streamed_compressed_checksum_follows_a_source_rewritten_mid_write() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let size = 66 * 1024 * 1024usize;
+    let src = dir.path().join("race.txt");
+    let block = b"streamed rar13 compressed member payload 0123456789abcdef\n";
+    let mut payload = Vec::with_capacity(size);
+    while payload.len() < size {
+        payload.extend_from_slice(block);
+    }
+    payload.truncate(size);
+    std::fs::write(&src, &payload).unwrap();
+
+    let path = dir.path().join("race-compressed.rar");
+    let (callback, fired) =
+        rewrite_prefix_on_first_progress(&src, 4 * 1024 * 1024, 0x0FED_CBA9_8765_4321);
+    let mut writer =
+        ArchiveWriter::create_with(&path, writer_options().with_progress(callback)).unwrap();
+    writer.add_path_with(&src, level(1)).unwrap();
+    writer.finish().unwrap();
+    assert!(fired.load(Ordering::SeqCst), "progress callback must fire");
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    let id = reader.unique_entry("race.txt").unwrap();
+    assert_ne!(
+        reader.entry(id).unwrap().method(),
+        0,
+        "compressible streamed member must stay compressed"
+    );
+    let report = reader.verify().unwrap();
+    assert!(
+        report.is_ok(),
+        "streamed compressed checksum must match the payload: {:?}",
+        report.failures()
+    );
+}

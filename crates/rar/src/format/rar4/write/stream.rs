@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::add::{
     emit_pending_rar4_comment, push_rar4_entry, rar4_solid_never_stores, track_rar4_solid_member,
@@ -17,9 +17,52 @@ use crate::engine::Engine;
 use crate::error::{RarError, RarResult};
 use crate::format::dispatch::io_adapters::{CountingWriter, CrcReader, SpillGuard};
 use crate::version::LegacyCodec;
-/// Create one large RAR4 member with bounded memory: compress the source
-/// into a spill file (falling back to STORE when compression does not
-/// help), optionally encrypting the payload on the fly, then emit the
+
+/// Copy `path` into a fresh temporary spill while computing its CRC32 in one
+/// streaming pass. STORE members use this snapshot so the header checksum and
+/// the emitted payload always describe the same bytes, even if the source is
+/// rewritten while the archive is being written.
+fn snapshot_source_to_spill(
+    cx: &mut dyn Engine,
+    path: &Path,
+    file_size: u64,
+    report_progress: bool,
+) -> RarResult<(PathBuf, SpillGuard, u32)> {
+    let (spill_path, spill_file) = crate::fs::atomic::create_temp(cx.path())?;
+    let guard = SpillGuard(spill_path.clone());
+    let mut reader = File::open(path)?;
+    let mut spill_file = spill_file;
+    let mut hasher = crc32fast::Hasher::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut copied = 0u64;
+    loop {
+        cx.check_cancel()?;
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        spill_file.write_all(&buf[..n])?;
+        copied += n as u64;
+        if report_progress {
+            cx.report_progress(copied, file_size);
+        }
+    }
+    drop(spill_file);
+    if copied != file_size {
+        return Err(RarError::Io(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!(
+                "file changed size while being archived: expected {file_size} bytes, read {copied}"
+            ),
+        )));
+    }
+    Ok((spill_path, guard, hasher.finalize()))
+}
+
+/// Create one large RAR4 member with bounded memory: compress or snapshot
+/// the source into a spill file (falling back to STORE when compression does
+/// not help), optionally encrypting the payload on the fly, then emit the
 /// FILE_HEAD and stream the payload across volumes.
 ///
 /// Only the RAR29 codec streams; the v15/v20 encoders need the whole
@@ -49,41 +92,20 @@ pub(super) fn add_rar4_file_streaming(
     let password = cx.password().is_some_and(|pw| !pw.is_empty());
     let codec = LegacyCodec::from_unp_ver(cx.write_ctx().solid.rar4_unp_ver);
     let solid_mode = cx.write_ctx().solid.mode;
-    // The path of the spill created below has to live at function scope: the
-    // payload is streamed out of it after the branch that fills it, so both
-    // the path and the cleanup guard outlive that branch.
-    let mut spill: Option<std::path::PathBuf> = None;
-    let mut spill_guard: Option<SpillGuard> = None;
-
-    // ── Compress into the spill (level 0 skips straight to STORE) and
-    // hash the plaintext in the same pass. ──
+    // ── Compress or snapshot into the spill and hash the plaintext in the
+    // same pass. Level 0 copies the source straight into a spill while
+    // hashing it; a compressed member that loses still snapshots the source
+    // before falling back to STORE, so no path rereads the mutable source. ──
+    let source_path;
     let file_crc;
     let packed_len;
     let method;
+    let spill_guard;
     if level == 0 {
-        let mut reader = File::open(path)?;
-        let mut hasher = crc32fast::Hasher::new();
-        let mut buf = vec![0u8; 1 << 20];
-        let mut copied = 0u64;
-        loop {
-            cx.check_cancel()?;
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-            copied += n as u64;
-            cx.report_progress(copied, file_size);
-        }
-        if copied != file_size {
-            return Err(RarError::Io(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!(
-                    "file changed size while being archived: expected {file_size} bytes, read {copied}"
-                ),
-            )));
-        }
-        file_crc = hasher.finalize();
+        let (snapshot, guard, checksum) = snapshot_source_to_spill(cx, path, file_size, true)?;
+        source_path = snapshot;
+        spill_guard = guard;
+        file_crc = checksum;
         packed_len = file_size;
         method = crate::format::rar4::RAR4_METHOD_STORE;
     } else {
@@ -93,8 +115,7 @@ pub(super) fn add_rar4_file_streaming(
             read: 0,
         };
         let (created, spill_file) = crate::fs::atomic::create_temp(cx.path())?;
-        spill_guard = Some(SpillGuard(created.clone()));
-        spill = Some(created);
+        let guard = SpillGuard(created.clone());
         let mut spill_file = spill_file;
         let mut counter = CountingWriter::new(&mut spill_file);
         // A RAR 1.5 solid run's encoder is advanced by the trial encode
@@ -182,7 +203,7 @@ pub(super) fn add_rar4_file_streaming(
                 }
             }
         }
-        let read = source.hasher.finalize();
+        let checksum = source.hasher.finalize();
         if source.read != file_size {
             return Err(RarError::Io(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -192,9 +213,11 @@ pub(super) fn add_rar4_file_streaming(
                 ),
             )));
         }
-        file_crc = read;
         let compressed = counter.written();
         if compressed < file_size || rar4_solid_never_stores(cx, level) {
+            source_path = created;
+            spill_guard = guard;
+            file_crc = checksum;
             packed_len = compressed;
             method = crate::format::rar4::RAR4_METHOD_STORE + level;
             if let Some(encoder) = legacy_encoder_to_commit.take() {
@@ -202,24 +225,23 @@ pub(super) fn add_rar4_file_streaming(
                     Some(crate::engine::LegacySolidEncoder::Rar15(Box::new(encoder)));
             }
         } else {
-            // Compression is a net loss: stream STORE from the source
-            // instead (the spill is dropped by its guard). Any trial chain
-            // state is dropped with it.
+            // Compression is a net loss: snapshot the source to a fresh spill
+            // while hashing it, so the STORE header and payload share one
+            // immutable copy. Any trial chain state is dropped with it.
+            drop(guard);
+            let (snapshot, guard, checksum) = snapshot_source_to_spill(cx, path, file_size, false)?;
+            source_path = snapshot;
+            spill_guard = guard;
+            file_crc = checksum;
             packed_len = file_size;
             method = crate::format::rar4::RAR4_METHOD_STORE;
         }
     }
 
-    // The payload source is the source file for STORE, the spill for a
-    // compressed member; a password wraps either in the RAR29 cipher.
+    // The payload is always streamed from the spill (the compressed stream for
+    // a packed member, the source snapshot for STORE); a password wraps it in
+    // the generation's cipher.
     let plain_len = packed_len;
-    let source_path = if method == crate::format::rar4::RAR4_METHOD_STORE {
-        path.to_path_buf()
-    } else {
-        spill
-            .clone()
-            .expect("a compressed member is streamed out of its spill")
-    };
     // Each generation has its own cipher for the member payload, and only
     // RAR 3.x adds a salt: RAR 2.x and 3.x encrypt whole 16-byte blocks
     // (the final one zero-padded), RAR 1.5 XORs a keystream.

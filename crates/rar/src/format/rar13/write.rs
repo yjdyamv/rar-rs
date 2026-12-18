@@ -23,7 +23,7 @@
 //! [`crate::engine`]), so this module never names the engine's type.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 use super::{
@@ -332,18 +332,102 @@ pub(crate) fn add_rar13_data(
     Ok(())
 }
 
+/// Reader adapter computing RAR13's 16-bit rolling checksum over exactly the
+/// bytes handed to the encoder, so the member header and compressed stream
+/// come from the same source pass.
+struct RollingChecksumReader<R> {
+    inner: R,
+    checksum: u16,
+    read: u64,
+}
+
+impl<R: Read> RollingChecksumReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            checksum: 0,
+            read: 0,
+        }
+    }
+
+    fn finish(self, expected: u64) -> RarResult<u16> {
+        if self.read != expected {
+            return Err(RarError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!(
+                    "file changed size while being archived: expected {expected} bytes, read {}",
+                    self.read
+                ),
+            )));
+        }
+        Ok(self.checksum)
+    }
+}
+
+impl<R: Read> Read for RollingChecksumReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        for &byte in &buf[..n] {
+            self.checksum = self.checksum.wrapping_add(u16::from(byte)).rotate_left(1);
+        }
+        self.read += n as u64;
+        Ok(n)
+    }
+}
+
+/// Copy the source member into a fresh spill while computing its rolling
+/// checksum in one pass. STORE members (level 0, or compression loss) emit
+/// their payload from this immutable snapshot instead of rereading the
+/// mutable source path.
+fn snapshot_rar13_source_to_spill(
+    cx: &mut dyn Engine,
+    path: &Path,
+    file_size: u64,
+) -> RarResult<(std::path::PathBuf, SpillGuard, u16)> {
+    let (spill_path, spill_file) = crate::fs::atomic::create_temp(cx.path())?;
+    let guard = SpillGuard(spill_path.clone());
+    let mut reader = fs::File::open(path)?;
+    let mut writer = spill_file;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut checksum = 0u16;
+    let mut read = 0u64;
+    loop {
+        cx.check_cancel()?;
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        for &byte in &buf[..n] {
+            checksum = checksum.wrapping_add(u16::from(byte)).rotate_left(1);
+        }
+        writer.write_all(&buf[..n])?;
+        read += n as u64;
+    }
+    drop(writer);
+    if read != file_size {
+        return Err(RarError::Io(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!(
+                "file changed size while being archived: expected {file_size} bytes, read {read}"
+            ),
+        )));
+    }
+    Ok((spill_path, guard, checksum))
+}
+
 /// Emit a large RAR 1.3/1.4 member without buffering it.
 ///
 /// `Unpack15` is one adaptive stream over the whole member, so it is
-/// encoded incrementally into a spill with a rolling window plus one
-/// chunk; a member that does not pack is copied straight from the source
-/// instead. The spill is what makes the emission possible at all: the file
-/// header needs the packed size before the payload, and a split fragment's
-/// header carries the packed checksum rolled so far, so neither can be
-/// streamed blind. The whole-member rolling checksum is one cheap
-/// sequential pass over the file, then the payload is copied in chunks —
-/// encrypted on the fly under `-p`, since the RAR13 cipher is one stream
-/// over the member and volume fragments continue it.
+/// encoded incrementally into a spill with a rolling window plus one chunk;
+/// a member that does not pack is snapshotted into a spill while its checksum
+/// is computed. The spill is what makes the emission possible at all: the
+/// file header needs the packed size before the payload, and a split
+/// fragment's header carries the packed checksum rolled so far, so neither
+/// can be streamed blind. The whole-member checksum is computed on the same
+/// source read that produces the payload (during compression, or while
+/// snapshotting for STORE), then the payload is streamed in chunks —
+/// encrypted on the fly under `-p`, since the RAR13 cipher is one stream over
+/// the member and volume fragments continue it.
 fn add_rar13_file_streaming(
     cx: &mut dyn Engine,
     path: &Path,
@@ -357,25 +441,6 @@ fn add_rar13_file_streaming(
     emit_rar13_main_header(cx)?;
     let file_time = crate::format::dispatch::dos_time::unix_to_dos_time(mtime);
 
-    // Pass 1: the whole-member checksum, which the file header needs
-    // before the payload can be copied.
-    let file_crc = {
-        let mut reader = fs::File::open(path)?;
-        let mut buf = vec![0u8; 1 << 20];
-        let mut value = 0u16;
-        loop {
-            cx.check_cancel()?;
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            for &byte in &buf[..n] {
-                value = value.wrapping_add(u16::from(byte)).rotate_left(1);
-            }
-        }
-        value
-    };
-
     let mut flags = 0u8;
     let mut cipher = None;
     if cx.password().is_some() {
@@ -386,12 +451,12 @@ fn add_rar13_file_streaming(
         cipher = Some(crate::crypto::Rar13Cipher::new(password.as_bytes()));
     }
 
-    // Pass 2: compress the member into a spill (bounded memory), unless
-    // the level, the solid rule or the incompressibility probe says STORE.
-    // A solid run never stores — the reference writer keeps the compressed
-    // output even when it grows slightly, so the decoder's window stays in
-    // sync — and only a member that is emitted compressed may commit the
-    // carried encoder.
+    // Compress the member into a spill (bounded memory), or snapshot it into
+    // one for STORE, with the whole-member checksum computed on the same
+    // source read that produces the payload. A solid run never stores — the
+    // reference writer keeps the compressed output even when it grows
+    // slightly, so the decoder's window stays in sync — and only a member
+    // that is emitted compressed may commit the carried encoder.
     let solid = cx.write_ctx().solid.mode;
     // The spill name is generated by `create_temp` below (it may re-roll on a
     // collision), and `SpillGuard` is built from the file actually created.
@@ -406,13 +471,13 @@ fn add_rar13_file_streaming(
             )?);
     // The spill must outlive the branch: the payload is read back from it
     // after the match, so the guard (which deletes it) is held here.
-    let mut spill_guard: Option<SpillGuard> = None;
-    let (payload_path, packed_size, method) = if store_only {
-        (path.to_path_buf(), file_size, METHOD_STORE)
+    let (payload_path, packed_size, method, file_crc, spill_guard) = if store_only {
+        let (snapshot, guard, checksum) = snapshot_rar13_source_to_spill(cx, path, file_size)?;
+        (snapshot, file_size, METHOD_STORE, checksum, guard)
     } else {
-        let mut source = fs::File::open(path)?;
+        let mut source = RollingChecksumReader::new(fs::File::open(path)?);
         let (spill, spill_file) = crate::fs::atomic::create_temp(cx.path())?;
-        spill_guard = Some(SpillGuard(spill.clone()));
+        let guard = SpillGuard(spill.clone());
         let mut spill_file = spill_file;
         let mut counter = CountingWriter::new(&mut spill_file);
         {
@@ -445,11 +510,16 @@ fn add_rar13_file_streaming(
                     Some(LegacySolidEncoder::Rar15(Box::new(encoder)));
             }
         }
+        let checksum = source.finish(file_size)?;
         let packed = counter.written();
         if solid || packed < file_size {
-            (spill.clone(), packed, METHOD_BEST)
+            (spill, packed, METHOD_BEST, checksum, guard)
         } else {
-            (path.to_path_buf(), file_size, METHOD_STORE)
+            // Compression is a net loss: snapshot the source while hashing
+            // it so the STORE header and payload share one immutable copy.
+            drop(guard);
+            let (snapshot, guard, checksum) = snapshot_rar13_source_to_spill(cx, path, file_size)?;
+            (snapshot, file_size, METHOD_STORE, checksum, guard)
         }
     };
     if solid && method == METHOD_BEST {
@@ -853,9 +923,8 @@ pub(crate) fn add_file_rar13(
         None => crate::format::dispatch::write::archive_name_from_path(path)?,
     };
     let name = name.replace('\\', "/");
-    // `Unpack15` is a whole-member codec, so a large member cannot be
-    // compressed in bounded memory; stream it as STORE instead (the same
-    // trade the RAR4 legacy path makes).
+    // A large member is streamed from a spill: compressed incrementally when
+    // possible, or snapshotted now (with its checksum) for STORE.
     if file_size >= STREAM_COMPRESS_THRESHOLD {
         return add_rar13_file_streaming(cx, path, &name, mtime, file_size, level);
     }
