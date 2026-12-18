@@ -33,6 +33,8 @@ pub struct ArchiveHealth {
     pub main_header_damaged: bool,
     /// The end-of-archive block failed its checksum.
     pub end_header_damaged: bool,
+    /// A legacy container ended with an incomplete block header.
+    pub trailing_header_damaged: bool,
     /// At least one catalogued member came from a damaged header.
     pub any_member_damaged: bool,
     /// Name of the service block the file ends inside, if any.
@@ -46,6 +48,7 @@ impl ArchiveHealth {
             && !self.catalog_truncated
             && !self.main_header_damaged
             && !self.end_header_damaged
+            && !self.trailing_header_damaged
             && !self.any_member_damaged
             && self.truncated_service.is_none()
     }

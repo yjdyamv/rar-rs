@@ -161,13 +161,17 @@ pub(crate) struct Rar4VolumeScan {
     /// Set when a RAR 3.x/4.x end-of-archive block terminated a volume.
     pub saw_endarc: bool,
     /// Set when the walk ran out of file where more was promised: a member's
-    /// declared data area overruns the volume, or a block header stops short
-    /// of its 7 bytes. A stream that simply ends after the last complete
-    /// block — every RAR 1.5/2.x archive, or a RAR 3.x/4.x one whose ENDARC
-    /// was cut off — is *not* truncated: official accepts it silently (and
-    /// our own `-ma2`/`-ma15` output ends that way), so `!saw_endarc` is the
-    /// wrong criterion.
+    /// declared data area overruns the volume. A stream that simply ends
+    /// after the last complete block — every RAR 1.5/2.x archive, or a RAR
+    /// 3.x/4.x one whose ENDARC was cut off — is *not* truncated: official
+    /// accepts it silently (and our own `-ma2`/`-ma15` output ends that way),
+    /// so `!saw_endarc` is the wrong criterion.
     pub truncated_tail: bool,
+    /// Set when the trailing bytes cannot form a complete block header
+    /// (fewer than 7 bytes remain, or the declared header crosses EOF).
+    /// WinRAR reports this as `Corrupt header is found` (exit 3), not as a
+    /// mid-payload `Unexpected end of archive` warning.
+    pub trailing_header_damaged: bool,
     /// Set once a main header has been seen. A stream carrying only the
     /// signature (no `MAIN_HEAD`) is not a valid archive; without this the
     /// scan published an empty catalog and `t`/`l` reported success.
@@ -245,7 +249,12 @@ impl Rar4VolumeScan {
                     if matches!(&error, RarError::Format(message)
                         if message.contains("truncated block header"))
                     {
-                        self.truncated_tail = true;
+                        // A trailing partial header is corrupt, not a member
+                        // payload cut short: official prints `Corrupt header
+                        // is found` and exits 3, and still lists/extracts the
+                        // complete members before it.
+                        self.trailing_header_damaged = true;
+                        break;
                     }
                     let salvageable =
                         salvage && !header_encrypted && !matches!(error, RarError::Io(_));

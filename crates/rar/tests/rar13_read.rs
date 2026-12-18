@@ -310,11 +310,23 @@ fn rar14_member_comment_extension_decodes() {
     assert_eq!(read_member(&spliced_path, "HELLO.TXT"), b"Hello.\r\n");
 }
 
+/// A RAR 1.3/1.4 member whose declared payload runs past the volume end is
+/// still catalogued (official `l` lists it and exits 0); only decoding it
+/// reports the checksum/truncation failure.
 #[test]
-fn rar14_truncated_payload_is_rejected() {
+fn rar14_truncated_payload_lists_and_fails_decode() {
     let path = build("trunc.rar", v14(), &[("README", &payload("text.txt"))]);
     let bytes = std::fs::read(&path).unwrap();
     let truncated = target("truncated.rar");
     std::fs::write(&truncated, &bytes[..bytes.len() - 1]).unwrap();
-    assert!(ArchiveReader::open(&truncated).is_err());
+    let mut reader = ArchiveReader::open(&truncated).unwrap();
+    assert_eq!(reader.entries().count(), 1);
+    let id = reader.unique_entry("README").unwrap();
+    let error = reader.read_entry(id).unwrap_err();
+    assert!(
+        error.to_string().contains("packed payload is truncated"),
+        "{error}"
+    );
+    let report = reader.verify().unwrap();
+    assert_eq!(report.failed(), 1, "{report:?}");
 }

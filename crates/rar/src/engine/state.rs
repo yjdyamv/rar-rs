@@ -164,6 +164,11 @@ pub(crate) struct ReadState {
     /// Set when the end-of-archive block's CRC failed but its body parsed.
     /// WinRAR reports `Corrupt header is found` and exits 3.
     pub end_header_damaged: bool,
+    /// Set when a RAR4 scan stopped on a trailing partial block header at
+    /// EOF (fewer than 7 bytes left, or a header size past EOF). WinRAR
+    /// reports `Corrupt header is found` and exits 3 for this, distinct from
+    /// a member payload cut short (`Unexpected end of archive`).
+    pub trailing_header_damaged: bool,
     /// Name of a service block (quick-open record, recovery record, …) that
     /// the scan could not finish because the file ended inside it. WinRAR
     /// reports `Truncated at the service block: <name>` and treats the
@@ -194,6 +199,7 @@ impl Default for ReadState {
             salvage_damaged: false,
             main_header_damaged: false,
             end_header_damaged: false,
+            trailing_header_damaged: false,
             truncated_service: None,
             volume_set: false,
         }

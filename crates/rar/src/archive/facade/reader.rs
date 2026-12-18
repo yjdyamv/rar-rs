@@ -346,6 +346,12 @@ impl ArchiveReader {
         self.archive.read_ctx().end_header_damaged
     }
 
+    /// True when a legacy archive ended with an incomplete block header
+    /// after the last complete block (WinRAR's `Corrupt header is found`).
+    pub fn trailing_header_damaged(&self) -> bool {
+        self.archive.read_ctx().trailing_header_damaged
+    }
+
     /// Name of the service block the file ends inside, if the scan stopped
     /// mid-record. WinRAR reports `Truncated at the service block: <name>`
     /// and treats such an archive as damaged even with every member intact.

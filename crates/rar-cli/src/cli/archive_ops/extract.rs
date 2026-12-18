@@ -188,9 +188,11 @@ pub fn checksum_failure(error: &CliError) -> Option<(String, bool)> {
     if let Some(at) = message.find("packed payload is truncated") {
         // `<name>: packed payload is truncated` (verification and streaming
         // paths differ only in whether `RAR format error: ` precedes it).
+        // RAR 1.3/1.4 reports this as a plain checksum error, without the
+        // extra `Unexpected end of archive` line.
         let head = message[..at].trim_end_matches(": ").trim();
         let name = head.rsplit(": ").next().unwrap_or(head);
-        return Some((name.to_string(), true));
+        return Some((name.to_string(), !message.contains("RAR 1.3:")));
     }
     None
 }
@@ -415,7 +417,7 @@ pub fn report_member_failures<'a>(
     }
     for (name, error) in failures {
         let text = error.to_string();
-        let truncated = text.contains("truncated");
+        let truncated = text.contains("truncated") && !text.contains("RAR 1.3:");
         if errors == 0 {
             code = match error.code() {
                 rar_rs::ErrorCode::CrcMismatch

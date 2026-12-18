@@ -65,6 +65,7 @@ impl RarArchive {
                 catalog_truncated: ctx.catalog_truncated,
                 main_header_damaged: ctx.main_header_damaged,
                 end_header_damaged: ctx.end_header_damaged,
+                trailing_header_damaged: ctx.trailing_header_damaged,
                 any_member_damaged: self.any_member_damaged(),
                 truncated_service: ctx.truncated_service.clone(),
             },

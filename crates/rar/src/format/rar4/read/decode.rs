@@ -190,9 +190,25 @@ fn decode_member_bytes_to_inner(
             while remaining > 0 {
                 let take = usize::try_from(remaining.min(buffer.len() as u64))
                     .map_err(|_| RarError::format("RAR4: packed chunk size overflows usize"))?;
-                source
-                    .read_exact(&mut buffer[..take])
-                    .map_err(|error| packed_read_error(&hdr.name, error))?;
+                let mut filled = 0usize;
+                while filled < take {
+                    let n = source
+                        .read(&mut buffer[filled..take])
+                        .map_err(RarError::Io)?;
+                    if n == 0 {
+                        if filled > 0 {
+                            writer.write_all(&buffer[..filled]).map_err(RarError::Io)?;
+                        }
+                        return Err(packed_read_error(
+                            hdr,
+                            std::io::Error::new(
+                                std::io::ErrorKind::UnexpectedEof,
+                                "packed chunk ends before its declared length",
+                            ),
+                        ));
+                    }
+                    filled += n;
+                }
                 writer.write_all(&buffer[..take]).map_err(RarError::Io)?;
                 remaining -= take as u64;
             }
@@ -363,7 +379,7 @@ fn read_packed_payload(
             stream.seek(SeekFrom::Start(chunk.data_offset))?;
             stream
                 .read_exact(&mut packed[start..end])
-                .map_err(|error| packed_read_error(&hdr.name, error))?;
+                .map_err(|error| packed_read_error(hdr, error))?;
         } else {
             let mut file = std::fs::File::open(
                 volume_paths
@@ -372,7 +388,7 @@ fn read_packed_payload(
             )?;
             file.seek(SeekFrom::Start(chunk.data_offset))?;
             file.read_exact(&mut packed[start..end])
-                .map_err(|error| packed_read_error(&hdr.name, error))?;
+                .map_err(|error| packed_read_error(hdr, error))?;
         }
     }
     Ok(packed)
@@ -382,9 +398,17 @@ fn read_packed_payload(
 /// I/O failure: WinRAR prints `<member> - checksum error` + `Unexpected end of
 /// archive` and exits 3, so the message has to carry `packed payload is
 /// truncated` for the CLI's diagnostics to word it the same way.
-fn packed_read_error(name: &str, error: std::io::Error) -> RarError {
+fn packed_read_error(hdr: &FileHeader, error: std::io::Error) -> RarError {
     if error.kind() == std::io::ErrorKind::UnexpectedEof {
-        return RarError::format(format!("RAR4: {name}: packed payload is truncated"));
+        let family = if hdr.format_version == 3 {
+            "RAR 1.3"
+        } else {
+            "RAR4"
+        };
+        return RarError::format(format!(
+            "{family}: {}: packed payload is truncated",
+            hdr.name
+        ));
     }
     RarError::Io(error)
 }

@@ -120,11 +120,12 @@ pub(crate) fn parse_volume(
         let data_end = data_start
             .checked_add(u64::from(pack_size))
             .ok_or_else(|| RarError::format("RAR 1.3: member data size overflows"))?;
-        if data_end > file_len {
-            return Err(RarError::format(
-                "RAR 1.3: member data extends past the volume",
-            ));
-        }
+        // A member whose declared data runs past the volume end is still a
+        // catalogued entry: WinRAR lists it (`l` exits 0 with no notice) and
+        // reports the checksum error only when the member is tested or
+        // extracted. Leaving the declared chunk size intact lets the decoder
+        // hit the real EOF; walking on is pointless because `data_end` is past
+        // the file.
         pos = data_end;
 
         let is_directory = file_attr & 0x10 != 0;

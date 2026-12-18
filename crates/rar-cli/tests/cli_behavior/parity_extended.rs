@@ -4235,6 +4235,174 @@ fn listing_reports_a_corrupt_end_block() {
     }
 }
 
+/// A RAR4 archive whose trailing partial block header (e.g. a cut ENDARC
+/// header, 1..6 remaining bytes) cannot be parsed is a corrupt header:
+/// official prints `Corrupt header is found`, still lists/extracts the
+/// complete members and exits 3 (with one `t` error), not the
+/// `Unexpected end of archive` warning of a mid-payload cut.
+#[test]
+fn rar4_partial_trailing_header_is_reported_as_corrupt_header() {
+    let dir = make_temp_dir();
+    let data: Vec<u8> = (0..100u32).map(|i| (i * 7 + 3) as u8).collect();
+    std::fs::write(dir.path().join("big.bin"), &data).unwrap();
+    let archive = dir.path().join("t.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-idq", "-m0", "-ma4"])
+        .arg(&archive)
+        .arg("big.bin")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let full = std::fs::read(&archive).unwrap();
+    assert_eq!(&full[full.len() - 1..], &[0]);
+
+    for cut in 1..=6usize {
+        std::fs::write(&archive, &full[..full.len() - cut]).unwrap();
+        let out = std::process::Command::new(RAR_CLI)
+            .arg("l")
+            .arg(&archive)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(3), "cut {cut}: {stderr}");
+        assert!(
+            stderr.contains("Corrupt header is found"),
+            "cut {cut}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("Unexpected end of archive"),
+            "cut {cut}: {stderr}"
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("big.bin"));
+    }
+
+    // The four-byte cut keeps the complete member testable and extractable.
+    std::fs::write(&archive, &full[..full.len() - 4]).unwrap();
+    let tested = std::process::Command::new(RAR_CLI)
+        .arg("t")
+        .arg(&archive)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(tested.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&tested.stderr).contains("Corrupt header is found"));
+    assert!(String::from_utf8_lossy(&tested.stdout).contains("Total errors: 1"));
+
+    let dest = dir.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    let extracted = std::process::Command::new(RAR_CLI)
+        .args(["x", "-idq"])
+        .arg(&archive)
+        .current_dir(&dest)
+        .output()
+        .unwrap();
+    assert_eq!(extracted.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&extracted.stderr).contains("Corrupt header is found"));
+    assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data);
+}
+
+/// RAR 1.3/1.4 has no tolerant catalog: a member whose declared payload runs
+/// past the volume end is still listed (`l` exits 0 silently), and testing /
+/// extracting it reports a plain per-member checksum error (exit 3, no
+/// `Unexpected end of archive` line).
+#[test]
+fn rar13_member_data_past_volume_end_reports_checksum_error() {
+    for (label, switch, payload) in [
+        ("store", "-m0", {
+            let mut data = Vec::with_capacity(20_000);
+            let mut state = 0x1234_5678u32;
+            for _ in 0..20_000 {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                data.push((state >> 24) as u8);
+            }
+            data
+        }),
+        (
+            "compressed",
+            "-m1",
+            b"rar13 compressed payload line\n".repeat(1000),
+        ),
+    ] {
+        let dir = make_temp_dir();
+        std::fs::write(dir.path().join("big.bin"), &payload).unwrap();
+        let archive = dir.path().join("t.rar");
+        let status = std::process::Command::new(RAR_CLI)
+            .args(["a", "-idq", switch, "-ma13"])
+            .arg(&archive)
+            .arg("big.bin")
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{label}: create");
+        let full = std::fs::read(&archive).unwrap();
+        let cut = 10usize.min(full.len() - 1);
+        std::fs::write(&archive, &full[..full.len() - cut]).unwrap();
+
+        let listed = std::process::Command::new(RAR_CLI)
+            .arg("l")
+            .arg(&archive)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let list_err = String::from_utf8_lossy(&listed.stderr);
+        assert_eq!(listed.status.code(), Some(0), "{label}: {list_err}");
+        assert!(list_err.is_empty(), "{label}: {list_err}");
+        assert!(String::from_utf8_lossy(&listed.stdout).contains("big.bin"));
+
+        let tested = std::process::Command::new(RAR_CLI)
+            .arg("t")
+            .arg(&archive)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let test_err = String::from_utf8_lossy(&tested.stderr);
+        assert_eq!(tested.status.code(), Some(3), "{label}: {test_err}");
+        assert!(test_err.contains("- checksum error"), "{label}: {test_err}");
+        assert!(
+            !test_err.contains("Unexpected end of archive"),
+            "{label}: {test_err}"
+        );
+        assert!(
+            String::from_utf8_lossy(&tested.stdout).contains("Total errors: 1"),
+            "{label}"
+        );
+
+        let dest = dir.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        let extracted = std::process::Command::new(RAR_CLI)
+            .args(["x", "-idq"])
+            .arg(&archive)
+            .current_dir(&dest)
+            .output()
+            .unwrap();
+        let extract_err = String::from_utf8_lossy(&extracted.stderr);
+        assert_eq!(extracted.status.code(), Some(3), "{label}: {extract_err}");
+        assert!(
+            extract_err.contains("- checksum error"),
+            "{label}: {extract_err}"
+        );
+        assert!(
+            !extract_err.contains("Unexpected end of archive"),
+            "{label}: {extract_err}"
+        );
+        assert!(!dest.join("big.bin").exists(), "{label}: broken file kept");
+
+        if label == "store" {
+            let printed = std::process::Command::new(RAR_CLI)
+                .args(["p", "-inul"])
+                .arg(&archive)
+                .output()
+                .unwrap();
+            assert_eq!(printed.status.code(), Some(3));
+            assert_eq!(printed.stdout.len(), payload.len() - cut);
+        }
+    }
+}
+
 /// Extraction reports a truncated archive too: RAR5 exits 1 when the file
 /// ends after the member's payload (nothing failed, but the archive is cut),
 /// RAR4 exits 3 because the stored payload the header declares is missing.

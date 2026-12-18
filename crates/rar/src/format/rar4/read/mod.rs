@@ -85,6 +85,7 @@ fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
     let saw_main = scan.saw_main;
     let saw_endarc = scan.saw_endarc;
     let truncated_tail = scan.truncated_tail;
+    let trailing_header_damaged = scan.trailing_header_damaged;
     scan.finish(&mut out, salvage)?;
     // A stream that never carried a main header (signature only, or truncated
     // before it) is corrupt: report it instead of publishing an empty catalog
@@ -104,6 +105,7 @@ fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
     // output) ends that way. A bare `-v` listing walks each volume on its own,
     // so a multi-file set never counts here.
     cx.read_ctx_mut().catalog_truncated = truncated_tail && cx.volume_paths().len() <= 1;
+    cx.read_ctx_mut().trailing_header_damaged = trailing_header_damaged;
     cx.read_ctx_mut().salvage_damaged = damaged;
     cx.read_ctx_mut().main_header_damaged |= scan_main_damaged;
     cx.read_ctx_mut().end_header_damaged |= scan_end_damaged;

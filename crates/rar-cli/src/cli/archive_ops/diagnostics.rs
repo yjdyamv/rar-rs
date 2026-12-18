@@ -12,6 +12,9 @@ use crate::cli::error::{CliError, CliResult};
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ArchiveDiagnostics {
     damaged: usize,
+    /// Header errors WinRAR counts as one `t` error instead of the doubled
+    /// per-member-header count.
+    single_errors: usize,
     truncated_service: bool,
     truncated_catalog: bool,
 }
@@ -21,6 +24,7 @@ impl ArchiveDiagnostics {
     pub fn from_reader(rar: &ArchiveReader) -> Self {
         Self {
             damaged: 0,
+            single_errors: 0,
             truncated_service: rar.truncated_service().is_some(),
             truncated_catalog: rar.catalog_truncated(),
         }
@@ -29,6 +33,7 @@ impl ArchiveDiagnostics {
     /// Merge diagnostics from another opened archive in the same run.
     pub fn absorb(&mut self, other: Self) {
         self.damaged = self.damaged.saturating_add(other.damaged);
+        self.single_errors = self.single_errors.saturating_add(other.single_errors);
         self.truncated_service |= other.truncated_service;
         self.truncated_catalog |= other.truncated_catalog;
     }
@@ -37,8 +42,12 @@ impl ArchiveDiagnostics {
         self.damaged = self.damaged.saturating_add(count);
     }
 
+    pub fn add_single_errors(&mut self, count: usize) {
+        self.single_errors = self.single_errors.saturating_add(count);
+    }
+
     pub fn damaged(&self) -> usize {
-        self.damaged
+        self.damaged + self.single_errors
     }
 
     pub fn service_truncated(&self) -> bool {
@@ -51,18 +60,19 @@ impl ArchiveDiagnostics {
         if self.truncated_service || self.truncated_catalog {
             return Err(CliError::silent(crate::cli::error::EXIT_WARNING));
         }
-        if self.damaged == 0 {
+        if self.damaged == 0 && self.single_errors == 0 {
             return Ok(());
         }
         Err(CliError::silent(crate::cli::error::EXIT_CRC))
     }
 
-    /// Finish `t`: official counts two extra errors per damaged header.
+    /// Finish `t`: official counts two extra errors per damaged header, and
+    /// one for a trailing corrupt header / damaged legacy end block.
     pub fn finish_test(&self) -> CliResult<()> {
-        if self.damaged == 0 {
+        if self.damaged == 0 && self.single_errors == 0 {
             return Ok(());
         }
-        println!("Total errors: {}", self.damaged * 2);
+        println!("Total errors: {}", self.damaged * 2 + self.single_errors);
         Err(CliError::silent(crate::cli::error::EXIT_CRC))
     }
 }
@@ -139,8 +149,18 @@ pub fn report_damage(rar: &ArchiveReader, diagnostics: &mut ArchiveDiagnostics) 
         .collect();
     let main_damaged = rar.main_header_damaged();
     let end_damaged = rar.end_header_damaged();
-    if damaged.is_empty() && !main_damaged && !end_damaged {
+    let trailing_header_damaged = rar.trailing_header_damaged();
+    if damaged.is_empty() && !main_damaged && !end_damaged && !trailing_header_damaged {
         return 0;
+    }
+    if trailing_header_damaged && damaged.is_empty() && !main_damaged && !end_damaged {
+        diagnostics.add_single_errors(1);
+        if crate::cli::output::SILENT.load(std::sync::atomic::Ordering::Relaxed) {
+            return 1;
+        }
+        crate::cli::conout::print_stderr(format_args!("\r\n"));
+        crate::cli::conout::print_stderr(format_args!("Corrupt header is found"));
+        return 1;
     }
     let count = damaged.len().max(1);
     diagnostics.add_damaged(count);
