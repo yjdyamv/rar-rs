@@ -1,6 +1,6 @@
 # 架构与模块布局
 
-> 最后核对：2026-12-18 @ `1469d688`；实现细节以源码为准。
+> 最后核对：2026-12-18 @ `0a733b36`；实现细节以源码为准。
 
 库 crate `crates/rar`（crate 名 `rar-rs`）的模块地图与设计不变量。
 
@@ -338,7 +338,11 @@ API，路径不承诺稳定。被多层同时需要的共享原语（`vint`）�
   `Unpack15Encoder::encode_member_streaming`（单一自适应流改成增量编码：滚动窗口 +
   一个读取块 + 前视，跨块续用自适应表，字节与整成员编码相同）。加密由
   `format/rar4/write/cbc.rs`
-  的**范围密码发射器**分代发射，因此密码不再迫使成员进内存。
+  的**范围密码发射器**分代发射，因此密码不再迫使成员进内存。大成员的校验和
+  与载荷来自同一次源读取：RAR4 压缩用 `CrcReader`、STORE/回退用
+  `snapshot_source_to_spill` 的复制+哈希 spill；RAR13 压缩用
+  `RollingChecksumReader`、STORE/回退用 `snapshot_rar13_source_to_spill` 的
+  复制+哈希 spill，成员只从 spill 发射，不再重开源路径。
 
 **安全提取（默认开启）。** 名字清洗（拒绝 `..`、绝对路径、盘符 /
 UNC、NUL；Windows 上还拒绝尾点 / 尾空格、`:` 组件与保留设备名）→

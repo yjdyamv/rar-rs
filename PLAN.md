@@ -1,6 +1,6 @@
 # rar-rs 计划
 
-> 最后核对：2026-12-18 @ `a1b4044a`；实现细节以源码为准。
+> 最后核对：2026-12-18 @ `0a733b36`；实现细节以源码为准。
 
 本文件只留**下一步**与**当前判断**。规则、契约与「别改回去」的地雷在
 [`docs/PITFALLS.md`](docs/PITFALLS.md)；模块地图与设计不变量在
@@ -24,7 +24,7 @@
 | 有意不做         | 设计决定，别当缺口修（已拒绝）                  |
 | 暂缓             | 无                                              |
 | 已完成           | 发布记录（`0.15.1`–`0.22.1` 等）                |
-| 开放议题         | 1 项：老容器族大文件流式 STORE 竞态（见下）     |
+| 开放议题         | 无（legacy-write/01 已关闭并入「现状」/PITFALLS） |
 | 一致拒绝         | 官方拒绝而我们支持的判决，别"修"（已决）        |
 | 已对齐           | 留存结论，防回归（历史结论）                    |
 
@@ -88,6 +88,17 @@
   走一次临时溢出快照（复制与哈希同遍）后流式写。修复同尺寸改写导致的旧
   CRC/BLAKE2 竞态；回归
   `rar5_roundtrip::store_member_checksums_follow_a_source_rewritten_mid_write`。
+- **老容器族大文件流式成员单遍读**（2026-12-18）：RAR4 大成员（显式 `-m0`、
+  探测降级 level 0、压缩回退 STORE）改为把源复制到临时 spill 并同遍算 CRC32
+  （`snapshot_source_to_spill`），压缩成功路径继续用 `CrcReader` 写出的 spill；
+  所有 STORE/压缩回退都从 spill 发射，不再重开可变源路径。RAR13 大成员的整员
+  滚动校验和改由 `RollingChecksumReader` 在编码读取时计算（压缩路径），
+  `store_only` 与压缩回退走 `snapshot_rar13_source_to_spill` 复制+哈希同遍的
+  spill；已删除独立 Pass 1。两族缓冲路径（< 64 MiB）原本就是一次
+  `read_to_end`。回归
+  `rar4_create::create_rar4_streamed_store_checksums_follow_a_source_rewritten_mid_write`、
+  `rar13_create::rar13_streamed_store_checksum_follows_a_source_rewritten_mid_write`、
+  `rar13_create::rar13_streamed_compressed_checksum_follows_a_source_rewritten_mid_write`。
 - **对外两组 API**：Rust 库是角色门面（`ArchiveReader` / `ArchiveWriter` /
   `ArchiveEditor`）；Node 绑定（`crates/rar-napi`）**手写入口 `rar-rs.js` +
   `rar-rs.d.ts`**，生成物只叫 `binding.*`，`tsc --noEmit` 在 CI
@@ -375,10 +386,8 @@ ms。当前本机（第 1–24 项落地后）text 315 / mixed 336 / code-ish 26
 `docs/issues/<feature>/` 只留**未关闭**议题；关闭时判决并入本文件或
 [`docs/PITFALLS.md`](docs/PITFALLS.md)，并删掉文件。
 
-- [老容器族大文件流式 STORE 的校验和竞态](docs/issues/legacy-write/01-streaming-store-race.md)：
-  RAR4 的 level 0/压缩回退 STORE 与 RAR13 大成员流式路径仍先读源算校验和、再
-  重开路径写载荷（RAR13 的压缩路径也受影响）；方向是 RAR4 STORE 复制到 spill
-  与哈希同遍、RAR13 合并 Pass 1/Pass 2 并用同一次读取产出校验和与载荷。
+无。上一轮关闭的「老容器族大文件流式 STORE 的校验和竞态」结论并入上面
+「现状」与 [`docs/PITFALLS.md`](docs/PITFALLS.md) 的单遍读取契约，文件已删除。
 
 ## 一致拒绝（别"修"）
 

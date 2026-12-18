@@ -1,6 +1,6 @@
 # 不变量与地雷（改代码前先看）
 
-> 最后核对：2026-12-18 @ `1469d688`；实现细节以源码为准。
+> 最后核对：2026-12-18 @ `0a733b36`；实现细节以源码为准。
 
 本文件是**长期规则**的单一来源：所有「改回去就是 bug」「看着像 bug 其实是设计」
 「与官方有意不同」的结论都收在这里，**一条一行**。每条都由源码或测试钉住
@@ -167,6 +167,16 @@ CHANGELOG。
   `want_blake` 决定，值固定 32 字节）。多卷明文 `-htb` 的首块头在载荷结束前就
   要终值哈希，走临时溢出快照（复制与哈希同遍）避免竞态。回归
   `rar5_roundtrip::store_member_checksums_follow_a_source_rewritten_mid_write`。
+- **老容器族大文件流式成员只读源一次**：RAR4 `add_rar4_file_streaming` 的
+  显式 level 0 / 压缩回退 STORE 用 `snapshot_source_to_spill` 复制源到 spill
+  同时算 CRC32，再统一从 spill 发射；压缩成功路径的 spill 由 `CrcReader` 与
+  压缩同遍。RAR13 `add_rar13_file_streaming` 的整员滚动校验和由
+  `RollingChecksumReader` 在编码读取时算，`store_only`/压缩回退用
+  `snapshot_rar13_source_to_spill` 复制+哈希同遍，禁止再独立 Pass 1 预读或
+  `source_path = path` 回读。缓冲路径（< 64 MiB）保持整员 `read_to_end`。回归
+  `rar4_create::create_rar4_streamed_store_checksums_follow_a_source_rewritten_mid_write`、
+  `rar13_create::rar13_streamed_store_checksum_follows_a_source_rewritten_mid_write`、
+  `rar13_create::rar13_streamed_compressed_checksum_follows_a_source_rewritten_mid_write`。
 - **RAR5 时间载体二选一**：头内 4 字节 mtime（`FILE_FLAG_TIME_UNIX`）**或**
   FILE_TIME extra 记录，绝不同时写；有记录就清头内标志（redirect
   与多卷分片头同规则）。契约

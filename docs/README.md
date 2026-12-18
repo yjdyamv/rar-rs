@@ -63,8 +63,8 @@ CI 的 job 图、职责与成本见 [`ci.md`](ci.md)（`.github/workflows/` 的�
 - **迁移对照**：[`MIGRATION.md`](MIGRATION.md)。
 - **议题**（`docs/issues/<feature>/`，只留未关闭的）：判决留在议题文件里；议题**关闭时**把结论并进
   [`../PLAN.md`](../PLAN.md)（下一步 / 已知小差异）或
-  [`PITFALLS.md`](PITFALLS.md)（长期规则）并删文件。当前未关闭议题：[`legacy-write/01`
-  老容器族大文件流式 STORE 校验和竞态](issues/legacy-write/01-streaming-store-race.md)。
+  [`PITFALLS.md`](PITFALLS.md)（长期规则）并删文件。当前没有未关闭议题
+  （`legacy-write/01` 的校验和竞态结论已并入 `PLAN.md` 与 `PITFALLS.md`）。
 - **规格**：[`rar4-creation-spec.md`](rar4-creation-spec.md) — RAR4
   创建行为与格式。
 
