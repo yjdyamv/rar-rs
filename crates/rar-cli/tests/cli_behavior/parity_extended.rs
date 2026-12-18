@@ -4201,8 +4201,15 @@ fn listing_a_volume_after_a_hole_lists_that_volumes_members() {
                 && tail_stdout.contains(details_tail),
             "{label}: {tail_stdout}"
         );
+        // RAR 1.3/1.4 has no host marker and always prints DOS flags; newer
+        // containers print Unix modes when the writer stamped a Unix host.
+        let file_attrs = if label == "rar13" || cfg!(windows) {
+            "..A...."
+        } else {
+            "-rw-r--r--"
+        };
         assert!(
-            tail_stdout.lines().any(|line| line.contains("..A....")),
+            tail_stdout.lines().any(|line| line.contains(file_attrs)),
             "{label}: {tail_stdout}"
         );
         if label == "rar13" {
