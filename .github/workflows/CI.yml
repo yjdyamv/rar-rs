@@ -559,7 +559,7 @@ jobs:
   test-aarch64:
     name: Tests (linux, aarch64, qemu)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - name: Install qemu-user
@@ -585,16 +585,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: linux-aarch64-musl
-      - name: Cargo test (rar-rs lib, aarch64 under qemu)
+      - name: Cargo test (rar-rs unit + integration suites, aarch64 under qemu)
         # musl + `rust-lld` links without a cross toolchain (the same trick the
         # musl rows of the build matrix use), and the runner variable is what
         # makes `cargo test` invoke qemu instead of parsing `--no-run` output.
-        # No WinRAR fetched, so the corpus suites self-skip, exactly as they do
-        # in `test`; the NEON kernel and the recovery suites are hermetic.
+        # The whole rar-rs suite runs, not just `--lib`, so aarch64 covers the
+        # same hermetic integration targets as Linux `test`. No WinRAR fetched,
+        # so the corpus suites self-skip; the NEON kernel and recovery suites are
+        # hermetic.
         env:
           RUSTFLAGS: -C linker=rust-lld
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER: qemu-aarch64
-        run: cargo test -p rar-rs --lib --all-features --locked --target aarch64-unknown-linux-musl
+        run: cargo test -p rar-rs --all-features --locked --target aarch64-unknown-linux-musl
   # The binding ships as an addon for ten platforms, but nothing exercised it:
   # the native jobs stop at `cargo test -p rar-rs-napi` (no node runtime), and
   # the `wasi-path-map` test in `test` is pure JS that never loads a `.node`.
@@ -604,7 +606,12 @@ jobs:
   test-napi:
     name: Tests (node binding)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      # `index.test.mjs` validates the batch archive with official UnRAR when
+      # this is set; the fetched cache makes that assertion real instead of
+      # self-skipped.
+      SA_OFFICIAL_UNRAR: ${{ github.workspace }}/.cache/winrar/7-23/unrar
     steps:
       - uses: actions/checkout@v7
       - name: Setup node
@@ -613,14 +620,26 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: crates/rar-napi/package-lock.json
-      - name: Install rust toolchain
+      - name: Install rust toolchain (stable + wasm target)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1-threads
       - name: Cache cargo
-        # Host target only; the release-profile trees in `build` and the wasi
-        # bundle are separate artifacts, so they keep their own keys.
+        # `shared-key: linux-napi` covers the native debug tree and the WASI
+        # build in this job; the release-profile trees in `build` and
+        # `build-wasm` are separate artifacts with their own keys.
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: linux-napi
+      - name: Cache WinRAR test builds
+        uses: actions/cache@v6
+        with:
+          path: .cache/winrar
+          key: winrar-tools-linux-${{ hashFiles('scripts/dev/fetch_winrar.py') }}
+      - name: Fetch WinRAR test builds
+        run: python3 scripts/dev/fetch_winrar.py
+      - name: Verify WinRAR test builds
+        run: python3 scripts/dev/fetch_winrar.py --check
       - name: Install npm dependencies
         working-directory: crates/rar-napi
         run: npm ci
@@ -640,6 +659,67 @@ jobs:
         working-directory: crates/rar-napi
         # Every `__test__` file, so this job owns them all; the wasi path map
         # also runs in `test`, which costs nothing.
+        run: node --test __test__/*.test.mjs
+      - name: Build the WASI addon
+        working-directory: crates/rar-napi
+        run: npm run build:wasi
+      - name: Restore the native binding and patch the WASI loader
+        # `build:wasi` regenerates the WASI loader unpatched; restoring the
+        # native binding and re-running the idempotent patch (mirroring
+        # `scripts/dev/wsl/ci-linux.sh` step 19) leaves `binding.js` and the
+        # patched `rar-rs-napi.wasi.cjs` ready for the forced-WASI run.
+        working-directory: crates/rar-napi
+        run: |
+          npm run build:debug
+          node scripts/patch-wasi-loader.mjs
+      - name: Run the JS suite with WASI forced
+        working-directory: crates/rar-napi
+        env:
+          NAPI_RS_FORCE_WASI: error
+        run: node --test __test__/*.test.mjs
+  test-napi-windows:
+    name: Tests (node binding, windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    if: github.event_name != 'schedule'
+    env:
+      SA_OFFICIAL_UNRAR: ${{ github.workspace }}/.cache/winrar/7-23/UnRAR.exe
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: crates/rar-napi/package-lock.json
+      - name: Install rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-napi
+      - name: Cache WinRAR test builds
+        uses: actions/cache@v6
+        with:
+          path: .cache/winrar
+          key: winrar-tools-v2-${{ hashFiles('scripts/dev/fetch_winrar.py') }}
+      - name: Fetch WinRAR test builds
+        run: python scripts/dev/fetch_winrar.py
+      - name: Verify WinRAR test builds
+        run: python scripts/dev/fetch_winrar.py --check
+      - name: Install npm dependencies
+        working-directory: crates/rar-napi
+        run: npm ci
+      - name: Build the addon (debug)
+        working-directory: crates/rar-napi
+        run: npm run build:debug
+      - name: Type-check the published declarations
+        working-directory: crates/rar-napi
+        run: npx tsc --noEmit -p tsconfig.json
+      - name: Run the JS suite
+        # Runs the Windows-only tests in `index.test.mjs` and the official
+        # UnRAR validation against the native Windows addon.
+        working-directory: crates/rar-napi
         run: node --test __test__/*.test.mjs
   # The floor declared in Cargo.toml (`rust-version`), compiled by that exact
   # toolchain. Without this job `rust-version` is a comment: `check`/`test` run
@@ -669,9 +749,12 @@ jobs:
       - name: Install the MSRV toolchain
         # `dtolnay/rust-toolchain` has no `profile` input — it installs with a
         # minimal profile by default — so passing one only logged a warning.
+        # Cross targets are installed here too so `cfg(windows)`/wasm/aarch64
+        # code is compiled by the declared floor, not only by today's stable.
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
+          targets: x86_64-pc-windows-msvc, wasm32-wasip1-threads, aarch64-unknown-linux-gnu
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
@@ -681,6 +764,17 @@ jobs:
         # in deps (rayon, wide) that can raise the floor on their own, so a
         # default-features check would not prove the declared number.
         run: cargo check --workspace --all-features --locked
+      - name: Cargo check (workspace, Windows target, all features)
+        # A Linux host check never compiles `#[cfg(windows)]` code (or its
+        # windows-sys dependencies); this target does, without a linker.
+        run: cargo check --workspace --all-features --locked --target x86_64-pc-windows-msvc
+      - name: Cargo check (rar-rs, wasm target, all features)
+        # The binding's wasm path and the crate's `cfg(target_family = "wasm")`
+        # branches are otherwise only built by today's stable in `check`.
+        run: cargo check -p rar-rs --all-features --locked --target wasm32-wasip1-threads
+      - name: Cargo check (rar-rs, aarch64 target, all features)
+        # Covers the NEON-targeted code with the declared floor too.
+        run: cargo check -p rar-rs --all-features --locked --target aarch64-unknown-linux-gnu
   # `check` and `test` run on Linux only. Everything under `#[cfg(windows)]` —
   # the WinRAR switch contract in cli_behavior, the separator hazards, the
   # windows-sys code paths — would otherwise be compiled for the first time by
@@ -1123,6 +1217,7 @@ jobs:
       - test-i686
       - test-aarch64
       - test-napi
+      - test-napi-windows
       - msrv
       - test-rarfile
       - check-windows
