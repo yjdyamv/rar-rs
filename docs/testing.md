@@ -1,6 +1,6 @@
 # Testing
 
-> Last verified: 2026-12-17 @ `9e457a01`; every timing number here is a
+> Last verified: 2026-12-20 @ `be761ea7`; every timing number here is a
 > host-specific snapshot, not a contract.
 
 Suite layout, cost and the traps to know before changing it. For the CI side —
@@ -23,11 +23,13 @@ easiest way to find what got slow. It is a local convenience only.
 **This is the main gate.** CI runs a deterministic **smoke** subset in the
 `test` job — `cargo test -p rar-rs --all-features --locked`, the rar-cli
 hermetic targets (`--bins --test cli_behavior`), and
-`cargo test -p rar-rs-napi --lib` — with no official-tool interop and no JS/WASI
-binding suite. The interop suites have their own jobs that fetch the official
-builds and set `SA_REQUIRE_OFFICIAL=1` so they execute instead of self-skipping;
-the job graph itself — every job, what it may prove and what it costs — is
-[`ci.md`](ci.md)'s. Two of the choices here are testing's own:
+`cargo test -p rar-rs-napi --lib`. The official-tool interop suites have their
+own jobs that fetch the official builds and set `SA_REQUIRE_OFFICIAL=1` so they
+execute instead of self-skipping; the JS binding suite runs in `test-napi`
+(native + `NAPI_RS_FORCE_WASI=error`, with `SA_OFFICIAL_UNRAR` set) and
+`test-napi-windows` (native Windows addon). The job graph itself — every job,
+what it may prove and what it costs — is [`ci.md`](ci.md)'s. Two of the choices
+here are testing's own:
 
 - **`--all-features`, one run rather than a `default`/feature pair.**
   `crates/rar` declares `default = []` and no test is `cfg(not(feature = ...))`:
@@ -40,10 +42,13 @@ the job graph itself — every job, what it may prove and what it costs — is
   including the bare-relative-name regression that only surfaced on Unix) is
   listed by name, so a new hermetic suite cannot silently stay out of CI.
 
-**Local-only binding suites.** The JS/WASI binding suites stay local on purpose:
-a red run must mean a compile/lint/test-fact failure, not a flake (the WASI
-suite once blocked a release on a non-reproducible
-`memory access out of bounds`).
+**Binding suites in CI.** The native JS suite runs on Linux and Windows
+(`test-napi`, `test-napi-windows`) with `SA_OFFICIAL_UNRAR` set; the Linux job
+also builds the WASI addon and runs the suite with
+`NAPI_RS_FORCE_WASI=error`. The only binding path still left local is the
+forced-WASI run on a Windows host: the WASI build follows POSIX path semantics
+while the JS test gates some Windows-only cases on `process.platform`, and the
+pure-JS path-mapping suite already covers the Windows host-path rewrite in CI.
 
 **Before tagging a release,** everything under "Running" above — the interop
 suites and the ignored codec matrix included — is still yours to run; the Linux
@@ -145,12 +150,11 @@ bash scripts/dev/wsl/stage12-linux.sh      # legacy streaming vs official unrar
 `1 20`): `1-13` the checks and the workspace test suite (step 11 is the
 workspace tests, 12 the `cargo deny` gate, 13 rustdoc), `14` official interop,
 `15-19` the binding builds and JS tests, `20` the optional fuzz smoke. It used
-to mirror the workflow step for step; it is now the wider Linux gate — the full
-workspace suite, the official-tool interop and the binding suites, none of which
-CI runs. With the rarlab tools present it exports `SA_OFFICIAL_*`, so the
-interop suites run instead of skipping — including the binding test that
-otherwise reports `SA_OFFICIAL_UNRAR is not set` (59 passed, 0 skipped, instead
-of 58 + 1).
+to mirror the workflow step for step; it is now a one-command wider Linux gate,
+adding the ignored/fuzz smoke and local binding checks alongside the suites CI
+also runs in its own jobs. With the rarlab tools present it exports
+`SA_OFFICIAL_*`, so the interop suites and the binding official-UnRAR check run
+instead of skipping.
 
 **Mirrors.** Mirrors were picked from measurements on the author's box;
 re-measure before trusting them elsewhere. (2026-09-17: 8 MiB ranges of the real
@@ -317,15 +321,16 @@ ours, and the provenance rows are in `THIRD_PARTY_LICENSES.md` under
 when its shape needs to change.
 
 **Consequence for CI:** every job that needs the tools runs
-`scripts/dev/fetch_winrar.py` first — `test` and `test-interop` (Ubuntu),
-`test-interop-windows` on every push, and `test-windows` only on
-tags/dispatches, where it runs the generated corpus. The interop jobs set
+`scripts/dev/fetch_winrar.py` first — `test`, `test-interop`, `test-napi` and
+`test-interop-windows` on Linux, plus `test-windows`, `test-interop-windows` and
+`test-napi-windows` on Windows every push. The interop jobs set
 `SA_REQUIRE_OFFICIAL` / `SA_REQUIRE_WINRAR`, so a missing tool fails instead of
-self-skipping; `test-windows` runs the corpus with `SA_REQUIRE_WINRAR=1` (a
-missing tool or a failed generation fails the job), while `test` (Ubuntu) runs
-the same corpus targets against the Linux builds without that flag because
-2.90/3.00 have no Linux release. `scripts/dev/wsl/ci-linux.sh` still fetches the
-tools for the local Linux gate.
+self-skipping; `test-windows` runs the generated corpus under `--all-features`
+every push and keeps a release-shaped scalar (`default = []`) corpus step with
+`SA_REQUIRE_WINRAR=1` on tags/dispatches (a missing tool or failed generation
+fails the job), while `test` (Ubuntu) runs the corpus targets against the Linux
+builds without that flag because 2.90/3.00 have no Linux release.
+`scripts/dev/wsl/ci-linux.sh` still fetches the tools for the local Linux gate.
 
 ## Why test targets are optimized
 

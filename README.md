@@ -9,11 +9,6 @@ RAR 1.3/1.4/1.5/2.x/4.x archives with native Rust codecs — no external
 
 > RAR and WinRAR are registered trademarks of RARLAB; this project is not
 > affiliated with or endorsed by RARLAB.
->
-> **0.23.0** is a breaking public-API cleanup; see
-> [docs/MIGRATION.md](docs/MIGRATION.md) for old-to-new names. Implementation
-> details are authoritative in the source. Last verified: 2026-12-18 @
-> `2dc40c92`.
 
 ## Features
 

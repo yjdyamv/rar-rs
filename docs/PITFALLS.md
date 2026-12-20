@@ -1,6 +1,6 @@
 # 不变量与地雷（改代码前先看）
 
-> 最后核对：2026-12-18 @ `76942f82`；实现细节以源码为准。
+> 最后核对：2026-12-20 @ `be761ea7`；实现细节以源码为准。
 
 本文件是**长期规则**的单一来源：所有「改回去就是 bug」「看着像 bug 其实是设计」
 「与官方有意不同」的结论都收在这里，**一条一行**。每条都由源码或测试钉住
@@ -1179,11 +1179,14 @@ CHANGELOG。
   `cargo check --manifest-path fuzz/Cargo.toml --locked` 当场报
   `cannot update the lock file … because --locked was passed`；而不带 `--locked`
   的本地检查会**静默重写**那把锁——本地绿、CI 红，正是这么发生的。
-- **测试不在主 CI 里跑**：CI 的确定性 smoke 只跑库 `--all-features` 与 CLI
-  `--bins --test cli_behavior`；**生成套件例外**——两个 job 都先
-  `python3 scripts/dev/fetch_winrar.py` 拉官方工具再跑它们（Windows 带
-  `SA_REQUIRE_WINRAR=1`，Linux 因 2.90/3.00 无 Linux 版而允许自跳）。JS/WASI
-  绑定套件仍是本地闸门。**改行为后本地必须自己跑受影响套件**——0.12.0 曾带着
+- **测试不能只靠主 CI 的 smoke**：CI 的确定性 smoke 覆盖 `rar-rs --all-features`、
+  CLI `--bins --test cli_behavior` 与绑定 `--lib`；生成套件在两个平台都会先
+  `python3 scripts/dev/fetch_winrar.py` 拉官方工具再跑（Windows 每次 push 跑
+  `--all-features` 全量，标量配置留到 tag/dispatch 并带 `SA_REQUIRE_WINRAR=1`；
+  Linux 因 2.90/3.00 无 Linux 版而允许自跳）。JS 绑定套件在 Linux
+  `test-napi`（native + `NAPI_RS_FORCE_WASI=error`）和 Windows
+  `test-napi-windows` 运行，都带 `SA_OFFICIAL_UNRAR`；只有 Windows 宿主的
+  forced-WASI 仍留本地。**改行为后本地必须自己跑受影响套件**——0.12.0 曾带着
   过期断言发布。
 - **文档一致性靠人工**：面向实现的文档在标题下标注
   `最后核对：YYYY-MM-DD @ <短 commit>`（清单见
