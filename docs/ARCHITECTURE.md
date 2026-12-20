@@ -37,7 +37,7 @@ Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选�
 
 改版本号还要刷新 `Cargo.lock`、`fuzz/Cargo.lock` 与
 `crates/rar-napi/package-lock.json`（前两个 CI 检查都带 `--locked`）。五者一致由
-`check` job 的 "Workspace versions agree" 步骤守住。**当前同为 `0.23.0`。**
+`check` job 的 "Workspace versions agree" 步骤守住。**当前同为 `0.23.1`。**
 
 ## 2 · 模块地图
 
