@@ -594,7 +594,6 @@ mod neon {
     #[cfg(test)]
     mod synthetic {
         use super::*;
-        use std::arch::aarch64::*;
 
         #[test]
         fn transpose4_columns() {
