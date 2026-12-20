@@ -559,7 +559,7 @@ jobs:
   test-aarch64:
     name: Tests (linux, aarch64, qemu)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - name: Install qemu-user
@@ -585,18 +585,19 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: linux-aarch64-musl
-      - name: Cargo test (rar-rs unit + integration suites, aarch64 under qemu)
+      - name: Cargo test (rar-rs lib, aarch64 under qemu)
         # musl + `rust-lld` links without a cross toolchain (the same trick the
         # musl rows of the build matrix use), and the runner variable is what
         # makes `cargo test` invoke qemu instead of parsing `--no-run` output.
-        # The whole rar-rs suite runs, not just `--lib`, so aarch64 covers the
-        # same hermetic integration targets as Linux `test`. No WinRAR fetched,
-        # so the corpus suites self-skip; the NEON kernel and recovery suites are
-        # hermetic.
+        # The AArch64-specific code and its unit tests live in the library; the
+        # integration suites are architecture-neutral and already run natively on
+        # x86_64/i686/Windows, so running them under qemu would only add 18+
+        # minutes. No WinRAR fetched, so the corpus suites self-skip anyway; the
+        # NEON kernel and the recovery unit tests are hermetic.
         env:
           RUSTFLAGS: -C linker=rust-lld
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER: qemu-aarch64
-        run: cargo test -p rar-rs --all-features --locked --target aarch64-unknown-linux-musl
+        run: cargo test -p rar-rs --lib --all-features --locked --target aarch64-unknown-linux-musl
   # The binding ships as an addon for ten platforms, but nothing exercised it:
   # the native jobs stop at `cargo test -p rar-rs-napi` (no node runtime), and
   # the `wasi-path-map` test in `test` is pure JS that never loads a `.node`.
