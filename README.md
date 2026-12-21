@@ -1,6 +1,8 @@
 # rar-rs
 
 [![CI](https://github.com/yjdyamv/rar-rs/actions/workflows/CI.yml/badge.svg)](https://github.com/yjdyamv/rar-rs/actions/workflows/CI.yml)
+[![Debian testing](https://img.shields.io/debian/v/rar-rs/testing?label=debian%20testing)](https://packages.debian.org/source/testing/rar-rs)
+[![Debian unstable](https://img.shields.io/debian/v/rar-rs/unstable?label=debian%20unstable)](https://packages.debian.org/source/unstable/rar-rs)
 
 **Pure-Rust RAR archive library and command-line tools.** Create, read, extract,
 test, modify and repair RAR5/RAR7 archives, read legacy RAR 1.3–4.x, and create
