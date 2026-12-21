@@ -995,7 +995,9 @@ jobs:
     runs-on: ${{ matrix.settings.host }}
     timeout-minutes: 45
     strategy:
-      fail-fast: false
+      # A failed target cancels its siblings: waiting out the remaining
+      # platform builds only delays the signal and burns runner minutes.
+      fail-fast: true
       matrix:
         settings: ${{ fromJSON(needs.build-matrix.outputs.settings) }}
     steps:
