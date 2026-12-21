@@ -1,6 +1,9 @@
 //! Level-table coding, Huffman code assignment, block analysis and
 //! serialisation, and the per-member entry points that split a member into LZ
 //! blocks.
+//!
+//! Ported from the `rars` project (Apache-2.0) `codec/rar29.rs` encode half;
+//! see NOTICE and THIRD_PARTY_LICENSES.md.
 
 use super::tokenize::encode_tokens_with_progress;
 use super::*;

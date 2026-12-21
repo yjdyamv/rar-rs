@@ -12,6 +12,9 @@
 //!
 //! STORE members pass through directly; compressed members dispatch to the
 //! implemented Unpack15, Unpack20, Unpack29, and PPMd-compatible paths.
+//!
+//! Header parsing and serialisation contain portions ported from the `rars`
+//! project (Apache-2.0) `rar15_40.rs`; see NOTICE and THIRD_PARTY_LICENSES.md.
 
 pub(crate) mod comment;
 pub(crate) mod headers;

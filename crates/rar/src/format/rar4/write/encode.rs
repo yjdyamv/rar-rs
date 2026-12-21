@@ -2,6 +2,9 @@
 //! (RAR 3.x/4.x LZSS + auto VM filters + PPMd, RAR 2.x, RAR 1.5), the level
 //! ladders ported from the reference writers, the solid-chain encoder reuse
 //! and the `-p` cipher dispatch.
+//!
+//! The level ladders and encoder option tuning follow the `rars` project
+//! (Apache-2.0) `rar15_40/write.rs`; see NOTICE and THIRD_PARTY_LICENSES.md.
 
 use crate::codec::legacy::rar29::encoder::Rar29FilterKind;
 use crate::engine::Engine;

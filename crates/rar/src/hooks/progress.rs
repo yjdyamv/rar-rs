@@ -1,4 +1,8 @@
 //! Progress callback types and the aggregated write-progress tracker.
+//!
+//! The event and reporter types are adapted from the `rars` project
+//! (Apache-2.0, `write_progress.rs` at `v0.4.5`); see NOTICE and
+//! THIRD_PARTY_LICENSES.md.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};

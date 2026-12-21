@@ -1,9 +1,9 @@
 //! RAR5 inline recovery records: the `"RR"` service block carries GF(2^16)
 //! Cauchy parity over the archive prefix.
 //!
-//! Ported from the `rars` project (<https://github.com/bitplane/rars>), licensed
-//! Apache-2.0, at upstream revision `c08a17b`. See NOTICE for
-//! attribution and the unresolved workspace-metadata/COPYING difference.
+//! Ported from the `rars` project (<https://github.com/bitplane/rars>) at
+//! upstream revision `c08a17b`, used under Apache-2.0. See NOTICE for
+//! attribution and the upstream COPYING history.
 //!
 //! Role split (the ported core stays a faithful unit in [`gf16`]):
 //! - [`plan`] — shard geometry, `InlineRecoveryPlan` and CRC64 helpers,

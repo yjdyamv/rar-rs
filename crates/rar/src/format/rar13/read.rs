@@ -1,4 +1,7 @@
 //! RAR 1.3/1.4 read path: volume scanning and split-member merge.
+//!
+//! The container read logic follows the `rars` project (Apache-2.0)
+//! `rar13.rs`; see NOTICE and THIRD_PARTY_LICENSES.md.
 
 use std::fs::File;
 use std::io::{Seek, SeekFrom};

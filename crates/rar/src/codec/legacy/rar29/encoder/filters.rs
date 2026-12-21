@@ -1,5 +1,8 @@
 //! The standard VM filters (E8/E8E9, Delta, Audio, RGB, Itanium): bytecode
 //! writers, predictors, and filtered-member block encoding.
+//!
+//! Ported from the `rars` project (Apache-2.0) `codec/rar29.rs` encode half;
+//! see NOTICE and THIRD_PARTY_LICENSES.md.
 
 //! RAR 2.9 VM filter records (E8 / E8E9 / Delta / Audio / RGB / Itanium).
 

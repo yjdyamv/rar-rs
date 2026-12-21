@@ -16,6 +16,10 @@
 //! The family pipelines name this module's items through the re-exports below
 //! (`encoder::chunked` / `encoder::filter` / `encoder::mod`), so the split is
 //! invisible outside `parse/`.
+//!
+//! Portions of this module (notably the optimal parse, pricing tables and
+//! block splitter) are ported from the `rars` project (Apache-2.0)
+//! `codec/rar50.rs`; see NOTICE and THIRD_PARTY_LICENSES.md.
 
 mod block;
 mod collect;

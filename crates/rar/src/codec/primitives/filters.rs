@@ -2,6 +2,11 @@
 //!
 //! Post-processing filters applied to regions of decompressed output.
 //! Each filter has decode (inverse) and encode (forward) functions.
+//!
+//! The transform formulas, x86 scan and RAR4 audio gate contain portions
+//! ported from the `rars` project (Apache-2.0; `codec/filters.rs`,
+//! `x86_filter_scan.rs`, `rar15_40/write.rs`); see NOTICE and
+//! THIRD_PARTY_LICENSES.md.
 use crate::codec::lzss_huff::{FILTER_ARM, FILTER_DELTA, FILTER_E8, FILTER_E8E9};
 use crate::error::{RarError, RarResult};
 

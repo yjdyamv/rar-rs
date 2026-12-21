@@ -1,5 +1,8 @@
 //! In-memory repair: locate `"RR"` chunks, reconstruct damaged shards and
 //! patch the archive prefix.
+//!
+//! Ported from the `rars` project (Apache-2.0) `recovery/rar5.rs`; see NOTICE
+//! and THIRD_PARTY_LICENSES.md.
 
 use super::gf16::{apply_inverse_matrix, invert_linear_system_matrix, read_u32, read_u64};
 use super::plan::{InlineRecoveryPlan, split_prefix_shard_ranges, split_prefix_shards};

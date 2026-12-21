@@ -7,6 +7,9 @@
 //!
 //! `DEC_*` are the decoder's code-space thresholds, `POS_*` the symbol offsets
 //! that pair with them, and `SHORT_*` describe the short-symbol packs.
+//!
+//! Ported from the `rars` project (Apache-2.0) `codec/rar13.rs`; see NOTICE
+//! and THIRD_PARTY_LICENSES.md.
 
 /// Rebias a rank table: the `char_set` entries carry their 8-bit code in the
 /// low half and a 3-bit rank in the high half, and both sides rebuild that

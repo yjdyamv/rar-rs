@@ -18,22 +18,38 @@ Third-party portions
 --------------------
 
 libarchive RAR5 reader (BSD-2-Clause)
-  The RAR5 LZSS+Huffman codec (crates/rar/src/codec/lzss_huff/) was
-  implemented from the public RAR format and from analysis of libarchive's
-  `archive_read_support_format_rar5.c` by Grzegorz Antoniak (2018). It is not
-  copied from proprietary RARLAB source.
+  The RAR5 LZSS+Huffman codec (crates/rar/src/codec/lzss_huff/ and its shared
+  Huffman/window primitives) was implemented from the public RAR format and
+  from analysis of libarchive's `archive_read_support_format_rar5.c`,
+  Copyright (c) 2018 Grzegorz Antoniak, BSD-2-Clause. It is not copied from
+  proprietary RARLAB source.
 
 rars (Apache-2.0)
-  Ported from https://github.com/bitplane/rars at revision `c08a17b`: the RAR5
-  recovery-record codec (recovery/inline/rar5/), BLAKE2sp (format/rar5/blake2sp.rs),
-  the RAR5 key-derivation and hash-key MAC patterns (crypto/rar50.rs), the x86
-  filter scan (codec/primitives/filters.rs), the BT4 match finder
-  (codec/primitives/match_finder.rs), the optimal parse and block splitter, the
-  E8/E8E9 normalization, and the RAR 3.x/4.x, 2.x and 1.5 member decoders.
-  Every in-tree port states Apache-2.0 in its own header. (An upstream COPYING
-  file read "WTFPL with 1 extra clause" for a few weeks in 2026; it never
-  appeared in that project's workspace metadata or in a release, and the
-  project is now Apache-2.0. No file here claims WTFPL.)
+  Ported from https://github.com/bitplane/rars. The baseline revision is
+  `c08a17b` (2026-06-30), whose workspace metadata declared `MIT OR
+  Apache-2.0`; these portions are used here under Apache-2.0. The RAR5 optimal
+  parse and BT4 tree match finder were ported later from upstream code present
+  in `v0.9.4` (2026-09-05), and later legacy encoder/filter refinements came
+  from upstream revisions after `c08a17b`; upstream standardized its metadata
+  on Apache-2.0 on 2026-09-06. The per-file inventory and upstream paths are
+  in THIRD_PARTY_LICENSES.md.
+
+  Ported portions cover the RAR5 recovery-record codec
+  (recovery/inline/rar5/), BLAKE2sp (format/rar5/blake2sp.rs), the RAR5
+  key-derivation and hash-key MAC patterns (crypto/rar5.rs), the x86/delta
+  filter transforms and audio-filter gate (codec/primitives/filters.rs), the
+  BT4 tree match finder (codec/primitives/match_finder.rs), the optimal parse
+  and block splitter (codec/lzss_huff/encoder/parse/), the RAR 1.3/1.4
+  container and Unpack15 codec, the RAR 1.5-4.x container, ciphers and
+  Unpack15/20/29/PPMd/RARVM codecs, and the legacy recovery-record and
+  recovery-volume Reed-Solomon codecs. Every port carries an Apache-2.0
+  provenance note at its file or module header or at the ported definition.
+
+  A `COPYING` file added upstream on 2026-07-13 said "WTFPL licensed with 1
+  extra clause" and shipped in tags v0.4.3 through v0.9.4, while the workspace
+  metadata still declared `MIT OR Apache-2.0`; it was replaced by the
+  Apache-2.0 text on 2026-09-06. No file here relies on that WTFPL text or
+  claims WTFPL; the Apache-2.0 arm of the declared dual license applies.
 
 test archives
   No archive files are committed. The test suites build their inputs on the fly:
@@ -62,10 +78,11 @@ Scope and limitations
     it: the proprietary encoder's optimal parsing, context modelling and PPMd
     are out of scope, so output is usually larger than the native tool's.
 
-  * Formats: RAR5/RAR7 read and write; RAR 1.5-4.x read; RAR 1.5 / 2.x / 4.x
-    creation (`-ma15` / `-ma2` / `-ma4`). Intermediate RAR2.6/RAR3.x members
-    (v26/v36) are written as their base versions (v20/v29). Legacy formats have
-    feature-specific limits, documented by the library and the CLI.
+  * Formats: RAR5/RAR7 read and write; RAR 1.3–4.x read; RAR 1.3 / 1.4 / 1.5 /
+    2.x / 4.x creation (`-ma13` / `-ma14` / `-ma15` / `-ma2` / `-ma4`).
+    Intermediate RAR2.6/RAR3.x members (v26/v36) are written as their base
+    versions (v20/v29). Legacy formats have feature-specific limits, documented
+    by the library and the CLI.
 
   * Intended for software conservancy, interoperability and education: it makes
     the archive format readable and writable without proprietary binaries.

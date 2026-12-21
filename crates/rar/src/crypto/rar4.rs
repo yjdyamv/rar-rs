@@ -1,4 +1,7 @@
 //! RAR 3.x/4.x member cipher (AES-128-CBC with a per-member salt).
+//!
+//! Ported from the `rars` project (Apache-2.0) `crypto/rar30.rs`; see NOTICE
+//! and THIRD_PARTY_LICENSES.md.
 
 #![allow(clippy::chunks_exact_to_as_chunks)] // kept close to the reference implementation
 

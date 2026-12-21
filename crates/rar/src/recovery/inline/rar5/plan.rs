@@ -1,4 +1,7 @@
 //! Packing plan and prefix geometry for the inline recovery record.
+//!
+//! Ported from the `rars` project (Apache-2.0) `recovery/rar5.rs`; see NOTICE
+//! and THIRD_PARTY_LICENSES.md.
 
 use super::{CRC64_XZ_INIT, CRC64_XZ_POLY};
 use super::{

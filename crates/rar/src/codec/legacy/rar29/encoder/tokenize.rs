@@ -1,5 +1,8 @@
 //! Tokeniser: turns input plus history into priced literals, matches and
 //! repeats, reusing the shared match finder across calls.
+//!
+//! Ported from the `rars` project (Apache-2.0) `codec/rar29.rs` encode half;
+//! see NOTICE and THIRD_PARTY_LICENSES.md.
 
 use super::*;
 

@@ -11,7 +11,9 @@
 //! owns them ([`parse`] owns the parser and the emitted-block policy).
 //!
 //! Clean-room implementation for software conservation and educational
-//! purposes.
+//! purposes. Bitstream format derived from analysis of libarchive's
+//! `archive_read_support_format_rar5.c`, Copyright (c) 2018 Grzegorz Antoniak,
+//! an independent BSD-2-Clause licensed implementation.
 //!
 //! License: BSD-2-Clause
 

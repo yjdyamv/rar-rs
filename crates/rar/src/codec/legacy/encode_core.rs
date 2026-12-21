@@ -1,6 +1,9 @@
 //! Shared tables, slot math and level-table tokens for the legacy RAR 2.x/3.x
 //! codecs.
 //!
+//! Portions are ported from the `rars` project (Apache-2.0) `codec/rar20.rs`
+//! and `codec/rar29.rs`; see NOTICE and THIRD_PARTY_LICENSES.md.
+//!
 //! The length-slot tables are identical across the RAR20 and RAR29 codecs
 //! (the offset tables differ: RAR20 stops at 48 slots, RAR29 has 60), and the
 //! slot-window search, the offset-dependent length adjustment, the

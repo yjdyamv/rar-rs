@@ -7,10 +7,10 @@
 //! compare stored tags against recomputed ones, then XOR the surviving
 //! sectors of each parity group back into the parity to rebuild the damaged
 //! sector. Ported from the `rars` project
-//! (<https://github.com/bitplane/rars>, `repair_protect_head_bytes`), licensed
-//! Apache-2.0, at upstream revision `c08a17b`; validated against
-//! genuine RAR 2.5/3.x archives. See NOTICE for attribution and the unresolved
-//! workspace-metadata/COPYING difference.
+//! (<https://github.com/bitplane/rars>, `repair_protect_head_bytes`),
+//! upstream revision `c08a17b`, used under Apache-2.0; validated against
+//! genuine RAR 2.5/3.x archives. See NOTICE for attribution and the upstream
+//! COPYING history.
 //!
 //! Two on-disk block shapes carry the same data layout:
 //!

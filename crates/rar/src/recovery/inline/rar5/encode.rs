@@ -1,4 +1,7 @@
 //! Record builder: parity computation and the `"RR"` chunk payload.
+//!
+//! Ported from the `rars` project (Apache-2.0) `recovery/rar5.rs`; see NOTICE
+//! and THIRD_PARTY_LICENSES.md.
 
 use std::io::{self, Read};
 

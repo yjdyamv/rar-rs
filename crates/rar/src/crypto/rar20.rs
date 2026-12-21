@@ -1,4 +1,7 @@
 //! RAR 2.x block cipher (16-byte blocks, no salt).
+//!
+//! Ported from the `rars` project (Apache-2.0) `crypto/rar20.rs`; see NOTICE
+//! and THIRD_PARTY_LICENSES.md.
 
 #![allow(clippy::chunks_exact_to_as_chunks)] // kept close to the reference implementation
 

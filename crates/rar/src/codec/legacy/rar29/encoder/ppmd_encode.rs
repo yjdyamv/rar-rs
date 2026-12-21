@@ -1,5 +1,8 @@
 //! PPMd member encoding for m4/m5: the escape-token cost model, the hybrid
 //! LZ/PPMd tokeniser, and the packed-block entry points.
+//!
+//! Ported from the `rars` project (Apache-2.0) `codec/rar29.rs` encode half;
+//! see NOTICE and THIRD_PARTY_LICENSES.md.
 
 use super::*;
 

@@ -1,4 +1,7 @@
 //! RAR 1.5 stream cipher (XOR keystream, no salt).
+//!
+//! Ported from the `rars` project (Apache-2.0) `crypto/rar15.rs`; see NOTICE
+//! and THIRD_PARTY_LICENSES.md.
 
 use crate::crc32::{crc32_raw, table_entry as crc32_table_entry};
 use zeroize::ZeroizeOnDrop;

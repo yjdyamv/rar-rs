@@ -7,6 +7,9 @@
 //! [`crate::version::LegacyCodec`] (one alias fold for `unp_ver` 15/20/26/
 //! 29/36). Solid chains share one decoder instance passed in by the caller
 //! via [`super::super::LegacyDecoder`].
+//!
+//! The encrypted-payload error mapping follows the `rars` project (Apache-2.0)
+//! `rar15_40.rs`; see NOTICE and THIRD_PARTY_LICENSES.md.
 
 use crate::codec::legacy::rar15::Rar15Decoder;
 use crate::codec::legacy::rar20::Rar20Decoder;

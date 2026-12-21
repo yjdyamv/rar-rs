@@ -1,5 +1,8 @@
 //! Slot and bit-cost helpers plus the LZ candidate search (`best_match` and
 //! the lazy lookahead) used by the tokeniser.
+//!
+//! Ported from the `rars` project (Apache-2.0) `codec/rar29.rs` encode half;
+//! see NOTICE and THIRD_PARTY_LICENSES.md.
 
 use super::*;
 

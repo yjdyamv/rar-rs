@@ -1,7 +1,11 @@
 //! RAR5 canonical Huffman codec.
 //!
 //! Two-level decode: quick table for codes up to QUICK_BITS, slower scan
-//! for longer codes. Based on the structure used in libarchive's RAR5 reader.
+//! for longer codes. Based on the structure used in libarchive's RAR5 reader,
+//! Copyright (c) 2018 Grzegorz Antoniak, an independent BSD-2-Clause
+//! implementation.
+//!
+//! License: BSD-2-Clause
 use super::bitstream::{BitReader, BitWriter};
 use crate::codec::lzss_huff::{MAX_CODE_LENGTH, QUICK_BITS, QUICK_SIZE};
 

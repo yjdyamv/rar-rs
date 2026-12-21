@@ -12,6 +12,9 @@
 //! the window helpers the decoder shares, the forced/automatic choosers and the
 //! statistics they run on. Anything a modifier has to keep in step with a
 //! second arm sits next to that arm.
+//!
+//! The filter-block limit follows the `rars` project (Apache-2.0)
+//! `codec/rar50.rs`; see NOTICE and THIRD_PARTY_LICENSES.md.
 
 use super::*;
 

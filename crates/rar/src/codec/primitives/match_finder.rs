@@ -1,5 +1,9 @@
 //! Hash-chain match finding for the RAR5 encoder: short-window chains, the
 //! long-range sample table and the four-slot repeat-distance cache.
+//!
+//! `TreeMatchFinder` is ported from the `rars` project (Apache-2.0)
+//! `codec/match_finder.rs`; the hash-chain and long-range finders are original
+//! to this repository. See NOTICE and THIRD_PARTY_LICENSES.md.
 
 use crate::codec::lzss_huff::DIST_CACHE_SIZE;
 use crate::codec::lzss_huff::profile;

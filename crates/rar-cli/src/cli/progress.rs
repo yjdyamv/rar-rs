@@ -105,7 +105,7 @@ impl State {
         self.banner_done = true;
         let mut text = String::from("\r\nRAR 7.23 CLI parity (rar-rs ");
         text.push_str(env!("CARGO_PKG_VERSION"));
-        text.push_str(")   Copyright (c) rar-rs contributors\r\n\r\n");
+        text.push_str(")   Copyright (c) 2025 librar contributors, 2026 yjdyamv\r\n\r\n");
         self.sink(text.as_bytes());
     }
 

@@ -1,6 +1,9 @@
 //! Shared LZSS/Huffman decoder core for the legacy RAR 2.x and 3.x/4.x
 //! members.
 //!
+//! Portions are ported from the `rars` project (Apache-2.0) `codec/rar20.rs`
+//! and `codec/rar29.rs`; see NOTICE and THIRD_PARTY_LICENSES.md.
+//!
 //! The two decoders differ in their table shapes, audio prediction, PPMd and
 //! VM-filter handling, but the MSB-first bit reader, the canonical Huffman
 //! tables, the level-run filler and the sliding history (match copy
