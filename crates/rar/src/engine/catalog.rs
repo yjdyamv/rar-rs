@@ -4,19 +4,25 @@
 
 use std::fmt;
 use std::ops::{Deref, Index};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::error::{RarError, RarResult};
 
 use super::EntryMetadata;
 
-static NEXT_CATALOG_TOKEN: AtomicU64 = AtomicU64::new(1);
+// The catalog token only needs to stay unique within one reader's lifetime and
+// is carried by `EntryId.catalog_token` as a `u64`. A pointer-width counter is
+// portable to targets without `u64` atomics (32-bit powerpc among them): it is
+// identical on 64-bit hosts and the 2^32-generation space left on 32-bit ones
+// is far beyond any real archive's catalog churn.
+static NEXT_CATALOG_TOKEN: AtomicUsize = AtomicUsize::new(1);
 
 fn allocate_catalog_token() -> RarResult<u64> {
     NEXT_CATALOG_TOKEN
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             (current != 0).then(|| current.checked_add(1).unwrap_or(0))
         })
+        .map(|token| token as u64)
         .map_err(|_| RarError::invalid_state("archive reader ID space is exhausted"))
 }
 
