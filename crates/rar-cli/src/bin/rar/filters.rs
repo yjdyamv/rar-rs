@@ -238,12 +238,33 @@ fn unix_time_ns(secs: i64, nsec: i64) -> Option<i128> {
     Some(i128::from(secs) * NANOS_PER_SEC + i128::from(nsec))
 }
 
+/// The file's creation/change time as a `SystemTime`. `created()` is the
+/// birth time where std exposes one (Windows, Linux+statx, the BSDs, Apple);
+/// on Unixes without one (e.g. GNU/Hurd) it returns `Unsupported`, so the
+/// inode change time — the value the writer records as ctime (`-tsc`) —
+/// stands in, keeping the `c` modifier usable there.
+fn created_time(meta: &std::fs::Metadata) -> std::io::Result<std::time::SystemTime> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.created().or_else(|_| {
+            Ok(std::time::UNIX_EPOCH + std::time::Duration::from_secs(meta.ctime() as u64))
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        meta.created()
+    }
+}
+
 /// Read one of the three file timestamps as signed unix nanoseconds. Access
-/// time is not exposed by std on Windows, so it falls back to the mtime there.
+/// time is not exposed by std on Windows, so it falls back to the mtime there;
+/// creation time falls back to the change time where the platform has no
+/// birth time.
 pub(crate) fn file_time(meta: &std::fs::Metadata, kind: TimeKind) -> i128 {
     let t = match kind {
         TimeKind::Modified => meta.modified().ok().and_then(system_time_ns),
-        TimeKind::Created => meta.created().ok().and_then(system_time_ns),
+        TimeKind::Created => created_time(meta).ok().and_then(system_time_ns),
         TimeKind::Accessed => {
             #[cfg(unix)]
             {
