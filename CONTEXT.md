@@ -320,7 +320,11 @@
 ## Legacy 容器族与分卷约定
 
 - **Zero-padded volumes（零填充卷）** — WinRAR
-  把卷号填充到总卷数位数（`part01..part15`）；发现/重建/.rev 命名均识别。
+  按输入大小估算卷号宽度（`digits(8 * estimate / 7 / effective_volume_size + 1)`，
+  `estimate` 为成员声明大小加 `3 * UTF-16 名字码元 + 32`，`-rr` 先扣记录预留、
+  重复 `-v` 取最小值，详见 `docs/PITFALLS.md`）；我们有意不复制这套估算，按
+  最终实际卷数补最小宽度（`part1..part9`、`part01..part15`）；发现/重建/.rev
+  命名均识别两种宽度。
 - **Rar13 family（RAR 1.3/1.4，`RE~^`）** — 4 字节签名的 DOS
   时代容器（`format/rar13/`）：7 字节主头（**无头 CRC**）+ 21 字节固定文件头、16
   位滚动校验、`LHD_PASSWORD` 走加性流密码、注释在主头扩展与

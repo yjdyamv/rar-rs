@@ -355,6 +355,15 @@ ms。当前本机（第 1–24 项落地后）text 315 / mixed 336 / code-ish 26
 
 ### 有意不做（设计决定，别当缺口修）
 
+- **分卷 `partNN` 宽度不追官方的输入大小估算**（2026-12-22 逆向
+  `Rar723.exe` `sub_14007D298`）：官方用
+  `digits(8 * estimate / 7 / effective_volume_size + 1)` 提前估算，成员按
+  `unpacked_size + 3 * UTF-16 名字码元 + 32` 累加，`-v` 取最小、`-rr` 再扣
+  记录预留，所以 `-m0 -v100k` 下 `"d.bin"` 806352 B 是 `part1`、806353 B
+  就是 `part01`（实际只有 8 卷），压缩后 4 卷也可能叫 `part01`。我们先把卷写
+  到临时文件，close 时按最终实际卷数 `nd` 取 `digits(nd)`，只补必要宽度
+  （4 卷 `part1..part4`，12 卷 `part01..part12`）；这是有意保留的差异，不复制
+  官方的保守估算 magic。取证细节与公式在 `docs/PITFALLS.md`「有意不追平官方」。
 - **v15 块级 MT**：RAR1.5 成员是单一连续自适应流（表逐 token
   演化），成员内没有可分块独立解码的边界，切块会改变甚至破坏码流——与 PPMd
   同属结构不可行。v20 已做块级 MT（`encode_member_blocks`，每块 fresh
