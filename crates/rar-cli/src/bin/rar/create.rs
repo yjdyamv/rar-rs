@@ -460,8 +460,8 @@ pub(crate) fn cmd_create(
         // second as the run, e.g. `-to` with an empty period.
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
+            .map(|d| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX))
+            .unwrap_or(0);
         collected.retain(|c| {
             if c.is_dir {
                 return true;

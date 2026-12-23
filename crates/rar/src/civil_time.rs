@@ -154,16 +154,23 @@ pub fn local_civil_to_epoch(secs: u32) -> u32 {
     (i64::from(secs) - local_offset_secs()).clamp(0, u32::MAX as i64) as u32
 }
 
+/// Interpret a *local* civil time as Unix seconds using the current UTC
+/// offset. Unlike [`local_civil_to_system_time`], this keeps pre-1970
+/// instants instead of clamping them to the epoch.
+pub fn local_civil_to_epoch_secs(y: i64, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> i64 {
+    civil_to_epoch_secs(y, mo, d, h, mi, s) - local_offset_secs()
+}
+
 /// Convert a *local* civil time to a [`SystemTime`] using the current UTC
 /// offset.
 pub fn local_civil_to_system_time(y: i64, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> SystemTime {
-    let local = civil_to_epoch_secs(y, mo, d, h, mi, s) - local_offset_secs();
+    let local = local_civil_to_epoch_secs(y, mo, d, h, mi, s);
     // A civil date outside `SystemTime`'s range must not panic on the
     // add/subtract. On Windows the earliest representable instant is
     // 1601-01-01 UTC, and the CLI's `-ta0000` (even `-ta1601`, once the local
     // offset is applied) falls below it: subtracting that duration from
-    // `UNIX_EPOCH` overflowed. Clamp to the epoch — the date-filter callers
-    // already reduce a pre-epoch instant to second 0.
+    // `UNIX_EPOCH` overflowed. Clamp to the epoch; callers that need true
+    // pre-1970 instants use [`local_civil_to_epoch_secs`].
     let delta = Duration::from_secs(local.unsigned_abs());
     if local >= 0 {
         UNIX_EPOCH.checked_add(delta).unwrap_or(UNIX_EPOCH)

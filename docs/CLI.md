@@ -355,7 +355,8 @@ WinRAR's console mode.
   mtime/ctime/atime and may be combined (`-tnmc30d`); a later switch naming the
   same kind replaces the earlier one, plain filters must all pass, and the `o`
   modifiers form one OR group (`-tnco30d -tnmo1d`). `-ta` includes a file
-  matching the date exactly, `-tb` does not
+  matching the date exactly, `-tb` does not. Dates before 1970 are accepted
+  and compared as negative Unix timestamps
 - `-tl` / `-tk[<date>]` — set the archive time to newest / keep it, or set it to
   the given local date
 - `-ts[mcap][±,1]` — three timestamps; naming kinds **adds** them to the

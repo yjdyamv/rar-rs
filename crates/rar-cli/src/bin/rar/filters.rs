@@ -14,12 +14,12 @@ pub(crate) fn read_mask_file(path: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Parse a WinRAR date (`-ta`/`-tb`) into unix seconds. Accepts
+/// Parse a WinRAR date (`-ta`/`-tb`) into Unix seconds. Accepts
 /// `YYYY[MM[DD[HH[MM[SS]]]]]`; missing trailing parts default to their
 /// minimum (month/day 01, time 00:00:00). The date is a *local* civil date
 /// (like `-tk`), so it is resolved through the current UTC offset before it
-/// is compared against file mtimes.
-pub(crate) fn parse_rar_date(s: &str) -> Result<u32, String> {
+/// is compared against file mtimes. Dates before 1970 are negative seconds.
+pub(crate) fn parse_rar_date(s: &str) -> Result<i64, String> {
     // Reject a sign or stray character instead of silently dropping it
     // (`-ta-2020` must not become the year 2020). WinRAR dates are digits plus
     // `-`/`.`/`:`/space separators and never start with a sign.
@@ -79,12 +79,9 @@ pub(crate) fn parse_rar_date(s: &str) -> Result<u32, String> {
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 59 {
         return Err(format!("invalid date: {s}"));
     }
-    let local = rar_rs::internal::time::local_civil_to_system_time(y, m, d, hh, mm, ss);
-    let secs = match local.duration_since(std::time::UNIX_EPOCH) {
-        Ok(duration) => i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
-        Err(_) => 0,
-    };
-    u32::try_from(secs).map_err(|_| format!("date out of range: {s}"))
+    Ok(rar_rs::internal::time::local_civil_to_epoch_secs(
+        y, m, d, hh, mm, ss,
+    ))
 }
 
 /// Which file timestamp a `-ta`/`-tb`/`-tn`/`-to` filter compares (`m`/`c`/`a`
@@ -154,19 +151,22 @@ pub(crate) fn parse_period_filter(s: &str) -> Result<(Vec<TimeKind>, bool, u64),
 
 /// Parse a WinRAR `-ta`/`-tb` filter: the same modifiers followed by a
 /// `YYYYMMDDHHMMSS` date (separators allowed, trailing fields omitted).
-pub(crate) fn parse_date_filter(s: &str) -> Result<(Vec<TimeKind>, bool, u32), String> {
+pub(crate) fn parse_date_filter(s: &str) -> Result<(Vec<TimeKind>, bool, i64), String> {
     let (kinds, or, idx) = parse_time_modifiers(s);
     parse_rar_date(&s[idx..]).map(|date| (kinds, or, date))
 }
+
+const NANOS_PER_SEC: i128 = 1_000_000_000;
 
 /// The comparison a time filter applies.
 #[derive(Clone, Copy)]
 pub(crate) enum TimeBound {
     /// `-ta<date>`: the time is at or after this Unix second (WinRAR
-    /// includes a file matching the date exactly).
-    After(u32),
+    /// includes a file matching the date exactly). Pre-1970 dates are
+    /// negative.
+    After(i64),
     /// `-tb<date>`: the time is before it.
-    Before(u32),
+    Before(i64),
     /// `-tn<period>`: the time is within the last `period` seconds.
     Newer(u64),
     /// `-to<period>`: the time is older than `period` seconds.
@@ -178,15 +178,14 @@ pub(crate) fn bound_matches(
     kind: TimeKind,
     bound: TimeBound,
     meta: &std::fs::Metadata,
-    now_ns: u128,
+    now_ns: i128,
 ) -> bool {
-    const NS: u128 = 1_000_000_000;
     let t = file_time(meta, kind);
     match bound {
-        TimeBound::After(secs) => t >= u128::from(secs) * NS,
-        TimeBound::Before(secs) => t < u128::from(secs) * NS,
-        TimeBound::Newer(period) => t >= now_ns.saturating_sub(u128::from(period) * NS),
-        TimeBound::Older(period) => t < now_ns.saturating_sub(u128::from(period) * NS),
+        TimeBound::After(secs) => t >= i128::from(secs) * NANOS_PER_SEC,
+        TimeBound::Before(secs) => t < i128::from(secs) * NANOS_PER_SEC,
+        TimeBound::Newer(period) => t >= now_ns.saturating_sub(i128::from(period) * NANOS_PER_SEC),
+        TimeBound::Older(period) => t < now_ns.saturating_sub(i128::from(period) * NANOS_PER_SEC),
     }
 }
 
@@ -220,28 +219,44 @@ fn parse_period(s: &str) -> u64 {
     secs
 }
 
-/// Read one of the three file timestamps as unix nanoseconds. Access time
-/// is not exposed by std on Windows, so it falls back to the mtime there.
-pub(crate) fn file_time(meta: &std::fs::Metadata, kind: TimeKind) -> u128 {
+/// Convert a [`std::time::SystemTime`] to signed nanoseconds since the Unix
+/// epoch, keeping pre-1970 instants negative.
+fn system_time_ns(time: std::time::SystemTime) -> Option<i128> {
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => i128::try_from(d.as_nanos()).ok(),
+        Err(e) => i128::try_from(e.duration().as_nanos()).ok().map(|ns| -ns),
+    }
+}
+
+/// Convert Unix seconds and nanoseconds to signed nanoseconds since the
+/// epoch, rejecting an out-of-range nanosecond field.
+#[cfg(unix)]
+fn unix_time_ns(secs: i64, nsec: i64) -> Option<i128> {
+    if !(0..1_000_000_000).contains(&nsec) {
+        return None;
+    }
+    Some(i128::from(secs) * NANOS_PER_SEC + i128::from(nsec))
+}
+
+/// Read one of the three file timestamps as signed unix nanoseconds. Access
+/// time is not exposed by std on Windows, so it falls back to the mtime there.
+pub(crate) fn file_time(meta: &std::fs::Metadata, kind: TimeKind) -> i128 {
     let t = match kind {
-        TimeKind::Modified => meta.modified(),
-        TimeKind::Created => meta.created(),
+        TimeKind::Modified => meta.modified().ok().and_then(system_time_ns),
+        TimeKind::Created => meta.created().ok().and_then(system_time_ns),
         TimeKind::Accessed => {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
-                Ok(std::time::UNIX_EPOCH + std::time::Duration::from_secs(meta.atime() as u64))
+                unix_time_ns(meta.atime(), meta.atime_nsec())
             }
             #[cfg(not(unix))]
             {
-                meta.modified()
+                meta.modified().ok().and_then(system_time_ns)
             }
         }
     };
-    t.ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
+    t.unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -290,11 +305,14 @@ mod tests {
             .set_modified(old)
             .unwrap();
         let meta = std::fs::metadata(&path).unwrap();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let yesterday = u32::try_from(now / 1_000_000_000 - 86400).unwrap();
+        let now = i128::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        )
+        .unwrap();
+        let yesterday = i64::try_from(now / NANOS_PER_SEC - 86400).unwrap();
 
         assert!(!bound_matches(
             TimeKind::Modified,
@@ -312,5 +330,66 @@ mod tests {
         ));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A real pre-1970 mtime must survive the metadata conversion and compare
+    /// against absolute dates instead of collapsing to the epoch.
+    #[test]
+    fn bound_matches_keeps_pre_epoch_mtime() {
+        let dir = std::env::temp_dir().join(format!("rar-timefilter-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.txt");
+        std::fs::write(&path, b"x").unwrap();
+        // 1960-01-01T00:00:00Z
+        let old = std::time::UNIX_EPOCH - std::time::Duration::from_secs(315_619_200);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        assert!(
+            file_time(&meta, TimeKind::Modified) < 0,
+            "filesystem did not keep the pre-epoch mtime"
+        );
+
+        let date_1961 = parse_rar_date("19610101").unwrap();
+        assert!(bound_matches(
+            TimeKind::Modified,
+            TimeBound::Before(date_1961),
+            &meta,
+            0
+        ));
+        assert!(!bound_matches(
+            TimeKind::Modified,
+            TimeBound::After(date_1961),
+            &meta,
+            0
+        ));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Dates and timestamps before 1970 are kept as negative values instead
+    /// of being clamped to the epoch.
+    #[test]
+    fn pre_epoch_times_are_signed() {
+        let date = parse_rar_date("19600101").unwrap();
+        assert!(date < 0);
+        let (kinds, or, filtered) = parse_date_filter("a1960-01-01").unwrap();
+        assert_eq!(kinds, vec![TimeKind::Accessed]);
+        assert!(!or);
+        assert_eq!(filtered, date);
+
+        let before = std::time::UNIX_EPOCH - std::time::Duration::new(1, 500_000_000);
+        assert_eq!(system_time_ns(before), Some(-1_500_000_000));
+        let after = std::time::UNIX_EPOCH + std::time::Duration::new(1, 500_000_000);
+        assert_eq!(system_time_ns(after), Some(1_500_000_000));
+        #[cfg(unix)]
+        {
+            assert_eq!(unix_time_ns(-1, 500_000_000), Some(-500_000_000));
+            assert_eq!(unix_time_ns(0, 1_000_000_000), None);
+        }
     }
 }

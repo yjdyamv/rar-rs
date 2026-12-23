@@ -180,3 +180,58 @@ fn cli_recursion_and_case_switches() {
     assert!(status.success());
     assert_eq!(cli_names(&archive), ["MIXED.TXT"]);
 }
+
+/// Absolute `-ta`/`-tb` filters must keep comparing pre-1970 timestamps as
+/// negative Unix seconds instead of clamping them to the epoch.
+#[test]
+fn cli_time_filters_keep_pre_epoch_mtime() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let dir = make_temp_dir();
+    let old = dir.path().join("old.txt");
+    let new = dir.path().join("new.txt");
+    std::fs::write(&old, b"old").unwrap();
+    std::fs::write(&new, b"new").unwrap();
+    // 1960-01-01T00:00:00Z and 2020-01-01T00:00:00Z.
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(UNIX_EPOCH - Duration::from_secs(315_619_200))
+        .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&new)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(1_577_836_800))
+        .unwrap();
+
+    for (switch, expected) in [
+        ("-ta19610101", vec!["new.txt"]),
+        ("-tb19610101", vec!["old.txt"]),
+        ("-ta19590101", vec!["new.txt", "old.txt"]),
+        ("-tb19590101", vec![]),
+    ] {
+        let archive = dir.path().join("t.rar");
+        let status = std::process::Command::new(RAR_CLI)
+            .args(["a", "-idq"])
+            .arg(&archive)
+            .arg(switch)
+            .arg("old.txt")
+            .arg("new.txt")
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        if expected.is_empty() {
+            assert_eq!(status.code(), Some(10), "rar failed for {switch}");
+            assert!(
+                !archive.exists(),
+                "no files should be archived for {switch}"
+            );
+            continue;
+        }
+        assert!(status.success(), "rar failed for {switch}");
+        assert_eq!(cli_names(&archive), expected, "switch {switch}");
+        std::fs::remove_file(&archive).unwrap();
+    }
+}
