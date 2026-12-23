@@ -238,23 +238,57 @@ fn unix_time_ns(secs: i64, nsec: i64) -> Option<i128> {
     Some(i128::from(secs) * NANOS_PER_SEC + i128::from(nsec))
 }
 
-/// The file's creation/change time as a `SystemTime`. `created()` is the
-/// birth time where std exposes one (Windows, Linux+statx, the BSDs, Apple);
-/// on Unixes without one (e.g. GNU/Hurd) it returns `Unsupported`, so the
-/// inode change time — the value the writer records as ctime (`-tsc`) —
-/// stands in, keeping the `c` modifier usable there.
+/// The file's creation time as a `SystemTime`. `created()` is the birth time
+/// where std exposes one (Windows, Linux+statx, the BSDs, Apple); on Unixes
+/// without one (e.g. GNU/Hurd) it returns `Unsupported`, and a filesystem can
+/// return `InvalidData` for a malformed timestamp. In either case the inode
+/// change time — the value the writer records as ctime (`-tsc`) — stands in,
+/// keeping the `c` modifier usable there.
 fn created_time(meta: &std::fs::Metadata) -> std::io::Result<std::time::SystemTime> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        meta.created().or_else(|_| {
-            Ok(std::time::UNIX_EPOCH + std::time::Duration::from_secs(meta.ctime() as u64))
-        })
+
+        match meta.created() {
+            Ok(time) => Ok(time),
+            Err(_) => system_time_from_unix(meta.ctime(), meta.ctime_nsec()),
+        }
     }
     #[cfg(not(unix))]
     {
         meta.created()
     }
+}
+
+/// Build a `SystemTime` from Unix seconds and nanoseconds.
+///
+/// POSIX allows a negative `tv_sec` with a non-negative `tv_nsec`: the value
+/// is `tv_sec + tv_nsec / 1e9`, not `|tv_sec|` seconds before the epoch.
+#[cfg(unix)]
+fn system_time_from_unix(secs: i64, nsec: i64) -> std::io::Result<std::time::SystemTime> {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let nsec = u32::try_from(nsec)
+        .ok()
+        .filter(|nsec| i128::from(*nsec) < NANOS_PER_SEC)
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Unix time nanoseconds out of range",
+            )
+        })?;
+    let seconds = Duration::from_secs(secs.unsigned_abs());
+    let nanos = Duration::from_nanos(u64::from(nsec));
+    let time = if secs >= 0 {
+        UNIX_EPOCH.checked_add(seconds.saturating_add(nanos))
+    } else {
+        UNIX_EPOCH
+            .checked_sub(seconds)
+            .and_then(|epoch| epoch.checked_add(nanos))
+    };
+    time.ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "Unix time out of range")
+    })
 }
 
 /// Read one of the three file timestamps as signed unix nanoseconds. Access
@@ -412,5 +446,42 @@ mod tests {
             assert_eq!(unix_time_ns(-1, 500_000_000), Some(-500_000_000));
             assert_eq!(unix_time_ns(0, 1_000_000_000), None);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ctime_fallback_preserves_nanoseconds_and_pre_epoch_times() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let t = system_time_from_unix(1_600_000_000, 123_456_789).unwrap();
+        assert_eq!(
+            t.duration_since(UNIX_EPOCH).unwrap(),
+            Duration::new(1_600_000_000, 123_456_789)
+        );
+        let before = system_time_from_unix(-1, 500_000_000).unwrap();
+        assert_eq!(
+            before.duration_since(UNIX_EPOCH).unwrap_err().duration(),
+            Duration::from_millis(500)
+        );
+        assert!(system_time_from_unix(0, 1_000_000_000).is_err());
+        assert!(system_time_from_unix(0, -1).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn created_time_falls_back_to_ctime_without_birth_time() {
+        use std::os::unix::fs::MetadataExt;
+
+        // procfs has no birth time; skip where /proc is missing or provides one.
+        let Ok(meta) = std::fs::metadata("/proc/version") else {
+            return;
+        };
+        if meta.created().is_ok() {
+            return;
+        }
+        let expected_ns = i128::from(meta.ctime()) * NANOS_PER_SEC + i128::from(meta.ctime_nsec());
+        let got = created_time(&meta).unwrap();
+        assert_eq!(system_time_ns(got), Some(expected_ns));
+        assert_eq!(file_time(&meta, TimeKind::Created), expected_ns);
     }
 }
