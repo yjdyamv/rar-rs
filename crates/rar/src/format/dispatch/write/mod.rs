@@ -555,11 +555,8 @@ mod tests {
 
     #[test]
     fn mtime_secs_nanos_clamps_pre_epoch_instead_of_wrapping() {
-        let path = std::env::temp_dir().join(format!(
-            "rar-rs-mtime-{}-{:?}.tmp",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mtime.tmp");
         std::fs::write(&path, b"x").unwrap();
         let old = std::time::UNIX_EPOCH - std::time::Duration::from_secs(315_619_200);
         let set = std::fs::File::options()
@@ -571,7 +568,6 @@ mod tests {
             let meta = std::fs::metadata(&path).unwrap();
             assert_eq!(mtime_secs_nanos(&meta).0, 0);
         }
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

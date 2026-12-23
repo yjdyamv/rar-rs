@@ -363,17 +363,13 @@ mod tests {
 
     #[test]
     fn creation_time_round_trips_pre_epoch() {
-        let path = std::env::temp_dir().join(format!(
-            "rar-rs-ctime-{}-{:?}.tmp",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ctime.tmp");
         std::fs::write(&path, b"x").unwrap();
         // 1960-01-01, before the Unix epoch but valid in FILETIME.
         let secs = -315_619_200i64;
         super::set_creation_time(&path, secs, 0).unwrap();
         assert_eq!(super::file_time(&path, false), Some((secs, 0)));
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

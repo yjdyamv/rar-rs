@@ -219,11 +219,8 @@ mod tests {
 
     #[test]
     fn pre_epoch_mtime_keeps_its_fraction_in_the_windows_record() {
-        let path = std::env::temp_dir().join(format!(
-            "rar-rs-htime-{}-{:?}.tmp",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("htime.tmp");
         std::fs::write(&path, b"x").unwrap();
         let old = UNIX_EPOCH - Duration::new(315_619_200, 123_456_700);
         std::fs::File::options()
@@ -240,6 +237,5 @@ mod tests {
             parsed.mtime,
             crate::civil_time::system_time_to_unix_signed(old)
         );
-        let _ = std::fs::remove_file(&path);
     }
 }
