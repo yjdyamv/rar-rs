@@ -1,8 +1,15 @@
-use rar_rs::{ArchiveWriter, CompressionLevel, EntryWriteOptions, SolidMode, WriterOptions};
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use rar_rs::{
+    ArchiveReader, ArchiveWriter, CompressionLevel, EntryWriteOptions, OpenOptions, SolidMode,
+    WriterOptions,
+};
 
 use crate::support::{
-    STREAM_SIZE, file_sha256, opts_password, streamed_compressed_case, temp_dir, unrar_bin,
-    unrar_extract, unrar_test, write_pattern_file,
+    STREAM_SIZE, cached_tool, file_sha256, file_sha256_bytes, opts_password, run,
+    streamed_compressed_case, temp_dir, unrar_bin, unrar_extract, unrar_test, write_pattern_file,
 };
 
 /// Single-volume compressed streaming (spill-file path).
@@ -177,4 +184,113 @@ fn streamed_volumes_are_byte_exact() {
             assert!(ok, "WinRAR rejected {name}:\n{out}");
         }
     }
+}
+
+/// Run a command with bytes piped to stdin, returning (status, output).
+fn run_with_stdin(cmd: &mut Command, input: &[u8], cwd: &Path) -> (bool, String) {
+    let mut child = cmd
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn command");
+    child
+        .stdin
+        .take()
+        .expect("stdin pipe")
+        .write_all(input)
+        .expect("write stdin");
+    let out = child.wait_with_output().expect("wait command");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.success(), text)
+}
+
+/// WinRAR 7.30 fixed checksum errors when creating encrypted multi-volume
+/// archives from stdin (`-si`). Both directions: our `rar a -si -p... -v...`
+/// is unpacked by official 7.30, and official 7.30's `-si` set is read by our
+/// CLI/library — the latter writes `FHFL_UNPUNKNOWN` on non-final volume
+/// headers, so it exercises the unknown-unpacked-size continuation merge.
+#[test]
+fn winrar_730_encrypted_multivolume_stdin_interop() {
+    let exe = if cfg!(windows) { "Rar.exe" } else { "rar" };
+    let unexe = if cfg!(windows) { "UnRAR.exe" } else { "unrar" };
+    let Some(rar730) = cached_tool("7-30", exe) else {
+        return;
+    };
+    let Some(unrar730) = cached_tool("7-30", unexe) else {
+        return;
+    };
+
+    let dir = temp_dir();
+    let pw = "si-pass";
+    let data: Vec<u8> = (0..200_000u32)
+        .map(|i| (i.wrapping_mul(2654435761) >> 24) as u8)
+        .collect();
+    let want_sha = file_sha256_bytes(&data);
+
+    // Ours -> official 7.30.
+    let ours = dir.path().join("ours.rar");
+    let (ok, out) = run_with_stdin(
+        Command::new(env!("CARGO_BIN_EXE_rar"))
+            .args(["a", "-m0", "-v16k", "-si", "-idq", &format!("-p{pw}")])
+            .arg(&ours),
+        &data,
+        dir.path(),
+    );
+    assert!(ok, "our rar a -si failed:\n{out}");
+    let volumes = rar_rs::discover_volumes(&ours);
+    assert!(
+        volumes.len() > 1,
+        "expected multiple volumes, got {}",
+        volumes.len()
+    );
+    let (ok, out) = run(Command::new(&unrar730)
+        .args(["t", "-idq", &format!("-p{pw}")])
+        .arg(&volumes[0]));
+    assert!(ok, "7.30 UnRAR rejected our -si encrypted set:\n{out}");
+    let extracted = dir.path().join("official-out");
+    std::fs::create_dir_all(&extracted).unwrap();
+    let (ok, out) = run(Command::new(&unrar730)
+        .args(["x", "-idq", "-o+", "-y", &format!("-p{pw}")])
+        .arg(&volumes[0])
+        .arg(&extracted));
+    assert!(ok, "7.30 UnRAR failed to extract our -si set:\n{out}");
+    assert_eq!(file_sha256(&extracted.join("stdin")), want_sha);
+
+    // Official 7.30 -> ours.
+    let theirs = dir.path().join("theirs.rar");
+    let (ok, out) = run_with_stdin(
+        Command::new(&rar730)
+            .args([
+                "a",
+                "-ma5",
+                "-m0",
+                "-v16k",
+                "-si",
+                "-idq",
+                &format!("-p{pw}"),
+            ])
+            .arg(&theirs),
+        &data,
+        dir.path(),
+    );
+    assert!(ok, "7.30 Rar a -si failed:\n{out}");
+    let volumes = rar_rs::discover_volumes(&theirs);
+    assert!(
+        volumes.len() > 1,
+        "expected multiple volumes from 7.30, got {}",
+        volumes.len()
+    );
+    let (ok, out) = run(Command::new(env!("CARGO_BIN_EXE_rar"))
+        .args(["t", "-idq", &format!("-p{pw}")])
+        .arg(&volumes[0]));
+    assert!(ok, "our rar t rejected 7.30's -si encrypted set:\n{out}");
+    let mut ar = ArchiveReader::open_with(&volumes[0], OpenOptions::new().password(pw)).unwrap();
+    let id = ar.unique_entry("stdin").unwrap();
+    assert_eq!(ar.read_entry(id).unwrap(), data);
 }

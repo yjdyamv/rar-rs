@@ -258,6 +258,8 @@ impl CatalogBuilder {
                                 let total_packed: u64 =
                                     entry.chunks.iter().map(|c| c.packed_size).sum();
                                 entry.header.packed_size = total_packed;
+                                entry.header.unpacked_size = fh.unpacked_size;
+                                entry.header.file_flags = fh.file_flags;
                                 entry.header.crc32_val = fh.crc32_val;
                                 if !fh.extra_data.is_empty() {
                                     entry.header.extra_data = fh.extra_data.clone();

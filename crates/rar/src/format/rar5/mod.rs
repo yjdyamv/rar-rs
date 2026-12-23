@@ -61,6 +61,12 @@ pub const ARCHIVE_FLAG_LOCKED: u64 = 0x0010;
 pub const FILE_FLAG_DIRECTORY: u64 = 0x0001;
 pub const FILE_FLAG_TIME_UNIX: u64 = 0x0002;
 pub const FILE_FLAG_CRC32: u64 = 0x0004;
+/// `FHFL_UNPUNKNOWN`: unpacked size is unknown until the final chunk
+/// arrives (WinRAR writes this on every non-final `-si` volume header).
+pub const FILE_FLAG_UNKNOWN_UNPACKED_SIZE: u64 = 0x0008;
+/// Placeholder for a header whose unpacked size is unknown until the
+/// final continuation header arrives (see [`FILE_FLAG_UNKNOWN_UNPACKED_SIZE`]).
+pub const UNKNOWN_UNPACKED_SIZE: u64 = u64::MAX;
 
 // ── Compression Methods ────────────────────────────────────────────────────
 

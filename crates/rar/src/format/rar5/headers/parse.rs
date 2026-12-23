@@ -14,6 +14,7 @@ use crate::format::rar5::{
     COMP_INFO_METHOD_MASK, COMP_INFO_METHOD_SHIFT, COMP_INFO_SOLID_BIT, COMP_INFO_VERSION_MASK,
     EXTRA_FILE_HASH, EXTRA_FILE_OWNER, EXTRA_FILE_REDIRECT, EXTRA_FILE_TIME, EXTRA_FILE_VERSION,
     EXTRA_SERVICE_SUBDATA, FILE_FLAG_CRC32, FILE_FLAG_DIRECTORY, FILE_FLAG_TIME_UNIX,
+    FILE_FLAG_UNKNOWN_UNPACKED_SIZE, UNKNOWN_UNPACKED_SIZE,
 };
 #[cfg(test)]
 use crate::format::rar5::{BLOCK_TYPE_FILE_HEADER, BLOCK_TYPE_SERVICE_HEADER};
@@ -608,7 +609,11 @@ impl FileHeader {
 
         Ok(FileHeader {
             name,
-            unpacked_size,
+            unpacked_size: if file_flags & FILE_FLAG_UNKNOWN_UNPACKED_SIZE != 0 {
+                UNKNOWN_UNPACKED_SIZE
+            } else {
+                unpacked_size
+            },
             packed_size: data_size,
             attributes,
             mtime: mtime_override
@@ -1637,6 +1642,25 @@ mod tests {
         body.extend(vint::encode(0u64)); // attributes
         // The 4-byte Unix time field is missing.
         assert_eq!(parse_service_block_name(&body).unwrap(), None);
+    }
+
+    /// WinRAR's non-final `-si` volume headers set `FHFL_UNPUNKNOWN` and a
+    /// placeholder size; the parser marks it unknown until `open` merges the
+    /// final chunk header.
+    #[test]
+    fn unknown_unpacked_size_flag_marks_the_size_as_pending() {
+        let mut body = Vec::new();
+        body.extend(vint::encode(BLOCK_TYPE_FILE_HEADER));
+        body.extend(vint::encode(0u64)); // block flags: no extra/data area
+        body.extend(vint::encode(FILE_FLAG_UNKNOWN_UNPACKED_SIZE));
+        body.extend(vint::encode(0x7fff_ffff_7fff_ffffu64));
+        for _ in 0..3 {
+            body.extend(vint::encode(0u64)); // attributes, comp_info, host_os
+        }
+        body.extend(vint::encode(4u64)); // name length
+        body.extend_from_slice(b"test");
+        let header = FileHeader::from_raw(&raw_block(body), 0).unwrap();
+        assert_eq!(header.unpacked_size, UNKNOWN_UNPACKED_SIZE);
     }
 
     #[test]
