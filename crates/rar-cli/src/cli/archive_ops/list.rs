@@ -356,6 +356,16 @@ fn member_stamp_at(entry: &Entry<'_>, secs: u32) -> String {
     }
 }
 
+/// Signed variant for ctime/atime, which may be before 1970 on RAR5 Windows.
+fn member_stamp_at_signed(entry: &Entry<'_>, secs: i64) -> String {
+    let version = entry.version();
+    if version.is_rar13_to40() {
+        crate::cli::time::format_civil_time(u32::try_from(secs).unwrap_or(0))
+    } else {
+        crate::cli::time::format_local_time_signed(secs)
+    }
+}
+
 /// Member name as WinRAR displays it: separators translated to the platform
 /// convention while the stored form stays `/`.
 pub fn display_name(name: &str) -> String {
@@ -593,7 +603,7 @@ pub fn list_technical(
             println!(
                 "{:>12}: {},{:09}",
                 "Created",
-                member_stamp_at(&entry, secs as u32),
+                member_stamp_at_signed(&entry, secs),
                 ns
             );
         }
@@ -601,7 +611,7 @@ pub fn list_technical(
             println!(
                 "{:>12}: {},{:09}",
                 "Accessed",
-                member_stamp_at(&entry, secs as u32),
+                member_stamp_at_signed(&entry, secs),
                 ns
             );
         }

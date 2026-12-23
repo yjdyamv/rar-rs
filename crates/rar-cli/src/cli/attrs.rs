@@ -270,11 +270,21 @@ pub fn set_created_time(
             FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, SetFileTime,
         };
 
-        let since_epoch = time
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let filetime = (since_epoch.as_secs() + 11_644_473_600) * 10_000_000
-            + u64::from(since_epoch.subsec_nanos() / 100);
+        let (secs, ns) =
+            rar_rs::internal::time::system_time_to_unix_signed(time).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "timestamp is outside the Windows FILETIME range",
+                )
+            })?;
+        let filetime =
+            u64::try_from((i128::from(secs) + 11_644_473_600) * 10_000_000 + i128::from(ns) / 100)
+                .map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "timestamp is outside the Windows FILETIME range",
+                    )
+                })?;
         let stamp = FILETIME {
             dwLowDateTime: (filetime & 0xFFFF_FFFF) as u32,
             dwHighDateTime: (filetime >> 32) as u32,

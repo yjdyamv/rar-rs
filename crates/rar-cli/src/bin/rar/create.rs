@@ -614,18 +614,12 @@ pub(crate) fn cmd_create(
     #[cfg(unix)]
     let ts_preserve_atimes: Vec<(std::path::PathBuf, std::time::SystemTime)> =
         if misc.ts_preserve || ts.preserve_atime {
-            use std::os::unix::fs::MetadataExt;
             collected
                 .iter()
                 .filter(|c| !c.is_dir)
                 .filter_map(|c| {
                     let m = std::fs::metadata(&c.path).ok()?;
-                    Some((
-                        c.path.clone(),
-                        std::time::UNIX_EPOCH
-                            + std::time::Duration::from_secs(m.atime() as u64)
-                            + std::time::Duration::from_nanos(m.atime_nsec() as u64),
-                    ))
+                    Some((c.path.clone(), m.accessed().ok()?))
                 })
                 .collect()
         } else {

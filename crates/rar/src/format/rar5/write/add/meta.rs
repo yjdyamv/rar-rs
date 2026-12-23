@@ -44,7 +44,7 @@ pub(crate) fn time_extra_cfg(
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            Some((meta.ctime() as u64, ns(meta.ctime_nsec() as u32)))
+            Some((meta.ctime(), ns(meta.ctime_nsec() as u32)))
         }
         #[cfg(windows)]
         {
@@ -64,7 +64,7 @@ pub(crate) fn time_extra_cfg(
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            Some((meta.atime() as u64, ns(meta.atime_nsec() as u32)))
+            Some((meta.atime(), ns(meta.atime_nsec() as u32)))
         }
         #[cfg(windows)]
         {
@@ -78,25 +78,43 @@ pub(crate) fn time_extra_cfg(
     } else {
         None
     };
-    let mtime = save_mtime.then_some((mtime as u64, ns(mtime_ns)));
+    // Keep the signed value here: on Windows a pre-1970 FILETIME is valid
+    // and is stored in the FILE_TIME record as-is. The 4-byte Unix form and
+    // the legacy header clamp when serialized.
+    let mtime = save_mtime.then(|| {
+        meta.modified()
+            .ok()
+            .and_then(crate::civil_time::system_time_to_unix_signed)
+            .map_or((i64::from(mtime), ns(mtime_ns)), |(secs, n)| (secs, ns(n)))
+    });
     let present = mtime.is_some() || ctime.is_some() || atime.is_some();
     // Windows keeps its times in the FILETIME form unless the caller asked for
     // whole seconds (`-ts1`), which WinRAR stores in the Unix form.
     let windows_form = crate::platform::file_time_is_windows() && !precision_seconds;
+    let clamp = |t: Option<(i64, u32)>| {
+        t.map(|(secs, n)| {
+            if secs < 0 {
+                (0, 0)
+            } else {
+                (u64::from(crate::civil_time::clamp_unix_secs_u32(secs)), n)
+            }
+        })
+    };
+    let (record_mtime, record_ctime, record_atime) = (clamp(mtime), clamp(ctime), clamp(atime));
     // On Windows the record is always the time carrier. On Unix the header's
     // 4-byte mtime already holds a whole-second modification time, so WinRAR
     // writes no record for it and only adds one to carry what the header
     // cannot: a fractional second, or the creation/access times (measured
     // against WinRAR 7.23).
     let needs_record = crate::platform::file_time_is_windows()
-        || ctime.is_some()
-        || atime.is_some()
-        || mtime.is_some_and(|(_, sub)| sub != 0);
+        || record_ctime.is_some()
+        || record_atime.is_some()
+        || record_mtime.is_some_and(|(_, sub)| sub != 0);
     (present && needs_record).then(|| {
         if windows_form {
             file_time_extra_record_windows(mtime, ctime, atime)
         } else {
-            file_time_extra_record(mtime, ctime, atime)
+            file_time_extra_record(record_mtime, record_ctime, record_atime)
         }
     })
 }
@@ -152,11 +170,10 @@ pub(crate) fn mtime_record(cx: &dyn Engine, mtime: u32) -> Option<Vec<u8>> {
     if !crate::platform::file_time_is_windows() || !cx.write_ctx().meta.mtime || mtime == 0 {
         return None;
     }
-    let time = Some((u64::from(mtime), 0u32));
     Some(if cx.write_ctx().meta.time_precision_seconds {
-        file_time_extra_record(time, None, None)
+        file_time_extra_record(Some((u64::from(mtime), 0u32)), None, None)
     } else {
-        file_time_extra_record_windows(time, None, None)
+        file_time_extra_record_windows(Some((i64::from(mtime), 0u32)), None, None)
     })
 }
 
@@ -192,5 +209,37 @@ pub(crate) fn rar5_time_fields(
         (mtime, flags)
     } else {
         (0, flags & !FILE_FLAG_TIME_UNIX)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::time_extra_cfg;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn pre_epoch_mtime_keeps_its_fraction_in_the_windows_record() {
+        let path = std::env::temp_dir().join(format!(
+            "rar-rs-htime-{}-{:?}.tmp",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(&path, b"x").unwrap();
+        let old = UNIX_EPOCH - Duration::new(315_619_200, 123_456_700);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let record = time_extra_cfg(false, false, true, false, &meta, &path, 0, 0)
+            .expect("Windows always carries the mtime in FILE_TIME");
+        let parsed = crate::format::rar5::headers::signed_file_times(&record).expect("HTIME");
+        assert_eq!(
+            parsed.mtime,
+            crate::civil_time::system_time_to_unix_signed(old)
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }

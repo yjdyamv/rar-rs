@@ -780,8 +780,8 @@ fn parse_file_header(block: &Rar4Block) -> RarResult<FileHeader> {
         mtime_ns,
         // RAR 3.x/4.x carry ctime/atime in the extended-time area (host Unix
         // uses true ctime; Windows the creation time), like the RAR5 records.
-        ctime: ext.ctime.map(|(secs, ns)| (u64::from(secs), ns)),
-        atime: ext.atime.map(|(secs, ns)| (u64::from(secs), ns)),
+        ctime: ext.ctime.map(|(secs, ns)| (i64::from(secs), ns)),
+        atime: ext.atime.map(|(secs, ns)| (i64::from(secs), ns)),
         owner: None,
         group: None,
         version: None,

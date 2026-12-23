@@ -214,7 +214,7 @@ impl SolidChainState {
         {
             extra_data.extend_from_slice(
                 &crate::format::rar5::headers::file_time_extra_record_windows(
-                    Some((u64::from(mtime), mtime_ns as u32)),
+                    Some((i64::from(mtime), mtime_ns as u32)),
                     None,
                     None,
                 ),

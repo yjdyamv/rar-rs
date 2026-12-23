@@ -522,11 +522,10 @@ pub(crate) fn add_redirect_with_time(
         && mtime != 0
         && (crate::platform::file_time_is_windows() || (!precision_seconds && mtime_sub != 0));
     let mut extra_data = if has_time_record {
-        let time = Some((u64::from(mtime), mtime_sub));
         if crate::platform::file_time_is_windows() && !precision_seconds {
-            file_time_extra_record_windows(time, None, None)
+            file_time_extra_record_windows(Some((i64::from(mtime), mtime_sub)), None, None)
         } else {
-            file_time_extra_record(time, None, None)
+            file_time_extra_record(Some((u64::from(mtime), mtime_sub)), None, None)
         }
     } else {
         Vec::new()

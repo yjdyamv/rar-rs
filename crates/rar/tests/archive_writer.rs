@@ -993,11 +993,11 @@ fn entry_time_accessors_match_normalized_components() {
     let atime = entry.raw_atime().expect("atime recorded");
     assert_eq!(
         entry.created_time(),
-        Some(std::time::UNIX_EPOCH + std::time::Duration::new(ctime.0, ctime.1))
+        rar_rs::internal::time::system_time_from_unix(ctime.0, i64::from(ctime.1))
     );
     assert_eq!(
         entry.accessed_time(),
-        Some(std::time::UNIX_EPOCH + std::time::Duration::new(atime.0, atime.1))
+        rar_rs::internal::time::system_time_from_unix(atime.0, i64::from(atime.1))
     );
     assert!(entry.modified_time().is_some());
 }

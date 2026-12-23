@@ -27,10 +27,10 @@ pub struct RawTimes {
     pub mtime: u32,
     /// Modification-time nanosecond component, when stored.
     pub mtime_ns: Option<u32>,
-    /// Raw creation/change time `(seconds, nanoseconds)`.
-    pub ctime: Option<(u64, u32)>,
-    /// Raw last access time `(seconds, nanoseconds)`.
-    pub atime: Option<(u64, u32)>,
+    /// Raw creation/change time as signed Unix `(seconds, nanoseconds)`.
+    pub ctime: Option<(i64, u32)>,
+    /// Raw last access time as signed Unix `(seconds, nanoseconds)`.
+    pub atime: Option<(i64, u32)>,
 }
 
 /// Stored content checksum of a member.
@@ -204,17 +204,19 @@ impl EntryMetadata {
         self.header.mtime_ns
     }
 
-    /// Raw creation/change time `(seconds, nanoseconds)` from the header
-    /// (`None` when absent). Prefer [`Self::created_time`] for a normalized
-    /// [`std::time::SystemTime`].
-    pub fn raw_ctime(&self) -> Option<(u64, u32)> {
+    /// Raw creation/change time as signed Unix `(seconds, nanoseconds)`
+    /// from the header (`None` when absent). RAR5 Windows FILETIME values
+    /// before 1970 stay negative; prefer [`Self::created_time`] for a
+    /// normalized [`std::time::SystemTime`].
+    pub fn raw_ctime(&self) -> Option<(i64, u32)> {
         self.header.ctime
     }
 
-    /// Raw last access time `(seconds, nanoseconds)` from the header (`None`
-    /// when absent). Prefer [`Self::accessed_time`] for a normalized
+    /// Raw last access time as signed Unix `(seconds, nanoseconds)` from the
+    /// header (`None` when absent). RAR5 Windows FILETIME values before 1970
+    /// stay negative; prefer [`Self::accessed_time`] for a normalized
     /// [`std::time::SystemTime`].
-    pub fn raw_atime(&self) -> Option<(u64, u32)> {
+    pub fn raw_atime(&self) -> Option<(i64, u32)> {
         self.header.atime
     }
 

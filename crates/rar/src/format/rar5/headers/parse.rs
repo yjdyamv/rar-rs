@@ -652,8 +652,8 @@ fn parse_extra_records(
 ) -> (
     Option<u64>,
     Option<u32>,
-    Option<(u64, u32)>,
-    Option<(u64, u32)>,
+    Option<(i64, u32)>,
+    Option<(i64, u32)>,
     Option<String>,
     Option<String>,
     Option<u64>,
@@ -706,7 +706,7 @@ fn parse_extra_records(
                     flags & 0x0004 != 0, // ctime
                     flags & 0x0008 != 0, // atime
                 ];
-                let mut secs = [0u64; 3];
+                let mut secs = [0i64; 3];
                 let mut nss = [0u32; 3];
                 for (i, present) in have.iter().enumerate() {
                     if !*present {
@@ -717,7 +717,7 @@ fn parse_extra_records(
                             break;
                         }
                         secs[i] =
-                            u32::from_le_bytes(extra_data[p..p + 4].try_into().unwrap()) as u64;
+                            i64::from(u32::from_le_bytes(extra_data[p..p + 4].try_into().unwrap()));
                         p += 4;
                     } else {
                         if p + 8 > rec_end {
@@ -726,11 +726,7 @@ fn parse_extra_records(
                         // FILETIME: 100 ns units since 1601-01-01; the
                         // sub-second remainder becomes the nanosecond field.
                         let ft = u64::from_le_bytes(extra_data[p..p + 8].try_into().unwrap());
-                        secs[i] = (ft / 10_000_000).saturating_sub(11_644_473_600);
-                        // `ft % 10^7 < 10^7`, so `* 100 < 10^9` fits `u32`.
-                        #[allow(clippy::cast_possible_truncation)]
-                        let ns = ((ft % 10_000_000) * 100) as u32;
-                        nss[i] = ns;
+                        (secs[i], nss[i]) = filetime_to_unix_parts(ft);
                         p += 8;
                     }
                 }
@@ -749,7 +745,9 @@ fn parse_extra_records(
                     }
                 }
                 if have[0] {
-                    mtime_override = Some(secs[0]);
+                    // The 4-byte header field stays unsigned; the signed
+                    // pre-1970 RAR5 mtime is carried by `SignedFileTimes`.
+                    mtime_override = Some(u64::try_from(secs[0]).unwrap_or(0));
                     if secs[0] > 0 || nss[0] > 0 {
                         mtime_ns = Some(nss[0]);
                     }
@@ -807,6 +805,83 @@ fn parse_extra_records(
         group,
         version,
     )
+}
+
+/// Signed view of the RAR5 `EXTRA_FILE_TIME` record. RAR5's Windows form
+/// stores FILETIME values since 1601, so a pre-1970 timestamp is a valid
+/// negative Unix second count. `FileHeader.mtime` stays unsigned, so the
+/// accessors use this view for the mtime; ctime/atime are stored signed in
+/// `FileHeader` directly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SignedFileTimes {
+    pub mtime: Option<(i64, u32)>,
+    pub ctime: Option<(i64, u32)>,
+    pub atime: Option<(i64, u32)>,
+}
+
+/// Convert Windows FILETIME ticks (100 ns since 1601-01-01) to signed Unix
+/// seconds and nanoseconds.
+fn filetime_to_unix_parts(ft: u64) -> (i64, u32) {
+    const EPOCH_DELTA_SECS: i64 = 11_644_473_600;
+    let secs = i64::try_from(ft / 10_000_000).unwrap_or(i64::MAX) - EPOCH_DELTA_SECS;
+    #[allow(clippy::cast_possible_truncation)]
+    let ns = ((ft % 10_000_000) * 100) as u32;
+    (secs, ns)
+}
+
+/// Parse the RAR5 FILE_TIME record with signed seconds. Returns `None` when
+/// the member has no FILE_TIME record or the record is malformed.
+pub(crate) fn signed_file_times(extra_data: &[u8]) -> Option<SignedFileTimes> {
+    let record = extra_records(extra_data).find(|record| record.record_type == EXTRA_FILE_TIME)?;
+    let body = record.body;
+    let mut p = 0usize;
+    let (flags, fl) = vint::decode_from_slice(body, p).ok()?;
+    p += fl;
+    let unix_format = flags & 0x0001 != 0;
+    let have = [
+        flags & 0x0002 != 0,
+        flags & 0x0004 != 0,
+        flags & 0x0008 != 0,
+    ];
+    let mut secs = [0i64; 3];
+    let mut nss = [0u32; 3];
+    for (i, present) in have.iter().enumerate() {
+        if !*present {
+            continue;
+        }
+        if unix_format {
+            if p + 4 > body.len() {
+                return None;
+            }
+            secs[i] = i64::from(u32::from_le_bytes(body[p..p + 4].try_into().unwrap()));
+            p += 4;
+        } else {
+            if p + 8 > body.len() {
+                return None;
+            }
+            let ft = u64::from_le_bytes(body[p..p + 8].try_into().unwrap());
+            (secs[i], nss[i]) = filetime_to_unix_parts(ft);
+            p += 8;
+        }
+    }
+    if unix_format && flags & 0x0010 != 0 {
+        for (i, present) in have.iter().enumerate() {
+            if !*present {
+                continue;
+            }
+            if p + 4 > body.len() {
+                return None;
+            }
+            let ns = u32::from_le_bytes(body[p..p + 4].try_into().unwrap()) & 0x3fff_ffff;
+            nss[i] = if ns < 1_000_000_000 { ns } else { 0 };
+            p += 4;
+        }
+    }
+    Some(SignedFileTimes {
+        mtime: have[0].then_some((secs[0], nss[0])),
+        ctime: have[1].then_some((secs[1], nss[1])),
+        atime: have[2].then_some((secs[2], nss[2])),
+    })
 }
 
 /// One well-formed record from a RAR5 extra area.
@@ -1289,6 +1364,21 @@ mod tests {
             block_type: 0,
             flags: 0,
         }
+    }
+
+    #[test]
+    fn extra_file_time_keeps_signed_ctime_and_atime() {
+        let secs = -315_619_200i64; // 1960-01-01
+        let record = crate::format::rar5::headers::serialize::file_time_extra_record_windows(
+            Some((secs, 100)),
+            Some((secs, 200)),
+            Some((secs, 300)),
+        );
+        let (mtime, mtime_ns, ctime, atime, _, _, _) = parse_extra_records(&record);
+        assert_eq!(mtime, Some(0), "unsigned mtime header field clamps");
+        assert_eq!(mtime_ns, Some(100));
+        assert_eq!(ctime, Some((secs, 200)));
+        assert_eq!(atime, Some((secs, 300)));
     }
 
     #[test]

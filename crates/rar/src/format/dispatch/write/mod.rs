@@ -52,18 +52,17 @@ fn require_existing_path(path: &Path) -> RarResult<()> {
 
 /// Split a filesystem timestamp into the `(seconds, nanoseconds)` fields
 /// the archive writers take. A failed `modified()` call falls back to the
-/// current time; seconds saturate at `u32::MAX` instead of wrapping on the
-/// 32-bit DOS/RAR4 time field.
+/// current time; pre-epoch instants clamp to `(0, 0)` and later seconds
+/// saturate at `u32::MAX` instead of wrapping on the 32-bit DOS/RAR4 time
+/// field.
 pub(crate) fn mtime_secs_nanos(meta: &fs::Metadata) -> (u32, u32) {
-    let duration = meta
-        .modified()
-        .unwrap_or_else(|_| SystemTime::now())
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    (
-        u32::try_from(duration.as_secs()).unwrap_or(u32::MAX),
-        duration.subsec_nanos(),
-    )
+    let time = meta.modified().unwrap_or_else(|_| SystemTime::now());
+    let (secs, ns) = crate::civil_time::system_time_to_unix_signed(time).unwrap_or((0, 0));
+    if secs < 0 {
+        (0, 0)
+    } else {
+        (crate::civil_time::clamp_unix_secs_u32(secs), ns)
+    }
 }
 
 /// The current Unix time as the `(seconds, nanoseconds)` pair used by the
@@ -72,7 +71,10 @@ fn now_unix_secs_nanos() -> (u32, u32) {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    (duration.as_secs() as u32, duration.subsec_nanos())
+    (
+        crate::civil_time::clamp_unix_secs_u32(duration.as_secs() as i64),
+        duration.subsec_nanos(),
+    )
 }
 
 /// Add a file from the filesystem to the archive.
@@ -548,8 +550,29 @@ fn canonical_directory_id(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::archive_name_from_path;
+    use super::{archive_name_from_path, mtime_secs_nanos};
     use std::path::Path;
+
+    #[test]
+    fn mtime_secs_nanos_clamps_pre_epoch_instead_of_wrapping() {
+        let path = std::env::temp_dir().join(format!(
+            "rar-rs-mtime-{}-{:?}.tmp",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(&path, b"x").unwrap();
+        let old = std::time::UNIX_EPOCH - std::time::Duration::from_secs(315_619_200);
+        let set = std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old));
+        if set.is_ok() {
+            let meta = std::fs::metadata(&path).unwrap();
+            assert_eq!(mtime_secs_nanos(&meta).0, 0);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn paths_without_a_file_name_are_rejected() {

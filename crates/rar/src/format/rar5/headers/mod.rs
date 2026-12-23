@@ -36,7 +36,7 @@ pub(crate) use parse::{
     BlockCursor, block_extra_area, extra_records, locator_offsets, locator_quick_open_offset,
     main_header_locator_fields, parse_block_bytes, parse_redirect_record, parse_service_block_name,
     parse_service_recovery_percent, parse_service_subdata, parse_stream_params, resync_plain_block,
-    retain_extra_records, split_main_extra,
+    retain_extra_records, signed_file_times, split_main_extra,
 };
 #[cfg(unix)]
 pub(crate) use serialize::build_owner_extra_record;
@@ -100,9 +100,9 @@ pub struct ArchiveHeader {
     pub volume_number: Option<u64>,
     /// Original archive name from the metadata extra record (`-ams`).
     pub original_name: Option<String>,
-    /// Original archive creation time from that record, as
-    /// `(unix seconds, nanoseconds)`.
-    pub original_time: Option<(u64, u32)>,
+    /// Original archive creation time from that record, as signed Unix
+    /// `(seconds, nanoseconds)`; a pre-1970 Windows FILETIME stays negative.
+    pub original_time: Option<(i64, u32)>,
 }
 
 // ── End of Archive Header ──────────────────────────────────────────────────

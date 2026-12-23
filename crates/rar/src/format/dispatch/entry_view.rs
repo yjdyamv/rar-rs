@@ -88,7 +88,8 @@ impl EntryMetadata {
     ///
     /// Unlike [`Self::raw_ctime`], this normalizes legacy local civil time like
     /// [`Self::modified_time`] and returns `None` when the header carries no
-    /// creation/change time or it is outside `SystemTime`'s range.
+    /// creation/change time or it is outside `SystemTime`'s range. RAR5
+    /// Windows FILETIME values before 1970 are preserved as negative times.
     pub fn created_time(&self) -> Option<std::time::SystemTime> {
         file_header_created_time(&self.header)
     }
@@ -97,7 +98,8 @@ impl EntryMetadata {
     ///
     /// Unlike [`Self::raw_atime`], this normalizes legacy local civil time like
     /// [`Self::modified_time`] and returns `None` when the header carries no
-    /// access time or it is outside `SystemTime`'s range.
+    /// access time or it is outside `SystemTime`'s range. RAR5 Windows
+    /// FILETIME values before 1970 are preserved as negative times.
     pub fn accessed_time(&self) -> Option<std::time::SystemTime> {
         file_header_accessed_time(&self.header)
     }
@@ -122,11 +124,24 @@ fn normalized_unix_secs(header: &FileHeader, secs: u64) -> u64 {
     }
 }
 
+/// Convert signed Unix seconds and nanoseconds to a [`std::time::SystemTime`],
+/// or `None` when the instant is outside the platform's representable range.
+pub(crate) fn signed_unix_time(secs: i64, nanos: u32) -> Option<std::time::SystemTime> {
+    crate::civil_time::system_time_from_unix(secs, i64::from(nanos))
+}
+
 /// Header-level view of [`EntryMetadata::modified_time`], for the decode paths
 /// that only hold a [`FileHeader`].
 pub(crate) fn file_header_modified_time(header: &FileHeader) -> Option<std::time::SystemTime> {
     if !file_header_has_mtime(header) {
         return None;
+    }
+    if header.format_version >= 5
+        && let Some((secs, nanos)) =
+            crate::format::rar5::headers::signed_file_times(&header.extra_data)
+                .and_then(|times| times.mtime)
+    {
+        return signed_unix_time(secs, nanos);
     }
     let secs = normalized_unix_secs(header, u64::from(header.mtime));
     unix_time(secs, header.mtime_ns.unwrap_or(0))
@@ -135,13 +150,27 @@ pub(crate) fn file_header_modified_time(header: &FileHeader) -> Option<std::time
 /// Header-level view of [`EntryMetadata::created_time`].
 pub(crate) fn file_header_created_time(header: &FileHeader) -> Option<std::time::SystemTime> {
     let (secs, nanos) = header.ctime?;
-    unix_time(normalized_unix_secs(header, secs), nanos)
+    if header.uses_local_civil_time() {
+        let civil = u32::try_from(secs).ok()?;
+        return unix_time(
+            u64::from(crate::civil_time::local_civil_to_epoch(civil)),
+            nanos,
+        );
+    }
+    signed_unix_time(secs, nanos)
 }
 
 /// Header-level view of [`EntryMetadata::accessed_time`].
 pub(crate) fn file_header_accessed_time(header: &FileHeader) -> Option<std::time::SystemTime> {
     let (secs, nanos) = header.atime?;
-    unix_time(normalized_unix_secs(header, secs), nanos)
+    if header.uses_local_civil_time() {
+        let civil = u32::try_from(secs).ok()?;
+        return unix_time(
+            u64::from(crate::civil_time::local_civil_to_epoch(civil)),
+            nanos,
+        );
+    }
+    signed_unix_time(secs, nanos)
 }
 
 /// Header-level view of [`EntryMetadata::has_mtime`], for the decode paths

@@ -186,7 +186,7 @@ pub(crate) fn write_stream(path: &Path, stream_name: &str, data: &[u8]) -> RarRe
 }
 
 /// Set a file's creation time (Windows only) via `SetFileTime`.
-pub(crate) fn set_creation_time(path: &Path, secs: u64, ns: u32) -> std::io::Result<()> {
+pub(crate) fn set_creation_time(path: &Path, secs: i64, ns: u32) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -215,7 +215,14 @@ pub(crate) fn set_creation_time(path: &Path, secs: u64, ns: u32) -> std::io::Res
     if handle == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::last_os_error());
     }
-    let ft_100ns = (secs + 11_644_473_600) * 10_000_000 + u64::from(ns) / 100;
+    let ft_100ns =
+        u64::try_from((i128::from(secs) + 11_644_473_600) * 10_000_000 + i128::from(ns) / 100)
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "timestamp is outside the Windows FILETIME range",
+                )
+            })?;
     let creation = FILETIME {
         dwLowDateTime: (ft_100ns & 0xFFFF_FFFF) as u32,
         dwHighDateTime: (ft_100ns >> 32) as u32,
@@ -234,8 +241,9 @@ pub(crate) fn set_creation_time(path: &Path, secs: u64, ns: u32) -> std::io::Res
 
 /// Read a Windows file timestamp via `GetFileTime` (std exposes no
 /// access/creation-time reader). `want_access` selects the last-access
-/// time, otherwise the creation time. Returns unix (seconds, ns).
-pub(crate) fn file_time(path: &Path, want_access: bool) -> Option<(u64, u32)> {
+/// time, otherwise the creation time. Returns signed Unix (seconds, ns), so
+/// a pre-1970 timestamp stays negative.
+pub(crate) fn file_time(path: &Path, want_access: bool) -> Option<(i64, u32)> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -290,7 +298,7 @@ pub(crate) fn file_time(path: &Path, want_access: bool) -> Option<(u64, u32)> {
         ((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64
     };
     Some((
-        (ft / 10_000_000).saturating_sub(11_644_473_600),
+        i64::try_from(ft / 10_000_000).ok()? - 11_644_473_600,
         ((ft % 10_000_000) * 100) as u32,
     ))
 }
@@ -352,6 +360,21 @@ pub(crate) fn enumerate_streams(path: &Path) -> RarResult<Vec<(String, u64)>> {
 mod tests {
     use super::{valid_stream_name, write_chunked};
     use crate::error::RarError;
+
+    #[test]
+    fn creation_time_round_trips_pre_epoch() {
+        let path = std::env::temp_dir().join(format!(
+            "rar-rs-ctime-{}-{:?}.tmp",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(&path, b"x").unwrap();
+        // 1960-01-01, before the Unix epoch but valid in FILETIME.
+        let secs = -315_619_200i64;
+        super::set_creation_time(&path, secs, 0).unwrap();
+        assert_eq!(super::file_time(&path, false), Some((secs, 0)));
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn stream_names_reject_path_separators_and_embedded_colons() {

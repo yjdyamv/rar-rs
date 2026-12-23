@@ -23,6 +23,9 @@ pub struct FileHeader {
     /// Raw modification time: Unix seconds for RAR5, DOS local wall-clock
     /// seconds for RAR 1.5–4.x (see [`EntryMetadata::raw_mtime`](crate::EntryMetadata::raw_mtime)
     /// and [`EntryMetadata::modified_time`](crate::EntryMetadata::modified_time)).
+    /// Pre-1970 RAR5 Windows FILETIME values clamp to 0 here; use
+    /// [`EntryMetadata::modified_time`](crate::EntryMetadata::modified_time)
+    /// for the signed instant.
     pub mtime: u32,
     /// Member checksum. CRC-32 for RAR4/RAR5 members, except RAR 1.3/1.4
     /// members (`format_version == 3`) where it holds the 16-bit rolling
@@ -72,15 +75,17 @@ pub struct FileHeader {
     /// Nanosecond fraction of the modification time (FILE_TIME extra
     /// record); `None` when only the second-precision header time exists.
     pub mtime_ns: Option<u32>,
-    /// Raw creation/change time `(seconds, nanoseconds)`; `None` when
-    /// absent. Windows creation time, or ctime (inode change time) on Unix,
-    /// matching WinRAR's `-tsc`. Legacy RAR 1.5–4.x stores local civil
-    /// seconds, like [`mtime`](Self::mtime).
-    pub ctime: Option<(u64, u32)>,
-    /// Raw last access time `(seconds, nanoseconds)`; `None` when absent
-    /// (WinRAR `-tsa`). Legacy RAR 1.5–4.x stores local civil seconds, like
-    /// [`mtime`](Self::mtime).
-    pub atime: Option<(u64, u32)>,
+    /// Raw creation/change time as signed Unix `(seconds, nanoseconds)`;
+    /// `None` when absent. Windows creation time, or ctime (inode change
+    /// time) on Unix, matching WinRAR's `-tsc`. Legacy RAR 1.5–4.x stores
+    /// local civil seconds, like [`mtime`](Self::mtime). RAR5 Windows
+    /// FILETIME values before 1970 stay negative instead of clamping to 0.
+    pub ctime: Option<(i64, u32)>,
+    /// Raw last access time as signed Unix `(seconds, nanoseconds)`; `None`
+    /// when absent (WinRAR `-tsa`). Legacy RAR 1.5–4.x stores local civil
+    /// seconds, like [`mtime`](Self::mtime). RAR5 Windows FILETIME values
+    /// before 1970 stay negative instead of clamping to 0.
+    pub atime: Option<(i64, u32)>,
     /// Owner and group names (OWNER extra record).
     pub owner: Option<String>,
     /// Group name (OWNER extra record), when the archive recorded one.

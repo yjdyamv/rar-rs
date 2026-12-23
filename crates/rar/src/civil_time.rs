@@ -57,6 +57,48 @@ fn snap_to_minute(secs: i64) -> i64 {
     }
 }
 
+/// Convert Unix seconds (which may be negative for pre-1970 instants) and
+/// nanoseconds to a [`SystemTime`]. Returns `None` when the value is outside
+/// `SystemTime`'s range or the nanosecond component is not normalized.
+pub fn system_time_from_unix(secs: i64, nsec: i64) -> Option<SystemTime> {
+    if !(0..1_000_000_000).contains(&nsec) {
+        return None;
+    }
+    let seconds = Duration::from_secs(secs.unsigned_abs());
+    let nanos = Duration::from_nanos(nsec as u64);
+    if secs >= 0 {
+        UNIX_EPOCH.checked_add(seconds.checked_add(nanos)?)
+    } else {
+        UNIX_EPOCH.checked_sub(seconds)?.checked_add(nanos)
+    }
+}
+
+/// Convert a [`SystemTime`] to signed Unix seconds and nanoseconds. Unlike
+/// `duration_since(UNIX_EPOCH)`, this keeps pre-1970 instants negative.
+pub fn system_time_to_unix_signed(time: SystemTime) -> Option<(i64, u32)> {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(d) => Some((i64::try_from(d.as_secs()).ok()?, d.subsec_nanos())),
+        Err(e) => {
+            let d = e.duration();
+            let secs = i64::try_from(d.as_secs()).ok()?;
+            if d.subsec_nanos() == 0 {
+                Some((-secs, 0))
+            } else {
+                Some((
+                    secs.checked_neg()?.checked_sub(1)?,
+                    1_000_000_000 - d.subsec_nanos(),
+                ))
+            }
+        }
+    }
+}
+
+/// Clamp signed Unix seconds to the 4-byte timestamp fields used by RAR4/RAR5
+/// Unix headers: pre-epoch becomes 0, post-2106 becomes `u32::MAX`.
+pub fn clamp_unix_secs_u32(secs: i64) -> u32 {
+    u32::try_from(secs).unwrap_or(if secs < 0 { 0 } else { u32::MAX })
+}
+
 /// Current local civil time as `(year, month, day, hour, minute, second)`.
 pub fn local_civil_now() -> (i64, u32, u32, u32, u32, u32) {
     #[cfg(windows)]
@@ -143,10 +185,16 @@ pub fn civil_to_epoch_secs(y: i64, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> 
     days_from_civil(y, mo, d) * 86_400 + i64::from(h) * 3600 + i64::from(mi) * 60 + i64::from(s)
 }
 
+/// Convert a signed Unix instant to local civil seconds without clamping
+/// pre-1970 values to the epoch.
+pub fn epoch_to_local_civil_signed(secs: i64) -> i64 {
+    secs.saturating_add(local_offset_secs())
+}
+
 /// Convert a Unix instant to the "local civil" seconds the legacy catalog
 /// stores.
 pub fn epoch_to_local_civil(secs: u32) -> u32 {
-    (i64::from(secs) + local_offset_secs()).clamp(0, u32::MAX as i64) as u32
+    epoch_to_local_civil_signed(i64::from(secs)).clamp(0, u32::MAX as i64) as u32
 }
 
 /// Convert a legacy "local civil" time back to a Unix instant.
@@ -182,10 +230,27 @@ pub fn local_civil_to_system_time(y: i64, mo: u32, d: u32, h: u32, mi: u32, s: u
 #[cfg(test)]
 mod tests {
     use super::{
-        civil_from_days, civil_to_epoch_secs, days_from_civil, local_civil_to_system_time,
-        local_offset_secs, snap_to_minute,
+        civil_from_days, civil_to_epoch_secs, clamp_unix_secs_u32, days_from_civil,
+        local_civil_to_system_time, local_offset_secs, snap_to_minute, system_time_from_unix,
+        system_time_to_unix_signed,
     };
-    use std::time::UNIX_EPOCH;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn signed_unix_conversions_keep_pre_epoch_instants() {
+        let secs = -315_619_200i64; // 1960-01-01
+        let time = system_time_from_unix(secs, 123_456_700).unwrap();
+        assert!(time < UNIX_EPOCH);
+        assert_eq!(system_time_to_unix_signed(time), Some((secs, 123_456_700)));
+        assert_eq!(
+            system_time_from_unix(-1, 500_000_000),
+            Some(UNIX_EPOCH - Duration::new(1, 0) + Duration::from_nanos(500_000_000))
+        );
+        assert_eq!(system_time_from_unix(0, 1_000_000_000), None);
+        assert_eq!(clamp_unix_secs_u32(-1), 0);
+        assert_eq!(clamp_unix_secs_u32(1_700_000_000), 1_700_000_000);
+        assert_eq!(clamp_unix_secs_u32(i64::MAX), u32::MAX);
+    }
 
     /// A civil date far below `SystemTime`'s minimum (the CLI's `-ta0000`, and
     /// `-ta1601` once the local offset is applied) must clamp instead of

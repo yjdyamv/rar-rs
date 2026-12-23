@@ -45,9 +45,7 @@ fn cli_ts_saves_and_restores_file_times() {
         assert!(e.raw_ctime().is_some(), "-ts must store ctime");
         if let Some(src_ctime) = src_ctime {
             let c = e.raw_ctime().unwrap();
-            let restored = std::time::UNIX_EPOCH
-                + std::time::Duration::from_secs(c.0)
-                + std::time::Duration::from_nanos(c.1 as u64);
+            let restored = rar_rs::civil_time::system_time_from_unix(c.0, i64::from(c.1)).unwrap();
             let diff = restored
                 .duration_since(src_ctime)
                 .unwrap_or_else(|_| src_ctime.duration_since(restored).unwrap());
@@ -355,4 +353,111 @@ fn cli_extract_ts_minus_suppresses_the_modification_time_restore() {
             "{binary}: -ts- leaves the current time, got {got:?}"
         );
     }
+}
+
+/// `-tsp` snapshots the source access time before reading. A pre-1970 atime
+/// used to be cast to `u64`, which made the `SystemTime + Duration` snapshot
+/// panic; it must survive the archive pass unchanged.
+#[cfg(unix)]
+#[test]
+fn cli_tsp_keeps_pre_epoch_access_time() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let dir = make_temp_dir();
+    let file = dir.path().join("old.txt");
+    std::fs::write(&file, b"tsp payload").unwrap();
+    let pre_epoch = UNIX_EPOCH - Duration::from_secs(315_619_200); // 1960-01-01
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_accessed(pre_epoch)
+                .set_modified(pre_epoch),
+        )
+        .unwrap();
+
+    let archive = dir.path().join("tsp.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-tsp", "-idq"])
+        .arg(&archive)
+        .arg("old.txt")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "rar a -tsp must not panic on a pre-1970 atime"
+    );
+
+    let atime = std::fs::metadata(&file).unwrap().accessed().unwrap();
+    let diff = atime
+        .duration_since(pre_epoch)
+        .unwrap_or_else(|_| pre_epoch.duration_since(atime).unwrap());
+    assert!(
+        diff <= Duration::from_secs(1),
+        "-tsp must restore the pre-1970 atime, got {atime:?}"
+    );
+}
+
+/// A Windows RAR5 archive stores times as FILETIME, which is signed relative
+/// to 1970. A 1960 mtime must survive archive creation and extraction instead
+/// of being clamped to the epoch.
+#[cfg(windows)]
+#[test]
+fn cli_ts_preserves_pre_epoch_mtime() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let dir = make_temp_dir();
+    let file = dir.path().join("old.txt");
+    std::fs::write(&file, b"ts payload").unwrap();
+    let pre_epoch = UNIX_EPOCH - Duration::from_secs(315_619_200); // 1960-01-01
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_accessed(pre_epoch)
+                .set_modified(pre_epoch),
+        )
+        .unwrap();
+
+    let archive = dir.path().join("old.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-ts", "-idq"])
+        .arg(&archive)
+        .arg("old.txt")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    {
+        let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+        let e = rar.entry(rar.unique_entry("old.txt").unwrap()).unwrap();
+        let stored = e.modified_time().unwrap();
+        assert_eq!(stored, pre_epoch, "archive must keep the pre-1970 mtime");
+        assert_eq!(e.accessed_time(), Some(pre_epoch));
+    }
+
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let status = std::process::Command::new(UNRAR_CLI)
+        .args(["x", "-ts", "-y"])
+        .arg(&archive)
+        .arg("--dest")
+        .arg(&out)
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        std::fs::metadata(out.join("old.txt"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        pre_epoch,
+        "extraction must restore the pre-1970 mtime"
+    );
 }

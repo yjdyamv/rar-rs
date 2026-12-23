@@ -224,7 +224,8 @@ pub(crate) fn apply_member_times(
     }
     #[cfg(windows)]
     if plan.set_creation_time
-        && let Some((secs, ns)) = hdr.ctime
+        && let Some(created) = crate::format::dispatch::entry_view::file_header_created_time(hdr)
+        && let Some((secs, ns)) = crate::civil_time::system_time_to_unix_signed(created)
     {
         let _ = windows::set_creation_time(dest_path, secs, ns);
     }

@@ -1547,7 +1547,7 @@ fn create_rar4_carries_ctime_and_atime() {
     // civil timestamp (the same convention as the mtime), so the value differs
     // from the file's Unix atime by at most a timezone offset.
     assert!(
-        atime.0.abs_diff(expected_atime) <= 14 * 3600,
+        atime.0.abs_diff(i64::try_from(expected_atime).unwrap()) <= 14 * 3600,
         "atime {atime:?} vs file {expected_atime}"
     );
     assert!(entry.created_time().is_some(), "normalized ctime");

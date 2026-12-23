@@ -351,9 +351,9 @@ pub(crate) fn file_time_extra_record(
 /// seconds (`-ts1`), and clears `FILE_FLAG_TIME_UNIX` on the header so the
 /// 4-byte Unix mtime field is absent — the record is the only time carrier.
 pub(crate) fn file_time_extra_record_windows(
-    mtime: Option<(u64, u32)>,
-    ctime: Option<(u64, u32)>,
-    atime: Option<(u64, u32)>,
+    mtime: Option<(i64, u32)>,
+    ctime: Option<(i64, u32)>,
+    atime: Option<(i64, u32)>,
 ) -> Vec<u8> {
     let mut flags = 0u64;
     if mtime.is_some() {
@@ -388,10 +388,8 @@ pub(crate) fn file_time_extra_record_windows(
 /// format). The FILETIME is little-endian 100 ns units since 1601, so the
 /// stored sub-second remainder is `ns / 100`.
 pub(crate) fn archive_metadata_record(name: &str, time: std::time::SystemTime) -> Vec<u8> {
-    let since_epoch = time
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let filetime = unix_to_filetime(since_epoch.as_secs(), since_epoch.subsec_nanos());
+    let (secs, ns) = crate::civil_time::system_time_to_unix_signed(time).unwrap_or((0, 0));
+    let filetime = unix_to_filetime(secs, ns);
     let name = name.as_bytes();
     let mut body = Vec::with_capacity(4 + name.len() + 8);
     body.extend(vint::encode(EXTRA_ARCHIVE_METADATA));
@@ -405,10 +403,11 @@ pub(crate) fn archive_metadata_record(name: &str, time: std::time::SystemTime) -
 }
 
 /// Parse the main-header metadata record out of an extra area: the original
-/// archive name (UTF-8) and its creation time as `(unix seconds,
-/// nanoseconds)`. Returns `(None, None)` when the record is absent or
-/// malformed; the archive is still readable in that case.
-pub(crate) fn parse_archive_metadata(extra: &[u8]) -> (Option<String>, Option<(u64, u32)>) {
+/// archive name (UTF-8) and its creation time as signed Unix `(seconds,
+/// nanoseconds)`, so pre-1970 Windows times stay negative. Returns
+/// `(None, None)` when the record is absent or malformed; the archive is
+/// still readable in that case.
+pub(crate) fn parse_archive_metadata(extra: &[u8]) -> (Option<String>, Option<(i64, u32)>) {
     let Some(record) = crate::format::rar5::headers::extra_records(extra)
         .find(|record| record.record_type == EXTRA_ARCHIVE_METADATA)
     else {
@@ -454,11 +453,11 @@ pub(crate) fn parse_archive_metadata(extra: &[u8]) -> (Option<String>, Option<(u
                 };
                 ns = u32::try_from(value.min(u64::from(u32::MAX))).unwrap_or(0);
             }
-            time = Some((secs, ns));
+            time = Some((i64::try_from(secs).unwrap_or(i64::MAX), ns));
         } else if p + 8 <= body.len() {
             // Windows FILETIME: 100 ns units since 1601-01-01.
             let ft = u64::from_le_bytes(body[p..p + 8].try_into().unwrap());
-            let secs = (ft / 10_000_000).saturating_sub(11_644_473_600);
+            let secs = i64::try_from(ft / 10_000_000).unwrap_or(i64::MAX) - 11_644_473_600;
             let ns = u32::try_from((ft % 10_000_000) * 100).unwrap_or(0);
             time = Some((secs, ns));
         }
@@ -466,10 +465,11 @@ pub(crate) fn parse_archive_metadata(extra: &[u8]) -> (Option<String>, Option<(u
     (name, time)
 }
 
-fn unix_to_filetime(secs: u64, ns: u32) -> u64 {
+fn unix_to_filetime(secs: i64, ns: u32) -> u64 {
     /// Seconds from 1601-01-01 to 1970-01-01.
-    const EPOCH_DELTA_SECS: u64 = 11_644_473_600;
-    (secs + EPOCH_DELTA_SECS) * 10_000_000 + u64::from(ns / 100)
+    const EPOCH_DELTA_SECS: i128 = 11_644_473_600;
+    let ticks = (i128::from(secs) + EPOCH_DELTA_SECS) * 10_000_000 + i128::from(ns / 100);
+    u64::try_from(ticks).unwrap_or(if ticks < 0 { 0 } else { u64::MAX })
 }
 
 /// Serialize an OWNER extra record (`EXTRA_FILE_OWNER`) with owner and
@@ -652,6 +652,42 @@ pub(crate) fn vint_fixed(value: u64, width: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_file_time_record_preserves_pre_epoch_times() {
+        let secs = -315_619_200i64; // 1960-01-01
+        let record = file_time_extra_record_windows(Some((secs, 0)), Some((secs, 0)), None);
+        let parsed = crate::format::rar5::headers::signed_file_times(&record).expect("HTIME");
+        assert_eq!(parsed.mtime, Some((secs, 0)));
+        assert_eq!(parsed.ctime, Some((secs, 0)));
+        assert_eq!(parsed.atime, None);
+
+        let header = FileHeader {
+            format_version: 5,
+            file_flags: 0,
+            ctime: Some((secs, 0)),
+            extra_data: record,
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::format::dispatch::entry_view::file_header_modified_time(&header),
+            crate::format::dispatch::entry_view::signed_unix_time(secs, 0)
+        );
+        assert_eq!(
+            crate::format::dispatch::entry_view::file_header_created_time(&header),
+            crate::format::dispatch::entry_view::signed_unix_time(secs, 0)
+        );
+    }
+
+    #[test]
+    fn archive_metadata_preserves_pre_epoch_creation_time() {
+        let time = std::time::UNIX_EPOCH - std::time::Duration::from_secs(315_619_200);
+        let record = archive_metadata_record("a.rar", time);
+        assert_eq!(
+            parse_archive_metadata(&record),
+            (Some("a.rar".to_string()), Some((-315_619_200, 0)))
+        );
+    }
 
     /// The `-ams` record matches Rar.exe 6.23: `[size][type=0x02]`
     /// `[flags=0x03][name len][name][FILETIME]`, where the size counts the

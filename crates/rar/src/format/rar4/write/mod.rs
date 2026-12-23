@@ -524,10 +524,15 @@ fn platform_time(
     want_access: bool,
 ) -> Option<(u32, u32)> {
     use std::os::unix::fs::MetadataExt;
-    Some(if want_access {
-        (meta.atime() as u32, meta.atime_nsec() as u32)
+    let (secs, ns) = if want_access {
+        (meta.atime(), meta.atime_nsec())
     } else {
-        (meta.ctime() as u32, meta.ctime_nsec() as u32)
+        (meta.ctime(), meta.ctime_nsec())
+    };
+    Some(if secs < 0 {
+        (0, 0)
+    } else {
+        (crate::civil_time::clamp_unix_secs_u32(secs), ns as u32)
     })
 }
 
@@ -537,7 +542,13 @@ fn platform_time(
     path: &std::path::Path,
     want_access: bool,
 ) -> Option<(u32, u32)> {
-    crate::fs::windows::file_time(path, want_access).map(|(secs, ns)| (secs as u32, ns))
+    crate::fs::windows::file_time(path, want_access).map(|(secs, ns)| {
+        if secs < 0 {
+            (0, 0)
+        } else {
+            (crate::civil_time::clamp_unix_secs_u32(secs), ns)
+        }
+    })
 }
 
 #[cfg(not(any(unix, windows)))]

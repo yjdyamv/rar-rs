@@ -88,22 +88,23 @@ pub fn format_auto_name(fmt: &str, y: i64, mo: u32, d: u32, h: u32, mi: u32, s: 
 /// Format a Unix timestamp as a local civil timestamp
 /// (`YYYY-MM-DD HH:MM:SS`), the way WinRAR lists member times.
 pub fn format_local_time(secs: u32) -> String {
-    let local = i64::from(rar_rs::internal::time::epoch_to_local_civil(secs));
-    let days = local.div_euclid(86_400);
-    let tod = local.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
-        tod / 3600,
-        (tod % 3600) / 60,
-        tod % 60
-    )
+    format_local_time_signed(i64::from(secs))
+}
+
+/// Like [`format_local_time`], but accepts signed Unix seconds so pre-1970
+/// RAR5 Windows FILETIME values render as their real date.
+pub fn format_local_time_signed(secs: i64) -> String {
+    let local = rar_rs::internal::time::epoch_to_local_civil_signed(secs);
+    format_civil_seconds(local)
 }
 
 /// Render a RAR 1.5–4.x timestamp as stored: those formats keep DOS local
 /// time with no zone, so no offset is applied.
 pub fn format_civil_time(secs: u32) -> String {
-    let secs = i64::from(secs);
+    format_civil_seconds(i64::from(secs))
+}
+
+fn format_civil_seconds(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     let tod = secs.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);

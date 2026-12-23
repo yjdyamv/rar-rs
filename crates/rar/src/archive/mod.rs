@@ -45,12 +45,14 @@ pub(crate) use session::stage_file;
 
 /// Convert a wall-clock instant to the archive timestamp pair `(unixtime
 /// seconds, nanoseconds)`. Pre-epoch instants clamp to the epoch and seconds
-/// beyond the 32-bit RAR field clamp to `u32::MAX`, matching the legacy
-/// timestamp fields.
+/// Pre-epoch instants clamp to `(0, 0)` (no wrap), and values beyond the
+/// 32-bit RAR field clamp to `u32::MAX`, matching the legacy timestamp
+/// fields.
 pub(crate) fn system_time_to_unix_parts(time: std::time::SystemTime) -> (u32, u32) {
-    let duration = time
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = u32::try_from(duration.as_secs()).unwrap_or(u32::MAX);
-    (secs, duration.subsec_nanos())
+    let (secs, ns) = crate::civil_time::system_time_to_unix_signed(time).unwrap_or((0, 0));
+    if secs < 0 {
+        (0, 0)
+    } else {
+        (crate::civil_time::clamp_unix_secs_u32(secs), ns)
+    }
 }
