@@ -1,6 +1,6 @@
 # rar-rs 计划
 
-> 最后核对：2026-12-18 @ `0a733b36`；实现细节以源码为准。
+> 最后核对：2026-12-23 @ `413bd87e`；实现细节以源码为准。
 
 本文件只留**下一步**与**当前判断**。规则、契约与「别改回去」的地雷在
 [`docs/PITFALLS.md`](docs/PITFALLS.md)；模块地图与设计不变量在
@@ -38,6 +38,12 @@
   恢复卷、quick-open（默认按官方的自动阀值写，`-qo` / `-qo-` / `-qo+`
   三档，`-hp` 下随档一起加密）、NTFS ADS 与压缩流（`-os`，`compInfo` method
   3）、三时间戳、owner、`-mt` 多线程、长距离匹配、v70 大字典。
+- **WinRAR 7.30 兼容**：`-si` 加密分卷的非末卷文件头可带
+  `FHFL_UNPUNKNOWN` 未知解包大小，读取时用末块头的真实大小覆盖；RAR4
+  恢复卷集里短于 7 字节 trailer 的 `.rev` 直接跳过，不影响其余有效卷恢复。
+  7.30 新增的 `la`/`va`/`lba`/`vba` 列表已接；`-limd`/`-limm` 尚未实现（只有
+  `-limt`）。互操作测试 `winrar_730_encrypted_multivolume_stdin_interop`
+  （7.30 双向对拍）与 `short_rev_file_does_not_break_recovery` 钉住。
 - **老容器族读取（RAR 1.3–4.x）**：三代解码器（RAR29/20/15）+ PPMd + 五大标准 VM
   过滤器 + 通用 RARVM 解释器，solid 链、分卷、`-hp`、各代数据解密。
 - **RAR4 创建全能力**：LZSS m1–m5 + PPMd + 六大标准 VM 过滤器 + `-hp` + 多卷 +

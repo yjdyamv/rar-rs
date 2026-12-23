@@ -1,6 +1,6 @@
 # Testing
 
-> Last verified: 2026-12-20 @ `be761ea7`; every timing number here is a
+> Last verified: 2026-12-23 @ `413bd87e`; every timing number here is a
 > host-specific snapshot, not a contract.
 
 Suite layout, cost and the traps to know before changing it. For the CI side —
@@ -140,7 +140,7 @@ sudo bash scripts/dev/wsl/setup-apt.sh     # mirror + build-essential (root)
 bash scripts/dev/wsl/setup-rust.sh         # toolchain, cargo/crates mirrors
 bash scripts/dev/wsl/setup-node.sh         # Node 24 + npm mirror
 git clone /mnt/c/path/to/rar-rs ~/rar-rs   # ext4 target/ beats building there
-python3 scripts/dev/fetch_winrar.py        # official rar 6.23 / unrar 7.23
+python3 scripts/dev/fetch_winrar.py        # official tools the suites need (incl. 6.23 / 7.23 / 7.30)
 cd ~/rar-rs
 bash scripts/dev/wsl/ci-linux.sh           # the Linux gate: checks + tests + interop + bindings
 bash scripts/dev/wsl/stage12-linux.sh      # legacy streaming vs official unrar
@@ -182,12 +182,14 @@ manifests pointing at `static.rust-lang.org` (so they honour
 
 **Cache layout.** Interop runs on Windows without installing WinRAR:
 `.cache/winrar/` (gitignored) holds console tools by version (`5-91/`, `6-23/`,
-`7-23/`). The split is not arbitrary — **7.23's `Rar.exe` neither creates `-ma4`
+`7-23/`, `7-30/`). The split is not arbitrary — **7.23's `Rar.exe` neither creates `-ma4`
 nor repairs RAR4**, so RAR4 write/repair must be validated against **6.23**,
 while the read side is validated against **7.23** (`scripts/dev/wsl/ci-linux.sh`
-uses exactly `SA_OFFICIAL_RAR=rar623` + `SA_OFFICIAL_UNRAR=rar723`). Fetch the
-cache with `scripts/dev/fetch_winrar.py`, or rely on WinRAR's default install
-path.
+uses exactly `SA_OFFICIAL_RAR=rar623` + `SA_OFFICIAL_UNRAR=rar723`). `7-30/` is
+pinned by the `-si` encrypted multi-volume stdin interop test
+(`winrar_730_encrypted_multivolume_stdin_interop`), which exercises both
+directions against the 7.30 console tools. Fetch the cache with
+`scripts/dev/fetch_winrar.py`, or rely on WinRAR's default install path.
 
 - `SA_WINRAR_DIR` — whole tool directory, for `rar-cli`'s `winrar_interop`.
 - `SA_OFFICIAL_RAR` / `SA_OFFICIAL_UNRAR` — explicit executables, for `rar-rs`'s
@@ -259,7 +261,8 @@ generated corpus.
 
 **Fetcher.** `scripts/dev/fetch_winrar.py` (Python 3, standard library only)
 fills the cache from rarlab and is the one place that maps a release to its
-installer:
+installer. Its default list includes `7-30` for the `-si` interop test (and
+`7-23` as the general RAR5 reference):
 
 ```sh
 python3 scripts/dev/fetch_winrar.py           # the releases the suites need
@@ -305,7 +308,8 @@ Which release serves which format (the _newest_ one that still supports it):
 | RAR 2.0 compressed (`-m0`-only v20 otherwise) | `2-90`                   | the 2.x line is the only one that still compresses v20                                                          |
 | RAR 2.0 via `-ma4 -m0`                        | `6-23`                   | `-m0` writes `unp_ver 20` on every release up to 6.23                                                           |
 | RAR 3.x (`unp_ver 29`)                        | `6-23`                   | newest release that still writes `-ma4`; 7.23 removed it                                                        |
-| RAR 5                                         | `7-23`                   | current                                                                                                         |
+| RAR 5                                         | `7-23`                   | current reference (`official_interop` / generated corpus)                                                       |
+| RAR5 `-si` encrypted multi-volume stdin       | `7-30`                   | 7.30 fixed `-si` volume checksums; pinned by `winrar_730_encrypted_multivolume_stdin_interop` (both directions) |
 | `.rev` sets (`rv3`)                           | `4-20` / `3-93` / `3-00` | RAR5 dropped `rv3`; one writer per naming shape — 4.20 `.partN.rev`, 3.93 `<base>N.rev`, 3.00 `<base>4_3_N.rev` |
 | per-file comments (`cf`)                      | `4-20`                   | `cf` was removed in 5.00                                                                                        |
 | RAR 1.3/1.4, v26/v36, v70                     | our writer               | no release writes them (`-ma14`/`-ma15`; `-ma*` else patches `unp_ver`)                                         |

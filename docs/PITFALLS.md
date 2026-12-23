@@ -1,6 +1,6 @@
 # 不变量与地雷（改代码前先看）
 
-> 最后核对：2026-12-20 @ `be761ea7`；实现细节以源码为准。
+> 最后核对：2026-12-23 @ `413bd87e`；实现细节以源码为准。
 
 本文件是**长期规则**的单一来源：所有「改回去就是 bug」「看着像 bug 其实是设计」
 「与官方有意不同」的结论都收在这里，**一条一行**。每条都由源码或测试钉住
@@ -544,6 +544,14 @@ CHANGELOG。
 
 ## RAR5 解码
 
+- **非末分卷的未知解包大小（`FHFL_UNPUNKNOWN`）**：WinRAR 7.30 的 `-si`
+  加密分卷在非末分卷文件头置 `0x0008`，并把 `unpacked_size` 写成占位值
+  （实测 `0x7fff_ffff_7fff_ffff`）；读到后必须记为 `UNKNOWN_UNPACKED_SIZE`
+  （`u64::MAX`），不能按占位值提前校验/解密，否则在末块合并前就会报
+  `checksum error`。跨卷分片合并时以最终分片头的
+  `unpacked_size`/`file_flags` 覆盖（`crates/rar/src/format/rar5/read/open.rs`）。
+  契约 `unknown_unpacked_size_flag_marks_the_size_as_pending`、
+  `winrar_730_encrypted_multivolume_stdin_interop`（7.30 双向对拍）。
 - **两段式：解符号与回放分开，四槽缓存只在回放里轮转**：`FUN_14007ab9c` 把符号
   翻成 0x10 字节记录（`+0` 类型、`+2` u16 长度、`+8` u64 距离），`FUN_140074aec`
   回放产出明文——距离缓存的四个槽是回放的
@@ -908,6 +916,11 @@ CHANGELOG。
 
 ## 恢复与编辑
 
+- **短于 7 字节的 `.rev` 直接跳过，不能毒死整套恢复**：WinRAR 7.30 修复的
+  边角：恢复卷集中某个 `.rev` 小于 `TRAILER_LEN`（7 字节）时没有可解析
+  trailer，但其余有效恢复卷仍应能重建缺失数据卷。发现阶段按长度丢弃该候选
+  （legacy 命名也要检查，否则会被当坏 parity 补零并导致整次恢复失败）。回归
+  `short_rev_file_does_not_break_recovery`。
 - **跨多条固态链的删除要收集全部受影响链**：只按最低被删序号取一条，会漏掉链外的被删成员，其后的幸存者逐字拷贝却引用已消失的窗口（产出损坏但
   `apply` 报成功）。每条链头都要重建共享窗口。
 - **多卷重写失败不提交半成品**：暂存卷集只在写循环全部成功后摘除，失败要恢复
