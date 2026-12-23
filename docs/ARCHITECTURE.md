@@ -281,6 +281,9 @@ match（`read/mod.rs`、`write/mod.rs`）集中在这里，RAR5-only
   `format`/`codec`/`crypto`/`recovery`，需要时经 `archive/session/format_ops.rs`
   的方法接缝转发；
 - `recovery` 在 `format` **之上**（复用 RAR4 信封 + `REPAIR` 策略），反向禁止。
+- `archive` 可以使用 `civil_time` 的带符号时间转换（`archive/mod.rs` 的
+  `system_time_to_unix_parts`），避免在门面层重抄 epoch 钳制规则；因此保留
+  `archive -> civil_time` 这条根级叶子边。
 - 同一层内允许同级边：`codec` 只向 `options` 取过滤器策略，即
   `FilterOptions`/`FilterMode` 这对 `-mcd`/`-mce` 的 auto/disabled/forced 三态与
   delta 声道。这三态是 CLI 语义的一部分，在 `codec`
