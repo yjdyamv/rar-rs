@@ -3142,13 +3142,25 @@ fn ch_amr_on_a_volume_set_restores_time_without_renaming() {
 fn rar4_recovery_volumes_match_winrar_and_stay_editable() {
     // WinRAR 6.23, -ma4 -m0 -v100k -rr5% over 250000 bytes with a 7-character
     // member name: it keeps 18 spare bytes in every non-final volume (data
-    // 96744 each) and pads those volumes to 102400, which used to make a later
-    // `c`/`rn` trip over the zero tail as if it were a block header.
+    // 96749 each) and pads those volumes to 102400, which used to make a later
+    // `c`/`rn` trip over the zero tail as if it were a block header. The
+    // member mtime is pinned to a whole second below, so the per-volume data
+    // sizes do not depend on the filesystem's timestamp granularity.
     let dir = make_temp_dir();
     let data: Vec<u8> = (0..250_000u32)
         .map(|i| (i.wrapping_mul(31) >> 3) as u8)
         .collect();
     std::fs::write(dir.path().join("big.bin"), &data).unwrap();
+    // Pin the member mtime to a whole second without a sub-second part. On a
+    // sub-second clock the writer embeds an FHD_EXTTIME record into every
+    // volume header, making the unpadded last volume a few bytes longer than
+    // on filesystems that store only whole seconds (GNU/Hurd reports zero
+    // nanoseconds). A whole-second mtime drops that record everywhere, so the
+    // asserted sizes hold on any filesystem.
+    set_mtime(
+        &dir.path().join("big.bin"),
+        std::time::Duration::from_secs(1_735_689_600),
+    );
     let status = std::process::Command::new(RAR_CLI)
         .current_dir(dir.path())
         .args([
@@ -3165,7 +3177,7 @@ fn rar4_recovery_volumes_match_winrar_and_stay_editable() {
         .iter()
         .map(|v| std::fs::metadata(v).unwrap().len())
         .collect();
-    assert_eq!(lengths, vec![102_400, 102_400, 60_456]);
+    assert_eq!(lengths, vec![102_400, 102_400, 60_441]);
     let data_sizes: Vec<u32> = volumes
         .iter()
         .map(|v| {
@@ -3173,7 +3185,7 @@ fn rar4_recovery_volumes_match_winrar_and_stay_editable() {
             u32::from_le_bytes(bytes[27..31].try_into().unwrap())
         })
         .collect();
-    assert_eq!(data_sizes, vec![96_744, 96_744, 56_512]);
+    assert_eq!(data_sizes, vec![96_749, 96_749, 56_502]);
 
     // The padded tail must not look like a block header to the editor.
     let mut child = std::process::Command::new(RAR_CLI)
@@ -3200,6 +3212,13 @@ fn rar4_exact_recovery_sectors_clamp_and_zero_disables() {
     // sectors, and `-rr0` / `-rr0%` write no record at all.
     let dir = make_temp_dir();
     std::fs::write(dir.path().join("tiny.bin"), vec![b'A'; 1000]).unwrap();
+    // Whole-second mtime (same reason as the sibling recovery-volume parity
+    // test above): the member header then carries no FHD_EXTTIME record on
+    // any filesystem, keeping the exact sizes filesystem-independent.
+    set_mtime(
+        &dir.path().join("tiny.bin"),
+        std::time::Duration::from_secs(1_735_689_600),
+    );
     let create = |flag: &str| {
         let _ = std::fs::remove_file(dir.path().join("r.rar"));
         let status = std::process::Command::new(RAR_CLI)
@@ -3210,10 +3229,10 @@ fn rar4_exact_recovery_sectors_clamp_and_zero_disables() {
         assert!(status.success(), "{flag}");
         std::fs::metadata(dir.path().join("r.rar")).unwrap().len()
     };
-    assert_eq!(create("-rr3"), 2668);
-    assert_eq!(create("-rr1000"), 2668);
-    assert_eq!(create("-rr0"), 1072);
-    assert_eq!(create("-rr0%"), 1072);
+    assert_eq!(create("-rr3"), 2663);
+    assert_eq!(create("-rr1000"), 2663);
+    assert_eq!(create("-rr0"), 1067);
+    assert_eq!(create("-rr0%"), 1067);
 }
 
 #[test]
