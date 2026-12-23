@@ -10,9 +10,9 @@ use crate::format::dispatch::entry_view::{
     REDIR_FILE_COPY, REDIR_HARDLINK, REDIR_UNIX_SYMLINK, REDIR_WINDOWS_JUNCTION,
     REDIR_WINDOWS_SYMLINK, RedirectSpec,
 };
-#[cfg(any(unix, windows))]
-use crate::fs::safe_path::resolve_redirect_target;
 use crate::fs::safe_path::sanitize_archive_path_corrected;
+#[cfg(any(unix, windows))]
+use crate::fs::safe_path::{RedirectTree, resolve_redirect_target};
 #[cfg(windows)]
 use crate::fs::windows;
 
@@ -552,6 +552,41 @@ pub(crate) fn extract_redirection(
                 plan.safe_paths,
                 plan.allow_incompatible_names,
             )?;
+            // The target of a hard link or file copy is a stored path, and
+            // the member at that path may itself be a link. A hard link
+            // shares the inode of whatever is there, so a hard link to a
+            // symlink *is* that symlink at a shallower location: its relative
+            // target now resolves from the new folder and may leave the root.
+            // A file copy follows the source link instead, so its target is
+            // resolved from the folder that holds the source.
+            #[cfg(any(unix, windows))]
+            if plan.safe_paths && !plan.allow_unsafe_links {
+                // A hard link keeps the stored target text of the symlink it
+                // links to, but that text is now read from the hard link's
+                // own folder; a file copy follows the source link and reads
+                // its target from the source's folder.
+                let link_dir = if redir.redir_type == REDIR_HARDLINK {
+                    link_dir_of(dest_dir, dest_path)
+                } else {
+                    link_dir_of(dest_dir, &target_path)
+                };
+                match read_link_text(&target_path) {
+                    Ok(Some(target_text)) => {
+                        match resolve_redirect_target(
+                            &DestinationTree::new(dest_dir),
+                            &link_dir,
+                            &target_text,
+                        ) {
+                            Ok(_) => {}
+                            Err(RarError::Security(_)) => return Ok(None),
+                            Err(other) => return Err(other),
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(RarError::Security(_)) => return Ok(None),
+                    Err(other) => return Err(other),
+                }
+            }
             if let Some(parent) = dest_path.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -573,9 +608,81 @@ pub(crate) fn extract_redirection(
     Ok(Some(dest_path.to_path_buf()))
 }
 
+/// The destination tree as seen by [`resolve_redirect_target`].
+///
+/// Only the parts a redirect check needs are exposed: the stored target of a
+/// link, and whether a name is a stable real directory. A missing path is not
+/// a link and not stable, which is exactly how the check must treat a name a
+/// later member could still create.
+#[cfg(any(unix, windows))]
+struct DestinationTree<'a> {
+    root: &'a Path,
+}
+
+#[cfg(any(unix, windows))]
+impl<'a> DestinationTree<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self { root }
+    }
+
+    fn disk_path(&self, parts: &[String]) -> PathBuf {
+        let mut path = self.root.to_path_buf();
+        for part in parts {
+            path.push(part);
+        }
+        path
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl RedirectTree for DestinationTree<'_> {
+    fn read_link(&self, path: &[String]) -> RarResult<Option<String>> {
+        read_link_text(&self.disk_path(path))
+    }
+
+    fn is_stable_directory(&self, path: &[String]) -> bool {
+        let path = self.disk_path(path);
+        fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() && !is_directory_link(&path))
+    }
+}
+
+/// The stored target of the link at `path`, as Unicode text with `/`
+/// separators. `None` when nothing is there or the entry is not a link.
+///
+/// A link whose target cannot be represented as text is refused rather than
+/// ignored: the containment check cannot reason about bytes it cannot read.
+#[cfg(any(unix, windows))]
+fn read_link_text(path: &Path) -> RarResult<Option<String>> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(RarError::Io(error)),
+    };
+    #[cfg(unix)]
+    let is_link = meta.file_type().is_symlink();
+    #[cfg(windows)]
+    let is_link = {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    if !is_link {
+        return Ok(None);
+    }
+    let target = fs::read_link(path).map_err(RarError::Io)?;
+    let Some(target) = target.to_str() else {
+        return Err(RarError::security(format!(
+            "link {} does not have a UTF-8 target",
+            path.display()
+        )));
+    };
+    Ok(Some(target.replace('\\', "/")))
+}
+
 /// Reject a link target that escapes the extraction root (safe-path
-/// policy). The check is lexical, so it also accepts targets that do not
-/// exist on disk yet.
+/// policy). Targets are resolved through links that are already in the
+/// output tree, so a link added earlier in the run cannot re-root a later
+/// relative target.
 #[cfg(unix)]
 fn check_link_target(
     dest_dir: &Path,
@@ -584,7 +691,11 @@ fn check_link_target(
     plan: &crate::options::ExtractPlan,
 ) -> RarResult<()> {
     if plan.safe_paths && !plan.allow_unsafe_links {
-        resolve_redirect_target(&link_dir_of(dest_dir, dest_path), target)?;
+        resolve_redirect_target(
+            &DestinationTree::new(dest_dir),
+            &link_dir_of(dest_dir, dest_path),
+            target,
+        )?;
     }
     Ok(())
 }
@@ -603,7 +714,8 @@ fn resolved_link_target(
         return Ok(None);
     }
     let mut resolved = dest_dir.to_path_buf();
-    for part in resolve_redirect_target(&link_dir_of(dest_dir, dest_path), target)? {
+    let tree = DestinationTree::new(dest_dir);
+    for part in resolve_redirect_target(&tree, &link_dir_of(dest_dir, dest_path), target)? {
         resolved.push(part);
     }
     Ok(Some(resolved))

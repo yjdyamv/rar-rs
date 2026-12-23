@@ -175,28 +175,35 @@ fn component_is_ambiguous(_component: &str) -> bool {
     false
 }
 
-/// Resolve the target of a redirect (symlink / junction) member against the
-/// directory that holds the link.
+/// A read-only view of the extraction tree for link-target checks.
 ///
-/// Returns the path components the target names **relative to the extraction
-/// root**, so the caller can build the on-disk path without touching the
-/// filesystem — the target of a link frequently does not exist yet when the
-/// link itself is extracted, so any check that stats the path would reject
-/// legitimate archives.
-///
-/// The resolution is lexical (`..` pops a component, `.` and empty
-/// components are skipped) and rejects three shapes that can never resolve
-/// inside the extraction root:
-///
-/// - **absolute targets** (`/etc/passwd`, `\\?\C:\…`),
-/// - **Windows drive / ADS components** (`C:/…`, `name:stream`) and the
-///   other host-ambiguous names checked by [`component_is_ambiguous`],
-/// - **targets that walk above the root** (`../..`, `a/../../../b`).
-///
-/// A target that merely moves sideways inside the root (`sub/../target.txt`)
-/// is accepted, matching the member-name policy in `sanitize_archive_path`.
+/// A relative link target is resolved by the operating system relative to
+/// the directory that holds the link, and every name on the way may itself
+/// be a link. The check therefore has to know which components are links
+/// *now* and which directories a later archive member cannot turn into a
+/// link. Extraction supplies a view backed by the destination tree; unit
+/// tests use a fake.
 #[cfg(any(unix, windows))]
-pub(crate) fn resolve_redirect_target(link_dir: &str, target: &str) -> RarResult<Vec<String>> {
+pub(crate) trait RedirectTree {
+    /// The stored target of the link at `path` (relative to the extraction
+    /// root), or `None` when that path is not a link.
+    fn read_link(&self, path: &[String]) -> RarResult<Option<String>>;
+
+    /// Whether `path` is a real directory that extraction will not replace
+    /// with a link later in the same run.
+    fn is_stable_directory(&self, path: &[String]) -> bool;
+}
+
+/// How many nested links a single target may follow. A stored target is
+/// attacker-controlled, so a cycle must end in a refusal rather than in an
+/// endless loop; forty hops is far beyond anything a real archive needs.
+#[cfg(any(unix, windows))]
+const MAX_REDIRECT_LINK_HOPS: usize = 40;
+
+/// Split a stored target into the components the lexical rules work on,
+/// rejecting the shapes that can never name a path under the root.
+#[cfg(any(unix, windows))]
+fn redirect_target_components(target: &str) -> RarResult<Vec<String>> {
     if target.is_empty() {
         return Err(RarError::security("redirect target is empty"));
     }
@@ -209,23 +216,73 @@ pub(crate) fn resolve_redirect_target(link_dir: &str, target: &str) -> RarResult
             "absolute redirect target {target:?} rejected"
         )));
     }
-    let mut parts: Vec<String> = link_dir
-        .replace('\\', "/")
+    Ok(normalized
         .split('/')
         .filter(|component| !component.is_empty() && *component != ".")
         .map(str::to_string)
+        .collect())
+}
+
+/// Resolve the target of a redirect (symlink / junction) member against the
+/// directory that holds the link.
+///
+/// Returns the path components the target names **relative to the extraction
+/// root**, so the caller can build the on-disk path. The target frequently
+/// does not exist yet when the link itself is extracted, so the result is a
+/// path, not a canonicalised file.
+///
+/// The resolution is lexical in the same way the operating system is: `.`
+/// and empty components are skipped, `..` goes up, and a name that is a link
+/// in `tree` is followed by resolving its stored target in place. Following
+/// links matters because a later member, or a link already in the output
+/// directory, can redirect a path that looks contained as text:
+/// `escape/../outside.txt` stays under the root only if `escape` is a real
+/// directory — when it is a link, `..` applies wherever that link points.
+///
+/// A `..` may therefore pop only a component known to be a real directory
+/// (a *stable* directory: existing, and not a link). A name that is missing,
+/// a plain file or a link is not dependable: a later member could still make
+/// it a link, so a `..` after it is refused. The link's own directory is
+/// assumed stable because extraction creates it as real directories and
+/// replaces directory links there.
+///
+/// Targets are also rejected when they are absolute (including Windows
+/// drives and UNC spellings) or contain a host-ambiguous component
+/// (`component_is_ambiguous`), because Win32 normalizes those names when the
+/// link is opened.
+///
+/// A target that merely moves sideways inside the root
+/// (`sub/../target.txt`) is accepted when `sub` is a stable directory.
+#[cfg(any(unix, windows))]
+pub(crate) fn resolve_redirect_target<T: RedirectTree>(
+    tree: &T,
+    link_dir: &str,
+    target: &str,
+) -> RarResult<Vec<String>> {
+    let mut queue: std::collections::VecDeque<String> = redirect_target_components(target)?.into();
+    // `(name, stable)`; the components of the link's own directory are real
+    // directories created by extraction, not names a member can replace.
+    let mut parts: Vec<(String, bool)> = link_dir
+        .replace('\\', "/")
+        .split('/')
+        .filter(|component| !component.is_empty() && *component != ".")
+        .map(|component| (component.to_string(), true))
         .collect();
-    for component in normalized.split('/') {
+    let mut hops = 0usize;
+    while let Some(component) = queue.pop_front() {
         if component.is_empty() || component == "." {
             continue;
         }
         if component == ".." {
-            if parts.pop().is_none() {
+            if !parts.last().is_some_and(|(_, stable)| *stable) {
                 return Err(RarError::security(format!(
                     "redirect target {target:?} escapes the destination directory"
                 )));
             }
-        } else if component_is_ambiguous(component) {
+            parts.pop();
+            continue;
+        }
+        if component_is_ambiguous(&component) {
             // Win32 normalizes these names (drive/ADS colons, trailing
             // dot/space stripping, device names) when the link is later
             // opened, so the lexical containment check alone would not hold
@@ -233,16 +290,72 @@ pub(crate) fn resolve_redirect_target(link_dir: &str, target: &str) -> RarResult
             return Err(RarError::security(format!(
                 "redirect target {target:?} contains the platform-ambiguous component {component:?}"
             )));
-        } else {
-            parts.push(component.to_string());
+        }
+        parts.push((component, false));
+        let names: Vec<String> = parts.iter().map(|(name, _)| name.clone()).collect();
+        if let Some(link_target) = tree.read_link(&names)? {
+            hops += 1;
+            if hops > MAX_REDIRECT_LINK_HOPS {
+                return Err(RarError::security(format!(
+                    "redirect target {target:?} follows too many links"
+                )));
+            }
+            parts.pop();
+            for component in redirect_target_components(&link_target)?.into_iter().rev() {
+                queue.push_front(component);
+            }
+            continue;
+        }
+        let stable = tree.is_stable_directory(&names);
+        if let Some(last) = parts.last_mut() {
+            last.1 = stable;
         }
     }
-    Ok(parts)
+    Ok(parts.into_iter().map(|(name, _)| name).collect())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_redirect_target, sanitize_archive_path};
+    use super::{RedirectTree, resolve_redirect_target, sanitize_archive_path};
+
+    /// A fake extraction tree: stable directories are listed by component
+    /// path, links map a component path to the target they store.
+    #[derive(Default)]
+    struct FakeTree {
+        directories: std::collections::HashSet<Vec<String>>,
+        links: std::collections::HashMap<Vec<String>, String>,
+    }
+
+    impl FakeTree {
+        fn with_directories(dirs: &[&[&str]]) -> Self {
+            let directories = dirs
+                .iter()
+                .map(|dir| dir.iter().map(|c| c.to_string()).collect())
+                .collect();
+            Self {
+                directories,
+                links: Default::default(),
+            }
+        }
+
+        fn with_link(mut self, path: &[&str], target: &str) -> Self {
+            self.links.insert(
+                path.iter().map(|c| c.to_string()).collect(),
+                target.to_string(),
+            );
+            self
+        }
+    }
+
+    impl RedirectTree for FakeTree {
+        fn read_link(&self, path: &[String]) -> crate::error::RarResult<Option<String>> {
+            Ok(self.links.get(path).cloned())
+        }
+
+        fn is_stable_directory(&self, path: &[String]) -> bool {
+            self.directories.contains(path)
+        }
+    }
 
     #[test]
     fn sanitize_rejects_unsafe_member_names() {
@@ -326,7 +439,7 @@ mod tests {
         assert_eq!(sanitize_archive_path("foo:bar", false).unwrap(), "foo:bar");
         assert_eq!(sanitize_archive_path("C:/x", false).unwrap(), "C:/x");
         assert_eq!(
-            resolve_redirect_target("dir", "foo:bar").unwrap(),
+            resolve_redirect_target(&FakeTree::default(), "dir", "foo:bar").unwrap(),
             ["dir", "foo:bar"]
         );
     }
@@ -335,20 +448,69 @@ mod tests {
     fn redirect_targets_resolve_inside_the_root() {
         // A plain sibling link resolves next to the link.
         assert_eq!(
-            resolve_redirect_target("dir", "target.txt").unwrap(),
+            resolve_redirect_target(&FakeTree::default(), "dir", "target.txt").unwrap(),
             ["dir", "target.txt"]
         );
-        // Sideways movement stays inside the root and is accepted.
+        // Sideways movement stays inside the root and is accepted when the
+        // component it walks through is a real directory.
+        let tree = FakeTree::with_directories(&[&["dir", "sub"]]);
         assert_eq!(
-            resolve_redirect_target("dir", "sub/../target.txt").unwrap(),
+            resolve_redirect_target(&tree, "dir", "sub/../target.txt").unwrap(),
             ["dir", "target.txt"]
         );
         // Walking up out of the link's own directory is fine as long as the
         // result is still under the root.
         assert_eq!(
-            resolve_redirect_target("dir/nested", "../target.txt").unwrap(),
+            resolve_redirect_target(&FakeTree::default(), "dir/nested", "../target.txt").unwrap(),
             ["dir", "target.txt"]
         );
+    }
+
+    /// `..` after a name is resolved by the operating system through whatever
+    /// that name is at access time. A name that is not a stable directory can
+    /// become a link later, so a target that relies on it is refused.
+    #[test]
+    fn redirect_targets_refuse_to_walk_through_untrusted_components() {
+        let outside = FakeTree::default();
+        let err = resolve_redirect_target(&outside, "dir", "a/../outside.txt").unwrap_err();
+        assert!(matches!(err, crate::error::RarError::Security(_)));
+
+        // A real directory is stable: extraction refuses to replace it with
+        // a link, so the same target is accepted.
+        let inside = FakeTree::with_directories(&[&["dir", "a"]]);
+        assert_eq!(
+            resolve_redirect_target(&inside, "dir", "a/../outside.txt").unwrap(),
+            ["dir", "outside.txt"]
+        );
+
+        // A link that ends up above the root is followed, not cancelled.
+        let escape = FakeTree::default().with_link(&["a"], "..");
+        let err = resolve_redirect_target(&escape, "", "a/../outside.txt").unwrap_err();
+        assert!(matches!(err, crate::error::RarError::Security(_)));
+    }
+
+    /// A link already in the output tree is part of the namespace: a target
+    /// that walks through it is resolved at its destination, not at the
+    /// link's name.
+    #[test]
+    fn redirect_targets_follow_existing_links() {
+        let tree = FakeTree::with_directories(&[&["sub"]])
+            .with_link(&["there"], "sub")
+            .with_link(&["round"], "there/..");
+        assert_eq!(
+            resolve_redirect_target(&tree, "", "there/file.txt").unwrap(),
+            ["sub", "file.txt"]
+        );
+        // `round` -> `there/..` -> `sub/..` -> the root, which stays inside.
+        assert_eq!(
+            resolve_redirect_target(&tree, "", "round/inside.txt").unwrap(),
+            ["inside.txt"]
+        );
+        // An existing link to a parent directory escapes when the target
+        // afterwards walks up again.
+        let escape = FakeTree::default().with_link(&["dir", "escape"], "../../outside");
+        let err = resolve_redirect_target(&escape, "dir", "escape/secret").unwrap_err();
+        assert!(matches!(err, crate::error::RarError::Security(_)));
     }
 
     #[test]
@@ -365,14 +527,14 @@ mod tests {
             "//server/share",
             "\\\\?\\C:\\Windows",
         ] {
-            let err = resolve_redirect_target("dir", target).unwrap_err();
+            let err = resolve_redirect_target(&FakeTree::default(), "dir", target).unwrap_err();
             assert!(
                 matches!(err, crate::error::RarError::Security(_)),
                 "target {target:?} should be rejected as a security violation, got {err}"
             );
         }
-        assert!(resolve_redirect_target("dir", "").is_err());
-        assert!(resolve_redirect_target("dir", "a\0b").is_err());
+        assert!(resolve_redirect_target(&FakeTree::default(), "dir", "").is_err());
+        assert!(resolve_redirect_target(&FakeTree::default(), "dir", "a\0b").is_err());
     }
 
     /// Link targets are normalized by Win32 on open exactly like member
@@ -389,7 +551,7 @@ mod tests {
             "name:stream",
             "C:/Windows/win.ini",
         ] {
-            let err = resolve_redirect_target("dir", target).unwrap_err();
+            let err = resolve_redirect_target(&FakeTree::default(), "dir", target).unwrap_err();
             assert!(
                 matches!(err, crate::error::RarError::Security(_)),
                 "target {target:?} should be rejected, got {err}"

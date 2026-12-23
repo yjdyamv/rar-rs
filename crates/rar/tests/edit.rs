@@ -1566,6 +1566,148 @@ fn contained_symlink_targets_extract() {
     }
 }
 
+/// A hard link to a symlink is that same symlink inode under a new name, so
+/// its stored relative target is read from the hard link's folder. A hard
+/// link that walks up from a shallower folder must not become a way out of
+/// the destination.
+#[test]
+#[cfg(unix)]
+fn hard_link_to_a_symlink_is_checked_where_it_lands() {
+    let dir = make_temp_dir();
+    let path = dir.path().join("hardlink.rar");
+    {
+        let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
+        let opts0 = rar_rs::EntryWriteOptions::new()
+            .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
+        rar.add_bytes_with("target.txt", b"inside content", opts0)
+            .unwrap();
+        // `../../target.txt` stays inside from `a/b`, but leaves the root
+        // when the same symlink is hard-linked there.
+        rar.add_redirect(RedirectMember::new(
+            "a/b/lnk",
+            RedirectType::UnixSymlink,
+            "../../target.txt",
+        ))
+        .unwrap();
+        // From `a/b` the target still resolves inside, so this one is kept.
+        rar.add_redirect(RedirectMember::new(
+            "a/b/hard",
+            RedirectType::Hardlink,
+            "a/b/lnk",
+        ))
+        .unwrap();
+        rar.add_redirect(RedirectMember::new(
+            "lnk",
+            RedirectType::Hardlink,
+            "a/b/lnk",
+        ))
+        .unwrap();
+        rar.finish().unwrap();
+    }
+
+    let out = dir.path().join("out");
+    let mut rar = ArchiveReader::open(&path).unwrap();
+    let report = rar.extract_all(&out).unwrap();
+    assert_eq!(
+        report.refused_count(),
+        1,
+        "the hard link that would leave the root must be the only refused member"
+    );
+    assert!(
+        std::fs::symlink_metadata(out.join("lnk")).is_err(),
+        "the escaping hard link was left behind"
+    );
+    assert_eq!(
+        std::fs::read(out.join("a/b/hard")).unwrap(),
+        b"inside content",
+        "a hard link that stays inside must still be extracted"
+    );
+}
+
+/// Links already in the output folder are part of the namespace the archive
+/// is extracted into: a target that goes through one is resolved where it
+/// points, not at the name stored in the archive.
+#[test]
+#[cfg(unix)]
+fn redirects_through_existing_links_are_checked_where_they_point() {
+    let dir = make_temp_dir();
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::create_dir(out.join("sub")).unwrap();
+    std::os::unix::fs::symlink("../outside", out.join("escape")).unwrap();
+    std::os::unix::fs::symlink("sub", out.join("there")).unwrap();
+
+    let path = dir.path().join("existing.rar");
+    {
+        let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
+        let opts0 = rar_rs::EntryWriteOptions::new()
+            .compression_level(rar_rs::CompressionLevel::try_from(0u8).unwrap());
+        rar.add_redirect(RedirectMember::new(
+            "lnk",
+            RedirectType::UnixSymlink,
+            "escape/secret.txt",
+        ))
+        .unwrap();
+        rar.add_redirect(RedirectMember::new(
+            "inside",
+            RedirectType::UnixSymlink,
+            "there/file.txt",
+        ))
+        .unwrap();
+        rar.add_bytes_with("sub/file.txt", b"inside content", opts0)
+            .unwrap();
+        rar.finish().unwrap();
+    }
+
+    let mut rar = ArchiveReader::open(&path).unwrap();
+    let report = rar.extract_all(&out).unwrap();
+    assert_eq!(report.refused_count(), 1);
+    assert!(
+        std::fs::symlink_metadata(out.join("lnk")).is_err(),
+        "a link through an existing escaping link was left behind"
+    );
+    assert_eq!(
+        std::fs::read(out.join("inside")).unwrap(),
+        b"inside content",
+        "a link through an existing contained link must still work"
+    );
+}
+
+/// A file copy follows its source link, so the stored target is read from
+/// the source folder; if that leaves the root the copy is refused.
+#[test]
+#[cfg(unix)]
+fn file_copy_of_an_escaping_link_is_refused() {
+    let dir = make_temp_dir();
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::write(dir.path().join("outside.txt"), b"secret").unwrap();
+    std::os::unix::fs::symlink("../outside.txt", out.join("escape.txt")).unwrap();
+
+    let path = dir.path().join("copy.rar");
+    {
+        let mut rar = ArchiveWriter::create_with(&path, rar_rs::WriterOptions::default()).unwrap();
+        rar.add_redirect(RedirectMember::new(
+            "copy.txt",
+            RedirectType::FileCopy,
+            "escape.txt",
+        ))
+        .unwrap();
+        rar.finish().unwrap();
+    }
+
+    let mut rar = ArchiveReader::open(&path).unwrap();
+    let report = rar.extract_all(&out).unwrap();
+    assert_eq!(report.refused_count(), 1);
+    assert!(
+        std::fs::symlink_metadata(out.join("copy.txt")).is_err(),
+        "the copy through an escaping link was left behind"
+    );
+}
+
 /// `safe_paths = false` is the documented "trusted archive" escape hatch: an
 /// absolute link target is then created as-is.
 #[test]

@@ -271,7 +271,11 @@ WinRAR's console mode.
 
 - `-ol` / `-ol-` / `-ola` / `-oh` — store symlinks as redirects / skip links
   when archiving and extracting / extract links with dangerous targets as-is
-  (`-ola` disables the link safety checks). A link whose target escapes the
+  (`-ola` disables the link safety checks). A target is resolved the way the
+  file system resolves it: links already in the output folder are followed, and
+  a `..` may only walk up through an existing real directory (a name that is
+  missing, a plain file or a link is not trusted, because a later member can
+  still turn it into a link). A link whose target escapes the
   destination is refused **on its own**: the rest of the archive still extracts
   and the run prints `Skipping the potentially unsafe <name> link` and exits
   **1**, like WinRAR. `-o-` skips do not fail the run, but when _every_ selected

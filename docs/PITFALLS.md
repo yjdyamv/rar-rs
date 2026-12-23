@@ -624,6 +624,8 @@ CHANGELOG。
   契约
   `crates/rar-cli/tests/cli_behavior/parity_extended.rs::extracting_through_a_directory_junction_replaces_the_link`。
 
+- **链接目标按文件系统的方式解析，不只做字面抵消**：目标里的 `..` 只能向上穿过已经存在的真目录；名字不存在、是普通文件或本身是链接时一律拒绝（后续成员还可能把它变成链接）。所以 `a -> ..` 之后 `a/../x` 会被拒绝，而不是按字面把 `a/..` 抵消。硬链接到 symlink 等于同一个 symlink 换个名字，目标要从新位置解析；file copy 则从源位置解析。目标里的链接已经存在时也照样跟随，这样输出目录里原有的外链不会被新成员借道。`safe_paths=false` / `-ola` 仍然完全关闭这项检查。契约 `crates/rar/tests/edit.rs::hard_link_to_a_symlink_is_checked_where_it_lands`、`crates/rar/tests/edit.rs::redirects_through_existing_links_are_checked_where_they_point`、`crates/rar/tests/edit.rs::file_copy_of_an_escaping_link_is_refused`。
+
 - **不安全链接目标只跳过该链接、不中止整轮**（记进
   `ExtractionReport::refused`，与 `-o-` 的 `skipped` 分开，exit 1）；
   链接目标的校验在删除既有目标**之前**。
