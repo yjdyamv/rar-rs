@@ -35,4 +35,4 @@ for target in "${targets[@]}"; do
   args+=(--test "$target")
 done
 
-exec cargo test -p rar-rs --locked "${args[@]}" "$@"
+exec cargo test -p rar-rs --locked --no-fail-fast "${args[@]}" "$@"

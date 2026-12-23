@@ -62,10 +62,12 @@ for arg in "$@"; do
 done
 
 step() { printf '\n===== %s =====\n' "$*"; }
+failures=0
 run() {
   if "$@"; then return 0; fi
   echo "!!! FAILED: $*" >&2
-  exit 1
+  failures=$((failures + 1))
+  return 1
 }
 
 step "workflow files (actionlint)"
@@ -171,16 +173,21 @@ fi
 
 if [ "$with_tests" -eq 1 ]; then
   step "cargo test (rar-rs, all features)"
-  run cargo test -p rar-rs --all-features --locked
+  run cargo test -p rar-rs --all-features --locked --no-fail-fast
 
   step "cargo test (rar-cli bins + hermetic CLI suites)"
-  run cargo test -p rar-cli --locked --bins --test cli_behavior
+  run cargo test -p rar-cli --locked --bins --test cli_behavior --no-fail-fast
 
   step "cargo test (rar-rs-napi lib)"
-  run cargo test -p rar-rs-napi --lib --locked
+  run cargo test -p rar-rs-napi --lib --locked --no-fail-fast
 
   step "cargo test (generated legacy corpus; skips without the official tools)"
   run bash scripts/ci/checks/test-generated-corpus.sh
+fi
+
+if [ "$failures" -ne 0 ]; then
+  echo "!!! $failures check(s) failed" >&2
+  exit 1
 fi
 
 step "done"

@@ -348,9 +348,11 @@ jobs:
         # these suites are the hermetic smoke that must stay fast and
         # deterministic.
         run: |
-          cargo test -p rar-rs --all-features --locked
-          cargo test -p rar-cli --locked --bins --test cli_behavior
-          cargo test -p rar-rs-napi --lib --locked
+          status=0
+          cargo test -p rar-rs --all-features --locked --no-fail-fast || status=1
+          cargo test -p rar-cli --locked --bins --test cli_behavior --no-fail-fast || status=1
+          cargo test -p rar-rs-napi --lib --locked --no-fail-fast || status=1
+          exit "$status"
       - name: Cargo test (generated legacy corpus, scalar features)
         # The generated-archive suites check the decoders against archives the
         # official Linux builds write, which is a different byte diet from the
@@ -423,7 +425,7 @@ jobs:
         # `SA_OFFICIAL_*`; without selecting them here those blocks self-skip in
         # `test`, so run the same three official-gated targets as the local WSL
         # gate.
-        run: cargo test -p rar-rs --locked --test official_interop --test edit --test rar4_edge_cases
+        run: cargo test -p rar-rs --locked --no-fail-fast --test official_interop --test edit --test rar4_edge_cases
   # An outside consumer, not another view of our own assumptions: python-rarfile
   # is the Debian package that reported the 0.17 regression (a Unix archive
   # whose regular-file attribute word shares bit 0x10 with the DOS directory
@@ -543,14 +545,16 @@ jobs:
         # 32-bit-arithmetic path run here and nowhere else. No WinRAR fetch, so
         # the corpus suites self-skip — the 32-bit bugs live in hermetic unit
         # and integration tests, not in the generated archives.
-        run: cargo test -p rar-rs --all-features --locked --target i686-unknown-linux-gnu
+        run: cargo test -p rar-rs --all-features --locked --no-fail-fast --target i686-unknown-linux-gnu
       - name: Cargo test (rar-cli hermetic suites, i686)
         # `test`'s second command: the CLI switch contract, including the
         # Unix-only bare-relative-name regression, now at the 32-bit word size.
-        run: cargo test -p rar-cli --locked --bins --test cli_behavior --target i686-unknown-linux-gnu
+        if: ${{ !cancelled() }}
+        run: cargo test -p rar-cli --locked --bins --test cli_behavior --no-fail-fast --target i686-unknown-linux-gnu
       - name: Cargo test (rar-rs-napi lib, i686)
         # `test`'s third command: the binding's public error contract at 32 bits.
-        run: cargo test -p rar-rs-napi --lib --locked --target i686-unknown-linux-gnu
+        if: ${{ !cancelled() }}
+        run: cargo test -p rar-rs-napi --lib --locked --no-fail-fast --target i686-unknown-linux-gnu
   # The only job that *executes* AArch64 code. `check` compiles for
   # aarch64-unknown-linux-gnu, which proves the NEON kernel's types and
   # intrinsics resolve and nothing about the bytes it writes: the kernel's
@@ -597,7 +601,7 @@ jobs:
         env:
           RUSTFLAGS: -C linker=rust-lld
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER: qemu-aarch64
-        run: cargo test -p rar-rs --lib --all-features --locked --target aarch64-unknown-linux-musl
+        run: cargo test -p rar-rs --lib --all-features --locked --no-fail-fast --target aarch64-unknown-linux-musl
   # The binding ships as an addon for ten platforms, but nothing exercised it:
   # the native jobs stop at `cargo test -p rar-rs-napi` (no node runtime), and
   # the `wasi-path-map` test in `test` is pure JS that never loads a `.node`.
@@ -868,7 +872,7 @@ jobs:
         # by clippy and never run, and the Windows arms of the pooled paths
         # would be the one combination no job executes. The feature only turns
         # on rayon, so this is a recompile, not a second suite.
-        run: cargo test -p rar-rs --all-features --locked
+        run: cargo test -p rar-rs --all-features --locked --no-fail-fast
       - name: Cargo test (official-tool generated corpus, scalar features)
         # The full rar-rs suite above already runs these suites under
         # `--all-features` on every push; this release-shaped step adds the same
@@ -877,24 +881,24 @@ jobs:
         # `SA_REQUIRE_WINRAR=1` turns a missing tool or a failed generation into
         # a test failure, so this run proves the RAR 1.5-4.x decode coverage
         # actually ran rather than silently skipping.
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
         shell: bash
         env:
           SA_REQUIRE_WINRAR: "1"
         run: bash scripts/ci/checks/test-generated-corpus.sh
       - name: Cargo test (CLI switch contract)
-        # Two steps, not one `run:` block. The default shell on a Windows runner
-        # is `pwsh`, which has no `-e`: GitHub's wrapper only appends
-        # `exit $LASTEXITCODE` at the *end* of the script, so in a block with
-        # two commands the first one's failure was overwritten by the second
-        # one's success — a red `cli_behavior` passed green. One command per
-        # step keeps the default shell honest and names the failing suite in
-        # the run's step list.
-        run: cargo test -p rar-cli --locked --bins --test cli_behavior
+        # One command per step: the default `pwsh` wrapper on Windows only
+        # appends `exit $LASTEXITCODE` at the end, so a block with two commands
+        # could hide the first failure behind the second command's success.
+        # `!cancelled()` keeps this step running after an earlier failed test
+        # step so one run reports every failing suite.
+        if: ${{ !cancelled() }}
+        run: cargo test -p rar-cli --locked --bins --test cli_behavior --no-fail-fast
       - name: Cargo test (binding unit tests)
         # The binding's `error.rs`/`guard.rs` tests pin the public error
         # contract (code + status + marker prefix); clippy only compiles them.
-        run: cargo test -p rar-rs-napi --lib --locked
+        if: ${{ !cancelled() }}
+        run: cargo test -p rar-rs-napi --lib --locked --no-fail-fast
   # The Windows half of the official-tool cross-checks (see `test-interop`),
   # split out of `test-windows` so both compile and run in parallel: on its own
   # this job was the single longest step of `test-windows` (~3 of its ~6 min).
@@ -939,15 +943,16 @@ jobs:
           SA_OFFICIAL_UNRAR: ${{ github.workspace }}/.cache/winrar/7-23/UnRAR.exe
           SA_OFFICIAL_SFX: ${{ github.workspace }}/.cache/winrar/6-23/Default.SFX
           SA_REQUIRE_OFFICIAL: "1"
-        run: cargo test -p rar-rs --locked --test official_interop --test edit --test rar4_edge_cases
+        run: cargo test -p rar-rs --locked --no-fail-fast --test official_interop --test edit --test rar4_edge_cases
       - name: Cargo test (WinRAR interop, rar-cli)
         # `rar-cli`'s Windows-native suite drives a real `WinRAR.exe`/`UnRAR.exe`
         # for the switch contract. `SA_WINRAR_DIR` is the fetched 7-23 dir;
         # `rar4_623_bin()` still pulls 6-23 from the cache for the RAR4 writer.
+        if: ${{ !cancelled() }}
         env:
           SA_WINRAR_DIR: ${{ github.workspace }}/.cache/winrar/7-23
           SA_REQUIRE_WINRAR: "1"
-        run: cargo test -p rar-cli --test winrar_interop --locked
+        run: cargo test -p rar-cli --test winrar_interop --locked --no-fail-fast
   # Chooses the `build` matrix per event. The list itself lives in
   # scripts/ci/release/build-matrix.js — one entry per shipped addon, one of them marked
   # `smoke` — so a pull request rehearses the release pipeline on a single
