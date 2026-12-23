@@ -18,8 +18,55 @@
 //! adds cost nothing at that granularity, and a per-position clock read would
 //! distort what it measures.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
+
+/// 64-bit counters used by the phase timers.
+///
+/// The counters are only updated while `RAR_RS_PROFILE` is set, so targets
+/// where `u64` atomics do not exist (32-bit powerpc among them) fall back to a
+/// small lock without touching the encoder's normal path: profiling is off by
+/// default, and when it is on the timers are still read at block granularity.
+#[cfg(target_has_atomic = "64")]
+mod counter {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub(super) type Entry = AtomicU64;
+
+    pub(super) const fn new() -> Entry {
+        Entry::new(0)
+    }
+
+    #[inline]
+    pub(super) fn add(entry: &Entry, n: u64) {
+        entry.fetch_add(n, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(super) fn read(entry: &Entry) -> u64 {
+        entry.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(not(target_has_atomic = "64"))]
+mod counter {
+    use std::sync::Mutex;
+
+    pub(super) type Entry = Mutex<u64>;
+
+    pub(super) const fn new() -> Entry {
+        Mutex::new(0)
+    }
+
+    #[inline]
+    pub(super) fn add(entry: &Entry, n: u64) {
+        *entry.lock().expect("profiling counter poisoned") += n;
+    }
+
+    #[inline]
+    pub(super) fn read(entry: &Entry) -> u64 {
+        *entry.lock().expect("profiling counter poisoned")
+    }
+}
 
 /// `true` when `RAR_RS_PROFILE` is set; cached on first use.
 pub(super) fn enabled() -> bool {
@@ -69,30 +116,30 @@ pub(crate) const STEPS: usize = 5;
 
 const COUNT_NAMES: [&str; 6] = ["positions", "searches", "short", "lr", "verify", "steps"];
 
-static COUNTS: [AtomicU64; 6] = [
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
+static COUNTS: [counter::Entry; 6] = [
+    counter::new(),
+    counter::new(),
+    counter::new(),
+    counter::new(),
+    counter::new(),
+    counter::new(),
 ];
 
-static NANOS: [AtomicU64; 7] = [
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
+static NANOS: [counter::Entry; 7] = [
+    counter::new(),
+    counter::new(),
+    counter::new(),
+    counter::new(),
+    counter::new(),
+    counter::new(),
+    counter::new(),
 ];
 
 /// Record `n` events of `slot`.
 #[inline]
 pub(crate) fn count(slot: usize, n: u64) {
     if enabled() {
-        COUNTS[slot].fetch_add(n, Ordering::Relaxed);
+        counter::add(&COUNTS[slot], n);
     }
 }
 
@@ -102,7 +149,7 @@ pub(crate) fn count(slot: usize, n: u64) {
 pub(crate) fn snapshot() -> [u64; 6] {
     let mut out = [0u64; 6];
     for (index, slot) in COUNTS.iter().enumerate() {
-        out[index] = slot.load(Ordering::Relaxed);
+        out[index] = counter::read(slot);
     }
     out
 }
@@ -111,7 +158,7 @@ pub(crate) fn snapshot() -> [u64; 6] {
 #[inline]
 pub(super) fn add(phase: usize, since: Instant) {
     if enabled() {
-        NANOS[phase].fetch_add(since.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        counter::add(&NANOS[phase], since.elapsed().as_nanos() as u64);
     }
 }
 
@@ -121,7 +168,7 @@ pub(super) fn dump() {
     if !enabled() {
         return;
     }
-    let total = NANOS[PARSE_TOTAL].load(Ordering::Relaxed) as f64;
+    let total = counter::read(&NANOS[PARSE_TOTAL]) as f64;
     if total == 0.0 {
         return;
     }
@@ -131,7 +178,7 @@ pub(super) fn dump() {
         if index == PARSE_TOTAL {
             continue;
         }
-        let nanos = NANOS[index].load(Ordering::Relaxed) as f64;
+        let nanos = counter::read(&NANOS[index]) as f64;
         if nanos == 0.0 {
             continue;
         }
@@ -146,7 +193,7 @@ pub(super) fn dump() {
     if total > 0.0 {
         let mut counts = String::new();
         for (slot, name) in COUNT_NAMES.iter().enumerate() {
-            let n = COUNTS[slot].load(Ordering::Relaxed);
+            let n = counter::read(&COUNTS[slot]);
             if n > 0 {
                 counts.push_str(&format!(" {name}={n}"));
             }
