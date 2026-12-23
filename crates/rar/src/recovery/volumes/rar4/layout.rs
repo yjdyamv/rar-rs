@@ -191,6 +191,13 @@ pub(super) fn collect_recovery_volumes(parent: &Path, base: &str) -> RarResult<R
         let Ok(len) = fs::metadata(&path).map(|metadata| metadata.len()) else {
             continue;
         };
+        // WinRAR 7.30: a recovery file shorter than the 7-byte trailer is
+        // unusable (legacy names still carry metadata, so without this it
+        // would be accepted and zero-padded as damaged parity). Skip it so
+        // the remaining valid `.rev` files can still repair the set.
+        if len < TRAILER_LEN as u64 {
+            continue;
+        }
 
         // The name is ambiguous when the base ends in digits; keep the
         // candidate whose data volumes actually exist.

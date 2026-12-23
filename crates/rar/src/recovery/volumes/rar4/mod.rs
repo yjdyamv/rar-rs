@@ -393,6 +393,49 @@ mod tests {
         assert_eq!(std::fs::read(&rebuilt[0]).unwrap(), original);
     }
 
+    /// WinRAR 7.30: a `.rev` shorter than the 7-byte trailer must not abort
+    /// recovery while another recovery volume is valid. The short file is
+    /// skipped instead of poisoning discovery; the remaining parity still
+    /// rebuilds the missing data volume (and the missing recovery slot).
+    #[test]
+    fn short_rev_file_does_not_break_recovery() {
+        for trailer_layout in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let volumes = write_fake_volumes(dir.path(), &[1024, 1024, 700]);
+            if trailer_layout {
+                // Zero the seven-byte tails so the builder picks the trailer
+                // layout (the one WinRAR's 7-byte metadata check applies to).
+                for path in &volumes {
+                    let mut bytes = std::fs::read(path).unwrap();
+                    let len = bytes.len();
+                    bytes[len - TRAILER_LEN..].fill(0);
+                    std::fs::write(path, &bytes).unwrap();
+                }
+            }
+            let revs = build_recovery_volumes_for_set_chunked(&volumes, 2, 64).unwrap();
+            assert_eq!(revs.len(), 2);
+            // Corrupt one recovery volume to 6 bytes (< TRAILER_LEN).
+            std::fs::write(&revs[1], b"short!").unwrap();
+
+            let original = std::fs::read(&volumes[1]).unwrap();
+            std::fs::remove_file(&volumes[1]).unwrap();
+            let rebuilt = rebuild_missing_volumes_chunked(&volumes[0], None, None, 64)
+                .unwrap_or_else(|error| {
+                    panic!("trailer_layout={trailer_layout}: recovery failed: {error}")
+                });
+            assert_eq!(
+                rebuilt,
+                vec![volumes[1].clone()],
+                "trailer_layout={trailer_layout}: rebuilt volume path"
+            );
+            assert_eq!(
+                std::fs::read(&rebuilt[0]).unwrap(),
+                original,
+                "trailer_layout={trailer_layout}: rebuilt volume bytes"
+            );
+        }
+    }
+
     /// A failed streaming build removes the temps it wrote and leaves a
     /// pre-existing `.rev` untouched.
     #[test]
