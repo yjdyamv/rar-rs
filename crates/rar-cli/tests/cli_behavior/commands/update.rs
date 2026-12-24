@@ -2,7 +2,7 @@ use rar_rs::{CompressionLevel, EntryWriteOptions};
 
 use crate::support::{
     RAR_CLI, UNRAR_CLI, make_temp_dir, pseudo_random_bytes, set_mtime, set_mtime_ago,
-    write_rep_text,
+    skip_on_coarse_mtimes, write_rep_text,
 };
 
 /// Member names in stored (archive) order.
@@ -1191,6 +1191,7 @@ fn cli_update_solid_refresh_keeps_member_in_place() {
 #[test]
 fn cli_update_replaces_a_source_that_changed_within_the_same_second() {
     let dir = make_temp_dir();
+    skip_on_coarse_mtimes(dir.path());
     let file = dir.path().join("same-second.txt");
     let base = std::time::Duration::from_secs(1_735_689_600);
     std::fs::write(

@@ -1,4 +1,6 @@
-use crate::support::{RAR_CLI, UNRAR_CLI, make_temp_dir, set_mtime, set_mtime_ago, sfx_stub};
+use crate::support::{
+    RAR_CLI, UNRAR_CLI, make_temp_dir, set_mtime, set_mtime_ago, sfx_stub, skip_on_coarse_mtimes,
+};
 // ── WinRAR CLI parity batch 2: -x@/-n@, -ta/-tb, -ag, -ep2/-ep3, -r0 ──────
 
 #[test]
@@ -3274,6 +3276,7 @@ fn update_keeps_a_rar4_archive_in_rar4() {
     // the archive from the CLI's default `-ma`. Without a detected container
     // version that turned RAR 1.5-4 archives into RAR5.
     let dir = make_temp_dir();
+    skip_on_coarse_mtimes(dir.path());
     let member = dir.path().join("y.bin");
     std::fs::write(&member, [0u8; 5000]).unwrap();
     let run = |args: &[&str]| {
@@ -3297,6 +3300,7 @@ fn update_keeps_a_rar4_archive_in_rar4() {
 #[test]
 fn update_keeps_a_volume_sets_shape_when_it_rebuilds() {
     let dir = make_temp_dir();
+    skip_on_coarse_mtimes(dir.path());
     let data = vec![0u8; 150_000];
     std::fs::write(dir.path().join("big.bin"), &data).unwrap();
     let create = std::process::Command::new(RAR_CLI)
@@ -3332,6 +3336,7 @@ fn update_keeps_a_volume_sets_shape_when_it_rebuilds() {
 fn update_rebuild_keeps_the_recovery_record() {
     for format in ["-ma4", "-ma5"] {
         let dir = make_temp_dir();
+        skip_on_coarse_mtimes(dir.path());
         std::fs::write(dir.path().join("r.bin"), vec![7u8; 150_000]).unwrap();
         let created = std::process::Command::new(RAR_CLI)
             .current_dir(dir.path())
@@ -3374,6 +3379,7 @@ fn update_rebuild_keeps_the_recovery_record() {
 #[test]
 fn rebuild_regenerates_the_recovery_volumes() {
     let dir = make_temp_dir();
+    skip_on_coarse_mtimes(dir.path());
     std::fs::write(dir.path().join("r.bin"), vec![9u8; 250_000]).unwrap();
     let created = std::process::Command::new(RAR_CLI)
         .current_dir(dir.path())
@@ -3443,6 +3449,7 @@ fn update_with_nothing_to_do_warns_and_exits_10() {
 #[test]
 fn update_rebuild_records_each_volume_name_with_ams() {
     let dir = make_temp_dir();
+    skip_on_coarse_mtimes(dir.path());
     std::fs::write(dir.path().join("r.bin"), vec![7u8; 250_000]).unwrap();
     let run = |args: &[&str]| {
         std::process::Command::new(RAR_CLI)

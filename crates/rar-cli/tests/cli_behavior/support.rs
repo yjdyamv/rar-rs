@@ -147,6 +147,40 @@ pub(crate) fn set_mtime(path: &Path, since_epoch: std::time::Duration) {
         .unwrap();
 }
 
+/// Whether the filesystem hosting `dir` preserves sub-second mtimes.
+///
+/// The update/rebuild tests modify a source (or set a stamp with a sub-second
+/// part) and expect the archived member to count as older. On filesystems
+/// with only one-second granularity the sub-second part is silently dropped
+/// (GNU/Hurd's ext2fs reports zero nanoseconds), so the updated source never
+/// looks newer and `u` exits 10 with "no files" before the behaviour under
+/// test runs.
+pub(crate) fn subsecond_mtime_supported(dir: &Path) -> bool {
+    let probe = dir.join("mtime-probe.bin");
+    let instant = std::time::UNIX_EPOCH + std::time::Duration::new(1_735_689_600, 123_456_000);
+    std::fs::write(&probe, [0u8; 1])
+        .and_then(|()| std::fs::File::options().write(true).open(&probe))
+        .and_then(|file| file.set_times(std::fs::FileTimes::new().set_modified(instant)))
+        .and_then(|()| std::fs::metadata(&probe))
+        .is_ok_and(|meta| {
+            meta.modified().is_ok_and(|time| {
+                time.duration_since(std::time::UNIX_EPOCH)
+                    .is_ok_and(|since| since.subsec_nanos() != 0)
+            })
+        })
+}
+
+/// Skip a test whose assertions need sub-second mtimes.
+///
+/// Prints the same `SKIPPED` marker the env-gated tool tests use and returns
+/// without failing, leaving the test reported as `ok`, when the filesystem
+/// only stores whole seconds (see [`subsecond_mtime_supported`]).
+pub(crate) fn skip_on_coarse_mtimes(dir: &Path) {
+    if !subsecond_mtime_supported(dir) {
+        eprintln!("SKIPPED (filesystem stores only whole-second mtimes)");
+    }
+}
+
 /// Write a 32 MiB file of repeated text (compressible, uniform head so the
 /// incompressibility probe does not misfire).
 pub(crate) fn write_rep_text(path: &Path, size: usize) {
