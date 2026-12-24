@@ -390,7 +390,7 @@ impl RarArchive {
         }
         Some(match self.recovery_sectors.or(carried) {
             // WinRAR never writes more parity sectors than the prefix has
-            // sectors: `-rr1000` over a 1072-byte archive stores 3 (and
+            // sectors: `-rr1000` over a 1067-byte archive stores 3 (and
             // `-rr0` turns the record off, measured on 6.23). The global
             // 0x80000 cap matches the RE'd count function.
             Some(0) => return None,
