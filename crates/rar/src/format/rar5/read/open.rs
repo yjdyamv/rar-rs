@@ -673,9 +673,9 @@ pub(crate) fn ensure_complete_catalog(cx: &mut dyn Engine) -> RarResult<()> {
         // walk cannot: WinRAR lists a `-qo` archive whose real file header is
         // corrupt, because the cached copy of that header is still intact
         // (and exits 0). Keep the cached catalog instead of failing the
-        // listing. Header-encrypted archives never carry a record
-        // (`CombinationRules` rejects the pair), so no password error is
-        // masked here.
+        // listing. Header-encrypted archives carry a sealed QO record, but a
+        // wrong or missing password keeps the key from being derived, so the
+        // follow-up scan reports the password error rather than masking it.
         //
         // A set with a missing part lands here too, and listing it is right:
         // official `l` prints the members the present volumes carry and exits 0
@@ -972,19 +972,18 @@ fn cx_sfx_start(cx: &dyn Engine) -> RarResult<u64> {
 }
 
 /// Decrypt a service payload kept under the archive key: the first 16 bytes
-/// are the IV, the rest is padded AES-CBC ciphertext. AES padding hides the
-/// exact plaintext length, so trailing NULs (never part of a QO entry) are
-/// removed before parsing.
+/// are the IV, the rest is padded AES-CBC ciphertext. The plaintext is
+/// returned verbatim: trailing NULs may be the zero-fill block padding, but
+/// they may equally be a real final byte of the last cached header (under
+/// `-hp` that header ends in the member's random encryption record), so the
+/// padding is left for the catalog codec to recognize instead of stripping
+/// NULs by count here.
 fn unseal_service_payload(payload: &[u8], key: &[u8; 32]) -> Option<Vec<u8>> {
     if payload.len() < 16 {
         return None;
     }
     let iv: [u8; 16] = payload[..16].try_into().ok()?;
-    let mut plain = crate::crypto::decrypt_data(&payload[16..], key, &iv).ok()?;
-    while plain.last() == Some(&0) {
-        plain.pop();
-    }
-    Some(plain)
+    crate::crypto::decrypt_data(&payload[16..], key, &iv).ok()
 }
 
 fn parse_quick_open_payload(payload: &[u8], qo_abs: u64) -> RarResult<Vec<EntryMetadata>> {
@@ -1450,5 +1449,33 @@ mod encrypted_quick_open_tests {
         );
         let names: Vec<_> = ar.entries.iter().map(|e| e.name().to_string()).collect();
         assert_eq!(names, ["a.bin", "b.bin"]);
+    }
+
+    /// `unseal_service_payload` must keep a real trailing NUL byte: the last
+    /// cached header (under `-hp`, a member's random encryption record) can
+    /// legitimately end in 0x00, and stripping NULs by count there destroys
+    /// the catalog's final entry, silently forcing the fallback scan.
+    #[test]
+    fn unseal_keeps_a_real_trailing_nul() {
+        let key = [0x5Au8; 32];
+        let iv = [0x33u8; 16];
+        // One full block plus a final NUL: the sealer zero-fills to 32 bytes,
+        // and that extra 0x00 is real data, not padding.
+        let mut plain = vec![0xABu8; 16];
+        plain.push(0x00);
+        let mut sealed = iv.to_vec();
+        sealed.extend(crate::crypto::encrypt_data(&plain, &key, &iv));
+
+        let out = super::unseal_service_payload(&sealed, &key).unwrap();
+        let clone = plain.clone();
+        let mut expected = clone;
+        expected.resize(
+            crate::crypto::zero_padded_len(plain.len() as u64) as usize,
+            0,
+        );
+        assert_eq!(
+            out, expected,
+            "the real trailing NUL byte must survive decryption"
+        );
     }
 }

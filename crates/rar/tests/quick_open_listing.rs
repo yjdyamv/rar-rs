@@ -177,8 +177,10 @@ fn open_quick_handles_encrypted_archives() {
         payloads()[1].1
     );
 
-    // Header-encrypted archives never carry a QO record: the fallback
-    // must produce the same listing (password required).
+    // This header-encrypted archive is written without quick-open, so
+    // PreferQuickOpen must fall back to the full scan and produce the same
+    // listing (password required). With quick-open enabled, `-hp` archives do
+    // carry a sealed QO record (covered by the encrypted quick-open tests).
     let path_hp = dir.path().join("hp.rar");
     {
         let mut rar = rar_rs::ArchiveWriter::create_with(
