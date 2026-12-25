@@ -106,7 +106,10 @@ permissions:
 # a local gate, like the Rust suites.
 #
 # Trigger split (see `RUN_HEAVY`): every push/PR runs `check`, `test`, the
-# 32-bit `test-i686` and `msrv`; tags and manual dispatches additionally build
+# cross-architecture `test-i686` (32-bit), `test-aarch64` (qemu),
+# `test-powerpc` (32-bit big-endian, qemu), the compile-only `check-hurd`, the
+# Hurd runtime `test-hurd` (a real Debian GNU/Hurd guest under qemu), and
+# `msrv`; tags and manual dispatches additionally build
 # the binding matrix and check rustdoc. The Windows `check-windows`/`test-windows`
 # share those triggers and gate `release`, so a `#[cfg(windows)]` break cannot
 # reach a published tag
@@ -602,6 +605,198 @@ jobs:
           RUSTFLAGS: -C linker=rust-lld
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER: qemu-aarch64
         run: cargo test -p rar-rs --lib --all-features --locked --no-fail-fast --target aarch64-unknown-linux-musl
+  # The 32-bit *big-endian* word size, which neither x86_64 nor i686 reaches:
+  # `powerpc-unknown-linux-gnu` is `usize == u32` *and* big-endian, so
+  # `test-i686`'s `#[cfg(target_pointer_width = "32")]` regression tests are
+  # joined by every byte-order branch the little-endian targets never take. The
+  # codec reads the format byte-wise, but the opposite order is still reachable:
+  # `rar_sfx`'s ELF/PE/Mach-O class-and-endianness parsing (`elf32_be`) and the
+  # charset/BOM handling, where a swapped `to_le_bytes`/`from_be_bytes` pair is
+  # silent on x86_64.
+  #
+  # The test binaries are glibc powerpc ELF and run under `qemu-ppc`, a Linux
+  # syscall emulator — fine, because this is a Linux target. The runner variable
+  # wraps the *test harness*, not the processes a test spawns: a child
+  # `CARGO_BIN_EXE_*` (a powerpc ELF) cannot exec on the x86_64 host, so
+  # `--test cli_behavior` stays out (it would fail on the spawn, not the
+  # behaviour). `-p rar-cli --bins` is included instead: its unit tests run
+  # in-process and cover the `elf32_be` byte-order cases.
+  test-powerpc:
+    name: Tests (linux, powerpc, qemu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install qemu-user and the powerpc cross toolchain
+        # `qemu-ppc` runs the test binaries; `gcc-powerpc-linux-gnu` (with the
+        # `libc6-dev-powerpc-cross` it pulls in) provides the cross linker and
+        # the `/usr/powerpc-linux-gnu` loader tree qemu needs via `-L`.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user gcc-powerpc-linux-gnu
+      - name: Install rust toolchain (stable + powerpc target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: powerpc-unknown-linux-gnu
+      - name: Cache cargo
+        # Own key: a different target triple means a different artifact tree,
+        # and sharing with `linux` would let the two evict each other.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-powerpc
+      - name: Cargo test (rar-rs lib, powerpc under qemu)
+        # `test-i686`'s pointer-width suite at the 32-bit big-endian word size.
+        # `--lib` only, like `test-aarch64`: the pointer-width and byte-order
+        # unit tests are in the library, and the integration suites are
+        # architecture-neutral (already run natively) and spawn subprocesses
+        # qemu would not wrap. No WinRAR fetched, so the corpus suites skip.
+        env:
+          CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_LINKER: powerpc-linux-gnu-gcc
+          CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_RUNNER: qemu-ppc -L /usr/powerpc-linux-gnu
+        run: cargo test -p rar-rs --lib --all-features --locked --no-fail-fast --target powerpc-unknown-linux-gnu
+      - name: Cargo test (rar-cli bin unit tests, powerpc under qemu)
+        # In-process unit tests only — not `--test cli_behavior`, whose binaries
+        # spawn `CARGO_BIN_EXE_*` children qemu will not wrap. Covers `rar_sfx`'s
+        # big-endian ELF branch and the other byte-order unit cases.
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_LINKER: powerpc-linux-gnu-gcc
+          CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_RUNNER: qemu-ppc -L /usr/powerpc-linux-gnu
+        run: cargo test -p rar-cli --locked --bins --no-fail-fast --target powerpc-unknown-linux-gnu
+      - name: Cargo test (rar-rs-napi lib, powerpc under qemu)
+        # `test`'s third command: the binding's public error contract at the
+        # 32-bit big-endian word size.
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_LINKER: powerpc-linux-gnu-gcc
+          CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_RUNNER: qemu-ppc -L /usr/powerpc-linux-gnu
+        run: cargo test -p rar-rs-napi --lib --locked --no-fail-fast --target powerpc-unknown-linux-gnu
+  # The third target family: GNU/Hurd. `check-hurd` (this job) only compiles
+  # it: Hurd is not Linux, so `qemu-user` (a Linux-syscall emulator) cannot run
+  # a Hurd binary, and executing it needs a real guest — `test-hurd` below does
+  # that. It came into this tree
+  # because `created()` returns `Unsupported` there, so `filters.rs` falls back
+  # to ctime; that is a *runtime* property this gate cannot observe. What it
+  # does prove is that the tree still builds against the Hurd libc — the thing
+  # that actually regressed for the Debian maintainer who ships this target.
+  # `std` is not published for the tier-3 target, so nightly `-Z build-std`
+  # compiles it from `rust-src`. i686 matches Debian GNU/Hurd, the i386 port.
+  # It mirrors `test-powerpc`'s three suites — each `--all-targets`, so the
+  # test targets compile as well — but it runs none of them.
+  check-hurd:
+    name: Check (linux, hurd, build-std)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install nightly toolchain with rust-src
+        # `-Z build-std` compiles `std` from `rust-src` for the tier-3 Hurd
+        # target, which has no `rust-std` artifact to download.
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - name: Cache cargo
+        # Own key: build-std writes a large, target-specific artifact tree.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-hurd
+      - name: Cargo check (rar-rs, all features, hurd under build-std)
+        # `test-powerpc`'s first suite, compile-only: `--all-targets` type-checks
+        # the lib, the integration tests and the `#[cfg(target_pointer_width =
+        # "32")]` regressions for the Hurd target.
+        run: >
+          cargo +nightly check -p rar-rs --all-features --all-targets --locked
+          --target i686-unknown-hurd-gnu -Z build-std=std,panic_abort
+      - name: Cargo check (rar-cli, all features, hurd under build-std)
+        # `test-powerpc`'s second suite. It even type-checks `--test
+        # cli_behavior` here: with nothing executed there is no spawn for qemu
+        # to wrap, so the suite the powerpc job must skip is still compiled.
+        if: ${{ !cancelled() }}
+        run: >
+          cargo +nightly check -p rar-cli --all-features --all-targets --locked
+          --target i686-unknown-hurd-gnu -Z build-std=std,panic_abort
+      - name: Cargo check (rar-rs-napi lib, hurd under build-std)
+        # `test-powerpc`'s third suite: the binding's lib tests.
+        if: ${{ !cancelled() }}
+        run: >
+          cargo +nightly check -p rar-rs-napi --all-features --all-targets --locked
+          --target i686-unknown-hurd-gnu -Z build-std=std,panic_abort
+  # The runtime counterpart to `check-hurd`, and the only job that executes a
+  # Hurd binary. A Linux runner cannot: `qemu-user` emulates Linux syscalls, and
+  # Hurd is not Linux, so the only way to observe the `created()` -> ctime
+  # fallback in `filters.rs` is to boot a real guest. It runs on every push like
+  # the other cross jobs (~5 min: the pinned image is cached as a ~350 MB tarball
+  # and unpacked each run, then a KVM-less qemu boots and the suites run
+  # natively inside). `scripts/ci/hurd/` lifts the libc/sysroot and GCC runtime
+  # out of the same image so clang can cross-link, with nightly `-Z build-std`
+  # supplying the tier-3 `std`.
+  test-hurd:
+    name: Tests (linux, hurd, qemu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install qemu, clang and xz
+        # qemu-system-i386 boots the guest (KVM when `/dev/kvm` is present);
+        # clang is the cross linker for the Hurd binaries; xz unpacks the image.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 clang xz-utils
+      - name: Install nightly toolchain with rust-src
+        # Same reason as `check-hurd`: `-Z build-std` compiles `std` from
+        # `rust-src` for the tier-3 Hurd target.
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - name: Cache cargo
+        # Own key: build-std writes a large, target-specific artifact tree.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-hurd-vm
+      - name: Restore Hurd image tarball
+        # Cache the ~350 MB pinned download, not the multi-GB extracted sparse
+        # image: a giant cache entry is slow and competes with the cargo caches
+        # for the 10 GB repo budget. `fetch-image.sh` unpacks the restored
+        # tarball each run (cheap, pinned by SHA512), so the guest is never
+        # carried over from a previous boot.
+        id: hurd-image
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/hurd/hurd.img.tar.xz
+          key: hurd-i386-20260314-tarxz
+      - name: Fetch Hurd image
+        # Always runs: on a cache hit it just unpacks; on a miss it downloads,
+        # verifies and unpacks.
+        run: bash scripts/ci/hurd/fetch-image.sh
+      - name: Save Hurd image tarball
+        # Save right after download and before the tests run, so a red test run
+        # never throws the download away (a plain `actions/cache` step only
+        # saves at post-job time when the whole job succeeds).
+        if: always() && steps.hurd-image.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/hurd/hurd.img.tar.xz
+          key: hurd-i386-20260314-tarxz
+      - name: Extract cross sysroot
+        # Needs root for losetup/mount.
+        run: sudo bash scripts/ci/hurd/extract-sysroot.sh
+      - name: Build Hurd test binaries
+        # `-Z build-std`, linked by clang against the extracted Hurd sysroot.
+        run: bash scripts/ci/hurd/build-tests.sh
+      - name: Boot Hurd and run the tests
+        # Needs root for losetup/mount; boots qemu (KVM when `/dev/kvm` is
+        # present) and fails if any test binary exits non-zero.
+        run: sudo bash scripts/ci/hurd/run-in-vm.sh
+      - name: Upload serial console log
+        # Always keep the full console: on failure it holds the assertion/panic
+        # text for any test that went red inside the guest.
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hurd-serial-log
+          path: target/hurd-vm/serial.log
+          if-no-files-found: ignore
+
   # The binding ships as an addon for ten platforms, but nothing exercised it:
   # the native jobs stop at `cargo test -p rar-rs-napi` (no node runtime), and
   # the `wasi-path-map` test in `test` is pure JS that never loads a `.node`.
@@ -1224,6 +1419,9 @@ jobs:
       - test-interop
       - test-i686
       - test-aarch64
+      - test-powerpc
+      - check-hurd
+      - test-hurd
       - test-napi
       - test-napi-windows
       - msrv

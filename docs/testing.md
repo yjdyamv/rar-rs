@@ -111,6 +111,41 @@ RUSTFLAGS="-D warnings" cargo check -p rar-rs --all-features \
   `--no-js` WASI build prunes the generated `binding.js` that `rar-rs.js`
   requires).
 
+## Cross-architecture targets
+
+Two more word-size/OS targets run in CI rather than locally, because they need
+emulation or a build of `std` that is not worth reproducing by hand:
+
+- **`test-powerpc`** — 32-bit **big-endian** `powerpc-unknown-linux-gnu`, the
+  axis neither x86_64 nor i686 exercises. It runs `test-i686`'s pointer-width
+  library suite and the `rar-cli` bin unit tests (including `rar_sfx`'s
+  `elf32_be` byte-order cases) under `qemu-ppc`. It deliberately skips
+  `--test cli_behavior`: `qemu-ppc` wraps the test harness, not the powerpc
+  `CARGO_BIN_EXE_*` children a test spawns, which the x86_64 host cannot exec.
+  To reproduce: `rustup target add powerpc-unknown-linux-gnu`, install a
+  `gcc-powerpc-linux-gnu` cross toolchain and `qemu-user`, then set
+  `CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_{LINKER,RUNNER}`.
+- **`check-hurd`** — `i686-unknown-hurd-gnu` (the Debian GNU/Hurd i386 port) is
+  compile-only. Hurd is not Linux, so `qemu-user` cannot run its binaries; the
+  job checks the same three suites `test-powerpc` runs (`rar-rs`, `rar-cli`,
+  `rar-rs-napi`, each `--all-targets` so the test targets compile too) but runs
+  none of them. `std` is unpublished for the tier-3 target, so it uses nightly
+  `-Z build-std=std,panic_abort` (`rustup +nightly component add rust-src`).
+  Execution lives in `test-hurd`, which runs in `CI.yml` on every push.
+- **`test-hurd`** — the runtime counterpart to `check-hurd`, run in `CI.yml` on
+  every push. It boots a real Debian GNU/Hurd guest under `qemu-system-i386` (KVM when
+  `/dev/kvm` is present) and runs the cross-built test binaries natively inside
+  it: `test-powerpc`'s three suites (the `rar-rs` lib unit tests, the `rar-cli`
+  bin unit tests, and the `rar-rs-napi` lib tests). No packaged cross toolchain exists for Hurd
+  (`gcc-*-hurd-i386` runs *on* Hurd, not on Linux), so the libc/sysroot and the
+  GCC runtime are extracted from the same image the tests run on and clang
+  cross-links against it, with nightly `-Z build-std` supplying `std`. This is
+  the only way to observe the `created()` → `filters.rs` ctime fallback, a
+  runtime property the compile gate cannot see. Driven by `scripts/ci/hurd/`
+  (`fetch-image.sh`, `extract-sysroot.sh`, `build-tests.sh`, `run-in-vm.sh`).
+  The full serial console is printed untruncated and uploaded as the
+  `hurd-serial-log` artifact, so a red test's assertion text is always visible.
+
 ## Dependency gate
 
 **Scope.** `check` also runs `cargo deny --all-features --locked check` (the

@@ -29,7 +29,10 @@
 #
 # Not covered: the Windows-only `check-windows`/`test-windows` jobs (run them on Windows), the
 # 32-bit `test-i686` job (needs an `i686-unknown-linux-gnu` toolchain plus
-# `gcc-multilib`), the binding build / `tsc` matrix and the official-tool interop
+# `gcc-multilib`), the `test-aarch64`/`test-powerpc` qemu jobs (need `qemu-user`
+# plus the aarch64-musl / powerpc cross toolchains) and the `check-hurd` compile
+# gate (nightly `rust-src` + `-Z build-std`), the binding build / `tsc` matrix
+# and the official-tool interop
 # suites. Markdown formatting is the one optional extra, under `dprint` below.
 # `scripts/dev/wsl/ci-linux.sh` is the full Linux gate under WSL2; this script is
 # the portable static gate that also runs on Windows Git Bash.
