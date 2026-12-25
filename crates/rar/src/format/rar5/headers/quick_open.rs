@@ -67,55 +67,89 @@ pub(crate) fn entry_len_upper(rel_width: u64, header_len: u64) -> u64 {
 /// back to a full scan). `max_entries` bounds the decode: the payload limit
 /// alone still admits millions of tiny entries, so the ceiling is enforced
 /// before each entry is materialized.
+///
+/// The header-encrypted form of the record stores the catalog under the
+/// archive key, wrapped in zero-filled AES-CBC block padding, so the
+/// decrypted plaintext can end in NUL bytes that are *not* entry data. NUL
+/// bytes can never open an entry — an all-NUL entry fails its own CRC — so
+/// an all-NUL remainder after the last entry is the padding and ends the
+/// decode instead of failing it.
 pub(crate) fn decode_payload(payload: &[u8], max_entries: usize) -> RarResult<Vec<(u64, Vec<u8>)>> {
     let mut entries = Vec::new();
     let mut off = 0usize;
     while off < payload.len() {
-        check_entry_cap(entries.len(), max_entries)?;
-        if off + 4 > payload.len() {
-            return Err(RarError::format("quick-open: truncated entry CRC"));
+        match decode_entry(payload, off, entries.len(), max_entries) {
+            Ok((rel, header, next)) => {
+                entries.push((rel, header));
+                off = next;
+            }
+            Err(e) => {
+                // Zero-filled AES-CBC block padding (header-encrypted
+                // records) leaves an all-NUL tail that parses as a truncated
+                // entry. Treated as the end, not an error. Scanned only on
+                // this failure path, so the common walk never re-reads the
+                // tail once per entry.
+                if payload[off..].iter().all(|&b| b == 0) {
+                    break;
+                }
+                return Err(e);
+            }
         }
-        let stored_crc = u32::from_le_bytes(payload[off..off + 4].try_into().unwrap());
-        off += 4;
-        let size_field = off;
-        let (body_size, n) = vint::decode_from_slice(payload, off)
-            .map_err(|e| RarError::format(format!("quick-open: {e}")))?;
-        off += n;
-        let body_len = size_to_usize(body_size, "entry body size")?;
-        let body_end = off
-            .checked_add(body_len)
-            .ok_or_else(|| RarError::format("quick-open: body size overflow"))?;
-        if body_end > payload.len() {
-            return Err(RarError::format("quick-open: truncated entry body"));
-        }
-        let actual = crc32fast::hash(&payload[size_field..body_end]);
-        if actual != stored_crc {
-            return Err(RarError::crc(stored_crc, actual, "quick-open entry"));
-        }
-
-        let mut p = off;
-        // flags vint (writer always emits 0 = file header)
-        let (_, fn_) = vint::decode_from_slice(payload, p)
-            .map_err(|e| RarError::format(format!("quick-open: {e}")))?;
-        p += fn_;
-        let (rel, rn) = vint::decode_from_slice(payload, p)
-            .map_err(|e| RarError::format(format!("quick-open: {e}")))?;
-        p += rn;
-        let (hdr_size, hn) = vint::decode_from_slice(payload, p)
-            .map_err(|e| RarError::format(format!("quick-open: {e}")))?;
-        p += hn;
-        let hdr_len = size_to_usize(hdr_size, "file header size")?;
-        let hdr_end = p
-            .checked_add(hdr_len)
-            .ok_or_else(|| RarError::format("quick-open: header size overflow"))?;
-        if hdr_end > body_end {
-            return Err(RarError::format("quick-open: truncated file header"));
-        }
-
-        entries.push((rel, payload[p..hdr_end].to_vec()));
-        off = body_end;
     }
     Ok(entries)
+}
+
+/// Decode one catalog entry at `off`, returning `(relative offset, header
+/// block bytes, next offset)`. `entry_index` is the running entry count,
+/// checked against `max_entries` before the entry is materialized.
+fn decode_entry(
+    payload: &[u8],
+    off: usize,
+    entry_index: usize,
+    max_entries: usize,
+) -> RarResult<(u64, Vec<u8>, usize)> {
+    check_entry_cap(entry_index, max_entries)?;
+    if off + 4 > payload.len() {
+        return Err(RarError::format("quick-open: truncated entry CRC"));
+    }
+    let stored_crc = u32::from_le_bytes(payload[off..off + 4].try_into().unwrap());
+    let mut off = off + 4;
+    let size_field = off;
+    let (body_size, n) = vint::decode_from_slice(payload, off)
+        .map_err(|e| RarError::format(format!("quick-open: {e}")))?;
+    off += n;
+    let body_len = size_to_usize(body_size, "entry body size")?;
+    let body_end = off
+        .checked_add(body_len)
+        .ok_or_else(|| RarError::format("quick-open: body size overflow"))?;
+    if body_end > payload.len() {
+        return Err(RarError::format("quick-open: truncated entry body"));
+    }
+    let actual = crc32fast::hash(&payload[size_field..body_end]);
+    if actual != stored_crc {
+        return Err(RarError::crc(stored_crc, actual, "quick-open entry"));
+    }
+
+    let mut p = off;
+    // flags vint (writer always emits 0 = file header)
+    let (_, fn_) = vint::decode_from_slice(payload, p)
+        .map_err(|e| RarError::format(format!("quick-open: {e}")))?;
+    p += fn_;
+    let (rel, rn) = vint::decode_from_slice(payload, p)
+        .map_err(|e| RarError::format(format!("quick-open: {e}")))?;
+    p += rn;
+    let (hdr_size, hn) = vint::decode_from_slice(payload, p)
+        .map_err(|e| RarError::format(format!("quick-open: {e}")))?;
+    p += hn;
+    let hdr_len = size_to_usize(hdr_size, "file header size")?;
+    let hdr_end = p
+        .checked_add(hdr_len)
+        .ok_or_else(|| RarError::format("quick-open: header size overflow"))?;
+    if hdr_end > body_end {
+        return Err(RarError::format("quick-open: truncated file header"));
+    }
+
+    Ok((rel, payload[p..hdr_end].to_vec(), body_end))
 }
 
 #[cfg(test)]
@@ -140,6 +174,55 @@ mod tests {
 
         let decoded = decode_payload(&payload, usize::MAX).unwrap();
         assert_eq!(decoded, vec![(0, a), (4096, b)]);
+    }
+
+    #[test]
+    fn all_nul_tail_is_block_padding_not_an_entry() {
+        // The header-encrypted form of the record seals the catalog under
+        // zero-filled AES-CBC block padding, so the plaintext handed to the
+        // decode can end in NUL bytes after the last entry. They are the
+        // padding, not a truncated entry, and the decode must not cut into a
+        // real trailing NUL of the last cached header either.
+        let a = header("a.txt");
+        let b = header("b.bin");
+        let mut payload = encode_entry(7, &a);
+        payload.extend(encode_entry(4096, &b));
+        payload.resize((payload.len() + 15) & !15, 0); // block padding
+
+        assert_eq!(
+            decode_payload(&payload, usize::MAX).unwrap(),
+            vec![(7, a), (4096, b)]
+        );
+
+        // A real 0x00 at the very end of the last header (a random byte of
+        // the cached member's encryption record, say) must survive: the
+        // padding only ever follows it.
+        let mut z = header("z.bin");
+        assert_ne!(
+            *z.last().unwrap(),
+            0,
+            "fixture should not already end in NUL"
+        );
+        z.push(0x00);
+        let mut with_real_nul = encode_entry(300, &z);
+        with_real_nul.resize((with_real_nul.len() + 15) & !15, 0);
+        assert_eq!(
+            decode_payload(&with_real_nul, usize::MAX).unwrap(),
+            vec![(300, z)]
+        );
+    }
+
+    #[test]
+    fn nonzero_tail_is_still_rejected() {
+        // Only the zero-fill padding is tolerated after the last entry: any
+        // other trailing byte stays a structural error, exactly as before.
+        let mut payload = encode_entry(7, &header("a.txt"));
+        payload.push(0x01);
+        let err = decode_payload(&payload, usize::MAX).unwrap_err();
+        assert!(
+            matches!(err, RarError::Format(_)) || matches!(err, RarError::Crc { .. }),
+            "unexpected: {err:?}"
+        );
     }
 
     #[test]
