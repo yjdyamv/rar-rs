@@ -2995,7 +2995,18 @@ fn ch_amr_respects_overwrite_modes_without_a_console() {
         cmd.stdin(std::process::Stdio::piped());
         let mut child = cmd.arg("copy.rar").spawn().unwrap();
         use std::io::Write as _;
-        child.stdin.take().unwrap().write_all(b"y\n").unwrap();
+        // `-o+`/`-o-` never read stdin: the child can finish and close the
+        // pipe before the answer line lands, so a BrokenPipe here is not a
+        // failure — the exit code and file states below are the real check.
+        // Without `-o` the overwrite question is asked and the line consumed.
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        if let Err(e) = stdin.write_all(b"y\n") {
+            assert!(
+                e.kind() == std::io::ErrorKind::BrokenPipe,
+                "writing the overwrite answer: {e}"
+            );
+        }
+        drop(stdin);
         let out = child.wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(0), "{out:?}");
         (
