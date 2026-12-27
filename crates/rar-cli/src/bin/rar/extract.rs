@@ -9,9 +9,17 @@ use crate::runtime::CliContext;
 use rar_cli::info;
 
 /// Print a member to stdout (like `rar p`).
-pub(crate) fn cmd_print(args: &PrintArgs, ctx: &mut CliContext) -> CliResult<()> {
+pub(crate) fn cmd_print(
+    args: &PrintArgs,
+    misc: &parse::MiscSwitches,
+    ctx: &mut CliContext,
+) -> CliResult<()> {
     let max_dict_size = dict_cap(args.dict_extract.as_deref())?;
-    let limits = archive_ops::ExtractLimits::from_cli(args.max_unpacked, args.max_total_unpacked)?;
+    let limits = archive_ops::ExtractLimits::from_cli(
+        args.max_unpacked,
+        args.max_total_unpacked,
+        misc.disk_write_limit,
+    )?;
     let opened = ctx.open(
         std::path::Path::new(&args.archive),
         args.password.password.as_deref(),
@@ -40,9 +48,16 @@ fn dict_cap(spec: Option<&str>) -> Result<Option<u64>, String> {
         .transpose()
 }
 
-/// `--max-unpacked` / `--max-total-unpacked` as library extract limits.
-fn size_limits(args: &ExtractArgs) -> Result<archive_ops::ExtractLimits, String> {
-    archive_ops::ExtractLimits::from_cli(args.max_unpacked, args.max_total_unpacked)
+/// `--max-unpacked` / `--max-total-unpacked` / `-limd` as library extract limits.
+fn size_limits(
+    args: &ExtractArgs,
+    misc: &parse::MiscSwitches,
+) -> Result<archive_ops::ExtractLimits, String> {
+    archive_ops::ExtractLimits::from_cli(
+        args.max_unpacked,
+        args.max_total_unpacked,
+        misc.disk_write_limit,
+    )
 }
 
 /// Inline `-n`/`-x` masks plus the ones read from their `@list` files, which
@@ -86,7 +101,7 @@ fn extract_archive(
     ctx: &mut CliContext,
 ) -> CliResult<()> {
     let max_dict_size = dict_cap(args.dict_extract.as_deref())?;
-    let limits = size_limits(args)?;
+    let limits = size_limits(args, misc)?;
     let ts = crate::time::parse_ts_specs(&args.ts_specs)?;
     let (names, dest) = resolve_target(args, misc)?;
     let request = archive_ops::ExtractRequest {
@@ -102,6 +117,7 @@ fn extract_archive(
         max_dict_size,
         max_unpacked_bytes: limits.max_unpacked_bytes,
         max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
+        disk_write_limit: limits.disk_write_limit,
         mark_web: parse::mark_web(misc.mark_web.as_deref())?,
         overwrite: args.overwrite.clone(),
         assume_yes,
@@ -201,6 +217,13 @@ fn extract_archive(
                 }
                 info!("Total errors: {}", if truncated { 2 } else { 1 });
                 return Err(error::CliError::silent(error::EXIT_CRC));
+            }
+            if error.disk_write_limit().is_some() {
+                if !args.stdout {
+                    crate::progress::abandon_next_member();
+                }
+                crate::progress::program_aborted();
+                return Err(error);
             }
             return Err(error);
         }

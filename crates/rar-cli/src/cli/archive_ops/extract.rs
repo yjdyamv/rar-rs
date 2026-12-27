@@ -332,17 +332,20 @@ fn print_missing_volume_prefix(
     let mut out = stdout.lock();
     let mut last_name = String::new();
     let mut total: u64 = 0;
+    let mut disk_written: u64 = 0;
     for id in wanted {
-        let name = rar
-            .entry(id)
-            .map_err(|error| CliError::from(error).context("resolve archive member"))?
-            .name()
-            .to_string();
+        let (name, size) = {
+            let entry = rar
+                .entry(id)
+                .map_err(|error| CliError::from(error).context("resolve archive member"))?;
+            (entry.name().to_string(), entry.unpacked_size())
+        };
         last_name = name.clone();
         let remaining = limits
             .max_total_unpacked_bytes
             .map(|limit| limit.saturating_sub(total));
         let options = stdout_read_options(max_dict_size, limits.max_unpacked_bytes, remaining);
+        disk_written = charge_stdout_disk_limit(limits.disk_write_limit, disk_written, size)?;
         match rar.copy_entry_to_with(id, &mut out, options) {
             Ok(written) => total = total.saturating_add(written),
             Err(error) => {
@@ -542,6 +545,10 @@ pub struct ExtractLimits {
     pub max_unpacked_bytes: Option<u64>,
     /// Largest total declared size across the run (`None` = unlimited).
     pub max_total_unpacked_bytes: Option<u64>,
+    /// Cumulative bytes allowed to be written to disk (`-limd`; `None` =
+    /// unlimited). Unlike the decompression-bomb guards this has no default
+    /// cap, matching WinRAR 7.30.
+    pub disk_write_limit: Option<u64>,
 }
 
 impl Default for ExtractLimits {
@@ -551,6 +558,7 @@ impl Default for ExtractLimits {
             max_total_unpacked_bytes: Some(
                 rar_rs::ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES,
             ),
+            disk_write_limit: None,
         }
     }
 }
@@ -561,6 +569,7 @@ impl ExtractLimits {
     pub fn from_cli(
         max_unpacked: Option<u64>,
         max_total_unpacked: Option<u64>,
+        disk_write_limit: Option<u64>,
     ) -> Result<Self, String> {
         let mut per = max_unpacked.map_or(
             Some(rar_rs::ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES),
@@ -594,6 +603,7 @@ impl ExtractLimits {
         Self {
             max_unpacked_bytes: per,
             max_total_unpacked_bytes: total,
+            disk_write_limit: disk_write_limit.and_then(|limit| (limit != 0).then_some(limit)),
         }
         .validate()
     }
@@ -663,6 +673,9 @@ pub struct ExtractRequest {
     /// Guard on the total uncompressed size of the run
     /// (`--max-total-unpacked`); `None` = unbounded (explicit `0`).
     pub max_total_unpacked_bytes: Option<u64>,
+    /// Cumulative bytes allowed to be written to disk (`-limd`; `None` or
+    /// `0` = unbounded).
+    pub disk_write_limit: Option<u64>,
     /// Mark of the Web propagation (like `-om`).
     pub mark_web: Option<rar_rs::MarkOfTheWeb>,
     /// Overwrite policy (like `-o+` / `-o-`).
@@ -723,6 +736,7 @@ impl ExtractRequest {
             })
             .max_unpacked_bytes(self.max_unpacked_bytes)
             .max_total_unpacked_bytes(self.max_total_unpacked_bytes)
+            .max_disk_write_bytes(self.disk_write_limit.and_then(|l| (l != 0).then_some(l)))
             .max_dict_size(
                 self.max_dict_size
                     .or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)),
@@ -796,6 +810,9 @@ pub fn extract(
             ExtractLimits {
                 max_unpacked_bytes: request.max_unpacked_bytes,
                 max_total_unpacked_bytes: request.max_total_unpacked_bytes,
+                disk_write_limit: request
+                    .disk_write_limit
+                    .and_then(|limit| (limit != 0).then_some(limit)),
             },
         )?;
         return Ok(None);
@@ -895,6 +912,18 @@ impl Drop for StdinArchive {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+fn charge_stdout_disk_limit(limit: Option<u64>, written: u64, size: u64) -> CliResult<u64> {
+    let current = written.saturating_add(size);
+    if let Some(limit) = limit
+        && current > limit
+    {
+        return Err(CliError::from(rar_rs::RarError::disk_write_limit_exceeded(
+            limit, current,
+        )));
+    }
+    Ok(current)
 }
 
 fn extract_members(
@@ -1079,16 +1108,19 @@ fn extract_to_stdout(
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let mut total: u64 = 0;
+    let mut disk_written: u64 = 0;
     for id in wanted {
-        let name = rar
-            .entry(id)
-            .map_err(|error| CliError::from(error).context("resolve archive member"))?
-            .name()
-            .to_string();
+        let (name, size) = {
+            let entry = rar
+                .entry(id)
+                .map_err(|error| CliError::from(error).context("resolve archive member"))?;
+            (entry.name().to_string(), entry.unpacked_size())
+        };
         let remaining = limits
             .max_total_unpacked_bytes
             .map(|limit| limit.saturating_sub(total));
         let options = stdout_read_options(max_dict_size, limits.max_unpacked_bytes, remaining);
+        disk_written = charge_stdout_disk_limit(limits.disk_write_limit, disk_written, size)?;
         let written = rar
             .copy_entry_to_with(id, &mut out, options)
             .map_err(|error| CliError::from(error).context(format!("read {name}")))?;
@@ -1134,16 +1166,19 @@ pub fn print_members(
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let mut total: u64 = 0;
+    let mut disk_written: u64 = 0;
     for id in wanted {
-        let name = rar
-            .entry(id)
-            .map_err(|error| CliError::from(error).context("resolve archive member"))?
-            .name()
-            .to_string();
+        let (name, size) = {
+            let entry = rar
+                .entry(id)
+                .map_err(|error| CliError::from(error).context("resolve archive member"))?;
+            (entry.name().to_string(), entry.unpacked_size())
+        };
         let remaining = limits
             .max_total_unpacked_bytes
             .map(|limit| limit.saturating_sub(total));
         let options = stdout_read_options(max_dict_size, limits.max_unpacked_bytes, remaining);
+        disk_written = charge_stdout_disk_limit(limits.disk_write_limit, disk_written, size)?;
         match rar.copy_entry_to_with(id, &mut out, options) {
             Ok(written) => total = total.saturating_add(written),
             Err(error) => {

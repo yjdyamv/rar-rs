@@ -109,6 +109,9 @@ pub struct ExtractOptions {
     pub(crate) error_policy: ExtractErrorPolicy,
     pub(crate) hooks: Hooks,
     pub(crate) ignore_attributes: bool,
+    /// WinRAR `-limd`: cumulative bytes allowed to be written to disk.
+    /// `None` means unlimited (no default cap).
+    pub(crate) max_disk_write_bytes: Option<u64>,
 }
 
 /// Which operation is charging the total-unpacked budget, for error text.
@@ -181,6 +184,30 @@ impl UnpackedSizeBudget {
     }
 }
 
+/// Running sum of bytes written to disk during one extraction, checked
+/// against WinRAR's `-limd` cumulative disk-write limit.
+pub(crate) struct DiskWriteBudget {
+    written: u64,
+    limit: Option<u64>,
+}
+
+impl DiskWriteBudget {
+    pub(crate) fn new(limit: Option<u64>) -> Self {
+        Self { written: 0, limit }
+    }
+
+    pub(crate) fn charge(&mut self, size: u64) -> RarResult<()> {
+        let current = self.written.saturating_add(size);
+        if let Some(limit) = self.limit
+            && current > limit
+        {
+            return Err(RarError::disk_write_limit_exceeded(limit, current));
+        }
+        self.written = current;
+        Ok(())
+    }
+}
+
 impl ExtractOptions {
     /// Create options with the safe defaults.
     pub fn new() -> Self {
@@ -210,6 +237,11 @@ impl ExtractOptions {
     /// comparison here would wrongly reject a caller who only lowers the total
     /// cap.)
     pub(crate) fn validate(&self) -> RarResult<()> {
+        if self.max_disk_write_bytes == Some(0) {
+            return Err(RarError::invalid_option(
+                "max_disk_write_bytes must be greater than zero",
+            ));
+        }
         self.limits.validate()
     }
 
@@ -245,6 +277,14 @@ impl ExtractOptions {
     #[must_use]
     pub fn unlimited_unpacked_bytes(mut self) -> Self {
         self.limits.set_unlimited_unpacked_bytes();
+        self
+    }
+
+    /// Maximum cumulative bytes written to disk during extraction (`None` =
+    /// unlimited). Mirrors WinRAR's `-limd<size>`.
+    #[must_use]
+    pub fn max_disk_write_bytes(mut self, limit: Option<u64>) -> Self {
+        self.max_disk_write_bytes = limit;
         self
     }
 
@@ -452,6 +492,7 @@ impl PartialEq for ExtractOptions {
             strip_path_prefix,
             error_policy,
             ignore_attributes,
+            max_disk_write_bytes,
             // Not comparable by design.
             hooks: _,
         } = self;
@@ -471,6 +512,7 @@ impl PartialEq for ExtractOptions {
             && *file_version_suffix == other.file_version_suffix
             && *strip_path_prefix == other.strip_path_prefix
             && *ignore_attributes == other.ignore_attributes
+            && *max_disk_write_bytes == other.max_disk_write_bytes
             && *error_policy == other.error_policy
     }
 }
@@ -506,6 +548,7 @@ impl std::fmt::Debug for ExtractOptions {
             .field("strip_path_prefix", &self.strip_path_prefix)
             .field("error_policy", &self.error_policy)
             .field("ignore_attributes", &self.ignore_attributes)
+            .field("max_disk_write_bytes", &self.max_disk_write_bytes)
             .field(
                 "on_progress",
                 &if self.hooks.has_progress() {
@@ -555,6 +598,7 @@ impl Default for ExtractOptions {
             error_policy: ExtractErrorPolicy::Abort,
             hooks: Hooks::default(),
             ignore_attributes: false,
+            max_disk_write_bytes: None,
         }
     }
 }

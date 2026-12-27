@@ -29,7 +29,7 @@ pub(crate) use dictionary::DEFAULT_RAR7_DICTIONARY_BYTES;
 pub use dictionary::{DictionarySize, parse_dict_bytes, parse_dict_size, parse_dict_size_rar4};
 pub(crate) use dictionary::{MAX_METADATA_BYTES, MAX_RAR7_DICTIONARY_BYTES, MIN_DICTIONARY_BYTES};
 pub use extract::*;
-pub(crate) use extract::{UnpackedLimitPhase, UnpackedSizeBudget};
+pub(crate) use extract::{DiskWriteBudget, UnpackedLimitPhase, UnpackedSizeBudget};
 pub use password::*;
 pub(crate) use read::ReadLimits;
 pub use read::ReadOptions;

@@ -134,6 +134,14 @@ pub enum RarError {
         /// What was being done when the limit was hit.
         context: String,
     },
+    /// The total bytes written to disk during extraction would exceed the
+    /// configured disk-write limit (`-limd`).
+    DiskWriteLimitExceeded {
+        /// The configured limit (bytes).
+        limit: u64,
+        /// The cumulative total that would have been reached (bytes).
+        current: u64,
+    },
     /// The requested member does not exist in the archive.
     MemberNotFound {
         /// The member name (or selector) that matched nothing.
@@ -267,6 +275,11 @@ impl RarError {
         }
     }
 
+    /// The total bytes written to disk during extraction exceeded `limit`.
+    pub fn disk_write_limit_exceeded(limit: u64, current: u64) -> Self {
+        Self::DiskWriteLimitExceeded { limit, current }
+    }
+
     /// Annotate `source` with what was being done, usually including the
     /// file path (for example `open /tmp/x.rar`).
     ///
@@ -326,7 +339,9 @@ impl RarError {
             Self::Encrypted(_) => ErrorCode::Encrypted,
             Self::Unsupported(_) => ErrorCode::Unsupported,
             Self::Security(_) => ErrorCode::Security,
-            Self::LimitExceeded { .. } => ErrorCode::LimitExceeded,
+            Self::LimitExceeded { .. } | Self::DiskWriteLimitExceeded { .. } => {
+                ErrorCode::LimitExceeded
+            }
             Self::MemberNotFound { .. } => ErrorCode::MemberNotFound,
             Self::AmbiguousMember { .. } => ErrorCode::AmbiguousMember,
             Self::StaleEntryId => ErrorCode::StaleEntryId,
@@ -372,6 +387,10 @@ impl fmt::Display for RarError {
             RarError::LimitExceeded { limit, context } => {
                 write!(f, "limit exceeded ({limit}): {context}")
             }
+            RarError::DiskWriteLimitExceeded { limit, current } => write!(
+                f,
+                "disk write limit exceeded: allowed {limit} bytes, current {current} bytes"
+            ),
             RarError::MemberNotFound { name } => write!(f, "member not found: {name}"),
             RarError::AmbiguousMember { name, matches } => {
                 write!(f, "member name is ambiguous: {name} ({matches} matches)")
@@ -407,6 +426,17 @@ impl RarError {
         match self {
             Self::MissingVolume { member, .. } => Some(member),
             Self::Context { source, .. } => source.missing_volume_member(),
+            _ => None,
+        }
+    }
+
+    /// The configured disk-write limit and prospective cumulative total when
+    /// extraction was refused, looking through [`RarError::Context`] annotations.
+    #[must_use]
+    pub fn disk_write_limit(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::DiskWriteLimitExceeded { limit, current } => Some((*limit, *current)),
+            Self::Context { source, .. } => source.disk_write_limit(),
             _ => None,
         }
     }

@@ -133,6 +133,9 @@ pub enum SizeSyntax {
     /// WinRAR `-v` size: fractions allowed; lowercase binary, uppercase
     /// decimal thousands; `b` bytes; no suffix means thousands of bytes.
     WinRarVolume,
+    /// WinRAR `-limd` disk-write limit: same fractions/units as `-v`, except
+    /// no suffix means bytes and an empty value means unlimited (`0`).
+    WinRarLimit,
     /// WinRAR `-mdx` extraction dictionary cap: optional binary suffix; no
     /// suffix means GiB.
     ExtractionDict,
@@ -143,6 +146,7 @@ pub fn parse_size(spec: &str, syntax: SizeSyntax) -> Result<u64, String> {
     match syntax {
         SizeSyntax::ByteSuffix => parse_byte_suffix(spec),
         SizeSyntax::WinRarVolume => parse_winrar_volume(spec),
+        SizeSyntax::WinRarLimit => parse_winrar_limit(spec),
         SizeSyntax::ExtractionDict => parse_extraction_dict(spec),
     }
 }
@@ -205,6 +209,35 @@ fn parse_winrar_volume(s: &str) -> Result<u64, String> {
         Some('t') => (&s[..s.len() - 1], 1024f64 * 1024f64 * 1024f64 * 1024f64),
         Some('T') => (&s[..s.len() - 1], 1_000_000_000_000f64),
         _ => (s, 1000f64),
+    };
+    let value: f64 = num.parse().map_err(|_| format!("invalid size: {s}"))?;
+    if !value.is_finite() || value < 0.0 {
+        return Err(format!("invalid size: {s}"));
+    }
+    let bytes = (value * mult).round();
+    if bytes >= (u64::MAX as f64) {
+        return Err(format!("size is too large: {s}"));
+    }
+    Ok(bytes as u64)
+}
+
+fn parse_winrar_limit(s: &str) -> Result<u64, String> {
+    let s = s.trim();
+    // Bare `-limd` and `-limd0` both mean "no limit" in WinRAR.
+    if s.is_empty() {
+        return Ok(0);
+    }
+    let (num, mult) = match s.chars().last() {
+        Some('b') | Some('B') => (&s[..s.len() - 1], 1f64),
+        Some('k') => (&s[..s.len() - 1], 1024f64),
+        Some('K') => (&s[..s.len() - 1], 1000f64),
+        Some('m') => (&s[..s.len() - 1], 1024f64 * 1024f64),
+        Some('M') => (&s[..s.len() - 1], 1_000_000f64),
+        Some('g') => (&s[..s.len() - 1], 1024f64 * 1024f64 * 1024f64),
+        Some('G') => (&s[..s.len() - 1], 1_000_000_000f64),
+        Some('t') => (&s[..s.len() - 1], 1024f64 * 1024f64 * 1024f64 * 1024f64),
+        Some('T') => (&s[..s.len() - 1], 1_000_000_000_000f64),
+        _ => (s, 1f64),
     };
     let value: f64 = num.parse().map_err(|_| format!("invalid size: {s}"))?;
     if !value.is_finite() || value < 0.0 {
@@ -741,6 +774,11 @@ pub struct MiscSwitches {
     /// (`-limt<sec>`; WinRAR reports exit 15).
     #[arg(global = true, long = "time-limit", value_name = "SEC")]
     pub time_limit: Option<u64>,
+    /// Abort extraction once cumulative bytes written to disk would exceed
+    /// SIZE (`-limd<size>`; WinRAR reports exit 15; `0` or bare removes the
+    /// limit)
+    #[arg(global = true, long = "disk-write-limit", value_name = "SIZE", value_parser = |s: &str| parse_size(s, SizeSyntax::WinRarLimit))]
+    pub disk_write_limit: Option<u64>,
     /// Erase disk contents before creating volume (`-vd`; removable
     /// media only, never touched)
     #[arg(global = true, long = "erase-disk")]
@@ -958,6 +996,7 @@ const PREFIX_SWITCHES: &[(&str, &str)] = &[
     ("-ilog", "--log-errors="),
     ("-ioff", "--power-off="),
     ("-isnd", "--sound="),
+    ("-limd", "--disk-write-limit="),
     ("-limt", "--time-limit="),
     ("-mcl", "--long-match="),
     ("-mdx", "--dict-extract="),
@@ -1283,6 +1322,24 @@ mod tests {
     }
 
     #[test]
+    fn limd_sizes_match_winrar_units_and_empty_means_unlimited() {
+        let parse = |s| parse_size(s, SizeSyntax::WinRarLimit);
+        assert_eq!(parse(""), Ok(0));
+        assert_eq!(parse("0"), Ok(0));
+        assert_eq!(parse("1000"), Ok(1000));
+        assert_eq!(parse("1000b"), Ok(1000));
+        assert_eq!(parse("1.5k"), Ok(1536));
+        assert_eq!(parse("1.5K"), Ok(1500));
+        assert_eq!(parse("1m"), Ok(1_048_576));
+        assert_eq!(parse("1M"), Ok(1_000_000));
+        assert_eq!(parse("1g"), Ok(1_073_741_824));
+        assert_eq!(parse("1G"), Ok(1_000_000_000));
+        assert!(parse("1.5x").is_err());
+        assert!(parse("-1").is_err());
+        assert!(parse("nan").is_err());
+    }
+
+    #[test]
     fn mcl_is_normalized_before_the_shorter_mc_prefix() {
         assert_eq!(normalize_switch("-mcl"), "--long-match=");
         assert_eq!(normalize_switch("-mcl123"), "--long-match=123");
@@ -1455,6 +1512,8 @@ mod tests {
             ("-v", "--auto-volumes"),
             ("-v5m", "--volume-size=5m"),
             ("-limt10", "--time-limit=10"),
+            ("-limd1.5k", "--disk-write-limit=1.5k"),
+            ("-limd", "--disk-write-limit="),
             ("-log=name", "--log==name"),
             ("-ep4src", "--exclude-prefix=src"),
             ("-ep2", "--full-paths"),

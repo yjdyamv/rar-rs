@@ -174,3 +174,129 @@ fn cli_extract_size_guards_bound_disk_growth() {
         payload.as_bytes()
     );
 }
+
+/// WinRAR's `-limd<size>`: cumulative disk-write limit with official exit
+/// code 15 and exact stderr diagnostics. Skipped earlier files count, the
+/// offending member is not created, and quiet modes behave like WinRAR 7.30.
+#[test]
+fn cli_limd_matches_winrar_disk_write_limit() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.bin"), vec![b'a'; 1000]).unwrap();
+    std::fs::write(dir.path().join("b.bin"), vec![b'b'; 1000]).unwrap();
+    let archive = dir.path().join("limd.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-idq"])
+        .arg(&archive)
+        .args(["a.bin", "b.bin"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let out = dir.path().join("out");
+    let result = std::process::Command::new(RAR_CLI)
+        .args(["x", "-y", "-limd1500"])
+        .arg(&archive)
+        .arg("--dest")
+        .arg(&out)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(15));
+    assert!(out.join("a.bin").exists());
+    assert!(!out.join("b.bin").exists());
+    assert_eq!(
+        result.stderr,
+        b"\r\nDisk write limit exceeded. Allowed 1500 bytes, current 2000 bytes."
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("Program aborted"),
+        "stdout: {:?}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+
+    // `-idq`: stderr diagnostic stays, stdout (including Program aborted) is
+    // silent. `-inul` hides both.
+    let quiet_out = dir.path().join("quiet");
+    let quiet = std::process::Command::new(RAR_CLI)
+        .args(["x", "-y", "-limd1500", "-idq"])
+        .arg(&archive)
+        .arg("--dest")
+        .arg(&quiet_out)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(quiet.status.code(), Some(15));
+    assert!(quiet.stdout.is_empty());
+    assert_eq!(
+        quiet.stderr,
+        b"\r\nDisk write limit exceeded. Allowed 1500 bytes, current 2000 bytes."
+    );
+
+    let silent_out = dir.path().join("silent");
+    let silent = std::process::Command::new(RAR_CLI)
+        .args(["x", "-y", "-limd1500", "-inul"])
+        .arg(&archive)
+        .arg("--dest")
+        .arg(&silent_out)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(silent.status.code(), Some(15));
+    assert!(silent.stdout.is_empty());
+    assert!(silent.stderr.is_empty());
+    assert!(silent_out.join("a.bin").exists());
+
+    // `unrar` shares the same contract and exit code.
+    let unrar_out = dir.path().join("unrar-out");
+    let unrar = std::process::Command::new(UNRAR_CLI)
+        .args(["x", "-y", "-limd1500"])
+        .arg(&archive)
+        .arg("--dest")
+        .arg(&unrar_out)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(unrar.status.code(), Some(15));
+    assert!(unrar_out.join("a.bin").exists());
+    assert!(!unrar_out.join("b.bin").exists());
+    assert_eq!(
+        unrar.stderr,
+        b"\r\nDisk write limit exceeded. Allowed 1500 bytes, current 2000 bytes."
+    );
+
+    // `p` streams the first member, then aborts before the second, with no
+    // extra trailer bytes on stdout.
+    let p = std::process::Command::new(RAR_CLI)
+        .args(["p", "-limd1500"])
+        .arg(&archive)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(p.status.code(), Some(15));
+    assert_eq!(p.stdout, vec![b'a'; 1000]);
+    assert_eq!(
+        p.stderr,
+        b"\r\nDisk write limit exceeded. Allowed 1500 bytes, current 2000 bytes."
+    );
+
+    // Bare `-limd` and `-limd0` mean unlimited.
+    let unlimited = dir.path().join("unlimited");
+    let ok = std::process::Command::new(RAR_CLI)
+        .args(["x", "-y", "-limd"])
+        .arg(&archive)
+        .arg("--dest")
+        .arg(&unlimited)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        ok.status.success(),
+        "stderr: {:?}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert_eq!(
+        std::fs::read(unlimited.join("b.bin")).unwrap(),
+        vec![b'b'; 1000]
+    );
+}

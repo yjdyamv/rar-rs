@@ -175,9 +175,16 @@ struct ExtractArgs {
     max_total_unpacked: Option<u64>,
 }
 
-/// `--max-unpacked` / `--max-total-unpacked` as library extract limits.
-fn size_limits(args: &ExtractArgs) -> Result<archive_ops::ExtractLimits, String> {
-    archive_ops::ExtractLimits::from_cli(args.max_unpacked, args.max_total_unpacked)
+/// `--max-unpacked` / `--max-total-unpacked` / `-limd` as library extract limits.
+fn size_limits(
+    args: &ExtractArgs,
+    misc: &parse::MiscSwitches,
+) -> Result<archive_ops::ExtractLimits, String> {
+    archive_ops::ExtractLimits::from_cli(
+        args.max_unpacked,
+        args.max_total_unpacked,
+        misc.disk_write_limit,
+    )
 }
 
 /// Process-wide extraction settings shared by the `x` and `e` arms.
@@ -287,6 +294,19 @@ fn main() {
     });
     let mut ctx = runtime::CliContext::new(None);
     if let Err(e) = run(cli, command.as_deref(), &mut ctx) {
+        if let Some((limit, current)) = e.disk_write_limit() {
+            if !output::silent() {
+                conout::print_stderr(format_args!(
+                    "\r\nDisk write limit exceeded. Allowed {limit} bytes, current {current} bytes."
+                ));
+            }
+            {
+                use std::io::Write as _;
+                let _ = std::io::stderr().flush();
+                let _ = std::io::stdout().flush();
+            }
+            process::exit(e.exit_code());
+        }
         // A silent outcome (exit code only) was already reported on stdout.
         // `-inul` drops even the error message while keeping the exit code.
         if !e.message().is_empty() && !output::silent() {
@@ -425,7 +445,7 @@ fn run_inner(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> 
         Command::Print(args) => archive_ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
-            cmd_print(&args, password, max_dict_size, ctx)
+            cmd_print(&args, password, max_dict_size, &cli.misc, ctx)
         }),
         Command::External(ext) => {
             // A bare archive path is not a command: official UnRAR prints
@@ -515,7 +535,7 @@ fn cmd_extract(
     ctx: &ExtractContext<'_>,
     cli: &mut crate::runtime::CliContext,
 ) -> CliResult<()> {
-    let limits = size_limits(args)?;
+    let limits = size_limits(args, ctx.misc)?;
     // The archive is already concrete: the dispatch layer expanded any
     // archive-name mask (`archive_ops::for_each_matched_archive`).
     let (names, dest) = resolve_target_for(&args.archive, args, ctx.misc)?;
@@ -533,6 +553,7 @@ fn cmd_extract(
         max_dict_size: ctx.max_dict_size,
         max_unpacked_bytes: limits.max_unpacked_bytes,
         max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
+        disk_write_limit: limits.disk_write_limit,
         mark_web: ctx.motw.clone(),
         overwrite: args.overwrite.clone(),
         explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
@@ -631,6 +652,11 @@ fn extract_one(
                 info!("Total errors: {}", if truncated { 2 } else { 1 });
                 return Err(error::CliError::silent(error::EXIT_CRC));
             }
+            if error.disk_write_limit().is_some() {
+                crate::progress::abandon_next_member();
+                crate::progress::program_aborted();
+                return Err(error);
+            }
             return Err(error);
         }
     };
@@ -725,9 +751,14 @@ fn cmd_print(
     args: &PrintArgs,
     password: Option<&str>,
     max_dict_size: Option<u64>,
+    misc: &parse::MiscSwitches,
     ctx: &mut crate::runtime::CliContext,
 ) -> CliResult<()> {
-    let limits = archive_ops::ExtractLimits::from_cli(args.max_unpacked, args.max_total_unpacked)?;
+    let limits = archive_ops::ExtractLimits::from_cli(
+        args.max_unpacked,
+        args.max_total_unpacked,
+        misc.disk_write_limit,
+    )?;
     let opened = ctx.open(
         std::path::Path::new(&args.archive),
         password,

@@ -280,7 +280,15 @@ where
                 } else {
                     any_opened = true;
                 }
-                first_error.get_or_insert(CliError::silent(e.exit_code()));
+                // Keep structured, message-less errors (a `-limd` refusal)
+                // intact for the top-level handler; only silence errors whose
+                // message was already printed above so it is not duplicated.
+                let stored = if e.message().is_empty() {
+                    e
+                } else {
+                    CliError::silent(e.exit_code())
+                };
+                first_error.get_or_insert(stored);
             }
         }
     }
@@ -385,6 +393,7 @@ mod tests {
             max_dict_size: None,
             max_unpacked_bytes: Some(ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES),
             max_total_unpacked_bytes: Some(ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES),
+            disk_write_limit: None,
             mark_web: None,
             overwrite: None,
             assume_yes: false,
@@ -518,28 +527,31 @@ mod tests {
     /// CLI limits default to 4 GiB / 32 GiB, and `0` removes a cap.
     #[test]
     fn cli_limits_default_safely_and_zero_removes_a_cap() {
-        let default = super::ExtractLimits::from_cli(None, None).unwrap();
+        let default = super::ExtractLimits::from_cli(None, None, None).unwrap();
         assert_eq!(
             default,
             super::ExtractLimits {
                 max_unpacked_bytes: Some(ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES),
                 max_total_unpacked_bytes: Some(ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES),
+                disk_write_limit: None,
             }
         );
-        let removed = super::ExtractLimits::from_cli(Some(0), Some(0)).unwrap();
+        let removed = super::ExtractLimits::from_cli(Some(0), Some(0), Some(0)).unwrap();
         assert_eq!(removed.max_unpacked_bytes, None);
         assert_eq!(removed.max_total_unpacked_bytes, None);
-        let per_only = super::ExtractLimits::from_cli(Some(1024), Some(0)).unwrap();
+        assert_eq!(removed.disk_write_limit, None);
+        let per_only = super::ExtractLimits::from_cli(Some(1024), Some(0), Some(1500)).unwrap();
         assert_eq!(per_only.max_unpacked_bytes, Some(1024));
         assert_eq!(per_only.max_total_unpacked_bytes, None);
-        assert!(super::ExtractLimits::from_cli(Some(2_000), Some(1_000)).is_err());
+        assert_eq!(per_only.disk_write_limit, Some(1500));
+        assert!(super::ExtractLimits::from_cli(Some(2_000), Some(1_000), None).is_err());
         // A single small total cap must not collide with the 4 GiB default.
-        let total_only = super::ExtractLimits::from_cli(None, Some(6144)).unwrap();
+        let total_only = super::ExtractLimits::from_cli(None, Some(6144), None).unwrap();
         assert_eq!(total_only.max_total_unpacked_bytes, Some(6144));
         assert_eq!(total_only.max_unpacked_bytes, Some(6144));
         // A single per-member cap above the default total widens the total.
         let large_per = 64 * 1024 * 1024 * 1024;
-        let per_only = super::ExtractLimits::from_cli(Some(large_per), None).unwrap();
+        let per_only = super::ExtractLimits::from_cli(Some(large_per), None, None).unwrap();
         assert_eq!(per_only.max_unpacked_bytes, Some(large_per));
         assert_eq!(per_only.max_total_unpacked_bytes, Some(large_per));
     }

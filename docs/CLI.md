@@ -384,6 +384,19 @@ WinRAR's console mode.
   Recycle Bin (one `SHFileOperation` per run, files only; emptied source
   directories stay, as official 7.23 leaves them). Windows only; elsewhere the
   switch is rejected before anything is archived
+- `-limd<size>` — abort extraction once the cumulative bytes written to disk
+  would exceed `<size>` (WinRAR 7.30 semantics: no space after `-limd`,
+  fractions allowed, lowercase `k`/`m`/`g`/`t` are binary, uppercase
+  `K`/`M`/`G`/`T` are decimal, `b`/`B` are bytes, a bare number is bytes, and
+  `0` or an empty value removes the limit). Members are charged in archive
+  order before writing; skipped members, directories and refused links do not
+  count. The offending member is not created (earlier files remain), the run
+  exits 15, and stderr prints `Disk write limit exceeded. Allowed <size> bytes,
+  current <n> bytes.` (`-idq` keeps that diagnostic, `-inul` hides it). It
+  applies to `x`/`e`/`p`, works in both `rar` and `unrar`, and unlike
+  `--max-unpacked` there is no default cap. The rule of thumb: official
+  WinRAR has only this option, while `--max-unpacked` / `--max-total-unpacked`
+  are rar-rs safety extensions with safe defaults.
 - `-limt<sec>` — abort a long operation once that many seconds have elapsed: the
   timer sets a cancel flag installed on every archive the run opens, and a
   timeout exits 15 with `Timeout exceeded.` (rar only; UnRAR rejects the switch,
@@ -418,7 +431,9 @@ WinRAR's console mode.
   filling the disk or streaming forever; pass `0` to remove a cap for a trusted
   archive. They apply to `x`/`e` disk output, the `-so` stdout stream and `p`
   (the stdout commands accept the same two switches). A per-member cap larger
-  than the total cap is a usage error.
+  than the total cap is a usage error. Official WinRAR has no equivalent
+  switches; its closest option is `-limd<size>` (above), which is a cumulative
+  write limit with no default cap and exit code 15.
 - `-me<par>` — accepted as a no-op (only WinRAR's `s` parameter exists, and it
   is the separate `-mes` switch). `-mes` skips encrypted members on `x`/`e`/`t`
   instead of failing: members that need a missing password are passed over, an
@@ -535,7 +550,7 @@ or a locked archive instead of seeing every failure as exit 1.
 | 12   | Password required   | `ErrorCode::Encrypted` with no `-p`: an encrypted archive/set needs a password before it can be read (official 7.23 exits 12, not 11); also a closed stdin at a password/next-volume prompt                                                                                                                                                                                                                                                                                                                                                                     |
 | 13   | Bad archive         | The file is not a RAR archive at all (the signature does not match): official 7.23 exits 13 for `x junk.rar`, we used to exit 2                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | 14   | Delete error        | A `-da`/`-df`/`-dr` source deletion failed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| 15   | Timeout exceeded    | `--time-limit` (`-limt<sec>`, `rar` only) expired                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 15   | Timeout exceeded    | `--time-limit` (`-limt<sec>`, `rar` only) expired; also `-limd<size>` disk-write limit exceeded (`Disk write limit exceeded. Allowed <size> bytes, current <n> bytes.`)                                                                                                                                                                                                                                                                                                                                                                                              |
 | 255  | User break          | Cooperative cancellation (Ctrl-C, or an API cancel flag)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 Codes 5 and 6 are part of WinRAR's documented table
@@ -629,8 +644,9 @@ error, never a silent dump into a `<name>/` folder.
 | `v` / `lb` / `lt` / `vb` / `vt` | Verbose list / list bare / list technical / verbose bare / verbose technical |
 
 `unrar` accepts the same password/path/time switches as `rar` where they apply
-(e.g. `-p<password>`, `-o±`, `-y`, `-kb`), plus `--max-unpacked` /
-`--max-total-unpacked` on `x`/`e`/`p` (see _Paths, time & misc_ above).
+(e.g. `-p<password>`, `-o±`, `-y`, `-kb`), plus `-limd<size>` and rar-rs's
+`--max-unpacked` / `--max-total-unpacked` on `x`/`e`/`p` (see _Paths, time &
+_misc_ above).
 
 ---
 

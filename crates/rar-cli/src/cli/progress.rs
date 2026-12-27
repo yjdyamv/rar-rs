@@ -362,6 +362,35 @@ pub fn abandon_member(name: &str) {
     guard.drew = true;
 }
 
+/// Draw the next unfinished member as stopped at 100% without `  OK `, e.g.
+/// the member that triggered a `-limd` refusal.
+pub fn abandon_next_member() {
+    let guard = lock_state();
+    if !guard.cfg.enabled {
+        return;
+    }
+    let Some(slot) = guard.entries.iter().position(|entry| entry.pct < 100) else {
+        return;
+    };
+    let name = guard.entries[slot].name.clone();
+    drop(guard);
+    abandon_member(&name);
+}
+
+/// Print `Program aborted` with WinRAR's CRLF line ending, honoring quiet
+/// mode and `-ierr`.
+pub fn program_aborted() {
+    if crate::cli::output::quiet() {
+        return;
+    }
+    let bytes = b"Program aborted\r\n";
+    if crate::cli::output::ERR.load(std::sync::atomic::Ordering::Relaxed) {
+        crate::cli::conout::write_stderr(bytes);
+    } else {
+        crate::cli::conout::write_stdout(bytes);
+    }
+}
+
 /// True once any member line of the current operation has been drawn.
 pub fn any_member_started() -> bool {
     let guard = lock_state();

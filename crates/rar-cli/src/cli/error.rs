@@ -54,6 +54,7 @@ pub struct CliError {
     message: String,
     exit_code: i32,
     missing_volume_member: Option<String>,
+    disk_write_limit: Option<(u64, u64)>,
 }
 
 pub type CliResult<T> = Result<T, CliError>;
@@ -65,6 +66,7 @@ impl CliError {
             message: message.into(),
             exit_code: EXIT_FATAL,
             missing_volume_member: None,
+            disk_write_limit: None,
         }
     }
 
@@ -74,6 +76,7 @@ impl CliError {
             message: message.into(),
             exit_code,
             missing_volume_member: None,
+            disk_write_limit: None,
         }
     }
 
@@ -84,6 +87,18 @@ impl CliError {
             message: String::new(),
             exit_code,
             missing_volume_member: None,
+            disk_write_limit: None,
+        }
+    }
+
+    /// A WinRAR `-limd` refusal: exit 15 and a dedicated diagnostic printed by
+    /// the top-level handler (without a generic `rar:`/`unrar:` prefix).
+    pub fn disk_write_limit_error(limit: u64, current: u64) -> Self {
+        Self {
+            message: String::new(),
+            exit_code: EXIT_TIMEOUT,
+            missing_volume_member: None,
+            disk_write_limit: Some((limit, current)),
         }
     }
 
@@ -116,6 +131,10 @@ impl CliError {
 
     pub fn missing_volume_member(&self) -> Option<&str> {
         self.missing_volume_member.as_deref()
+    }
+
+    pub fn disk_write_limit(&self) -> Option<(u64, u64)> {
+        self.disk_write_limit
     }
 }
 
@@ -156,6 +175,9 @@ impl CliError {
     /// `OpenCreate` uses 9 for a denied/shared open; everything else keeps the
     /// stable `ErrorCode` table.
     pub fn from_rar(error: RarError, site: FailureSite) -> Self {
+        if let Some((limit, current)) = error.disk_write_limit() {
+            return Self::disk_write_limit_error(limit, current);
+        }
         if let Some(io) = error.io_error()
             && io.kind() == std::io::ErrorKind::BrokenPipe
         {
@@ -188,6 +210,7 @@ impl CliError {
                 exit_code: exit_code_for(error.code()),
                 message: error.to_string(),
                 missing_volume_member: None,
+                disk_write_limit: None,
             },
         };
         if out.missing_volume_member.is_none() {

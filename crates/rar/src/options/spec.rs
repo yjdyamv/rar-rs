@@ -81,6 +81,7 @@ pub(crate) struct ExtractPlan {
     pub(crate) strip_path_prefix: Option<String>,
     pub(crate) error_policy: ExtractErrorPolicy,
     pub(crate) ignore_attributes: bool,
+    pub(crate) max_disk_write_bytes: Option<u64>,
 }
 
 impl ExtractPlan {
@@ -102,6 +103,7 @@ impl ExtractPlan {
             strip_path_prefix: options.strip_path_prefix.clone(),
             error_policy: options.error_policy,
             ignore_attributes: options.ignore_attributes,
+            max_disk_write_bytes: options.max_disk_write_bytes,
         }
     }
 

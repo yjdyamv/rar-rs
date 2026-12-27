@@ -117,6 +117,34 @@ fn main() {
             eprintln!("Timeout exceeded.");
             process::exit(error::EXIT_TIMEOUT);
         }
+        if let Some((limit, current)) = e.disk_write_limit() {
+            if !output::silent() {
+                conout::print_stderr(format_args!(
+                    "\r\nDisk write limit exceeded. Allowed {limit} bytes, current {current} bytes."
+                ));
+            }
+            {
+                use std::io::Write as _;
+                let _ = std::io::stderr().flush();
+                let _ = std::io::stdout().flush();
+            }
+            if let Some(log) = &log_errors {
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(log)
+                    .and_then(|mut f| {
+                        use std::io::Write;
+                        f.write_all(
+                            format!(
+                                "Disk write limit exceeded. Allowed {limit} bytes, current {current} bytes.\n"
+                            )
+                            .as_bytes(),
+                        )
+                    });
+            }
+            process::exit(e.exit_code());
+        }
         // A silent outcome (exit code only) was already reported on stdout.
         // `-inul` drops even the error message while keeping the exit code.
         if !e.message().is_empty() {
@@ -261,7 +289,7 @@ fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliRes
         Command::Print(args) => archive_ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
-            extract::cmd_print(&args, ctx)
+            extract::cmd_print(&args, misc, ctx)
         }),
         Command::Extract(args) => archive_ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();

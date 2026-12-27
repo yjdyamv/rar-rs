@@ -18,7 +18,8 @@ use crate::error::{RarError, RarResult};
 use crate::fs::atomic::{create_temp, replace_file};
 use crate::fs::safe_path::sanitize_archive_path_corrected;
 use crate::options::{
-    DecodeSpec, ExtractErrorPolicy, ExtractPlan, UnpackedLimitPhase, UnpackedSizeBudget,
+    DecodeSpec, DiskWriteBudget, ExtractErrorPolicy, ExtractPlan, UnpackedLimitPhase,
+    UnpackedSizeBudget,
 };
 
 /// Destination resolution outcome for one member; the serial and parallel
@@ -571,6 +572,7 @@ pub(crate) fn start_progress(
 pub(crate) struct ExtractRun<'a> {
     plan: &'a ExtractPlan,
     budget: UnpackedSizeBudget,
+    disk_budget: DiskWriteBudget,
     progress: Option<ProgressHandle>,
     report: ExtractionReport,
 }
@@ -581,6 +583,7 @@ impl<'a> ExtractRun<'a> {
         Self {
             plan,
             budget,
+            disk_budget: DiskWriteBudget::new(plan.max_disk_write_bytes),
             progress,
             report: ExtractionReport::default(),
         }
@@ -700,7 +703,10 @@ pub(crate) fn extract_all(
         .fold(0u64, u64::saturating_add);
     let mut run = ExtractRun::for_all(&plan, total);
 
-    if extract_all_parallel(cx, dest, &mut run)? {
+    // Parallel extraction commits members out of archive order, so a
+    // cumulative disk-write limit needs the serial path for deterministic
+    // WinRAR-compatible accounting.
+    if plan.max_disk_write_bytes.is_none() && extract_all_parallel(cx, dest, &mut run)? {
         return Ok(run.into_report());
     }
 
@@ -708,7 +714,7 @@ pub(crate) fn extract_all(
     for (index, entry) in entries.iter().enumerate() {
         cx.check_cancel()?;
         run.charge(entry, UnpackedLimitPhase::Extracting)?;
-        let outcome = extract_entry(cx, index, entry, dest, &plan);
+        let outcome = extract_entry(cx, index, entry, dest, &plan, &mut run.disk_budget)?;
         run.finish_member(index, entry, outcome)?;
     }
     // Under `Collect` the report is the outcome even when nothing landed:
@@ -746,7 +752,7 @@ pub(crate) fn extract_indices(
             cx.entries().get(idx).cloned().ok_or_else(|| {
                 RarError::invalid_state("entry index is outside the current catalog")
             })?;
-        let outcome = extract_entry(cx, idx, &entry, dest, plan);
+        let outcome = extract_entry(cx, idx, &entry, dest, plan, &mut run.disk_budget)?;
         run.finish_member(idx, &entry, outcome)?;
     }
     Ok(run.into_report())
@@ -799,7 +805,8 @@ pub(crate) fn extract_entry_at(
         ));
     }
     let entry = cx.entries()[idx].clone();
-    let outcome = extract_entry(cx, idx, &entry, dest, plan);
+    let mut disk_budget = DiskWriteBudget::new(plan.max_disk_write_bytes);
+    let outcome = extract_entry(cx, idx, &entry, dest, plan, &mut disk_budget)?;
     match outcome {
         MemberOutcome::Failed { error, .. } => Err(error),
         other => other
@@ -1173,29 +1180,36 @@ fn extract_entry(
     entry: &EntryMetadata,
     dest_dir: &Path,
     plan: &ExtractPlan,
-) -> MemberOutcome {
+    disk_budget: &mut DiskWriteBudget,
+) -> RarResult<MemberOutcome> {
     if let Err(error) = validate_entry_limits(cx, idx, &plan.decode) {
-        return MemberOutcome::Failed {
+        return Ok(MemberOutcome::Failed {
             error,
             corrected: None,
             create_corrected: None,
-        };
+        });
     }
 
     let (dest_path, corrected, create_corrected) =
         match resolve_member_target(entry, dest_dir, plan) {
-            Ok(MemberTarget::Done(outcome)) => return outcome,
+            Ok(MemberTarget::Done(outcome)) => return Ok(outcome),
             Ok(MemberTarget::File {
                 path,
                 corrected,
                 create_corrected,
-            }) => (path, corrected, create_corrected),
+            }) => {
+                // Charge only after the target resolved to an actual file:
+                // skipped existing members, directories, refused links and
+                // redirects never reach the disk and must not consume budget.
+                disk_budget.charge(entry.header.unpacked_size)?;
+                (path, corrected, create_corrected)
+            }
             Err(error) => {
-                return MemberOutcome::Failed {
+                return Ok(MemberOutcome::Failed {
                     error,
                     corrected: None,
                     create_corrected: None,
-                };
+                });
             }
         };
 
@@ -1208,24 +1222,26 @@ fn extract_entry(
             .map(|_| ())
     });
     if let Err(error) = materialized {
-        return MemberOutcome::Failed {
+        return Ok(MemberOutcome::Failed {
             error,
             corrected,
             create_corrected,
-        };
+        });
     }
-    match post_process_member(cx, idx, entry, &dest_path, plan) {
-        Ok(()) => MemberOutcome::Written {
-            path: dest_path,
-            corrected,
-            create_corrected,
+    Ok(
+        match post_process_member(cx, idx, entry, &dest_path, plan) {
+            Ok(()) => MemberOutcome::Written {
+                path: dest_path,
+                corrected,
+                create_corrected,
+            },
+            Err(error) => MemberOutcome::Failed {
+                error,
+                corrected,
+                create_corrected,
+            },
         },
-        Err(error) => MemberOutcome::Failed {
-            error,
-            corrected,
-            create_corrected,
-        },
-    }
+    )
 }
 
 /// Post-write steps for one extracted file, shared by the serial and
