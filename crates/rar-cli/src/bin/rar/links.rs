@@ -82,7 +82,7 @@ fn is_windows_junction(path: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
-    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
     let wide: Vec<u16> = path
         .as_os_str()
         .encode_wide()

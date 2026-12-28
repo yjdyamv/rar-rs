@@ -5,6 +5,8 @@
 
 pub(crate) mod atomic;
 pub(crate) mod safe_path;
+#[cfg(unix)]
+pub(crate) mod unix;
 pub(crate) mod volume;
 #[cfg(windows)]
 pub(crate) mod windows;
