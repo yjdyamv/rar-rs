@@ -1,13 +1,14 @@
 //! SFX conversion and the `default.sfx` module lookup.
 
 use std::fs::File;
-use std::io::{Read as _, Seek as _, SeekFrom, Write};
+use std::io::{Read, Seek as _, SeekFrom, Write};
 use std::path::Path;
 
 use crate::args::{ArchiveArgs, SfxArgs};
 use crate::error::{self, CliResult};
 use crate::output;
 use rar_cli::info;
+
 /// Convert an archive to or from SFX (like `rar s` / `rar s-`).
 pub(crate) fn cmd_sfx_strip(args: &ArchiveArgs) -> CliResult<()> {
     let archive_path = &args.archive;
@@ -159,8 +160,6 @@ pub(crate) fn sfx_extension() -> &'static str {
 /// tool does without a console. An unrecognized answer asks again, like WinRAR;
 /// `r`/rename is not implemented and asks again too.
 fn confirm_sfx_overwrite(path: &str) -> CliResult<Option<bool>> {
-    use std::io::Write;
-
     // Only ask when someone can answer: a headless run has no console, and the
     // read below would otherwise block it forever.
     if !output::interactive() {
@@ -193,21 +192,8 @@ struct SfxModule {
 
 impl SfxModule {
     fn copy_to(&mut self, output: &mut impl Write) -> Result<(), String> {
-        let mut remaining = self.len;
-        let mut buf = [0u8; 64 * 1024];
-        while remaining > 0 {
-            let want = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
-            let n = read_up_to(&mut self.file, &mut buf[..want])
-                .map_err(|e| format!("read module: {e}"))?;
-            if n == 0 {
-                return Err(format!("read module: {} shrank while copying", self.path));
-            }
-            output
-                .write_all(&buf[..n])
-                .map_err(|e| format!("write: {e}"))?;
-            remaining -= n as u64;
-        }
-        Ok(())
+        let shrank = format!("read module: {} shrank while copying", self.path);
+        copy_exact(&mut self.file, self.len, output, "read module", &shrank)
     }
 }
 
@@ -233,12 +219,12 @@ fn open_sfx_module(path: &str, require_executable_image: bool) -> Result<SfxModu
         let mut head = [0u8; 4];
         let mut filled = 0usize;
         while filled < head.len() {
-            match file.read(&mut head[filled..]) {
-                Ok(0) => break,
-                Ok(n) => filled += n,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(format!("read module: {error}")),
+            let n = read_some(&mut file, &mut head[filled..])
+                .map_err(|error| format!("read module: {error}"))?;
+            if n == 0 {
+                break;
             }
+            filled += n;
         }
         if !is_executable_image(&head[..filled]) {
             return Err(format!("module {path} is not an executable image"));
@@ -253,7 +239,7 @@ fn open_sfx_module(path: &str, require_executable_image: bool) -> Result<SfxModu
     })
 }
 
-fn read_up_to(reader: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
+fn read_some(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     loop {
         match reader.read(buf) {
             Ok(n) => return Ok(n),
@@ -300,17 +286,28 @@ fn copy_file_range(
     input
         .seek(SeekFrom::Start(offset))
         .map_err(|e| format!("read: {e}"))?;
+    copy_exact(input, len, output, "read", "read: unexpected end of file")
+}
+
+fn copy_exact(
+    input: &mut impl Read,
+    len: u64,
+    output: &mut impl Write,
+    read_context: &str,
+    eof_message: &str,
+) -> Result<(), String> {
     let mut remaining = len;
     let mut buf = [0u8; 64 * 1024];
     while remaining > 0 {
         let want = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
-        let n = read_up_to(input, &mut buf[..want]).map_err(|e| format!("read: {e}"))?;
+        let n = read_some(input, &mut buf[..want])
+            .map_err(|error| format!("{read_context}: {error}"))?;
         if n == 0 {
-            return Err("read: unexpected end of file".to_string());
+            return Err(eof_message.to_string());
         }
         output
             .write_all(&buf[..n])
-            .map_err(|e| format!("write: {e}"))?;
+            .map_err(|error| format!("write: {error}"))?;
         remaining -= n as u64;
     }
     Ok(())
