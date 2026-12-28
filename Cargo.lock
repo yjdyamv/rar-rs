@@ -603,6 +603,7 @@ dependencies = [
  "crc32fast",
  "hmac",
  "libc",
+ "memchr",
  "rand",
  "rayon",
  "sha1",

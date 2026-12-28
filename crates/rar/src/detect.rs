@@ -249,36 +249,43 @@ pub fn find_archive_start_reader<R: Read + Seek>(
     let mut pos = 0u64;
     let mut earliest_strong: Option<(ArchiveFamily, u64)> = None;
     let mut earliest_rar13: Option<u64> = None;
+    let mut buf = vec![0u8; CHUNK + LOOKAHEAD];
     while pos < file_len {
         let remaining = file_len - pos;
         let search_limit = remaining.min(CHUNK as u64) as usize;
-        let want = remaining.min((CHUNK + LOOKAHEAD) as u64) as usize;
-        let mut buf = vec![0u8; want];
+        let want = remaining.min(buf.len() as u64) as usize;
         reader.seek(SeekFrom::Start(pos))?;
-        let n = read_up_to(reader, &mut buf)?;
+        let n = read_up_to(reader, &mut buf[..want])?;
         if n == 0 {
             break;
         }
         let search_limit = search_limit.min(n);
-        for i in 0..search_limit {
+        let mut candidates = SignatureScan::new(&buf[..n], search_limit);
+        while let Some(i) = candidates.next() {
             let rest = &buf[i..n];
             let abs = pos + i as u64;
-            if rest.starts_with(RAR5_SIGNATURE) {
-                if earliest_strong.is_none() {
-                    earliest_strong = Some((ArchiveFamily::Rar5Plus, abs));
+            match rest.get(1).copied() {
+                Some(b'a') => {
+                    if rest.starts_with(RAR5_SIGNATURE) {
+                        if earliest_strong.is_none() {
+                            earliest_strong = Some((ArchiveFamily::Rar5Plus, abs));
+                        }
+                        if rar5_main_header_starts_reader(reader, file_len, abs)? {
+                            return archive_start_from_u64(ArchiveFamily::Rar5Plus, abs).map(Some);
+                        }
+                    } else if rest.starts_with(RAR4_SIGNATURE) {
+                        if earliest_strong.is_none() {
+                            earliest_strong = Some((ArchiveFamily::Rar15To40, abs));
+                        }
+                        if rar4_main_header_starts_reader(reader, file_len, abs)? {
+                            return archive_start_from_u64(ArchiveFamily::Rar15To40, abs).map(Some);
+                        }
+                    }
                 }
-                if rar5_main_header_starts_reader(reader, file_len, abs)? {
-                    return archive_start_from_u64(ArchiveFamily::Rar5Plus, abs).map(Some);
+                Some(b'E') if earliest_rar13.is_none() && rest.starts_with(RAR13_SIGNATURE) => {
+                    earliest_rar13 = Some(abs);
                 }
-            } else if rest.starts_with(RAR4_SIGNATURE) {
-                if earliest_strong.is_none() {
-                    earliest_strong = Some((ArchiveFamily::Rar15To40, abs));
-                }
-                if rar4_main_header_starts_reader(reader, file_len, abs)? {
-                    return archive_start_from_u64(ArchiveFamily::Rar15To40, abs).map(Some);
-                }
-            } else if earliest_rar13.is_none() && rest.starts_with(RAR13_SIGNATURE) {
-                earliest_rar13 = Some(abs);
+                _ => {}
             }
         }
         pos += search_limit as u64;
@@ -312,33 +319,89 @@ pub fn sfx_offset_of_reader<R: Read + Seek>(reader: &mut R) -> io::Result<Option
     const CHUNK: usize = 1024 * 1024;
     const LOOKAHEAD: usize = RAR5_SIGNATURE.len() - 1;
     let mut pos = 0u64;
+    let mut buf = vec![0u8; CHUNK + LOOKAHEAD];
     while pos < file_len {
         let remaining = file_len - pos;
         let search_limit = remaining.min(CHUNK as u64) as usize;
-        let want = remaining.min((CHUNK + LOOKAHEAD) as u64) as usize;
-        let mut buf = vec![0u8; want];
+        let want = remaining.min(buf.len() as u64) as usize;
         reader.seek(SeekFrom::Start(pos))?;
-        let n = read_up_to(reader, &mut buf)?;
+        let n = read_up_to(reader, &mut buf[..want])?;
         if n == 0 {
             break;
         }
         let search_limit = search_limit.min(n);
-        for i in 0..search_limit {
+        let mut candidates = SignatureScan::new(&buf[..n], search_limit);
+        while let Some(i) = candidates.next() {
             let rest = &buf[i..n];
             let abs = pos + i as u64;
-            if rest.starts_with(RAR5_SIGNATURE) {
-                if rar5_main_header_starts_reader(reader, file_len, abs)? {
+            if rest.get(1) == Some(&b'a') {
+                if rest.starts_with(RAR5_SIGNATURE) {
+                    if rar5_main_header_starts_reader(reader, file_len, abs)? {
+                        return Ok(Some(abs));
+                    }
+                } else if rest.starts_with(RAR4_SIGNATURE)
+                    && rar4_main_header_starts_reader(reader, file_len, abs)?
+                {
                     return Ok(Some(abs));
                 }
-            } else if rest.starts_with(RAR4_SIGNATURE)
-                && rar4_main_header_starts_reader(reader, file_len, abs)?
-            {
-                return Ok(Some(abs));
             }
         }
         pos += search_limit as u64;
     }
     Ok(None)
+}
+
+/// Iterates over full RAR signature prefixes below `limit` in increasing
+/// order. `hay` may include lookahead bytes past `limit`.
+///
+/// Strong signatures share the four-byte `Rar!` prefix; the RAR 1.3-1.4
+/// signature is `RE~^`. Matching the full four-byte prefixes avoids treating
+/// every `Ra`/`RE` pair in adversarial data as a candidate.
+struct SignatureScan<'a> {
+    hay: &'a [u8],
+    limit: usize,
+    strong: Option<usize>,
+    rar13: Option<usize>,
+}
+
+impl<'a> SignatureScan<'a> {
+    const STRONG_PREFIX: &'static [u8] = b"Rar!";
+
+    fn new(hay: &'a [u8], limit: usize) -> Self {
+        let mut scan = Self {
+            hay,
+            limit,
+            strong: None,
+            rar13: None,
+        };
+        scan.strong = scan.find_after(Self::STRONG_PREFIX, 0);
+        scan.rar13 = scan.find_after(RAR13_SIGNATURE, 0);
+        scan
+    }
+
+    fn find_after(&self, needle: &[u8], from: usize) -> Option<usize> {
+        if from >= self.limit {
+            return None;
+        }
+        memchr::memmem::find(&self.hay[from..], needle)
+            .map(|offset| from + offset)
+            .filter(|&pos| pos < self.limit)
+    }
+
+    fn next(&mut self) -> Option<usize> {
+        let pos = match (self.strong, self.rar13) {
+            (Some(strong), Some(rar13)) => strong.min(rar13),
+            (Some(pos), None) | (None, Some(pos)) => pos,
+            (None, None) => return None,
+        };
+        if self.strong == Some(pos) {
+            self.strong = self.find_after(Self::STRONG_PREFIX, pos + 1);
+        }
+        if self.rar13 == Some(pos) {
+            self.rar13 = self.find_after(RAR13_SIGNATURE, pos + 1);
+        }
+        Some(pos)
+    }
 }
 
 fn read_up_to<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {

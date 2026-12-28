@@ -30,6 +30,7 @@ description = "Pure-Rust library and tools for RAR 1.5-4.x, RAR5, and RAR7 archi
 
 [workspace.dependencies]
 crc32fast = "1"
+memchr = "2"
 aes = { version = "0.9", features = ["zeroize"] }
 hmac = "0.13"
 sha2 = "0.11"

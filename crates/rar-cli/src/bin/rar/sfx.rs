@@ -184,6 +184,7 @@ fn confirm_sfx_overwrite(path: &str) -> CliResult<Option<bool>> {
 
 /// An opened SFX module. Streamed from disk so the module size is not bounded
 /// by RAM (debug builds of `rar-sfx` are larger than release builds).
+#[derive(Debug)]
 struct SfxModule {
     file: File,
     len: u64,

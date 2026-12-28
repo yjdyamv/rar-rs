@@ -8,7 +8,7 @@
 //! (`CP_ACP`, e.g. CP936) then Latin-1 fallback; UTF-16 lists are detected by
 //! their byte order mark).
 //!
-//! List sources are capped at [`MAX_LISTFILE_BYTES`] so a malformed or hostile
+//! List sources are capped at `MAX_LISTFILE_BYTES` so a malformed or hostile
 //! list file cannot make the CLI allocate without bound.
 
 use std::io::Read;
@@ -16,7 +16,7 @@ use std::io::Read;
 /// Maximum number of bytes accepted from one list file (or stdin).
 const MAX_LISTFILE_BYTES: usize = 16 * 1024 * 1024;
 
-/// Read a list source up to [`MAX_LISTFILE_BYTES`], rejecting anything larger.
+/// Read a list source up to `MAX_LISTFILE_BYTES`, rejecting anything larger.
 fn read_bounded(reader: impl Read, what: &str) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     reader
