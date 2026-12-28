@@ -36,10 +36,9 @@ pub(crate) mod legacy_rr {
     };
 }
 
-use std::io::Read;
 use std::path::Path;
 
-use crate::detect::{ArchiveFamily, SFX_SCAN_LIMIT, find_archive_start};
+use crate::detect::{ArchiveFamily, find_archive_start_reader};
 use crate::error::{RarError, RarResult};
 use crate::options::{CancelToken, Hooks, Password};
 
@@ -317,16 +316,12 @@ pub fn rebuild_missing_volumes_with(
     volumes::rar5::rebuild_missing_volumes_with(first_volume.as_ref(), cancel, Some(&mut progress))
 }
 
-/// Read just enough of `path` to identify its container family.
+/// Stream `path` in bounded chunks to identify its container family.
 fn archive_family_of(path: &Path) -> RarResult<ArchiveFamily> {
     let mut file =
         std::fs::File::open(path).map_err(|e| RarError::io_context_with("open", path, e))?;
-    let mut buf = vec![0u8; SFX_SCAN_LIMIT];
-    let n = file
-        .read(&mut buf)
-        .map_err(|e| RarError::io_context_with("read", path, e))?;
-    buf.truncate(n);
-    find_archive_start(&buf, SFX_SCAN_LIMIT)
+    find_archive_start_reader(&mut file)
+        .map_err(|e| RarError::io_context_with("read", path, e))?
         .map(|start| start.family)
         .ok_or_else(|| RarError::format("not a RAR archive (signature not found)"))
 }

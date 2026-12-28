@@ -34,10 +34,9 @@ pub(crate) const RAR_CLI: &str = env!("CARGO_BIN_EXE_rar");
 
 /// A **release** `rar-sfx` stub, built once per test process.
 ///
-/// The debug ELF carries ~40 MiB of DWARF, which does not fit the reader's
-/// 8 MiB SFX scan window (the archive sits right after the stub), while the
-/// stripped release build is a few MiB. LTO is disabled for this one build so
-/// the stub appears quickly; `strip` still keeps it small.
+/// The debug ELF carries ~40 MiB of DWARF, so the stripped release build keeps
+/// each SFX fixture small and fast to copy. LTO is disabled for this one build
+/// so the stub appears quickly; `strip` still keeps it small.
 ///
 /// Built for the test suite's own target: CI runs this suite under
 /// `--target i686-unknown-linux-gnu`, where a host-architecture stub would

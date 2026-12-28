@@ -94,7 +94,9 @@ detect::RAR4_SIGNATURE
 detect::RAR5_SIGNATURE
 detect::SFX_SCAN_LIMIT
 detect::find_archive_start
+detect::find_archive_start_reader
 detect::sfx_offset_of
+detect::sfx_offset_of_reader
 discover_volumes
 encode
 encode_chunked

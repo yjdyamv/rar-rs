@@ -89,17 +89,14 @@ pub(crate) fn first_volume_signature_offset(archive: &RarArchive) -> RarResult<u
     locate_signature(&mut file)
 }
 
-/// Bounded scan for the RAR4 signature at the head of `stream` (a later
-/// volume carries it at offset 0; the first volume may follow an SFX stub).
+/// Stream for the RAR4 signature at the head of `stream` (a later volume
+/// carries it at offset 0; the first volume may follow an SFX stub).
 pub(crate) fn locate_signature(stream: &mut File) -> RarResult<usize> {
-    let file_len = stream.metadata().map_err(RarError::Io)?.len();
-    let scan = usize::try_from(file_len.min(crate::detect::SFX_SCAN_LIMIT as u64))
-        .map_err(|_| RarError::format("RAR4: volume size overflows host address space"))?;
-    let mut head = vec![0u8; scan];
-    stream.seek(SeekFrom::Start(0))?;
-    stream.read_exact(&mut head).map_err(RarError::Io)?;
-    crate::detect::find_bytes(&head, crate::detect::RAR4_SIGNATURE, head.len())
-        .ok_or_else(|| RarError::format("RAR4: volume has no archive signature"))
+    let start = crate::detect::find_archive_start_reader(stream).map_err(RarError::Io)?;
+    match start {
+        Some(start) if start.family == crate::detect::ArchiveFamily::Rar15To40 => Ok(start.offset),
+        _ => Err(RarError::format("RAR4: volume has no archive signature")),
+    }
 }
 
 /// Copy `len` bytes starting at `offset` from `reader` to `writer` with a

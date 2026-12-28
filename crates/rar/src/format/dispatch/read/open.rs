@@ -1,10 +1,10 @@
 //! Opening and signature verification, dispatched per family.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Seek, SeekFrom};
 
+use crate::detect::ArchiveFamily;
 use crate::detect::RAR5_SIGNATURE;
-use crate::detect::{ArchiveFamily, SFX_SCAN_LIMIT};
 use crate::engine::Engine;
 use crate::engine::discover_volumes;
 use crate::error::{RarError, RarResult};
@@ -121,20 +121,13 @@ fn open_common(cx: &mut dyn Engine) -> RarResult<()> {
 
 fn verify_signature(cx: &mut dyn Engine) -> RarResult<()> {
     // The signature must appear at the start for plain archives and
-    // after the embedded stub for SFX archives (scan up to 8 MiB,
-    // like the reference readers).
-    let buf = {
+    // after the embedded stub for SFX archives. Scan the stream in bounded
+    // chunks so large SFX stubs do not need a fixed head buffer.
+    let start = {
         let stream = cx.stream_mut()?;
-        let file_size = stream.seek(SeekFrom::End(0))?;
-        stream.seek(SeekFrom::Start(0))?;
-        let scan = file_size.min(SFX_SCAN_LIMIT as u64) as usize;
-        let mut buf = vec![0u8; scan];
-        let n = stream.read(&mut buf)?;
-        buf.truncate(n);
-        buf
-    };
-    let start = crate::detect::find_archive_start(&buf, SFX_SCAN_LIMIT)
-        .ok_or_else(|| RarError::format("not a RAR archive (signature not found)"))?;
+        crate::detect::find_archive_start_reader(stream)?
+    }
+    .ok_or_else(|| RarError::format("not a RAR archive (signature not found)"))?;
     cx.set_sfx_offset(start.offset as u64);
     cx.set_family(start.family);
     let sig_len = match start.family {

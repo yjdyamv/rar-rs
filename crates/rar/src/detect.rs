@@ -217,9 +217,10 @@ fn rar4_main_header_starts(input: &[u8], offset: usize) -> bool {
     actual == head_crc
 }
 
-/// Scan at most this many bytes of an input for the archive signature.
-/// SFX stubs are small; 8 MiB covers realistic self-extracting modules
-/// (the same bound the reference readers use).
+/// Scan bound for in-memory callers that pass an explicit `max_scan`.
+///
+/// File-backed readers use [`find_archive_start_reader`] and scan the whole
+/// stream without a fixed SFX size limit.
 pub const SFX_SCAN_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Byte offset where the RAR archive begins inside an SFX file (the end of the
@@ -231,6 +232,74 @@ pub const SFX_SCAN_LIMIT: usize = 8 * 1024 * 1024;
 /// signature is too weak to scan for here).
 pub fn sfx_offset_of(input: &[u8]) -> Option<usize> {
     first_plausible_strong(input, input.len()).map(|start| start.offset)
+}
+
+/// Streaming counterpart of [`find_archive_start`] for a seekable reader.
+///
+/// Scans the entire stream in bounded chunks and applies the same precedence
+/// as the slice scanner: the earliest plausible strong signature wins, then
+/// the earliest strong signature, then the earliest weak `RE~^` signature.
+/// The reader's position is unspecified on return.
+pub fn find_archive_start_reader<R: Read + Seek>(
+    reader: &mut R,
+) -> io::Result<Option<ArchiveStart>> {
+    let file_len = reader.seek(SeekFrom::End(0))?;
+    const CHUNK: usize = 1024 * 1024;
+    const LOOKAHEAD: usize = RAR5_SIGNATURE.len() - 1;
+    let mut pos = 0u64;
+    let mut earliest_strong: Option<(ArchiveFamily, u64)> = None;
+    let mut earliest_rar13: Option<u64> = None;
+    while pos < file_len {
+        let remaining = file_len - pos;
+        let search_limit = remaining.min(CHUNK as u64) as usize;
+        let want = remaining.min((CHUNK + LOOKAHEAD) as u64) as usize;
+        let mut buf = vec![0u8; want];
+        reader.seek(SeekFrom::Start(pos))?;
+        let n = read_up_to(reader, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let search_limit = search_limit.min(n);
+        for i in 0..search_limit {
+            let rest = &buf[i..n];
+            let abs = pos + i as u64;
+            if rest.starts_with(RAR5_SIGNATURE) {
+                if earliest_strong.is_none() {
+                    earliest_strong = Some((ArchiveFamily::Rar5Plus, abs));
+                }
+                if rar5_main_header_starts_reader(reader, file_len, abs)? {
+                    return archive_start_from_u64(ArchiveFamily::Rar5Plus, abs).map(Some);
+                }
+            } else if rest.starts_with(RAR4_SIGNATURE) {
+                if earliest_strong.is_none() {
+                    earliest_strong = Some((ArchiveFamily::Rar15To40, abs));
+                }
+                if rar4_main_header_starts_reader(reader, file_len, abs)? {
+                    return archive_start_from_u64(ArchiveFamily::Rar15To40, abs).map(Some);
+                }
+            } else if earliest_rar13.is_none() && rest.starts_with(RAR13_SIGNATURE) {
+                earliest_rar13 = Some(abs);
+            }
+        }
+        pos += search_limit as u64;
+    }
+    if let Some((family, offset)) = earliest_strong {
+        return archive_start_from_u64(family, offset).map(Some);
+    }
+    if let Some(offset) = earliest_rar13 {
+        return archive_start_from_u64(ArchiveFamily::Rar13To14, offset).map(Some);
+    }
+    Ok(None)
+}
+
+fn archive_start_from_u64(family: ArchiveFamily, offset: u64) -> io::Result<ArchiveStart> {
+    let offset = usize::try_from(offset).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "archive offset exceeds host address space",
+        )
+    })?;
+    Ok(ArchiveStart { family, offset })
 }
 
 /// Streaming counterpart of [`sfx_offset_of`] for a seekable reader.
@@ -439,8 +508,8 @@ pub(crate) fn find_bytes(haystack: &[u8], needle: &[u8], limit: usize) -> Option
 #[cfg(test)]
 mod tests {
     use super::{
-        ArchiveFamily, ArchiveStart, RAR13_SIGNATURE, find_archive_start, sfx_offset_of,
-        sfx_offset_of_reader,
+        ArchiveFamily, ArchiveStart, RAR13_SIGNATURE, find_archive_start,
+        find_archive_start_reader, sfx_offset_of, sfx_offset_of_reader,
     };
 
     /// A minimal valid RAR4 main header (13 bytes): `HEAD_CRC(2) HEAD_TYPE(1)
@@ -623,6 +692,38 @@ mod tests {
             let expected = sfx_offset_of(&input).map(|offset| offset as u64);
             let actual = sfx_offset_of_reader(&mut std::io::Cursor::new(input.as_slice())).unwrap();
             assert_eq!(actual, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn streaming_start_scans_past_eight_mib() {
+        let stub_len = super::SFX_SCAN_LIMIT + 4096;
+        let mut input = vec![0u8; stub_len];
+        input.extend_from_slice(super::RAR5_SIGNATURE);
+        input.extend_from_slice(&rar5_main_header());
+        let found = find_archive_start_reader(&mut std::io::Cursor::new(input.as_slice()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.family, ArchiveFamily::Rar5Plus);
+        assert_eq!(found.offset, stub_len);
+    }
+
+    #[test]
+    fn streaming_start_matches_slice_scan_fallbacks() {
+        let mut invalid_strong = b"stub ".to_vec();
+        invalid_strong.extend_from_slice(super::RAR4_SIGNATURE);
+        invalid_strong.extend_from_slice(&[0u8; 4]);
+        let cases = vec![
+            b"RE~^payload".to_vec(),
+            b"stub RE~^payload".to_vec(),
+            invalid_strong,
+            b"not an archive".to_vec(),
+        ];
+        for input in cases {
+            let expected = find_archive_start(&input, input.len());
+            let actual =
+                find_archive_start_reader(&mut std::io::Cursor::new(input.as_slice())).unwrap();
+            assert_eq!(actual, expected);
         }
     }
 }

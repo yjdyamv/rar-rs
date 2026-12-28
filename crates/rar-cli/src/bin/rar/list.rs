@@ -613,16 +613,13 @@ pub(crate) fn apply_rarfiles_order(
 }
 
 /// The archive family `path` opens as, judged exactly the way the readers do:
-/// `detect::find_archive_start` skips a stub's embedded signature constants for
-/// the real archive, so this can never disagree with what `open` will pick.
-/// Reads at most the SFX scan window.
+/// `detect::find_archive_start_reader` skips a stub's embedded signature
+/// constants for the real archive, so this can never disagree with what `open`
+/// will pick. Streams the file in bounded chunks.
 fn archive_family_of(path: &std::path::Path) -> Option<rar_rs::detect::ArchiveFamily> {
-    use std::io::Read;
     let mut f = std::fs::File::open(path).ok()?;
-    let mut buf = vec![0u8; rar_rs::detect::SFX_SCAN_LIMIT];
-    let n = f.read(&mut buf).ok()?;
-    buf.truncate(n);
-    rar_rs::detect::find_archive_start(&buf, rar_rs::detect::SFX_SCAN_LIMIT)
+    rar_rs::detect::find_archive_start_reader(&mut f)
+        .ok()?
         .map(|start| start.family)
 }
 

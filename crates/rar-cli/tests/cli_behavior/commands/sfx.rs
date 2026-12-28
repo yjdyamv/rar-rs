@@ -71,6 +71,67 @@ fn cli_sfx_roundtrip_with_module() {
     assert_eq!(rar.read_entry(f_id).unwrap(), b"sfx payload");
 }
 
+/// An SFX payload beyond the old 8 MiB scan window must still be found and
+/// extracted; file-backed detection scans the stream instead of a fixed head.
+#[test]
+fn cli_sfx_payload_past_legacy_scan_window_is_found() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f.txt"), b"large sfx payload").unwrap();
+    let module = dir.path().join("module.sfx");
+    let mut stub = vec![0u8; rar_rs::detect::SFX_SCAN_LIMIT + 4096];
+    stub[..2].copy_from_slice(b"MZ");
+    std::fs::write(&module, stub).unwrap();
+
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-idq", "base.rar", "f.txt"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["s", "--sfx-module"])
+        .arg(&module)
+        .arg("base.rar")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "s must accept a stub past the legacy scan window"
+    );
+
+    let sfx = dir.path().join(format!("base.{}", sfx_ext()));
+    let out = std::process::Command::new(RAR_CLI)
+        .args(["l", "-idq"])
+        .arg(&sfx)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "rar l must classify a large-stub SFX: {out:?}"
+    );
+
+    let dest = dir.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let status = std::process::Command::new(UNRAR_CLI)
+        .args(["x", "-idq"])
+        .arg(&sfx)
+        .args(["--dest"])
+        .arg(&dest)
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "unrar x must find the payload past a large stub"
+    );
+    assert_eq!(
+        std::fs::read(dest.join("f.txt")).unwrap(),
+        b"large sfx payload"
+    );
+}
+
 /// `rar s-` on a file that is not an SFX archive must fail without writing a
 /// bogus `.rar` -- including when the file merely happens to contain the RAR
 /// signature (WinRAR reports "Bad archive" here and leaves no output).

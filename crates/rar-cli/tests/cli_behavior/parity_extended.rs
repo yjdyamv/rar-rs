@@ -3749,9 +3749,8 @@ fn ch_rr_on_an_sfx_set_keeps_the_stub_and_the_data() {
             .args([
                 "a", "-idq", "-ma5", "-m0", "-sfx", "-v100k", "q.rar", "d.bin"
             ])
-            // The debug ELF is tens of MiB and its DWARF contains byte
-            // sequences the SFX scan mistakes for the payload signature, so
-            // use the same release stub the other SFX tests do.
+            // The debug ELF is tens of MiB, so use the same small release
+            // stub the other SFX tests do.
             .env("RAR_SFX_STUB", sfx_stub())
             .status()
             .unwrap()
