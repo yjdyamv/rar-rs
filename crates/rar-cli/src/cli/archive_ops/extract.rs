@@ -43,8 +43,12 @@ pub fn verify_members(
     names: &[String],
     skip_encrypted: bool,
     attr_filter: crate::cli::attrs::AttrFilter,
+    cancel: Option<&CancelToken>,
 ) -> CliResult<rar_rs::VerificationReport> {
     let mut options = verify_options();
+    if let Some(token) = cancel {
+        options = options.with_cancel(token);
+    }
     if rar.entries().next().is_none()
         && let Some(code) = missing_volume_exit(rar)
     {
@@ -321,6 +325,7 @@ fn print_missing_volume_prefix(
     files: &[String],
     max_dict_size: Option<u64>,
     limits: ExtractLimits,
+    cancel: Option<&CancelToken>,
 ) -> CliResult<()> {
     let wanted: Vec<_> = crate::cli::selector::select_entries(
         rar.entries()
@@ -344,7 +349,8 @@ fn print_missing_volume_prefix(
         let remaining = limits
             .max_total_unpacked_bytes
             .map(|limit| limit.saturating_sub(total));
-        let options = stdout_read_options(max_dict_size, limits.max_unpacked_bytes, remaining);
+        let options =
+            stdout_read_options(max_dict_size, limits.max_unpacked_bytes, remaining, cancel);
         disk_written = charge_stdout_disk_limit(limits.disk_write_limit, disk_written, size)?;
         match rar.copy_entry_to_with(id, &mut out, options) {
             Ok(written) => total = total.saturating_add(written),
@@ -526,12 +532,17 @@ fn stdout_read_options(
     max_dict_size: Option<u64>,
     max_unpacked_bytes: Option<u64>,
     max_total_unpacked_bytes: Option<u64>,
+    cancel: Option<&CancelToken>,
 ) -> ReadOptions {
-    ReadOptions::new()
+    let mut options = ReadOptions::new()
         .max_unpacked_bytes(max_unpacked_bytes)
         .max_total_unpacked_bytes(max_total_unpacked_bytes)
         .max_dict_size(max_dict_size.or(Some(ReadOptions::DEFAULT_MAX_DICT_SIZE)))
-        .allow_truncated(true)
+        .allow_truncated(true);
+    if let Some(token) = cancel {
+        options = options.with_cancel(token);
+    }
+    options
 }
 
 /// Extraction size guards: reject a member (or a whole run) whose declared
@@ -676,6 +687,9 @@ pub struct ExtractRequest {
     /// Cumulative bytes allowed to be written to disk (`-limd`; `None` or
     /// `0` = unbounded).
     pub disk_write_limit: Option<u64>,
+    /// Cooperative cancellation token shared with the Ctrl-C / `-limt`
+    /// handler. Extraction unwinds and removes staging files when cancelled.
+    pub cancel: Option<CancelToken>,
     /// Mark of the Web propagation (like `-om`).
     pub mark_web: Option<rar_rs::MarkOfTheWeb>,
     /// Overwrite policy (like `-o+` / `-o-`).
@@ -758,6 +772,9 @@ impl ExtractRequest {
                         .any(|name| split_version_selector(name).is_some()),
             )
             .strip_path_prefix(self.strip_path_prefix.clone());
+        if let Some(token) = &self.cancel {
+            options = options.with_cancel(token);
+        }
         // `-mt<N>`: scoped to this extraction, like the writer's.
         if let Some(threads) = self.threads {
             options = options.thread_count(rar_rs::ThreadCount::from(threads));
@@ -814,6 +831,7 @@ pub fn extract(
                     .disk_write_limit
                     .and_then(|limit| (limit != 0).then_some(limit)),
             },
+            request.cancel.as_ref(),
         )?;
         return Ok(None);
     }
@@ -1093,6 +1111,7 @@ fn extract_to_stdout(
     names: &[String],
     max_dict_size: Option<u64>,
     limits: ExtractLimits,
+    cancel: Option<&CancelToken>,
 ) -> CliResult<()> {
     let wanted = crate::cli::selector::select_entries(
         rar.entries()
@@ -1119,7 +1138,8 @@ fn extract_to_stdout(
         let remaining = limits
             .max_total_unpacked_bytes
             .map(|limit| limit.saturating_sub(total));
-        let options = stdout_read_options(max_dict_size, limits.max_unpacked_bytes, remaining);
+        let options =
+            stdout_read_options(max_dict_size, limits.max_unpacked_bytes, remaining, cancel);
         disk_written = charge_stdout_disk_limit(limits.disk_write_limit, disk_written, size)?;
         let written = rar
             .copy_entry_to_with(id, &mut out, options)
@@ -1140,6 +1160,7 @@ pub fn print_members(
     max_dict_size: Option<u64>,
     missing_volume: Option<&Path>,
     limits: ExtractLimits,
+    cancel: Option<&CancelToken>,
 ) -> CliResult<()> {
     let wanted: Vec<_> = crate::cli::selector::select_entries(
         rar.entries()
@@ -1152,7 +1173,7 @@ pub fn print_members(
     // the tolerant catalog (RAR4 `SplitMerge`, RAR5 `rebuild_catalog_capped`),
     // so the chunks of the present volumes are readable.
     if let Some(expected) = missing_volume {
-        return print_missing_volume_prefix(rar, expected, files, max_dict_size, limits);
+        return print_missing_volume_prefix(rar, expected, files, max_dict_size, limits, cancel);
     }
     if rar.entries().next().is_none()
         && let Some(code) = missing_volume_exit(rar)
@@ -1177,7 +1198,8 @@ pub fn print_members(
         let remaining = limits
             .max_total_unpacked_bytes
             .map(|limit| limit.saturating_sub(total));
-        let options = stdout_read_options(max_dict_size, limits.max_unpacked_bytes, remaining);
+        let options =
+            stdout_read_options(max_dict_size, limits.max_unpacked_bytes, remaining, cancel);
         disk_written = charge_stdout_disk_limit(limits.disk_write_limit, disk_written, size)?;
         match rar.copy_entry_to_with(id, &mut out, options) {
             Ok(written) => total = total.saturating_add(written),

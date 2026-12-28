@@ -11,7 +11,9 @@ use std::sync::atomic::Ordering;
 use crate::cli::error::{CliError, CliResult};
 use crate::cli::output;
 use rar_rs::version::ArchiveVersion;
-use rar_rs::{ArchiveReader, Entry, EntryId, ExtractOptions, ExtractionReport, ReadOptions};
+use rar_rs::{
+    ArchiveReader, CancelToken, Entry, EntryId, ExtractOptions, ExtractionReport, ReadOptions,
+};
 
 mod diagnostics;
 mod open;
@@ -270,7 +272,11 @@ where
                 }
             }
             Err(e) => {
-                if !e.message().is_empty() && !crate::cli::output::silent() {
+                // A Ctrl-C/SIGINT cancellation is reported by the top-level
+                // handler as WinRAR's `User break` / `Program aborted`, not
+                // as an `ERROR:` line.
+                let interrupted = crate::cli::signal::was_interrupted();
+                if !interrupted && !e.message().is_empty() && !crate::cli::output::silent() {
                     eprintln!("ERROR: {e}");
                 }
                 if e.exit_code() == crate::cli::error::EXIT_BAD_ARCHIVE
@@ -283,7 +289,7 @@ where
                 // Keep structured, message-less errors (a `-limd` refusal)
                 // intact for the top-level handler; only silence errors whose
                 // message was already printed above so it is not duplicated.
-                let stored = if e.message().is_empty() {
+                let stored = if !interrupted && e.message().is_empty() {
                     e
                 } else {
                     CliError::silent(e.exit_code())
@@ -394,6 +400,7 @@ mod tests {
             max_unpacked_bytes: Some(ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES),
             max_total_unpacked_bytes: Some(ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES),
             disk_write_limit: None,
+            cancel: None,
             mark_web: None,
             overwrite: None,
             assume_yes: false,

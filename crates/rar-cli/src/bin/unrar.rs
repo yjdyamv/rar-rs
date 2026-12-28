@@ -293,7 +293,21 @@ fn main() {
         process::exit(error::EXIT_BAD_COMMAND);
     });
     let mut ctx = runtime::CliContext::new(None);
+    if let Err(message) = ctx.install_interrupt_handler()
+        && !output::silent()
+    {
+        eprintln!("unrar: {message}");
+    }
     if let Err(e) = run(cli, command.as_deref(), &mut ctx) {
+        // Ctrl-C/SIGINT asked the run to stop: cooperative cancellation
+        // unwound extraction and cleaned up staging files; report WinRAR's
+        // user-break code.
+        if ctx.interrupted() {
+            info!("User break");
+            info!();
+            progress::program_aborted();
+            process::exit(error::EXIT_USER_BREAK);
+        }
         if let Some((limit, current)) = e.disk_write_limit() {
             if !output::silent() {
                 conout::print_stderr(format_args!(
@@ -554,6 +568,7 @@ fn cmd_extract(
         max_unpacked_bytes: limits.max_unpacked_bytes,
         max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
         disk_write_limit: limits.disk_write_limit,
+        cancel: cli.cancel().cloned(),
         mark_web: ctx.motw.clone(),
         overwrite: args.overwrite.clone(),
         explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
@@ -729,6 +744,7 @@ fn cmd_test(
         &names,
         misc.skip_encrypted,
         crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?,
+        ctx.cancel(),
     )?;
     info!();
     if report.failed() == 0 {
@@ -769,6 +785,13 @@ fn cmd_print(
     archive_ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
     // The tolerant reader `open_reader` above never comes from a missing
     // volume (it refuses those outright), so there is no part to report.
-    archive_ops::print_members(&mut rar, &args.files, max_dict_size, None, limits)?;
+    archive_ops::print_members(
+        &mut rar,
+        &args.files,
+        max_dict_size,
+        None,
+        limits,
+        ctx.cancel(),
+    )?;
     ctx.finish_read()
 }

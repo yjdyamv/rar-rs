@@ -17,9 +17,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use rar_rs::{ArchiveReader, ErrorCode, ExtractOptions, OpenOptions, OverwriteChoice};
+use rar_rs::{ArchiveReader, CancelToken, ErrorCode, ExtractOptions, OpenOptions, OverwriteChoice};
 
 use rar_cli::cli::{error, secret};
 
@@ -297,6 +297,9 @@ fn run() -> u8 {
         print_help();
         return 0;
     }
+    let cancel = CancelToken::new();
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let _ = rar_cli::cli::signal::install(cancel.clone(), interrupted.clone());
 
     let self_path = match std::env::current_exe() {
         Ok(path) => path,
@@ -353,7 +356,7 @@ pass a real SFX archive created that way."
         } else {
             args.password.clone()
         };
-        match open(&self_path, initial, args.no_password) {
+        match open(&self_path, initial, args.no_password, &cancel) {
             Some(pair) => pair,
             None => return aborted(),
         }
@@ -380,7 +383,7 @@ pass a real SFX archive created that way."
                     if resolve_password(&error, &first, &mut password).is_none() {
                         return aborted();
                     }
-                    reader = match reopen(&self_path, &mut password, args.no_password) {
+                    reader = match reopen(&self_path, &mut password, args.no_password, &cancel) {
                         Some(reader) => reader,
                         None => return aborted(),
                     };
@@ -399,7 +402,8 @@ pass a real SFX archive created that way."
                 }
                 Overwrite::Ask => ExtractOptions::new()
                     .existing_files(rar_rs::ExistingFilePolicy::Ask(overwrite_prompt())),
-            };
+            }
+            .with_cancel(cancel.clone());
             loop {
                 match reader.extract_all_with(&args.destination, options.clone()) {
                     Ok(_) => break 0,
@@ -407,14 +411,21 @@ pass a real SFX archive created that way."
                         if resolve_password(&error, &first, &mut password).is_none() {
                             return aborted();
                         }
-                        reader = match reopen(&self_path, &mut password, args.no_password) {
+                        reader = match reopen(&self_path, &mut password, args.no_password, &cancel)
+                        {
                             Some(reader) => reader,
                             None => return aborted(),
                         };
                     }
                     // Answering `Q` (or closing stdin) at the overwrite prompt
                     // aborts, like the official module.
-                    Err(error) if error.code() == ErrorCode::Cancelled => return aborted(),
+                    Err(error) if error.code() == ErrorCode::Cancelled => {
+                        return if interrupted.load(Ordering::SeqCst) {
+                            error::EXIT_USER_BREAK as u8
+                        } else {
+                            aborted()
+                        };
+                    }
                     Err(error) => break report(&error),
                 }
             }
@@ -422,6 +433,9 @@ pass a real SFX archive created that way."
         Command::Help => 0,
     };
 
+    if interrupted.load(Ordering::SeqCst) {
+        return error::EXIT_USER_BREAK as u8;
+    }
     if code == 0 && matches!(args.command, Command::Extract | Command::Test) {
         println!();
         println!("All OK");
@@ -437,9 +451,10 @@ fn open(
     path: &Path,
     mut password: Option<String>,
     no_password: bool,
+    cancel: &CancelToken,
 ) -> Option<(Option<String>, ArchiveReader)> {
     loop {
-        match try_open(path, password.as_deref()) {
+        match try_open(path, password.as_deref(), cancel) {
             Ok(reader) => return Some((password, reader)),
             Err(error) if needs_password(error.code(), no_password) => {
                 resolve_password(&error, "archive", &mut password)?;
@@ -452,9 +467,14 @@ fn open(
     }
 }
 
-fn reopen(path: &Path, password: &mut Option<String>, no_password: bool) -> Option<ArchiveReader> {
+fn reopen(
+    path: &Path,
+    password: &mut Option<String>,
+    no_password: bool,
+    cancel: &CancelToken,
+) -> Option<ArchiveReader> {
     loop {
-        match try_open(path, password.as_deref()) {
+        match try_open(path, password.as_deref(), cancel) {
             Ok(reader) => return Some(reader),
             Err(error) if needs_password(error.code(), no_password) => {
                 resolve_password(&error, "archive", password)?;
@@ -467,8 +487,12 @@ fn reopen(path: &Path, password: &mut Option<String>, no_password: bool) -> Opti
     }
 }
 
-fn try_open(path: &Path, password: Option<&str>) -> Result<ArchiveReader, rar_rs::RarError> {
-    let mut options = OpenOptions::new();
+fn try_open(
+    path: &Path,
+    password: Option<&str>,
+    cancel: &CancelToken,
+) -> Result<ArchiveReader, rar_rs::RarError> {
+    let mut options = OpenOptions::new().with_cancel(cancel);
     if let Some(password) = password {
         options = options.password(password);
     }

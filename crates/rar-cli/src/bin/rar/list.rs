@@ -319,6 +319,7 @@ pub(crate) fn cmd_test(
         &names,
         misc.skip_encrypted,
         crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?,
+        ctx.cancel(),
     )?;
     guard.disarm();
     if !archive_ops::MULTI_ARCHIVE.load(std::sync::atomic::Ordering::Relaxed)

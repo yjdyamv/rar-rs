@@ -1,4 +1,4 @@
-//! Per-run CLI context: cancellation timeout and accumulated diagnostics.
+//! Per-run CLI context: cancellation, timeout and accumulated diagnostics.
 //!
 //! Output/progress/charset sessions remain process-level for now; the
 //! control-flow and exit-code state lives in this value and is passed down
@@ -13,27 +13,44 @@ use crate::cli::archive_ops::{ArchiveDiagnostics, OpenPurpose, OpenRequest, Open
 
 pub struct CliContext {
     pub diagnostics: ArchiveDiagnostics,
-    time_limit: Option<CancelToken>,
+    /// Shared cooperative-cancellation token used by `-limt`, Ctrl-C and
+    /// operations that support cancellation.
+    cancel: CancelToken,
+    /// Set only when the `-limt` timer fires.
+    timed_out: Arc<AtomicBool>,
+    /// Set only by the Ctrl-C/SIGINT handler.
+    interrupted: Arc<AtomicBool>,
 }
 
 impl CliContext {
     /// Create a run context, arming the `-limt<sec>` cancellation timer once.
     pub fn new(time_limit_seconds: Option<u64>) -> Self {
-        let time_limit = time_limit_seconds
-            .filter(|seconds| *seconds > 0)
-            .map(|seconds| {
-                let flag = Arc::new(AtomicBool::new(false));
-                let timer_flag = flag.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(seconds));
-                    timer_flag.store(true, Ordering::Relaxed);
-                });
-                CancelToken::from(flag)
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let cancel = CancelToken::from(cancel_flag.clone());
+        if let Some(seconds) = time_limit_seconds.filter(|seconds| *seconds > 0) {
+            let timer_cancel = cancel_flag;
+            let timer_timed_out = timed_out.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(seconds));
+                // Set the timeout marker before cancelling so a run that
+                // observes the cancellation also reports exit 15, not 255.
+                timer_timed_out.store(true, Ordering::SeqCst);
+                timer_cancel.store(true, Ordering::SeqCst);
             });
+        }
         Self {
             diagnostics: ArchiveDiagnostics::default(),
-            time_limit,
+            cancel,
+            timed_out,
+            interrupted,
         }
+    }
+
+    /// Install the process-wide Ctrl-C/SIGINT handler for this run.
+    pub fn install_interrupt_handler(&self) -> Result<(), String> {
+        crate::cli::signal::install(self.cancel.clone(), self.interrupted.clone())
     }
 
     /// Open an archive through the shared purpose policy and absorb its
@@ -47,7 +64,7 @@ impl CliContext {
         let mut opened = crate::cli::archive_ops::open_archive(&OpenRequest {
             path,
             password,
-            cancel: self.time_limit.as_ref(),
+            cancel: Some(&self.cancel),
             purpose,
         })?;
         self.diagnostics.absorb(opened.diagnostics);
@@ -55,43 +72,43 @@ impl CliContext {
         Ok(opened)
     }
 
-    /// The `-limt` cancellation token, when a deadline was requested.
+    /// The shared cancellation token. It is always present so Ctrl-C can
+    /// cancel every operation, even without a `-limt` deadline.
     #[allow(dead_code)] // unused by `unrar`, which rejects `-limt`
     pub fn cancel(&self) -> Option<&CancelToken> {
-        self.time_limit.as_ref()
+        Some(&self.cancel)
     }
 
     /// Whether the `-limt` deadline fired.
     #[allow(dead_code)] // unused by `unrar`, which rejects `-limt`
     pub fn timed_out(&self) -> bool {
-        self.time_limit
-            .as_ref()
-            .is_some_and(CancelToken::is_cancelled)
+        self.timed_out.load(Ordering::SeqCst)
     }
 
-    /// Create an archive with the context's timeout attached.
+    /// Whether Ctrl-C/SIGINT asked the current run to stop.
+    pub fn interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::SeqCst)
+    }
+
+    /// Create an archive with the context's cancellation token attached.
     #[allow(dead_code)] // unused by `unrar`, which never writes
     pub fn create_writer(
         &self,
         path: impl AsRef<std::path::Path>,
-        mut options: WriterOptions,
+        options: WriterOptions,
     ) -> rar_rs::RarResult<ArchiveWriter> {
-        if let Some(token) = &self.time_limit {
-            options = options.with_cancel(token.clone());
-        }
+        let options = options.with_cancel(self.cancel.clone());
         ArchiveWriter::create_with(path, options)
     }
 
-    /// Append to an archive with the context's timeout attached.
+    /// Append to an archive with the context's cancellation token attached.
     #[allow(dead_code)] // unused by `unrar`, which never writes
     pub fn append_writer(
         &self,
         path: impl AsRef<std::path::Path>,
-        mut options: AppendOptions,
+        options: AppendOptions,
     ) -> rar_rs::RarResult<ArchiveWriter> {
-        if let Some(token) = &self.time_limit {
-            options = options.with_cancel(token.clone());
-        }
+        let options = options.with_cancel(self.cancel.clone());
         ArchiveWriter::append_with(path, options)
     }
 
@@ -116,5 +133,18 @@ mod tests {
         let ctx = CliContext::new(Some(1));
         std::thread::sleep(std::time::Duration::from_millis(1200));
         assert!(ctx.timed_out(), "the -limt timer must set the flag");
+    }
+
+    /// The cancellation token exists even without `-limt`, and cancelling it
+    /// does not make the run look timed out.
+    #[test]
+    fn cancel_token_is_always_present_and_distinct_from_timeout() {
+        let ctx = CliContext::new(None);
+        let token = ctx.cancel().expect("cancel token is always installed");
+        assert!(!token.is_cancelled());
+        token.cancel();
+        assert!(token.is_cancelled());
+        assert!(!ctx.timed_out());
+        assert!(!ctx.interrupted());
     }
 }

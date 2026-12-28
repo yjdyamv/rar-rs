@@ -38,6 +38,7 @@ pub(crate) fn cmd_print(
         max_dict_size,
         missing_volume.as_deref(),
         limits,
+        ctx.cancel(),
     )?;
     ctx.finish_read()
 }
@@ -118,6 +119,7 @@ fn extract_archive(
         max_unpacked_bytes: limits.max_unpacked_bytes,
         max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
         disk_write_limit: limits.disk_write_limit,
+        cancel: ctx.cancel().cloned(),
         mark_web: parse::mark_web(misc.mark_web.as_deref())?,
         overwrite: args.overwrite.clone(),
         assume_yes,

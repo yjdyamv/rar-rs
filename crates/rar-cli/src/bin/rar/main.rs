@@ -104,11 +104,26 @@ fn main() {
     let log_errors = cli.misc.log_errors.clone();
     // `-limt<sec>` arms the timer before the command opens anything.
     let mut ctx = runtime::CliContext::new(cli.misc.time_limit);
+    if let Err(message) = ctx.install_interrupt_handler()
+        && !output::silent()
+    {
+        eprintln!("rar: {message}");
+    }
     if let Err(e) = run(cli, command.as_deref(), &mut ctx) {
         // A `-vp` answer cancelled the set: WinRAR exits 255 (or 12 after a
         // closed stdin) and prints nothing else.
         if let Some(code) = progress::volume_abort_code() {
             process::exit(code);
+        }
+        // Ctrl-C/SIGINT asked the run to stop: cooperative cancellation
+        // unwound extraction and cleaned up staging files; report WinRAR's
+        // user-break code. Check it before the `-limt` flag: a SIGINT during
+        // a timed run is still a user break.
+        if ctx.interrupted() {
+            info!("User break");
+            info!();
+            progress::program_aborted();
+            process::exit(error::EXIT_USER_BREAK);
         }
         // `-limt<sec>`: the timer fired, so this is WinRAR's exit 15 rather
         // than the error the cancelled operation happened to surface (the
