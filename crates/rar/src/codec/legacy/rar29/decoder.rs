@@ -654,6 +654,9 @@ impl Rar29Decoder {
         if first_byte & 0x20 != 0 {
             block_size = vm.read_encoded_u32()? as usize;
         }
+        if block_size > super::MAX_VM_FILTER_BLOCK_SIZE {
+            return Err(E::Bad("VM filter block exceeds the 128 KiB limit"));
+        }
 
         let mut regs = [0u32; 7];
         regs[3] = 0x3c000;

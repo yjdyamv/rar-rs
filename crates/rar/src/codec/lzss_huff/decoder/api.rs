@@ -74,7 +74,12 @@ pub fn decode_standalone_to_writer(
     writer: &mut dyn std::io::Write,
 ) -> RarResult<u64> {
     let dict_size = checked_dict_size(dict_size_log, dict_size_bytes)?;
-    let mut window = SlidingWindow::new(dict_size);
+    let mut window = SlidingWindow::try_new(dict_size).ok_or_else(|| {
+        RarError::limit_exceeded(
+            u64::try_from(dict_size).unwrap_or(u64::MAX),
+            format!("cannot allocate {dict_size}-byte decoder dictionary window"),
+        )
+    })?;
     let mut symbols = SymbolState::default();
     run_engine(
         data,
@@ -127,6 +132,15 @@ pub(super) fn checked_dict_size(
             (128u64 * 1024) << dict_size_log
         }
     };
+    if bytes > crate::options::MAX_RAR7_DICTIONARY_BYTES {
+        return Err(RarError::limit_exceeded(
+            crate::options::MAX_RAR7_DICTIONARY_BYTES,
+            format!(
+                "dictionary size {bytes} exceeds the supported maximum {} bytes",
+                crate::options::MAX_RAR7_DICTIONARY_BYTES
+            ),
+        ));
+    }
     let bytes_usize = usize::try_from(bytes).map_err(|_| {
         RarError::format(format!(
             "dictionary size {bytes} overflows host address space"
@@ -169,7 +183,9 @@ fn run_engine(
         match symbol {
             Symbol::Literal(byte) => {
                 window.put_byte(byte);
-                written += 1;
+                written = written
+                    .checked_add(1)
+                    .ok_or_else(|| RarError::format("decoded output position overflow"))?;
             }
             Symbol::Match { dist, len, .. } => {
                 // Reject distances no real encoder can emit: zero (a match
@@ -188,7 +204,9 @@ fn run_engine(
                 let len = usize::try_from(len)
                     .map_err(|_| RarError::format("match length overflows usize"))?;
                 window.copy_match(dist, len);
-                written += len as u64;
+                written = written
+                    .checked_add(len as u64)
+                    .ok_or_else(|| RarError::format("decoded output position overflow"))?;
             }
             Symbol::Filter(filter) => pending_filters.push(*filter),
         }
@@ -275,7 +293,10 @@ impl<'a> OutputSink<'a> {
         }
         let length = usize::try_from(to - from)
             .map_err(|_| RarError::format("filtered region too large"))?;
-        if self.staging_len() as u64 + length as u64 > MAX_STREAMING_FILTER_BUFFER {
+        let staged = (self.staging_len() as u64)
+            .checked_add(length as u64)
+            .ok_or_else(|| RarError::format("filtered region too large"))?;
+        if staged > MAX_STREAMING_FILTER_BUFFER {
             return Err(RarError::format(format!(
                 "filtered output region exceeds streaming buffer limit {}",
                 MAX_STREAMING_FILTER_BUFFER
@@ -287,34 +308,53 @@ impl<'a> OutputSink<'a> {
 
     fn apply_complete_filters(&mut self, pending: &mut [PendingFilter]) -> RarResult<()> {
         for filt in pending.iter_mut().filter(|f| !f.applied) {
-            let staging_end = self.staging_start + (self.staging_len() as u64);
-            if staging_end < filt.block_start + filt.block_length {
+            let staging_end = self
+                .staging_start
+                .checked_add(self.staging_len() as u64)
+                .ok_or_else(|| RarError::format("filtered output position overflow"))?;
+            let filter_end = filt
+                .block_start
+                .checked_add(filt.block_length)
+                .ok_or_else(|| RarError::format("filter region overflow"))?;
+            if staging_end < filter_end {
                 continue; // region not fully produced yet
             }
-            let start_off = usize::try_from(filt.block_start - self.staging_start)
+            let start_off = filt
+                .block_start
+                .checked_sub(self.staging_start)
+                .ok_or_else(|| RarError::format("filter region precedes staging buffer"))?;
+            let start_off = usize::try_from(start_off)
                 .map_err(|_| RarError::format("filter start overflows usize"))?;
             let end_off = start_off
-                + usize::try_from(filt.block_length)
-                    .map_err(|_| RarError::format("filter length overflows usize"))?;
+                .checked_add(
+                    usize::try_from(filt.block_length)
+                        .map_err(|_| RarError::format("filter length overflows usize"))?,
+                )
+                .ok_or_else(|| RarError::format("filter region overflows usize"))?;
             // `consumed` bytes were already written out but not yet
             // compacted, so the staging slot for `staging_start` is at
             // index `consumed`, not 0.
             let base = self.consumed;
-            if base + end_off > self.staging.len() {
+            let start_index = base
+                .checked_add(start_off)
+                .ok_or_else(|| RarError::format("filter region overflows staging"))?;
+            let end_index = base
+                .checked_add(end_off)
+                .ok_or_else(|| RarError::format("filter region overflows staging"))?;
+            if end_index > self.staging.len() {
                 return Err(RarError::format("filter region out of staging bounds"));
             }
-            let region = &mut self.staging[base + start_off..base + end_off];
+            let region = &mut self.staging[start_index..end_index];
             // The E8/ARM inverse transforms read a file-relative position
             // (WinRAR's `WrittenFileSize` is per-file), while `block_start`
             // is stream-absolute for solid chains — subtract the member
             // start to get the member-relative offset. `staging_start`
             // advances as data drains, so it is not a valid base here.
-            apply_filter_decode_in_place(
-                filt.filter_type,
-                region,
-                filt.channels,
-                filt.block_start - self.member_start,
-            )?;
+            let member_offset = filt
+                .block_start
+                .checked_sub(self.member_start)
+                .ok_or_else(|| RarError::format("filter precedes member start"))?;
+            apply_filter_decode_in_place(filt.filter_type, region, filt.channels, member_offset)?;
             filt.applied = true;
         }
         Ok(())
@@ -328,17 +368,30 @@ impl<'a> OutputSink<'a> {
             .min()
             .unwrap_or(written);
         let drain_to = earliest_filter.min(written);
-        let n = usize::try_from(drain_to - self.staging_start)
+        let drain_delta = drain_to
+            .checked_sub(self.staging_start)
+            .ok_or_else(|| RarError::format("drain precedes staging buffer"))?;
+        let n = usize::try_from(drain_delta)
             .map_err(|_| RarError::format("drain range overflows usize"))?;
         if n > self.staging_len() {
             return Err(RarError::format("internal drain beyond staging"));
         }
         if n > 0 {
+            let end = self
+                .consumed
+                .checked_add(n)
+                .ok_or_else(|| RarError::format("drain range overflows staging"))?;
+            if end > self.staging.len() {
+                return Err(RarError::format("internal drain beyond staging"));
+            }
             self.writer
-                .write_all(&self.staging[self.consumed..self.consumed + n])
+                .write_all(&self.staging[self.consumed..end])
                 .map_err(|e| RarError::Format(e.to_string()))?;
-            self.consumed += n;
-            self.staging_start += n as u64;
+            self.consumed = end;
+            self.staging_start = self
+                .staging_start
+                .checked_add(n as u64)
+                .ok_or_else(|| RarError::format("drain position overflow"))?;
             if self.consumed > 1024 * 1024 || self.consumed == self.staging.len() {
                 self.staging.drain(..self.consumed);
                 self.consumed = 0;

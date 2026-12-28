@@ -516,14 +516,23 @@ impl Rar15Decoder {
         pos_tab: &[u16],
     ) -> u32 {
         let num = num & 0xfff0;
+        // Walk the thresholds with an explicit slice bound rather than relying
+        // on the trailing 0xffff sentinel staying in every table. A malformed
+        // stream must never index past `dec_tab` or `pos_tab`.
         let mut i = 0usize;
-        while dec_tab[i] as u32 <= num {
+        while i < dec_tab.len() && dec_tab[i] as u32 <= num {
             start_pos += 1;
             i += 1;
         }
-        self.bits.add_bits(start_pos as usize);
-        ((num - if i > 0 { dec_tab[i - 1] as u32 } else { 0 }) >> (16 - start_pos))
-            + pos_tab[start_pos as usize] as u32
+        let pos_index = (start_pos as usize).min(pos_tab.len().saturating_sub(1));
+        self.bits.add_bits(start_pos.min(16) as usize);
+        let prev = if i > 0 {
+            dec_tab.get(i - 1).copied().unwrap_or(0) as u32
+        } else {
+            0
+        };
+        let shift = 16u32.saturating_sub(start_pos);
+        (num.wrapping_sub(prev) >> shift) + pos_tab.get(pos_index).copied().unwrap_or(0) as u32
     }
 
     fn copy_string(

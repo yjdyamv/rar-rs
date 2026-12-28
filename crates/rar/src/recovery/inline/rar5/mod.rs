@@ -44,6 +44,12 @@ const KIB: u64 = 1024;
 /// per-chunk headers: `group_count + blocks * header_size`.
 const RAR5_RECOVERY_BLOCK_PAYLOAD_SIZE: u64 = 64 * KIB;
 const RAR5_RECOVERY_CHUNK_FIXED_HEADER_SIZE: u64 = 0x48;
+/// Upper bound on the on-disk size of one `{RB}` chunk. Current records split
+/// a shard into 64 KiB payload blocks, so a chunk stays below ~1 MiB even with
+/// the largest valid header; this leaves generous room for the legacy
+/// whole-shard layout while stopping a hostile `total_size` field from making
+/// the scanner allocate gigabytes.
+const MAX_INLINE_RECOVERY_CHUNK_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The process-wide GF(2^16) field tables (256 KiB, built once).
 pub fn shared_gf16() -> &'static Gf16 {

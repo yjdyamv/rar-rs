@@ -128,6 +128,9 @@ fn read_code_lengths(
 // ── Length/Distance Decoding ───────────────────────────────────────────────
 
 pub(super) fn decode_length(slot: usize, reader: &mut BitReader) -> Result<u32, &'static str> {
+    if slot >= HUFF_RC {
+        return Err("invalid length slot");
+    }
     if slot < 8 {
         Ok(2 + slot as u32)
     } else {
@@ -135,7 +138,7 @@ pub(super) fn decode_length(slot: usize, reader: &mut BitReader) -> Result<u32, 
         let base = 2 + ((4 | (slot & 3)) << lbits) as u32;
         if lbits > 0 {
             let extra = reader.read_bits(lbits)?;
-            Ok(base + extra)
+            base.checked_add(extra).ok_or("length overflow")
         } else {
             Ok(base)
         }
@@ -149,6 +152,9 @@ pub(super) fn decode_distance(
 ) -> Result<u64, &'static str> {
     // RAR7's extended table (80 codes) reaches dist slots up to 79, i.e.
     // DBits up to 38 and distances beyond 4 GB — hence u64 arithmetic.
+    if dist_slot >= HUFF_DCX {
+        return Err("invalid distance slot");
+    }
     if dist_slot < 4 {
         Ok(1 + dist_slot as u64)
     } else {
@@ -201,7 +207,9 @@ pub(super) fn dist_cache_touch(cache: &mut [u64; DIST_CACHE_SIZE], idx: usize) -
 // ── Filter Parsing ─────────────────────────────────────────────────────────
 
 pub(super) fn parse_filter(reader: &mut BitReader, write_pos: u64) -> RarResult<PendingFilter> {
-    let block_start = write_pos + parse_filter_data(reader)? as u64;
+    let block_start = write_pos
+        .checked_add(parse_filter_data(reader)? as u64)
+        .ok_or_else(|| RarError::format("filter position overflow"))?;
     let block_length = parse_filter_data(reader)? as u64;
     let filter_type = reader
         .read_bits(3)

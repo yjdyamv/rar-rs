@@ -11,7 +11,7 @@ use std::io::{self, Read, Seek};
 use super::repair::{
     InlineRecoveryChunk, parse_inline_recovery_chunk, repair_inline_recovery_prefix_shards,
 };
-use super::{Error, Result, check_cancel};
+use super::{Error, MAX_INLINE_RECOVERY_CHUNK_BYTES, Result, check_cancel};
 
 /// Streaming repair of a damaged RAR5 archive: scan `src` for the
 /// inline recovery chunks, hold only the recovery data in memory, and
@@ -244,7 +244,7 @@ enum ChunkProbe {
 }
 
 fn try_parse_chunk_at(src: &mut File, file_size: u64, abs: u64) -> Result<ChunkProbe> {
-    if abs + 0x48 > file_size {
+    if abs.checked_add(0x48).is_none_or(|end| end > file_size) {
         return Ok(ChunkProbe::Invalid);
     }
     src.seek(io::SeekFrom::Start(abs)).map_err(io_err)?;
@@ -258,11 +258,15 @@ fn try_parse_chunk_at(src: &mut File, file_size: u64, abs: u64) -> Result<ChunkP
     if header_size < 0x48 || total_size < header_size {
         return Ok(ChunkProbe::Invalid);
     }
+    if total_size > MAX_INLINE_RECOVERY_CHUNK_BYTES {
+        return Ok(ChunkProbe::Invalid);
+    }
     if abs.saturating_add(total_size) > file_size {
         return Ok(ChunkProbe::Truncated);
     }
+    let total_size_usize = usize::try_from(total_size).map_err(|_| Error::PlanOverflow)?;
     src.seek(io::SeekFrom::Start(abs)).map_err(io_err)?;
-    let mut raw = vec![0u8; total_size as usize];
+    let mut raw = vec![0u8; total_size_usize];
     src.read_exact(&mut raw).map_err(io_err)?;
     match parse_inline_recovery_chunk(&raw) {
         Ok(chunk) => Ok(ChunkProbe::Parsed(abs, chunk, raw)),

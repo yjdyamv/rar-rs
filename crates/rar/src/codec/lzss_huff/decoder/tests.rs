@@ -36,6 +36,39 @@ fn checked_dict_size_accepts_range_and_rejects_larger() {
     }
 }
 
+/// RAR7 dictionary sizes above the format's 126 GiB ceiling must be rejected
+/// before any window allocation, and a failed allocation must surface as an
+/// error rather than aborting.
+#[test]
+fn checked_dict_size_rejects_above_rar7_maximum() {
+    let max = crate::options::MAX_RAR7_DICTIONARY_BYTES;
+    let err = checked_dict_size(0, Some(max + 1)).unwrap_err();
+    assert!(matches!(err, RarError::LimitExceeded { .. }), "got {err}");
+    if cfg!(target_pointer_width = "64") {
+        // The ceiling itself is accepted and rounded up to a power of two.
+        assert_eq!(
+            checked_dict_size(0, Some(max)).unwrap() as u64,
+            128u64 * 1024 * 1024 * 1024
+        );
+    }
+}
+
+/// Public constructors must reject zero/non-power-of-two sizes explicitly
+/// instead of producing a window whose `unsafe` put_byte writes out of bounds.
+#[test]
+fn decoder_state_rejects_invalid_window_size() {
+    assert!(DecoderState::try_new(0).is_err());
+    assert!(DecoderState::try_new(3).is_err());
+    assert!(DecoderState::try_new(128 * 1024).is_ok());
+    assert!(std::panic::catch_unwind(|| DecoderState::new(0)).is_err());
+    assert!(std::panic::catch_unwind(|| DecoderState::new(3)).is_err());
+
+    let mut state = DecoderState::new(128 * 1024);
+    assert!(state.try_grow_window(0).is_err());
+    assert!(state.try_grow_window(3).is_err());
+    assert!(std::panic::catch_unwind(move || state.grow_window(0)).is_err());
+}
+
 /// Fuzz regression: block flags with the reserved bit 5 set previously
 /// produced a byte_count of 8, overflowing the u32 block-size shift in
 /// debug builds. The block size field is 2 bits (1-4 bytes); reserved

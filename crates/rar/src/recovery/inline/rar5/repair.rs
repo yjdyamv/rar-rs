@@ -7,8 +7,9 @@
 use super::gf16::{apply_inverse_matrix, invert_linear_system_matrix, read_u32, read_u64};
 use super::plan::{InlineRecoveryPlan, split_prefix_shard_ranges, split_prefix_shards};
 use super::{
-    Error, RAR5_RECOVERY_BLOCK_PAYLOAD_SIZE, RAR5_RECOVERY_CHUNK_FIXED_HEADER_SIZE, Result,
-    check_cancel, crc64_rar_state, crc64_xz, make_encoder_matrix, shared_gf16,
+    Error, MAX_INLINE_RECOVERY_CHUNK_BYTES, RAR5_RECOVERY_BLOCK_PAYLOAD_SIZE,
+    RAR5_RECOVERY_CHUNK_FIXED_HEADER_SIZE, Result, check_cancel, crc64_rar_state, crc64_xz,
+    make_encoder_matrix, shared_gf16,
 };
 use crate::format::rar5::headers::MAX_HEADER_SIZE;
 use crate::format::rar5::{
@@ -203,46 +204,47 @@ fn parse_file_data_blocks(prefix: &[u8]) -> Result<Vec<(usize, usize)>> {
         return Ok(blocks);
     }
     let mut pos = 8usize;
-    while pos + 4 < prefix.len() {
+    while pos.checked_add(4).is_some_and(|next| next < prefix.len()) {
+        let crc_pos = pos.checked_add(4).ok_or(Error::PlanOverflow)?;
         let (header_size, size_bytes) =
-            crate::vint::decode_from_slice(prefix, pos + 4).map_err(|_| Error::BadRecoveryChunk)?;
+            crate::vint::decode_from_slice(prefix, crc_pos).map_err(|_| Error::BadRecoveryChunk)?;
         if header_size == 0 || header_size > MAX_HEADER_SIZE {
             break;
         }
-        let body = pos + 4 + size_bytes;
-        let block_end = body
-            .checked_add(header_size as usize)
-            .ok_or(Error::PlanOverflow)?;
+        let header_size = usize::try_from(header_size).map_err(|_| Error::PlanOverflow)?;
+        let body = crc_pos.checked_add(size_bytes).ok_or(Error::PlanOverflow)?;
+        let block_end = body.checked_add(header_size).ok_or(Error::PlanOverflow)?;
         if block_end > prefix.len() {
             break;
         }
         let (block_type, t) =
             crate::vint::decode_from_slice(prefix, body).map_err(|_| Error::BadRecoveryChunk)?;
-        let (flags, f) = crate::vint::decode_from_slice(prefix, body + t)
+        let flags_pos = body.checked_add(t).ok_or(Error::PlanOverflow)?;
+        let (flags, f) = crate::vint::decode_from_slice(prefix, flags_pos)
             .map_err(|_| Error::BadRecoveryChunk)?;
-        let mut p = body + t + f;
+        let mut p = flags_pos.checked_add(f).ok_or(Error::PlanOverflow)?;
         if flags & BLOCK_FLAG_EXTRA_DATA != 0 {
             let (_, n) =
                 crate::vint::decode_from_slice(prefix, p).map_err(|_| Error::BadRecoveryChunk)?;
-            p += n;
+            p = p.checked_add(n).ok_or(Error::PlanOverflow)?;
         }
-        let mut data_size = 0u64;
+        let mut data_size = 0usize;
         if flags & BLOCK_FLAG_DATA_AREA != 0 {
             let (v, _n) =
                 crate::vint::decode_from_slice(prefix, p).map_err(|_| Error::BadRecoveryChunk)?;
-            data_size = v;
+            data_size = usize::try_from(v).map_err(|_| Error::PlanOverflow)?;
         }
         if block_type == BLOCK_TYPE_FILE_HEADER {
             let data_start = block_end;
             let data_end = data_start
-                .checked_add(data_size as usize)
+                .checked_add(data_size)
                 .ok_or(Error::PlanOverflow)?;
             if data_end <= prefix.len() {
                 blocks.push((data_start, data_end));
             }
         }
         let next = block_end
-            .checked_add(data_size as usize)
+            .checked_add(data_size)
             .ok_or(Error::PlanOverflow)?;
         if next <= pos {
             break;
@@ -679,6 +681,9 @@ pub(super) fn parse_inline_recovery_chunk(input: &[u8]) -> Result<InlineRecovery
     let total_size = read_u32(input, 0x0c)? as u64;
     let header_size = read_u32(input, 0x10)? as u64;
     if header_size < RAR5_RECOVERY_CHUNK_FIXED_HEADER_SIZE || header_size > total_size {
+        return Err(Error::BadRecoveryChunk);
+    }
+    if total_size > MAX_INLINE_RECOVERY_CHUNK_BYTES {
         return Err(Error::BadRecoveryChunk);
     }
     let total_size_usize = usize::try_from(total_size).map_err(|_| Error::PlanOverflow)?;

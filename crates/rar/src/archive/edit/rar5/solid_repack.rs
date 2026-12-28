@@ -34,7 +34,7 @@ impl SolidChainState {
     /// count, rounded up to a power of two and capped by `-mdx`).
     pub(crate) fn start(window: usize) -> RarResult<Self> {
         Ok(Self {
-            dec: DecoderState::new(window),
+            dec: DecoderState::try_new(window)?,
             enc: EncoderState::default(),
             enc_active: false,
         })
@@ -52,7 +52,7 @@ impl SolidChainState {
             &crate::options::DecodeSpec::default(),
         )?;
         if window > self.dec.window_capacity() {
-            self.dec.grow_window(window);
+            self.dec.try_grow_window(window)?;
         }
         Ok(())
     }

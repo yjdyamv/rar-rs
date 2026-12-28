@@ -36,6 +36,33 @@ pub(crate) type Result<T> = std::result::Result<T, Error>;
 const MAX_FREQ: u32 = 124;
 const MIN_MODEL_CONTEXTS: usize = 1;
 
+/// Independent ceiling on the estimated live heap of one PPMd model.
+///
+/// The reference allocator bounds the model by its declared dictionary
+/// (the simulated pool), but the Rust representation needs a `Vec<State>`
+/// per context and a `Vec<Context>` header array — roughly 80–100 bytes per
+/// binary context against 12 simulated dictionary bytes. A crafted header
+/// can therefore declare a 256 MiB dictionary and grow the real heap into
+/// the gigabytes. This cap is checked against the accounted Rust
+/// allocations and turns the overrun into a clean data error instead of
+/// letting the process exhaust memory. The 256 MiB budget still leaves
+/// ample room for ordinary archives (whose dictionaries are far below the
+/// 256 MiB header maximum and whose models are mostly text, not millions of
+/// distinct contexts).
+const MAX_PPMD_MODEL_HEAP_BYTES: usize = 256 * 1024 * 1024;
+
+/// Per-`Vec<State>` allocator overhead. Even a one-state context is a heap
+/// allocation (minimum malloc chunk + bookkeeping).
+const STATES_ALLOC_OVERHEAD: usize = 32;
+
+fn states_allocation_bytes(capacity: usize) -> usize {
+    if capacity == 0 {
+        0
+    } else {
+        STATES_ALLOC_OVERHEAD + capacity.saturating_mul(std::mem::size_of::<State>())
+    }
+}
+
 // PPMd-H suballocator parameters, per the format-level spec at
 // rar-research/doc/PPMD_ALGORITHM_SPECIFICATION.md §4.
 const ALLOC_UNIT_BYTES: usize = 12;
@@ -471,6 +498,10 @@ pub struct PpmdDecoder {
     range: RangeDecoder,
     allocated: bool,
     max_contexts: usize,
+    /// Estimated live Rust heap owned by `contexts`/their state vectors.
+    heap_bytes: usize,
+    /// Limit checked against `heap_bytes` (field so tests can lower it).
+    heap_limit: usize,
     suballoc: Suballocator,
     /// Counting probes, reported by `finish_keeping_model` under
     /// `RAR_RS_MTTIME`. They separate algorithmic work (how many states get
@@ -591,6 +622,8 @@ impl PpmdDecoder {
             range: RangeDecoder::new(),
             allocated: false,
             max_contexts: MIN_MODEL_CONTEXTS,
+            heap_bytes: 0,
+            heap_limit: MAX_PPMD_MODEL_HEAP_BYTES,
             suballoc: Suballocator::default(),
             probes: 0,
             escapes: 0,
@@ -933,6 +966,12 @@ impl PpmdDecoder {
 
     fn init_model(&mut self, max_order: usize) {
         self.contexts.clear();
+        // `clear` drops every Context (and its state Vec) but keeps the
+        // outer Vec allocation; account that retained capacity.
+        self.heap_bytes = self
+            .contexts
+            .capacity()
+            .saturating_mul(std::mem::size_of::<Context>());
         self.text.clear();
         // Spec §5.2 RestartModel: clear free lists, reserve root context
         // (1 unit from Hi) + its 256-state array (128 units from Lo).
@@ -960,13 +999,15 @@ impl PpmdDecoder {
         self.run_length = self.init_rl;
         self.prev_success = 0;
 
-        let states = (0..=255)
+        let states: Vec<State> = (0..=255)
             .map(|symbol| State {
                 symbol,
                 freq: 1,
                 successor: Successor::None,
             })
             .collect();
+        let states_capacity = states.capacity();
+        let old_context_capacity = self.contexts.capacity();
         self.contexts.push(Context {
             states,
             summ_freq: 257,
@@ -974,6 +1015,15 @@ impl PpmdDecoder {
             header_offset,
             array_offset,
         });
+        let grown = self
+            .contexts
+            .capacity()
+            .saturating_sub(old_context_capacity)
+            .saturating_mul(std::mem::size_of::<Context>());
+        self.heap_bytes = self
+            .heap_bytes
+            .saturating_add(grown)
+            .saturating_add(states_allocation_bytes(states_capacity));
         self.min_context = 0;
         self.max_context = 0;
         self.found_state = StateRef {
@@ -1084,7 +1134,7 @@ impl PpmdDecoder {
         self.contexts[fs.context].summ_freq = self.contexts[fs.context].summ_freq.wrapping_add(4);
         self.state_mut(fs)?.freq = (freq + 4) as u8;
         if freq + 4 > MAX_FREQ {
-            self.rescale();
+            self.rescale()?;
         }
         self.next_context()
     }
@@ -1103,7 +1153,7 @@ impl PpmdDecoder {
                 .swap(fs.index, fs.index - 1);
             self.found_state.index -= 1;
             if freq > MAX_FREQ {
-                self.rescale();
+                self.rescale()?;
             }
         }
         self.next_context()
@@ -1116,7 +1166,7 @@ impl PpmdDecoder {
         self.contexts[fs.context].summ_freq = self.contexts[fs.context].summ_freq.wrapping_add(4);
         self.state_mut(fs)?.freq = freq as u8;
         if freq > MAX_FREQ {
-            self.rescale();
+            self.rescale()?;
         }
         self.update_model()
     }
@@ -1173,7 +1223,7 @@ impl PpmdDecoder {
         }
 
         if self.order_fall == 0 {
-            let Some(context) = self.create_successors() else {
+            let Some(context) = self.create_successors()? else {
                 self.init_model(self.max_order);
                 return Ok(());
             };
@@ -1197,7 +1247,7 @@ impl PpmdDecoder {
         let mut min_successor = fs.successor;
         if min_successor != Successor::None {
             if matches!(min_successor, Successor::Raw(_)) {
-                let Some(context) = self.create_successors() else {
+                let Some(context) = self.create_successors()? else {
                     self.init_model(self.max_order);
                     return Ok(());
                 };
@@ -1272,6 +1322,7 @@ impl PpmdDecoder {
                 self.init_model(self.max_order);
                 return Ok(());
             }
+            let old_capacity = self.contexts[c].states.capacity();
             self.contexts[c].states.push(State {
                 symbol: found_symbol,
                 freq: cf as u8,
@@ -1281,6 +1332,10 @@ impl PpmdDecoder {
                     max_successor
                 },
             });
+            let new_capacity = self.contexts[c].states.capacity();
+            if new_capacity != old_capacity {
+                self.account_state_vec_resize(old_capacity, new_capacity)?;
+            }
             self.contexts[c].summ_freq = u16::try_from(sum)
                 .map_err(|_| Error::InvalidData("RAR PPMd model frequency overflows"))?;
             c = self.contexts[c].suffix.unwrap_or(mc);
@@ -1288,11 +1343,13 @@ impl PpmdDecoder {
         Ok(())
     }
 
-    fn create_successors(&mut self) -> Option<usize> {
-        let up_branch = match self.state(self.found_state).ok()?.successor {
+    fn create_successors(&mut self) -> Result<Option<usize>> {
+        let up_branch = match self.state(self.found_state)?.successor {
             Successor::Raw(pos) => pos,
-            Successor::Context(context) if self.order_fall == 0 => return Some(context as usize),
-            _ => return None,
+            Successor::Context(context) if self.order_fall == 0 => {
+                return Ok(Some(context as usize));
+            }
+            _ => return Ok(None),
         };
         let mut c = self.min_context;
         let mut ps = Vec::new();
@@ -1301,37 +1358,45 @@ impl PpmdDecoder {
         }
         while let Some(suffix) = self.contexts[c].suffix {
             c = suffix;
-            let found_symbol = self.state(self.found_state).ok()?.symbol;
-            let index = self.contexts[c]
+            let found_symbol = self.state(self.found_state)?.symbol;
+            let Some(index) = self.contexts[c]
                 .states
                 .iter()
-                .position(|state| state.symbol == found_symbol)?;
+                .position(|state| state.symbol == found_symbol)
+            else {
+                return Ok(None);
+            };
             let successor = self.contexts[c].states[index].successor;
             if successor != Successor::Raw(up_branch) {
                 if let Successor::Context(context) = successor {
                     c = context as usize;
                     if ps.is_empty() {
-                        return Some(c);
+                        return Ok(Some(c));
                     }
                     break;
                 }
-                return None;
+                return Ok(None);
             }
             ps.push(StateRef { context: c, index });
         }
         if ps.is_empty() {
-            return Some(c);
+            return Ok(Some(c));
         }
 
-        let new_sym = *self.text.get(up_branch as usize)?;
+        let Some(&new_sym) = self.text.get(up_branch as usize) else {
+            return Ok(None);
+        };
         let up_successor = Successor::Raw(up_branch + 1);
         let new_freq = if self.contexts[c].states.len() == 1 {
             self.contexts[c].states[0].freq
         } else {
-            let state = self.contexts[c]
+            let Some(state) = self.contexts[c]
                 .states
                 .iter()
-                .find(|state| state.symbol == new_sym)?;
+                .find(|state| state.symbol == new_sym)
+            else {
+                return Ok(None);
+            };
             let cf = state.freq as u32 - 1;
             let s0 = self.contexts[c].summ_freq as u32 - self.contexts[c].states.len() as u32 - cf;
             (1 + if 2 * cf <= s0 {
@@ -1342,7 +1407,7 @@ impl PpmdDecoder {
         };
 
         while let Some(state_ref) = ps.pop() {
-            let context = self.push_context(Context {
+            let Some(context) = self.push_context(Context {
                 states: vec![State {
                     symbol: new_sym,
                     freq: new_freq,
@@ -1352,29 +1417,42 @@ impl PpmdDecoder {
                 suffix: Some(c),
                 header_offset: NULL_OFFSET,
                 array_offset: NULL_OFFSET,
-            })?;
-            self.state_mut(state_ref).ok()?.successor = Successor::Context(context as u32);
+            })?
+            else {
+                return Ok(None);
+            };
+            self.state_mut(state_ref)?.successor = Successor::Context(context as u32);
             c = context;
         }
-        Some(c)
+        Ok(Some(c))
     }
 
-    fn push_context(&mut self, mut context: Context) -> Option<usize> {
+    fn push_context(&mut self, mut context: Context) -> Result<Option<usize>> {
         if self.contexts.len() >= self.max_contexts {
-            return None;
+            return Ok(None);
+        }
+        let states_capacity = context.states.capacity();
+        let projected = self
+            .heap_bytes
+            .saturating_add(std::mem::size_of::<Context>())
+            .saturating_add(states_allocation_bytes(states_capacity));
+        if projected > self.heap_limit {
+            return Err(Error::InvalidData("RAR PPMd model memory limit exceeded"));
         }
         // 1 unit for the context header (Hi side); binary contexts (1 state)
         // carry their state inline, multi-state contexts also need a state
         // array (Lo side).
         let text_len = self.text.len();
-        let header_offset = self.suballoc.alloc(1, AllocSide::Hi, text_len)?;
+        let Some(header_offset) = self.suballoc.alloc(1, AllocSide::Hi, text_len) else {
+            return Ok(None);
+        };
         let array_units = Self::state_array_units(context.states.len());
         let array_offset = if array_units > 0 {
             match self.suballoc.alloc(array_units, AllocSide::Lo, text_len) {
                 Some(off) => off,
                 None => {
                     self.suballoc.free(header_offset, 1);
-                    return None;
+                    return Ok(None);
                 }
             }
         } else {
@@ -1383,8 +1461,21 @@ impl PpmdDecoder {
         context.header_offset = header_offset;
         context.array_offset = array_offset;
         let index = self.contexts.len();
+        let old_context_capacity = self.contexts.capacity();
         self.contexts.push(context);
-        Some(index)
+        let grown = self
+            .contexts
+            .capacity()
+            .saturating_sub(old_context_capacity)
+            .saturating_mul(std::mem::size_of::<Context>());
+        self.heap_bytes = self
+            .heap_bytes
+            .saturating_add(grown)
+            .saturating_add(states_allocation_bytes(states_capacity));
+        if self.heap_bytes > self.heap_limit {
+            return Err(Error::InvalidData("RAR PPMd model memory limit exceeded"));
+        }
+        Ok(Some(index))
     }
 
     // Grow a context's state array from its current size → `new_n` states.
@@ -1469,9 +1560,10 @@ impl PpmdDecoder {
         }
     }
 
-    fn rescale(&mut self) {
+    fn rescale(&mut self) -> Result<()> {
         let ctx = self.min_context;
         let original_state_count = self.contexts[ctx].states.len();
+        let old_capacity = self.contexts[ctx].states.capacity();
         let mut states = self.contexts[ctx].states.clone();
         let found = self.found_state.index;
         if found != 0 {
@@ -1509,13 +1601,31 @@ impl PpmdDecoder {
             states[0].freq = freq as u8;
             self.shrink_state_array(ctx, original_state_count, 1);
             self.contexts[ctx].states = states;
+            let new_capacity = self.contexts[ctx].states.capacity();
+            self.account_state_vec_resize(old_capacity, new_capacity)?;
             self.found_state.index = 0;
-            return;
+            return Ok(());
         }
         self.contexts[ctx].summ_freq = (sum_freq + esc_freq - (esc_freq >> 1)) as u16;
         self.shrink_state_array(ctx, original_state_count, states.len());
         self.contexts[ctx].states = states;
+        let new_capacity = self.contexts[ctx].states.capacity();
+        self.account_state_vec_resize(old_capacity, new_capacity)?;
         self.found_state.index = 0;
+        Ok(())
+    }
+
+    fn account_state_vec_resize(&mut self, old_capacity: usize, new_capacity: usize) -> Result<()> {
+        let old_bytes = states_allocation_bytes(old_capacity);
+        let new_bytes = states_allocation_bytes(new_capacity);
+        self.heap_bytes = self
+            .heap_bytes
+            .saturating_sub(old_bytes)
+            .saturating_add(new_bytes);
+        if self.heap_bytes > self.heap_limit {
+            return Err(Error::InvalidData("RAR PPMd model memory limit exceeded"));
+        }
+        Ok(())
     }
 
     fn state(&self, state: StateRef) -> Result<State> {
@@ -2077,6 +2187,30 @@ mod tests {
         payload.truncate(24 * 1024);
         let decoded = decode_fresh(&encode_all(&payload)).unwrap();
         assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn model_heap_cap_rejects_context_growth_with_a_data_error() {
+        let mut decoder = PpmdDecoder::new();
+        decoder.reset_model(4, 1);
+        decoder.heap_limit = decoder.heap_bytes + 64;
+        let err = decoder
+            .push_context(Context {
+                states: vec![State {
+                    symbol: b'a',
+                    freq: 1,
+                    successor: Successor::None,
+                }],
+                summ_freq: 0,
+                suffix: Some(0),
+                header_offset: NULL_OFFSET,
+                array_offset: NULL_OFFSET,
+            })
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            Error::InvalidData("RAR PPMd model memory limit exceeded")
+        ));
     }
 
     #[test]

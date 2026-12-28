@@ -1,5 +1,26 @@
 //! RAR5 sliding window shared by the modern decoder and encoder.
 
+use std::alloc::{Layout, alloc_zeroed};
+
+/// Allocate a zero-initialized byte buffer through the fallible allocator
+/// instead of the infallible `vec![0u8; size]` path (which aborts the process
+/// on allocation failure).
+fn allocate_zeroed(size: usize) -> Option<Vec<u8>> {
+    if size == 0 || size > isize::MAX as usize {
+        return None;
+    }
+    let layout = Layout::from_size_align(size, 1).ok()?;
+    // SAFETY: `size` is non-zero and the layout is valid for `u8`.
+    let ptr = unsafe { alloc_zeroed(layout) };
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `ptr` was just allocated with `alloc_zeroed` for `size` bytes
+    // with align 1, matching `Vec<u8>`'s global allocator layout; all bytes
+    // are initialized to zero.
+    Some(unsafe { Vec::from_raw_parts(ptr, size, size) })
+}
+
 /// RAR5 sliding window (circular buffer) for LZSS decompression.
 pub struct SlidingWindow {
     buf: Vec<u8>,
@@ -9,19 +30,41 @@ pub struct SlidingWindow {
 }
 
 impl SlidingWindow {
-    /// Create a new window of the given size.
+    /// Whether `size` is a valid window size (non-zero power of two).
+    pub const fn is_valid_size(size: usize) -> bool {
+        size != 0 && size.is_power_of_two()
+    }
+
+    /// Create a new window of the given size, panicking explicitly on an
+    /// invalid size or allocation failure.
     ///
-    /// `size` must be a non-zero power of two. That invariant is asserted in
-    /// debug builds only: every caller derives the size from a dictionary
-    /// size, which the RAR5/RAR7 format restricts to powers of two.
+    /// `size` must be a non-zero power of two. The check is unconditional: a
+    /// zero-sized window would make `mask` wrap and turn `put_byte`'s
+    /// `get_unchecked_mut` into an out-of-bounds write.
+    #[cfg(test)]
     pub fn new(size: usize) -> Self {
-        debug_assert!(size.is_power_of_two());
-        SlidingWindow {
-            buf: vec![0u8; size],
+        Self::try_new(size).unwrap_or_else(|| {
+            if Self::is_valid_size(size) {
+                panic!("failed to allocate {size}-byte sliding window")
+            } else {
+                panic!("sliding window size must be a non-zero power of two, got {size}")
+            }
+        })
+    }
+
+    /// Fallible constructor: returns `None` for an invalid size or when the
+    /// backing allocation fails.
+    pub fn try_new(size: usize) -> Option<Self> {
+        if !Self::is_valid_size(size) {
+            return None;
+        }
+        let buf = allocate_zeroed(size)?;
+        Some(SlidingWindow {
+            buf,
             mask: size - 1,
             pos: 0,
             total_written: 0,
-        }
+        })
     }
 
     #[inline]
@@ -42,29 +85,48 @@ impl SlidingWindow {
     /// bytes stay addressable at their stream offsets, the write cursor and
     /// `total_written` are preserved. Smaller or equal sizes are a no-op.
     ///
-    /// `new_size` must be a power of two (asserted in debug builds; callers
-    /// are internal and derive it from a dictionary size).
+    /// `new_size` must be a power of two; callers are internal and derive it
+    /// from a dictionary size.
     ///
     /// A solid-chain continuation may declare a dictionary larger than the
     /// chain head's; growing (rather than rejecting) matches the reference
     /// reader, whose window is sized by the largest dictionary it has seen.
+    #[cfg(test)]
     pub fn grow(&mut self, new_size: usize) {
-        if new_size <= self.buf.len() {
-            return;
+        self.try_grow(new_size).unwrap_or_else(|| {
+            if Self::is_valid_size(new_size) {
+                panic!("failed to allocate {new_size}-byte sliding window")
+            } else {
+                panic!("sliding window size must be a non-zero power of two, got {new_size}")
+            }
+        });
+    }
+
+    /// Fallible grow: returns `None` for an invalid size or when the new
+    /// allocation fails, leaving the current window unchanged.
+    pub fn try_grow(&mut self, new_size: usize) -> Option<()> {
+        if !Self::is_valid_size(new_size) {
+            return None;
         }
-        debug_assert!(new_size.is_power_of_two());
+        if new_size <= self.buf.len() {
+            return Some(());
+        }
+        let new_pos = (self.total_written % new_size as u64) as usize;
+        let mut buf = allocate_zeroed(new_size)?;
+        let old = &self.buf;
         let preserve = usize::try_from(self.total_written)
             .unwrap_or(usize::MAX)
-            .min(self.buf.len());
-        let tail = self.get_output(self.total_written - preserve as u64, preserve);
-        let new_pos = (self.total_written % new_size as u64) as usize;
-        let mut buf = vec![0u8; new_size];
-        for (i, &b) in tail.iter().enumerate() {
-            buf[(new_pos + new_size - preserve + i) % new_size] = b;
+            .min(old.len());
+        let tail_start = old.len() - preserve;
+        let new_tail_start = new_size - preserve;
+        for i in 0..preserve {
+            let src = (self.pos.wrapping_add(tail_start + i)) & self.mask;
+            buf[(new_pos + new_tail_start + i) % new_size] = old[src];
         }
         self.buf = buf;
         self.mask = new_size - 1;
         self.pos = new_pos;
+        Some(())
     }
 
     /// Write a single literal byte.
@@ -121,6 +183,7 @@ impl SlidingWindow {
     }
 
     /// Extract `length` bytes starting from a total-written offset.
+    #[cfg(test)]
     pub fn get_output(&self, start_total: u64, length: usize) -> Vec<u8> {
         let mut out = Vec::with_capacity(length);
         self.append_output_into(start_total, length, &mut out);

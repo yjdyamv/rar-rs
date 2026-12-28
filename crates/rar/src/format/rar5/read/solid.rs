@@ -87,7 +87,8 @@ pub(crate) fn decode_solid_through_to(
     let chain_window =
         crate::format::rar5::read::decode::member_dict_window(cx, chain_start, spec)?;
     if cx.read_ctx().solid_state.is_none() {
-        cx.read_ctx_mut().solid_state = Some(DecoderState::new(chain_window));
+        let state = DecoderState::try_new(chain_window)?;
+        cx.read_ctx_mut().solid_state = Some(state);
     }
 
     let start_from = (cx.read_ctx_mut().solid_decoded_through + 1) as usize;
@@ -108,7 +109,7 @@ pub(crate) fn decode_solid_through_to(
             let member_window = crate::format::rar5::read::decode::member_dict_window(cx, i, spec)?;
             let state = cx.read_ctx_mut().solid_state.as_mut().unwrap();
             if member_window > state.window_capacity() {
-                state.grow_window(member_window);
+                state.try_grow_window(member_window)?;
             }
         }
         let sink: &mut dyn Write = if i == target_idx {

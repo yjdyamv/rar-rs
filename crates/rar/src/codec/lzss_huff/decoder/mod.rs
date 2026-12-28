@@ -33,6 +33,7 @@ pub use api::{decode_raw, decode_to_writer};
 use symbols::SymbolState;
 
 use crate::codec::primitives::window::SlidingWindow;
+use crate::error::{RarError, RarResult};
 use crate::version::ArchiveVersion;
 
 /// A filter record parsed from the symbol stream and awaiting its region.
@@ -56,11 +57,36 @@ pub struct DecoderState {
 
 impl DecoderState {
     /// Fresh decoder state with a sliding window of `dict_size` bytes.
+    ///
+    /// Panics with a clear message if `dict_size` is zero or not a power of
+    /// two, or if the window allocation fails. Use [`Self::try_new`] to get a
+    /// classified error instead.
     pub fn new(dict_size: usize) -> Self {
-        DecoderState {
-            window: SlidingWindow::new(dict_size),
+        Self::try_new(dict_size)
+            .unwrap_or_else(|error| panic!("DecoderState::new({dict_size}): {error}"))
+    }
+
+    /// Fallible constructor for [`DecoderState`](Self).
+    ///
+    /// Rejects a zero or non-power-of-two dictionary size and reports a
+    /// failed window allocation as an error instead of aborting.
+    pub fn try_new(dict_size: usize) -> RarResult<Self> {
+        let window = SlidingWindow::try_new(dict_size).ok_or_else(|| {
+            if SlidingWindow::is_valid_size(dict_size) {
+                RarError::limit_exceeded(
+                    u64::try_from(dict_size).unwrap_or(u64::MAX),
+                    format!("cannot allocate {dict_size}-byte decoder dictionary window"),
+                )
+            } else {
+                RarError::invalid_option(format!(
+                    "decoder dictionary size {dict_size} must be a non-zero power of two"
+                ))
+            }
+        })?;
+        Ok(DecoderState {
+            window,
             symbols: SymbolState::default(),
-        }
+        })
     }
 
     /// Capacity, in bytes, of the shared window.
@@ -72,8 +98,29 @@ impl DecoderState {
     /// carrying the lookbehind tail, distance cache, last-length state and
     /// Huffman tables forward. A no-op when the window is already at least
     /// that large.
+    ///
+    /// Panics with a clear message if `new_capacity` is zero or not a power
+    /// of two, or if the new window allocation fails. Use
+    /// [`Self::try_grow_window`] to get a classified error instead.
     pub fn grow_window(&mut self, new_capacity: usize) {
-        self.window.grow(new_capacity);
+        self.try_grow_window(new_capacity)
+            .unwrap_or_else(|error| panic!("DecoderState::grow_window({new_capacity}): {error}"));
+    }
+
+    /// Fallible version of [`Self::grow_window`].
+    pub fn try_grow_window(&mut self, new_capacity: usize) -> RarResult<()> {
+        self.window.try_grow(new_capacity).ok_or_else(|| {
+            if SlidingWindow::is_valid_size(new_capacity) {
+                RarError::limit_exceeded(
+                    u64::try_from(new_capacity).unwrap_or(u64::MAX),
+                    format!("cannot grow decoder dictionary window to {new_capacity} bytes"),
+                )
+            } else {
+                RarError::invalid_option(format!(
+                    "decoder dictionary size {new_capacity} must be a non-zero power of two"
+                ))
+            }
+        })
     }
 }
 

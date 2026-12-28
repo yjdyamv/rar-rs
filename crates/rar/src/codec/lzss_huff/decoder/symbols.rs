@@ -169,6 +169,22 @@ impl<'d, 's> SymbolReader<'d, 's> {
         self.error.take()
     }
 
+    /// Advance the output position, failing instead of wrapping on a hostile
+    /// length. Returns `false` after recording the error.
+    #[inline]
+    fn advance(&mut self, amount: u64) -> bool {
+        match self.pos.checked_add(amount) {
+            Some(pos) => {
+                self.pos = pos;
+                true
+            }
+            None => {
+                self.fail(RarError::format("decoded output position overflow"));
+                false
+            }
+        }
+    }
+
     /// Record `err` and stop the stream. Kept out of line on purpose: it runs
     /// at most once per member, so it must not be inlined into the loop.
     #[cold]
@@ -308,7 +324,9 @@ impl<'d, 's> SymbolReader<'d, 's> {
             Err(msg) => return self.fail(format_err(msg)),
         };
         if sym < 256 {
-            self.pos += 1;
+            if !self.advance(1) {
+                return None;
+            }
             return Some(Symbol::Literal(sym as u8));
         }
         self.decode_non_literal(sym)
@@ -331,7 +349,9 @@ impl<'d, 's> SymbolReader<'d, 's> {
             let dist = self.state.dist_cache[0];
             let len = self.state.last_length;
             if len > 0 && dist > 0 {
-                self.pos += len as u64;
+                if !self.advance(len as u64) {
+                    return None;
+                }
                 return Some(Symbol::Match {
                     dist,
                     len,
@@ -354,7 +374,9 @@ impl<'d, 's> SymbolReader<'d, 's> {
                 Err(msg) => return self.fail(format_err(msg)),
             };
             self.state.last_length = length;
-            self.pos += length as u64;
+            if !self.advance(length as u64) {
+                return None;
+            }
             return Some(Symbol::Match {
                 dist,
                 len: length,
@@ -384,7 +406,9 @@ impl<'d, 's> SymbolReader<'d, 's> {
         length = apply_length_bonus(length, dist);
         self.state.last_length = length;
         dist_cache_push(&mut self.state.dist_cache, dist);
-        self.pos += length as u64;
+        if !self.advance(length as u64) {
+            return None;
+        }
         Some(Symbol::Match {
             dist,
             len: length,
