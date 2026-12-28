@@ -5,8 +5,9 @@
 //! must not name `format` internals — that is what
 //! `tests/architecture_boundaries.rs::role_facades_stay_off_format_and_codec_internals`
 //! pins. The family operations live in `format` as free functions taking
-//! `&mut dyn Engine`; this module gives the engine back the method shape the
-//! facades call, so `archive` owns the seam and the facades stay clean.
+//! `&mut dyn ReadEngine` / `&mut dyn WriteEngine`; this module gives the
+//! engine back the method shape the facades call, so `archive` owns the seam
+//! and the facades stay clean.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

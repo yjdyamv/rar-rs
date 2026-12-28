@@ -1812,7 +1812,7 @@ pub(crate) fn extract_all_parallel(
 /// The gates are [`pool_plan`]'s — the same ones [`extract_all_parallel`]
 /// applies: enough members, no solid chains, no progress callback (progress is
 /// per-member and ordered), and a bounded in-memory budget. Packed payloads are
-/// read sequentially because a single `Engine` cursor cannot be shared across
+/// read sequentially because a single `ReadEngine` cursor cannot be shared across
 /// workers; decoding and integrity checking — the CPU-bound part — then runs on
 /// the Rayon pool.
 ///

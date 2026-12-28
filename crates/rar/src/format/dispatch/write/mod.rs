@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::engine::{BatchEntry, Engine};
+use crate::engine::{BatchEntry, WriteEngine};
 use crate::error::{RarError, RarResult};
 
 /// Whether a *whole-member* legacy RAR 1.5–4.x payload should be stored
@@ -79,7 +79,7 @@ fn now_unix_secs_nanos() -> (u32, u32) {
 
 /// Add a file from the filesystem to the archive.
 pub(crate) fn add_path(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: impl AsRef<Path>,
     compression_level: u8,
 ) -> RarResult<()> {
@@ -99,7 +99,7 @@ pub(crate) fn add_path(
 /// `arcname` overrides the entry name in the archive. For directories the
 /// children keep the same relative layout beneath `arcname`.
 pub(crate) fn add_path_as(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: impl AsRef<Path>,
     arcname: &str,
     compression_level: u8,
@@ -121,7 +121,7 @@ pub(crate) fn add_path_as(
 /// The container-neutral file dispatcher: RAR 1.3/1.4 uses its own
 /// DOS-era pipeline, RAR4 the legacy one, RAR5 the modern one.
 pub(crate) fn add_file(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: &Path,
     arcname: Option<&str>,
     level: u8,
@@ -137,7 +137,7 @@ pub(crate) fn add_file(
 
 /// Add raw bytes as a named file in the archive.
 pub(crate) fn add_bytes(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     arcname: &str,
     data: &[u8],
     compression_level: u8,
@@ -183,7 +183,7 @@ pub(crate) fn add_bytes(
 /// WinRAR flags a `-ma4 -s` directory `FHD_SOLID` like any later member (it
 /// stores nothing, so the window is untouched), and resetting here would drop
 /// the flag and split a chain that has an unsorted middle directory.
-fn rar4_solid_dir_keeps_chain(cx: &dyn Engine) -> bool {
+fn rar4_solid_dir_keeps_chain(cx: &dyn WriteEngine) -> bool {
     cx.write_ctx().solid.mode
         && crate::version::LegacyCodec::from_unp_ver(cx.write_ctx().solid.rar4_unp_ver)
             == Some(crate::version::LegacyCodec::Rar29)
@@ -195,7 +195,7 @@ fn rar4_solid_dir_keeps_chain(cx: &dyn Engine) -> bool {
 /// enumerate files themselves (e.g. with exclusion filtering) use this to
 /// keep empty directories and the directory structure in the archive.
 pub(crate) fn add_directory(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: impl AsRef<Path>,
     arcname: &str,
 ) -> RarResult<()> {
@@ -222,7 +222,7 @@ pub(crate) fn add_directory(
 
 /// Add a directory, optionally recursing into its children.
 fn add_directory_recursive(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: &Path,
     arcname: Option<&str>,
     recursive: bool,
@@ -247,7 +247,7 @@ fn add_directory_recursive(
 /// whole add (every caller propagates), so no stale entry can survive
 /// into a sibling.
 fn add_directory_inner(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: &Path,
     arcname: Option<&str>,
     recursive: bool,
@@ -316,7 +316,10 @@ fn add_directory_inner(
 /// serial loop below. Only `parallel` builds have a pool, so the serial loop is
 /// the whole path otherwise and this fn does not exist there.
 #[cfg(feature = "parallel")]
-fn add_batch_parallel(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarResult<Option<()>> {
+fn add_batch_parallel(
+    cx: &mut dyn WriteEngine,
+    entries: &[BatchEntry<'_>],
+) -> RarResult<Option<()>> {
     if cx.family().is_rar5_plus()
         && !cx.write_ctx().solid.mode
         && !cx.write_ctx().meta.streams
@@ -344,7 +347,7 @@ fn add_batch_parallel(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarRes
 
 /// One batch through the container's parallel path when eligible,
 /// otherwise the sequential fallback; archive order is always preserved.
-pub(crate) fn add_batch(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarResult<()> {
+pub(crate) fn add_batch(cx: &mut dyn WriteEngine, entries: &[BatchEntry<'_>]) -> RarResult<()> {
     cx.check_cancel()?;
     set_rar4_dict_bits(cx, entries)?;
     set_rar5_solid_dict_basis(cx, entries)?;
@@ -364,7 +367,7 @@ pub(crate) fn add_batch(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarR
 /// largest member, or the whole run when solid) from the batch, so every
 /// member header carries the same value. Single-add streaming has no known
 /// member set; emission then falls back to a per-member safe value.
-fn set_rar4_dict_bits(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarResult<()> {
+fn set_rar4_dict_bits(cx: &mut dyn WriteEngine, entries: &[BatchEntry<'_>]) -> RarResult<()> {
     if !cx.family().is_rar15_to40() {
         return Ok(());
     }
@@ -415,7 +418,10 @@ fn set_rar4_dict_bits(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarRes
 /// to itself (the previous behaviour) starves every later, larger member. No-op
 /// for the legacy families (they have their own dictionary rules) and for
 /// non-solid archives.
-fn set_rar5_solid_dict_basis(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) -> RarResult<()> {
+fn set_rar5_solid_dict_basis(
+    cx: &mut dyn WriteEngine,
+    entries: &[BatchEntry<'_>],
+) -> RarResult<()> {
     if cx.family().is_rar13_to40() || !cx.write_ctx().solid.mode || entries.is_empty() {
         return Ok(());
     }
@@ -441,7 +447,7 @@ fn set_rar5_solid_dict_basis(cx: &mut dyn Engine, entries: &[BatchEntry<'_>]) ->
 /// Sum every member's input size so the progress denominator covers the
 /// whole batch (parallel waves and sequential members alike).
 pub(crate) fn progress_set_batch_total(
-    cx: &dyn Engine,
+    cx: &dyn WriteEngine,
     entries: &[BatchEntry<'_>],
 ) -> RarResult<()> {
     let mut total = 0u64;
@@ -461,7 +467,7 @@ pub(crate) fn progress_set_batch_total(
 
 /// Route one batch entry through the format-neutral add* entry points.
 pub(crate) fn add_batch_entry_sequential(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     entry: &BatchEntry<'_>,
 ) -> RarResult<()> {
     cx.check_cancel()?;
@@ -490,7 +496,7 @@ pub(crate) fn add_batch_entry_sequential(
 /// one window across STORE members and directories, so the writer must
 /// not drop the carried encoder for them (doing so desynchronises every
 /// later member of the run).
-pub(crate) fn solid_chain_is_position_derived(cx: &dyn Engine) -> bool {
+pub(crate) fn solid_chain_is_position_derived(cx: &dyn WriteEngine) -> bool {
     cx.family().is_rar13()
         || (cx.family().is_rar15_to40()
             && crate::version::LegacyCodec::from_unp_ver(cx.write_ctx().solid.rar4_unp_ver)
@@ -502,14 +508,14 @@ pub(crate) fn solid_chain_is_position_derived(cx: &dyn Engine) -> bool {
 /// files, or when compression fell back to STORE). Position-derived
 /// chains call this only when the container can flag the break
 /// (`v29` FHD_SOLID, RAR5): see [`solid_chain_is_position_derived`].
-pub(crate) fn reset_solid_chain(cx: &mut dyn Engine) {
+pub(crate) fn reset_solid_chain(cx: &mut dyn WriteEngine) {
     clear_solid_chain_state(cx);
     cx.write_ctx_mut().solid.last_ext = None;
 }
 
 /// Drop every carried encoder/chain field without touching `last_ext`, for
 /// callers that are about to record a new extension.
-fn clear_solid_chain_state(cx: &mut dyn Engine) {
+fn clear_solid_chain_state(cx: &mut dyn WriteEngine) {
     let solid = &mut cx.write_ctx_mut().solid;
     solid.encoder_state = None;
     solid.chain_dict = None;
@@ -523,7 +529,7 @@ fn clear_solid_chain_state(cx: &mut dyn Engine) {
 /// and `solid_reset` is `PerExtension`. Directories and STORE members
 /// break the chain through `reset_solid_chain`, which also clears
 /// `last_solid_ext`, so this only needs to run for compressed members.
-pub(crate) fn reset_solid_chain_on_extension_change(cx: &mut dyn Engine, name: &str) {
+pub(crate) fn reset_solid_chain_on_extension_change(cx: &mut dyn WriteEngine, name: &str) {
     if !cx.write_ctx().solid.mode
         || cx.write_ctx().solid.reset != crate::options::SolidReset::PerExtension
     {

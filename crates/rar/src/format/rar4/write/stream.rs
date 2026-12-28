@@ -13,7 +13,7 @@ use super::add::{
 use super::cbc::{Rar4RangeEmitter, Rar15RangeEmitter, Rar20RangeEmitter, Rar30RangeEmitter};
 use super::emit::{Rar4PayloadSource, Rar4SplitParams, emit_rar4_segment, emit_rar4_split};
 use super::encode::{legacy_rar15_options, legacy_rar20_options};
-use crate::engine::Engine;
+use crate::engine::WriteEngine;
 use crate::error::{RarError, RarResult};
 use crate::format::dispatch::io_adapters::{CountingWriter, CrcReader, SpillGuard};
 use crate::version::LegacyCodec;
@@ -23,7 +23,7 @@ use crate::version::LegacyCodec;
 /// the emitted payload always describe the same bytes, even if the source is
 /// rewritten while the archive is being written.
 fn snapshot_source_to_spill(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: &Path,
     file_size: u64,
     report_progress: bool,
@@ -71,7 +71,7 @@ fn snapshot_source_to_spill(
 /// automatic VM filters need whole-member buffers).
 #[allow(clippy::too_many_arguments)] // one member's full descriptor
 pub(super) fn add_rar4_file_streaming(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: &Path,
     name: &str,
     file_size: u64,

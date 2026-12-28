@@ -1,7 +1,7 @@
 //! Automatic and solid filter selection for RAR5 members.
 
 use crate::codec::lzss_huff;
-use crate::engine::Engine;
+use crate::engine::WriteEngine;
 use crate::error::RarResult;
 use crate::format::rar5::write::filter_policy;
 use crate::format::rar5::write::layout::{SOLID_DICT_FLOOR, dict_params_for};
@@ -23,7 +23,7 @@ use crate::format::rar5::write::layout::{SOLID_DICT_FLOOR, dict_params_for};
 /// starve every larger member that follows. Without a basis (the single-member
 /// streaming API) the member's own selection stands.
 pub(super) fn solid_dict_params(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     dsl: u8,
     dict_bytes: Option<u64>,
 ) -> (u8, Option<u64>) {
@@ -81,7 +81,7 @@ pub(super) fn solid_dict_params(
 /// packed bytes of the chosen filter — or `None` when plain LZSS should
 /// handle the member.
 pub(super) fn try_auto_filters(
-    cx: &dyn Engine,
+    cx: &dyn WriteEngine,
     data: &[u8],
     method: u8,
     dsl: u8,
@@ -126,7 +126,7 @@ pub(super) fn try_auto_filters(
 /// `-mc` modes, and the `-m1`/`-m2` rungs (where the scan's cost is not worth
 /// it), keep the whole-member picker.
 pub(super) fn try_solid_filters(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     data: &[u8],
     method: u8,
     dsl: u8,

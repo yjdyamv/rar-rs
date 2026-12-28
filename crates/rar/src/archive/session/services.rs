@@ -1,6 +1,6 @@
-//! Inherent methods the [`Engine`](crate::engine::Engine) impl forwards to.
+//! Inherent methods the [`WriteEngine`](crate::engine::WriteEngine) impl forwards to.
 //!
-//! `archive/ctx.rs` wires the family-facing [`Engine`](crate::engine::Engine)
+//! `archive/ctx.rs` wires the family-facing [`WriteEngine`](crate::engine::WriteEngine)
 //! trait to [`RarArchive`]. Seven of its methods are thin forwards to an
 //! inherent method (`handle_archive_encrypt_header`, `on_disk_header_len`,
 //! `write_block_header`, `start_next_volume`, `start_next_volume_rar13`,

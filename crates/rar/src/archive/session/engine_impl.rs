@@ -5,37 +5,41 @@
 //! only wired up to [`RarArchive`], mostly by delegating to the inherent
 //! methods the engine already had (`archive/engine.rs`), one `impl` per
 //! capability trait so the grouping in `engine::traits` is visible from the
-//! implementation side too. `Engine` itself is a blanket impl over those six,
-//! so there is nothing to implement for it here.
+//! implementation side too. The role traits (`ReadEngine`, `WriteEngine`) are
+//! blanket impls over those capabilities, so there is nothing to implement
+//! for them here.
 
 use std::path::{Path, PathBuf};
 
 use crate::crypto;
 use crate::detect::ArchiveFamily;
 use crate::engine::{
-    ArchiveStream, CatalogOps, EngineState, EntryMetadata, HeaderCryptoOps, Mode, Parts, ReadState,
-    StreamOps, VolumeOps, WriteServices, WriteState,
+    ArchiveStream, CatalogOps, EngineCore, EntryMetadata, HeaderReadOps, HeaderWriteOps, Mode,
+    Parts, ProgressCancelOps, ReadState, ReadStateOps, StreamOps, VolumeReadOps, VolumeWriteOps,
+    WriteServices, WriteState, WriteStateOps,
 };
 use crate::error::RarResult;
 use crate::hooks::{CancelToken, ProgressHandle};
 
 use crate::archive::RarArchive;
 
-impl EngineState for RarArchive {
+impl EngineCore for RarArchive {
+    fn family(&self) -> ArchiveFamily {
+        self.family
+    }
+
+    fn set_family(&mut self, family: ArchiveFamily) {
+        self.family = family;
+    }
+}
+
+impl ReadStateOps for RarArchive {
     fn read_ctx(&self) -> &ReadState {
         self.read.as_ref().expect("read context not available")
     }
 
     fn read_ctx_mut(&mut self) -> &mut ReadState {
         self.read.as_mut().expect("read context not available")
-    }
-
-    fn write_ctx(&self) -> &WriteState {
-        self.write.as_ref().expect("write context not available")
-    }
-
-    fn write_ctx_mut(&mut self) -> &mut WriteState {
-        self.write.as_mut().expect("write context not available")
     }
 
     fn parts(&mut self) -> Parts<'_> {
@@ -48,13 +52,15 @@ impl EngineState for RarArchive {
             cancel: self.cancel.as_ref(),
         }
     }
+}
 
-    fn family(&self) -> ArchiveFamily {
-        self.family
+impl WriteStateOps for RarArchive {
+    fn write_ctx(&self) -> &WriteState {
+        self.write.as_ref().expect("write context not available")
     }
 
-    fn set_family(&mut self, family: ArchiveFamily) {
-        self.family = family;
+    fn write_ctx_mut(&mut self) -> &mut WriteState {
+        self.write.as_mut().expect("write context not available")
     }
 
     fn mode(&self) -> Mode {
@@ -96,13 +102,9 @@ impl StreamOps for RarArchive {
     }
 }
 
-impl HeaderCryptoOps for RarArchive {
+impl HeaderReadOps for RarArchive {
     fn password(&self) -> Option<&str> {
         self.password.as_deref()
-    }
-
-    fn kdf_strength(&self) -> u8 {
-        self.kdf_strength
     }
 
     fn header_encryption(&self) -> bool {
@@ -120,6 +122,12 @@ impl HeaderCryptoOps for RarArchive {
     fn handle_archive_encrypt_header(&mut self, params: crypto::EncryptionParams) -> RarResult<()> {
         RarArchive::handle_archive_encrypt_header(self, params)
     }
+}
+
+impl HeaderWriteOps for RarArchive {
+    fn kdf_strength(&self) -> u8 {
+        self.kdf_strength
+    }
 
     fn on_disk_header_len(&self, plain_len: u64) -> u64 {
         RarArchive::on_disk_header_len(self, plain_len)
@@ -130,7 +138,7 @@ impl HeaderCryptoOps for RarArchive {
     }
 }
 
-impl VolumeOps for RarArchive {
+impl VolumeReadOps for RarArchive {
     fn path(&self) -> &Path {
         &self.path
     }
@@ -158,7 +166,9 @@ impl VolumeOps for RarArchive {
     fn set_archive_solid(&mut self, solid: bool) {
         self.archive_solid = solid;
     }
+}
 
+impl VolumeWriteOps for RarArchive {
     fn start_next_volume(&mut self) -> RarResult<()> {
         RarArchive::start_next_volume(self)
     }
@@ -197,13 +207,19 @@ impl VolumeOps for RarArchive {
     }
 }
 
+impl ProgressCancelOps for RarArchive {
+    fn progress_handle(&self) -> Option<ProgressHandle> {
+        self.progress.clone()
+    }
+
+    fn cancel_token(&self) -> Option<CancelToken> {
+        self.cancel.clone()
+    }
+}
+
 impl WriteServices for RarArchive {
     fn effective_threads(&self) -> usize {
         RarArchive::effective_threads(self)
-    }
-
-    fn progress_handle(&self) -> Option<ProgressHandle> {
-        self.progress.clone()
     }
 
     fn progress_member(&self) -> usize {
@@ -226,10 +242,6 @@ impl WriteServices for RarArchive {
                 progress.complete(member, member_total);
             }
         }
-    }
-
-    fn cancel_token(&self) -> Option<CancelToken> {
-        self.cancel.clone()
     }
 
     fn record_quick_open_entry(&mut self, header_bytes: &[u8], packed_run: u64) -> RarResult<()> {

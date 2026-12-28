@@ -17,8 +17,8 @@ use super::layout::{
     sample_is_incompressible_stream,
 };
 use crate::codec::lzss_huff;
-use crate::engine::Engine;
 use crate::engine::MemberPlan;
+use crate::engine::WriteEngine;
 use crate::engine::{EntryMetadata, Mode, STREAM_COMPRESS_THRESHOLD};
 use crate::error::{RarError, RarResult};
 use crate::format::dispatch::entry_view::{REDIR_HARDLINK, REDIR_WINDOWS_JUNCTION};
@@ -40,7 +40,7 @@ use meta::{mtime_record, owner_extra_for, rar5_time_fields, time_extra_for, unix
 ///
 /// A build without the `parallel` feature has no pool, so it always asks for
 /// the serial path.
-fn member_threads(cx: &dyn Engine) -> usize {
+fn member_threads(cx: &dyn WriteEngine) -> usize {
     #[cfg(feature = "parallel")]
     {
         cx.effective_threads()
@@ -86,7 +86,7 @@ impl MemberFields<'_> {
     /// is for.
     fn plan(
         &self,
-        cx: &dyn Engine,
+        cx: &dyn WriteEngine,
         method: u8,
         dsl: u8,
         dict_bytes: Option<u64>,
@@ -118,7 +118,7 @@ impl MemberFields<'_> {
     /// The plan for a STORE member: no dictionary log, never solid.
     fn stored_plan(
         &self,
-        cx: &dyn Engine,
+        cx: &dyn WriteEngine,
         dict_bytes: Option<u64>,
     ) -> (MemberPlan, Option<crate::crypto::MemberEncryption>) {
         self.plan(cx, COMP_METHOD_STORE, 0, dict_bytes, false)
@@ -127,7 +127,7 @@ impl MemberFields<'_> {
     /// Write an in-memory payload with `method`, encrypting it for the header.
     fn write_bytes(
         &self,
-        cx: &mut dyn Engine,
+        cx: &mut dyn WriteEngine,
         payload: &[u8],
         method: u8,
         dsl: u8,
@@ -142,7 +142,7 @@ impl MemberFields<'_> {
     /// Write an in-memory payload STORE (compression lost, or was never tried).
     fn write_bytes_stored(
         &self,
-        cx: &mut dyn Engine,
+        cx: &mut dyn WriteEngine,
         payload: &[u8],
         dict_bytes: Option<u64>,
     ) -> RarResult<()> {
@@ -158,7 +158,7 @@ impl MemberFields<'_> {
 }
 
 pub(crate) fn add_file_rar5(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: &Path,
     arcname: Option<&str>,
     level: u8,
@@ -452,7 +452,7 @@ pub(crate) fn add_file_rar5(
 /// No-op for single-volume archives, and a volume too small for one header
 /// errors instead of rolling forever (matching the file-member splitter).
 pub(super) fn ensure_rar5_volume_space(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     added: u64,
     packed_run: u64,
 ) -> RarResult<()> {
@@ -486,7 +486,7 @@ pub(super) fn ensure_rar5_volume_space(
 /// extra record) and the declared size (a hard-link member's target size;
 /// 0 for symlinks/junctions, which WinRAR reports with size 0).
 pub(crate) fn add_redirect_with_time(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     name: &str,
     redir_type: u64,
     target: &str,
@@ -581,7 +581,7 @@ pub(crate) fn add_redirect_with_time(
 /// Shared by the neutral `add_directory_only` / `add_directory`
 /// dispatchers in `format::dispatch::write`.
 pub(crate) fn write_rar5_dir_entry(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     name: &str,
     meta: &fs::Metadata,
     mtime: u32,
@@ -638,7 +638,7 @@ pub(crate) fn write_rar5_dir_entry(
 /// RAR5 raw-bytes member writer (the neutral `add_bytes` dispatcher
 /// lives in `format::dispatch::write`).
 pub(crate) fn add_bytes_rar5(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     arcname: &str,
     data: &[u8],
     compression_level: u8,

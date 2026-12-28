@@ -13,9 +13,9 @@ use super::cipher::payload_stream;
 use super::emit::SplitPhase;
 use crate::codec::lzss_huff;
 use crate::crypto;
-use crate::engine::Engine;
 use crate::engine::EntryMetadata;
 use crate::engine::MemberPlan;
+use crate::engine::WriteEngine;
 use crate::error::{RarError, RarResult};
 use crate::format::dispatch::io_adapters::{CountingWriter, CrcSink, ProgressWriter, SpillGuard};
 use crate::format::rar5::{COMP_METHOD_STORE, FILE_FLAG_CRC32, FILE_FLAG_TIME_UNIX};
@@ -190,7 +190,7 @@ fn x86_region_span(regions: &mut Vec<std::ops::Range<usize>>, file_size: usize) 
 /// progress callbacks (historical STORE-path behavior); the compressed
 /// path reports progress during its compression pass instead.
 fn write_streamed_payload(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     plan: &MemberPlan,
     packed_size: u64,
     reader: &mut File,
@@ -220,7 +220,7 @@ fn write_streamed_payload(
     let mut probe_src = payload_stream(&key_iv);
     // The progress destination is read before the stream is borrowed: the
     // writer holds `stream_mut()` and the tracker at the same time, which
-    // two `&mut dyn Engine` calls cannot.
+    // two `&mut dyn WriteEngine` calls cannot.
     let progress_member = cx.progress_member();
     let progress_shared = cx.progress_handle();
 
@@ -344,7 +344,7 @@ fn write_streamed_payload(
 /// Stream a STORE member directly from disk (bounded memory),
 /// encrypting on the fly when a session is set.
 pub(super) fn write_store_member(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: &Path,
     mut plan: MemberPlan,
     encr: Option<&crypto::MemberEncryption>,
@@ -540,7 +540,7 @@ impl Write for CrcWriter<'_> {
 /// before the payload finishes, so its header cannot be backfilled in place;
 /// the snapshot keeps the source single-read and checksum-consistent.
 fn snapshot_store_fallback(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: &Path,
     spec: &StoreMember<'_>,
     want_blake: bool,
@@ -573,7 +573,7 @@ fn snapshot_store_fallback(
 /// the same on-disk length. This removes the old hash-then-reread race where
 /// an in-place rewrite between the two passes produced a wrong checksum.
 pub(super) fn write_store_file(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: &Path,
     spec: &StoreMember<'_>,
 ) -> RarResult<()> {
@@ -699,7 +699,7 @@ pub(super) fn write_store_file(
     let progress_member = cx.progress_member();
     let progress_shared = cx.progress_handle();
     let mut chunk_crc = 0u32;
-    let mut phase = |this: &mut dyn Engine,
+    let mut phase = |this: &mut dyn WriteEngine,
                      plan: &mut MemberPlan,
                      phase: SplitPhase,
                      offset: u64,
@@ -786,7 +786,7 @@ pub(super) fn write_store_file(
 /// payload.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn add_file_streaming(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: &Path,
     name: &str,
     file_size: u64,
@@ -1298,7 +1298,7 @@ pub(super) fn add_file_streaming(
 
 /// Write the NTFS alternate data streams of `path` as "STM" service
 /// records right after the member's file block (WinRAR `-os`).
-pub(super) fn write_member_streams(cx: &mut dyn Engine, path: &Path) -> RarResult<()> {
+pub(super) fn write_member_streams(cx: &mut dyn WriteEngine, path: &Path) -> RarResult<()> {
     if !cx.write_ctx().meta.streams {
         return Ok(());
     }
@@ -1340,7 +1340,7 @@ pub(super) fn write_member_streams(cx: &mut dyn Engine, path: &Path) -> RarResul
 /// add-time filesystem enumerator and the multi-volume rewrite's
 /// re-emitted records.
 pub(crate) fn write_stream_record(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     name: &str,
     data: Vec<u8>,
     password: Option<&str>,

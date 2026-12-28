@@ -1,5 +1,5 @@
 //! RAR5 write pipeline: member addition, emission, volume splitting and the
-//! parallel batch. The entry points take `cx: &mut dyn Engine` (see
+//! parallel batch. The entry points take `cx: &mut dyn WriteEngine` (see
 //! [`crate::engine`]); the archive engine owns the state.
 //!
 //! The format-neutral member dispatchers live in

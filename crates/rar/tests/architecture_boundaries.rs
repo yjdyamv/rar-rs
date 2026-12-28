@@ -4,7 +4,7 @@
 //! `{codec, crypto, fs, model, options}` (see `docs/ARCHITECTURE.md`), with
 //! `detect`/`version`/`vint` as root vocabulary. `archive` owns the
 //! method-shaped seam the facades call (`archive/session/format_ops.rs`); `format`'s family
-//! code is free functions over `&mut dyn Engine`.
+//! code is free functions over `&mut dyn ReadEngine` / `&mut dyn WriteEngine`.
 //!
 //! These checks parse the shipped source, so a reference spelled inside an
 //! expression counts like an import, and a `use crate::{` tree broken over
@@ -290,7 +290,7 @@ fn format_does_not_depend_on_the_archive_engine() {
     let offenders = layer_references(&manifest_dir.join("src/format"), &layers);
     assert!(
         offenders.is_empty(),
-        "format must not name archive (module path or re-exported item); the family code takes `&mut dyn Engine`: {offenders:?}"
+        "format must not name archive (module path or re-exported item); the family code takes `&mut dyn ReadEngine` / `&mut dyn WriteEngine`: {offenders:?}"
     );
 }
 
@@ -321,7 +321,7 @@ fn recovery_and_wire_do_not_depend_on_the_archive_engine() {
 }
 
 /// Everything `format` is allowed to sit on must not reference it back:
-/// `engine` (the `Engine` seam), the codec/crypto/fs/model leaves, the
+/// `engine` (the `ReadEngine` / `WriteEngine` seam), the codec/crypto/fs/model leaves, the
 /// option layer, and the root vocabulary (`detect`/`version`/`vint`).
 /// Together with `format_does_not_depend_on_the_archive_engine` this makes
 /// the documented order a one-way acyclic chain up to `archive`.

@@ -74,7 +74,7 @@ Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选�
   `Drop`；构造与访问器在
   `session/open.rs`、`session/create.rs`、`session/state.rs`、`session/info.rs`
   清理（模块内部；公开面只有经 crate 根 `pub use` 的角色门面）。
-- `archive/session/services.rs` — 供 `Engine` trait
+- `archive/session/services.rs` — 供 `WriteEngine` trait
   实现转发的**固有行为**方法（`write_block_header`、`on_disk_header_len`、`handle_archive_encrypt_header`、`start_next_volume[_rar13]`、`reset_catalog_token`、`check_cancel`、`report_rewrite_progress`、`effective_threads`、`is_rar15_to40`/`is_rar13`/`is_rar13_to40`/`is_rar50_plus`
   等）；`archive/session/engine_impl.rs` 是它的 trait 侧接口，两者都只是接缝。
 - `archive/session/write.rs` — 写生命周期（创建/append/finalize）。
@@ -148,14 +148,16 @@ Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选�
 `archive` 与 `format` **之下**的共享词汇层（`engine` 只依赖
 `{codec, crypto, fs, model, options}`，绝不依赖 `archive`/`format`）：
 
-- `engine/traits.rs` — `Engine` 族接口与 `Parts` 拆借视图。
-  - 接口按能力分为六个对象安全 trait：`EngineState`（状态块 +
-    容器身份）、`CatalogOps`（成员目录）、`StreamOps`（底层流）、`HeaderCryptoOps`（存档级头加密
-    `-hp`）、`VolumeOps`（卷集与字节记账）、`WriteServices`（并行/进度/取消 +
-    单点写服务）。`Engine` 本身只剩一个 blanket impl 的总接口，因此族代码仍取
-    `cx: &mut dyn Engine`（只读
-    `&dyn Engine`）——**调用点不因分组而变化**，分组只是把“每次调用属于哪种能力”写明，并允许需要时把上下文收窄为
-    `&mut (dyn CatalogOps + VolumeOps)`。
+- `engine/traits.rs` — `ReadEngine` / `WriteEngine` 能力接口与 `Parts` 拆借视图。
+  - 接口按能力拆分为对象安全 trait：`EngineCore`（容器身份）、`ReadStateOps` /
+    `WriteStateOps`（读/写状态块）、`CatalogOps`（成员目录）、`StreamOps`（底层流）、
+    `HeaderReadOps` / `HeaderWriteOps`（存档级头加密 `-hp` 读写）、`VolumeReadOps` /
+    `VolumeWriteOps`（卷集信息与卷写入/字节记账）、`ProgressCancelOps`（进度/取消）和
+    `WriteServices`（并行、进度上报与单点写服务）。
+  - `ReadEngine` 组合读侧能力，`WriteEngine: ReadEngine` 再组合写侧能力；两者都是
+    blanket impl，族代码直接取 `cx: &mut dyn ReadEngine`（只读）或
+    `cx: &mut dyn WriteEngine`。新增能力方法时不需要手工转发，只读二进制的 vtable
+    也不会带入写侧方法。
   - `format` 的族内读写实现都是**自由函数**，因此 `format` 从不命名
     `RarArchive`。
   - 以下方法带**不变量**，由引擎而不是每个族写入器维护：`push_entry` /
@@ -168,20 +170,20 @@ Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选�
   - `Parts` 一次借出同一结构体的不相交字段（`entries` + `stream` + `read` +
     `password` +
     `cancel`），保留转换前的借用形状。引擎**行为**（`write_block_header`、`start_next_volume`、`report_progress`
-    …）仍取整个 `Engine`，所以 `Parts` 借用在调用服务前结束。
+    …）仍取整个 `WriteEngine`，所以 `Parts` 借用在调用服务前结束。
 - `engine/state.rs` — `ReadState`/`WriteState` 及其
   `solid`/`rar4`/`compression`/`meta`/`locator`/`output` 组，加
   `Mode`/`PendingCommit`/`StreamRecord`。
 - `engine/entry.rs` / `plan.rs` / `discovery.rs` — 成员条目（公开名
   `EntryMetadata`，引擎内部别名 `ArchiveEntry`）/ `BatchEntry`、`MemberPlan`（+
   `parallel` 下的 `PreparedEntry`）与分卷发现。
-- `EngineState::read_ctx` / `write_ctx` — 假定调用方已处于对应模式（读写在
+- `ReadStateOps::read_ctx` / `WriteStateOps::write_ctx` — 假定调用方已处于对应模式（读写在
   `open` / `create` 入口确定）；族代码在错误模式下取状态会
   panic，这是引擎与族代码之间的内部契约，不来自用户输入。
 
 依赖方向因此单向：`archive` → `format` → `engine`；反向命名由
-`tests/architecture_boundaries.rs` 钉住（`archive/session/engine_impl.rs` 是
-`Engine` 的唯一实现）。
+`tests/architecture_boundaries.rs` 钉住（`archive/session/engine_impl.rs` 实现各能力 trait，
+角色 trait 由 blanket impl 自动组合）。
 
 ### 核心子系统
 
@@ -270,7 +272,7 @@ match（`read/mod.rs`、`write/mod.rs`）集中在这里，RAR5-only
 底层（`codec`/`crypto`/`fs`/`model`/`options`），根级词汇
 `detect`/`version`/`vint`/`civil_time`/`error` 为叶子。具体约束：
 
-- `format` 不得命名 `archive`（族内读写全为取 `&mut dyn Engine` 的自由函数，旧的
+- `format` 不得命名 `archive`（族内读写全为取 `&mut dyn ReadEngine` / `&mut dyn WriteEngine` 的自由函数，旧的
   `impl RarArchive` 块已清零），也不得通过 crate 根再导出绕过（签名表在
   `detect`，`DictionarySize`/`MAX_METADATA_BYTES` 在 `options`）；
 - `engine`/`codec`/`crypto`/`fs`/`model`/`options`/`detect`/`version` 等

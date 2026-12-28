@@ -35,8 +35,9 @@ pub(crate) use state::{
     SolidChain, StreamRecord, WriteState,
 };
 pub(crate) use traits::{
-    CatalogOps, Engine, EngineState, HeaderCryptoOps, Parts, ReadEngine, StreamOps, VolumeOps,
-    WriteServices,
+    CatalogOps, EngineCore, HeaderReadOps, HeaderWriteOps, Parts, ProgressCancelOps, ReadEngine,
+    ReadStateOps, StreamOps, VolumeReadOps, VolumeWriteOps, WriteEngine, WriteServices,
+    WriteStateOps,
 };
 
 /// Maximum accepted RAR5 dictionary-size log (4 GiB, the RAR5 format

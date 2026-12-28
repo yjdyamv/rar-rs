@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::engine::Engine;
+use crate::engine::WriteEngine;
 use crate::format::rar5::FILE_FLAG_TIME_UNIX;
 #[cfg(unix)]
 use crate::format::rar5::headers::build_owner_extra_record;
@@ -143,7 +143,7 @@ pub(crate) fn owner_extra_cfg(save_owner: bool, meta: &fs::Metadata) -> Option<V
 /// Build the FILE_TIME extra record for `meta`, per the current
 /// `-ts` settings; `None` when no time needs the extra record.
 pub(crate) fn time_extra_for(
-    cx: &dyn Engine,
+    cx: &dyn WriteEngine,
     meta: &fs::Metadata,
     path: &Path,
     mtime: u32,
@@ -166,7 +166,7 @@ pub(crate) fn time_extra_for(
 /// running platform's form. `None` when the platform stores the time in the
 /// header itself (Unix) or when times are switched off — on Windows the
 /// header carries no mtime, so the record is the only carrier.
-pub(crate) fn mtime_record(cx: &dyn Engine, mtime: u32) -> Option<Vec<u8>> {
+pub(crate) fn mtime_record(cx: &dyn WriteEngine, mtime: u32) -> Option<Vec<u8>> {
     if !crate::platform::file_time_is_windows() || !cx.write_ctx().meta.mtime || mtime == 0 {
         return None;
     }
@@ -179,7 +179,7 @@ pub(crate) fn mtime_record(cx: &dyn Engine, mtime: u32) -> Option<Vec<u8>> {
 
 /// Build the OWNER extra record (numeric uid/gid) when `-ow` is on;
 /// `None` off-Unix or when disabled.
-pub(crate) fn owner_extra_for(cx: &dyn Engine, meta: &fs::Metadata) -> Option<Vec<u8>> {
+pub(crate) fn owner_extra_for(cx: &dyn WriteEngine, meta: &fs::Metadata) -> Option<Vec<u8>> {
     owner_extra_cfg(cx.write_ctx().meta.owner, meta)
 }
 
@@ -196,7 +196,7 @@ pub(crate) fn owner_extra_for(cx: &dyn Engine, meta: &fs::Metadata) -> Option<Ve
 /// modification time with no creation/access time (`has_time_record`; see
 /// `time_extra_cfg`). This mirrors WinRAR 7.23 byte-for-byte.
 pub(crate) fn rar5_time_fields(
-    cx: &dyn Engine,
+    cx: &dyn WriteEngine,
     mtime: u32,
     flags: u64,
     has_time_record: bool,

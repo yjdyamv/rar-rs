@@ -5,9 +5,9 @@
 use std::io::{Seek, SeekFrom};
 
 use crate::crypto;
-use crate::engine::Engine;
 use crate::engine::EntryMetadata;
 use crate::engine::MemberPlan;
+use crate::engine::WriteEngine;
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::{
     BLOCK_FLAG_DATA_CONTINUE_TO, BLOCK_FLAG_DATA_CONTINUES, FILE_FLAG_CRC32, FILE_FLAG_TIME_UNIX,
@@ -50,7 +50,7 @@ pub(super) enum SplitPhase {
 /// catalog caches only headers whose run passes the automatic rule, so the one
 /// still to come is part of the reservation only when it qualifies.
 pub(super) fn volume_tail_reserve(
-    cx: &dyn Engine,
+    cx: &dyn WriteEngine,
     prefix_len: u64,
     pending: Option<(u64, u64)>,
 ) -> u64 {
@@ -92,7 +92,7 @@ pub(super) fn volume_tail_reserve(
 /// "shrink until it fits" walk would stop at the first feasible value and
 /// leave the recovered bytes of a smaller reserve unused).
 fn data_budget(
-    cx: &dyn Engine,
+    cx: &dyn WriteEngine,
     used: u64,
     hdr: u64,
     remaining: u64,
@@ -119,7 +119,7 @@ fn data_budget(
 
 /// Write a file entry, splitting across volumes if needed.
 pub(crate) fn write_file_entry(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     plan: &MemberPlan,
     packed_data: &[u8],
 ) -> RarResult<()> {
@@ -262,14 +262,14 @@ pub(crate) fn write_file_entry(
 /// header-then-data ordering.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_split_member(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     total_packed: u64,
     plan: &MemberPlan,
     volume_size: u64,
     fh_base: FileHeader,
     late_crc: bool,
     mut phase: impl FnMut(
-        &mut dyn Engine,
+        &mut dyn WriteEngine,
         &mut MemberPlan,
         SplitPhase,
         u64,

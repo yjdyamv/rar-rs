@@ -7,7 +7,7 @@
 //! (Apache-2.0) `rar15_40/write.rs`; see NOTICE and THIRD_PARTY_LICENSES.md.
 
 use crate::codec::legacy::rar29::encoder::Rar29FilterKind;
-use crate::engine::Engine;
+use crate::engine::WriteEngine;
 use crate::error::{RarError, RarResult};
 use crate::version::LegacyCodec;
 /// Encode one RAR4 member payload, dispatching on the archive's legacy
@@ -26,7 +26,7 @@ use crate::version::LegacyCodec;
 /// member that actually packs (and is therefore decoded) commits the
 /// advanced state.
 pub(super) fn encode_rar4_member(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     data: &[u8],
     level: u8,
 ) -> RarResult<(Vec<u8>, u8)> {
@@ -78,7 +78,7 @@ pub(super) fn encode_rar4_member(
 /// salt for RAR29 (written into the file header) and `None` for the
 /// saltless old codecs.
 pub(super) fn rar4_member_encrypt(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     packed: &mut Vec<u8>,
 ) -> RarResult<Option<[u8; 8]>> {
     let Some(pw) = cx.password().filter(|pw| !pw.is_empty()) else {
@@ -116,7 +116,11 @@ pub(super) fn rar4_member_encrypt(
     }
 }
 
-fn encode_rar29_member(cx: &mut dyn Engine, data: &[u8], level: u8) -> RarResult<(Vec<u8>, u8)> {
+fn encode_rar29_member(
+    cx: &mut dyn WriteEngine,
+    data: &[u8],
+    level: u8,
+) -> RarResult<(Vec<u8>, u8)> {
     // Compress with the RAR29 LZSS encoder (m1–m5). If compressing does
     // not shrink the data, fall back to STORE. Non-solid members also try
     // the automatic VM filters and, on m4/m5, a PPMd pass; the smallest
@@ -441,7 +445,7 @@ fn group_by_kind(
 /// must never emit a distance past it, or the decoder's declared window cannot
 /// reach it — relevant when a `-md` request is below the member's size-driven
 /// default.
-fn rar4_max_match_distance(cx: &dyn Engine, unpacked: usize, level: u8) -> usize {
+fn rar4_max_match_distance(cx: &dyn WriteEngine, unpacked: usize, level: u8) -> usize {
     let solid = &cx.write_ctx().solid;
     let window_bits = super::effective_window_bits(
         solid.rar4_dict_bits,

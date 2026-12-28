@@ -12,7 +12,7 @@ use std::path::Path;
 
 use super::add::Rar4PreparedMember;
 use super::encode::{best_rar29_member, encode_legacy_codec_member};
-use crate::engine::{BatchEntry, Engine};
+use crate::engine::{BatchEntry, WriteEngine};
 use crate::error::{RarError, RarResult};
 use crate::parallel::{PARALLEL_COMPRESS_MAX_MEMBER, PARALLEL_COMPRESS_WAVE_BUDGET};
 use crate::version::LegacyCodec;
@@ -97,7 +97,7 @@ pub(crate) fn prepare_rar4_file_member(
 /// to the sequential path). Solid runs, directories and oversized
 /// members fall back to the sequential path at their original position.
 pub(crate) fn add_batch_parallel_rar4(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     entries: &[BatchEntry<'_>],
 ) -> RarResult<()> {
     use rayon::prelude::*;

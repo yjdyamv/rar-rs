@@ -13,8 +13,8 @@ use super::add::meta::{mtime_record, owner_extra_cfg, time_extra_cfg, unix_time_
 use super::layout::{DICT_BASE_FLOOR, dict_params_for, sample_is_incompressible};
 use crate::codec::lzss_huff;
 use crate::engine::BatchEntry;
-use crate::engine::Engine;
 use crate::engine::MemberPlan;
+use crate::engine::WriteEngine;
 use crate::engine::{BatchPrepareCtx, PreparedEntry};
 use crate::error::RarError;
 use crate::error::RarResult;
@@ -51,7 +51,7 @@ fn member_mt_min_len(threads: usize, wave_len: usize) -> Option<usize> {
 /// that decided to. `add_batch_parallel_rar4` is its RAR4 sibling, so the two
 /// pooled writers share the suffix and the plain name belongs to the gate.
 pub(crate) fn add_batch_parallel_rar5(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     entries: &[BatchEntry<'_>],
 ) -> RarResult<()> {
     crate::format::dispatch::write::progress_set_batch_total(cx, entries)?;
@@ -119,7 +119,7 @@ pub(crate) fn add_batch_parallel_rar5(
 }
 
 fn prepare_batch_wave(
-    cx: &dyn Engine,
+    cx: &dyn WriteEngine,
     wave: &[(usize, BatchEntry<'_>)],
     progress: Option<&ProgressHandle>,
     threads: usize,
@@ -131,7 +131,7 @@ fn prepare_batch_wave(
     // carries no mtime and the FILE_TIME extra record is the sole carrier
     // (exactly as the sequential `add_bytes_rar5` builds it); on Unix the
     // record is `None` and the header's 4-byte mtime carries it. Computing it
-    // once per wave keeps `Engine` out of the parallel closure.
+    // once per wave keeps `WriteEngine` out of the parallel closure.
     let bytes_mtime = unix_time_secs_u32(SystemTime::now());
     let bytes_time_extra = mtime_record(cx, bytes_mtime);
 
@@ -586,7 +586,7 @@ fn prepared_from_payload(
     Ok(PreparedEntry { plan, payload })
 }
 
-fn write_prepared_entry(cx: &mut dyn Engine, entry: PreparedEntry) -> RarResult<()> {
+fn write_prepared_entry(cx: &mut dyn WriteEngine, entry: PreparedEntry) -> RarResult<()> {
     // Safety net: every member's bytes must enter the shared tracker
     // exactly once. Compression already reported most of them (LZSS per
     // 64 KiB, STORE/filtered at completion); this accounts any remaining

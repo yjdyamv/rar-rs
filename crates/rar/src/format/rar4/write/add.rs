@@ -14,7 +14,7 @@ use std::path::Path;
 use super::emit::{Rar4SplitParams, emit_rar4_segment, emit_rar4_split};
 use super::encode::{encode_rar4_member, rar4_member_encrypt};
 use super::stream::add_rar4_file_streaming;
-use crate::engine::{Engine, EntryMetadata, STREAM_COMPRESS_THRESHOLD};
+use crate::engine::{EntryMetadata, STREAM_COMPRESS_THRESHOLD, WriteEngine};
 use crate::error::{RarError, RarResult};
 use crate::format::dispatch::write::archive_name_from_path;
 use crate::model::FileHeader;
@@ -30,7 +30,11 @@ use crate::version::LegacyCodec;
 /// exactly like RAR3+ — official UnRAR feeds `Arc.FileHead.Solid` to
 /// `Unpack20` for those versions and resets its tables when the flag is
 /// clear.
-pub(super) fn track_rar4_solid_member(cx: &mut dyn Engine, method: u8, unpacked_size: u64) -> bool {
+pub(super) fn track_rar4_solid_member(
+    cx: &mut dyn WriteEngine,
+    method: u8,
+    unpacked_size: u64,
+) -> bool {
     let codec = LegacyCodec::from_unp_ver(cx.write_ctx().solid.rar4_unp_ver);
     let rar29 = codec == Some(LegacyCodec::Rar29);
     let continuation = cx.write_ctx().solid.mode
@@ -54,7 +58,7 @@ pub(super) fn track_rar4_solid_member(cx: &mut dyn Engine, method: u8, unpacked_
 /// stores (a `-m3` archive keeps `method 0x33`, packed > unpacked, and the
 /// chain's `FHD_SOLID`). Non-solid members, RAR 2.x and RAR 1.5 keep the STORE
 /// fallback.
-pub(super) fn rar4_solid_never_stores(cx: &dyn Engine, level: u8) -> bool {
+pub(super) fn rar4_solid_never_stores(cx: &dyn WriteEngine, level: u8) -> bool {
     let solid = &cx.write_ctx().solid;
     solid.mode
         && (1..=5).contains(&level)
@@ -66,7 +70,7 @@ pub(super) fn rar4_solid_never_stores(cx: &dyn Engine, level: u8) -> bool {
 /// (including the nanosecond mtime) stay in lockstep.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn push_rar4_entry(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     name: String,
     unpacked_size: u64,
     packed_size: u64,
@@ -122,7 +126,7 @@ pub(super) fn push_rar4_entry(
 /// writing `FHD_SPLIT_AFTER` on every non-final head and
 /// `FHD_SPLIT_BEFORE` on every continuation head.
 pub(crate) fn add_file_rar4(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: &Path,
     arcname: Option<&str>,
     level: u8,
@@ -252,7 +256,7 @@ pub(crate) fn add_file_rar4(
 /// creation is to rewrite the header in place. That is legal exactly while
 /// the header is still the last thing on the stream, which is what the
 /// "queue the comment before the first member" contract guarantees.
-fn embed_legacy_main_comment(cx: &mut dyn Engine) -> RarResult<()> {
+fn embed_legacy_main_comment(cx: &mut dyn WriteEngine) -> RarResult<()> {
     use std::io::{Seek, SeekFrom};
 
     let Some(text) = cx.write_ctx_mut().rar4.writer_comment.take() else {
@@ -302,7 +306,7 @@ fn embed_legacy_main_comment(cx: &mut dyn Engine) -> RarResult<()> {
 /// position and clears the queue. Under `-hp` the header is header-encrypted
 /// and the payload is its own AES stream (see
 /// [`crate::format::rar4::comment::build_comment_block`]).
-pub(crate) fn emit_pending_rar4_comment(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn emit_pending_rar4_comment(cx: &mut dyn WriteEngine) -> RarResult<()> {
     if cx.write_ctx().solid.rar4_unp_ver < 29 {
         return embed_legacy_main_comment(cx);
     }
@@ -341,7 +345,7 @@ pub(crate) fn emit_pending_rar4_comment(cx: &mut dyn Engine) -> RarResult<()> {
 
 /// Queue the archive comment for a RAR4 create/repack writer (emitted
 /// before the first member).
-pub(crate) fn set_rar4_writer_comment(cx: &mut dyn Engine, text: Option<Vec<u8>>) {
+pub(crate) fn set_rar4_writer_comment(cx: &mut dyn WriteEngine, text: Option<Vec<u8>>) {
     cx.write_ctx_mut().rar4.writer_comment = text;
 }
 
@@ -386,7 +390,10 @@ pub(crate) struct Rar4PreparedMember {
 ///
 /// Encryption happens here rather than in the preparation because the packed
 /// size the header declares covers the padded ciphertext.
-pub(crate) fn emit_rar4_member(cx: &mut dyn Engine, prepared: Rar4PreparedMember) -> RarResult<()> {
+pub(crate) fn emit_rar4_member(
+    cx: &mut dyn WriteEngine,
+    prepared: Rar4PreparedMember,
+) -> RarResult<()> {
     let Rar4PreparedMember {
         name,
         mtime,
@@ -545,7 +552,7 @@ pub(crate) fn emit_rar4_member(cx: &mut dyn Engine, prepared: Rar4PreparedMember
 /// which reads the member first) and the bytes path (`add_bytes`).
 #[allow(clippy::too_many_arguments)] // one member's full descriptor
 pub(crate) fn add_rar4_data(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     name: String,
     data: Vec<u8>,
     level: u8,
@@ -641,7 +648,7 @@ pub(crate) fn add_rar4_data(
 /// selects the cipher), name without a trailing slash; directories carry no
 /// data payload).
 pub(crate) fn write_rar4_dir_entry(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     name: &str,
     meta: &fs::Metadata,
     mtime_secs: u32,

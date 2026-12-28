@@ -19,7 +19,7 @@
 //! cipher stream: the whole payload is encrypted before the split, so volume
 //! fragments continue the same stream (the reader decrypts after assembling).
 //!
-//! The emitted-member entry points take `cx: &mut dyn Engine` (see
+//! The emitted-member entry points take `cx: &mut dyn WriteEngine` (see
 //! [`crate::engine`]), so this module never names the engine's type.
 
 use std::fs;
@@ -32,7 +32,7 @@ use super::{
     MHD_SOLID, MHD_VOLUME,
 };
 use crate::codec::legacy::rar15::encoder::{EncodeOptions, Unpack15Encoder};
-use crate::engine::{Engine, EntryMetadata, LegacySolidEncoder, STREAM_COMPRESS_THRESHOLD};
+use crate::engine::{EntryMetadata, LegacySolidEncoder, STREAM_COMPRESS_THRESHOLD, WriteEngine};
 use crate::error::{RarError, RarResult};
 use crate::format::dispatch::io_adapters::{CountingWriter, SpillGuard};
 use crate::model::DataChunk;
@@ -219,7 +219,7 @@ fn build_file_header(header: &MemberHeader<'_>) -> RarResult<Vec<u8>> {
 /// Emit the deferred main header before the first member (or for an
 /// empty archive at close). The archive comment must be known here; the
 /// RAR4 writer-comment queue (`set_rar4_writer_comment`) feeds it.
-pub(crate) fn emit_rar13_main_header(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn emit_rar13_main_header(cx: &mut dyn WriteEngine) -> RarResult<()> {
     if !cx.write_ctx().output.rar13_header_pending {
         return Ok(());
     }
@@ -241,7 +241,7 @@ pub(crate) fn emit_rar13_main_header(cx: &mut dyn Engine) -> RarResult<()> {
 /// the `LHD_COMMENT` header extension. RAR 1.3/1.4 has no timestamps
 /// beyond the DOS `mtime`, so `mtime_ns` is ignored.
 pub(crate) fn add_rar13_data(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     name: String,
     data: Vec<u8>,
     level: u8,
@@ -380,7 +380,7 @@ impl<R: Read> Read for RollingChecksumReader<R> {
 /// their payload from this immutable snapshot instead of rereading the
 /// mutable source path.
 fn snapshot_rar13_source_to_spill(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: &Path,
     file_size: u64,
 ) -> RarResult<(std::path::PathBuf, SpillGuard, u16)> {
@@ -429,7 +429,7 @@ fn snapshot_rar13_source_to_spill(
 /// encrypted on the fly under `-p`, since the RAR13 cipher is one stream over
 /// the member and volume fragments continue it.
 fn add_rar13_file_streaming(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: &Path,
     name: &str,
     mtime: u32,
@@ -635,7 +635,7 @@ fn add_rar13_file_streaming(
 /// whole before the split (the RAR13 cipher is one stream over the
 /// member's packed data; volume fragments continue it).
 fn write_rar13_member(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     member: &MemberHeader<'_>,
     payload: &[u8],
 ) -> RarResult<()> {
@@ -690,11 +690,11 @@ fn write_rar13_member(
 /// the same shape RAR5's `emit::write_split_member` and RAR4's
 /// `emit::emit_rar4_split` use.
 fn write_rar13_split_member(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     member: &MemberHeader<'_>,
     packed_size: u64,
     mut volume_size: u64,
-    mut source: impl FnMut(&mut dyn Engine, u64, u64, &mut Vec<u8>) -> RarResult<()>,
+    mut source: impl FnMut(&mut dyn WriteEngine, u64, u64, &mut Vec<u8>) -> RarResult<()>,
 ) -> RarResult<()> {
     let continuation = MemberHeader {
         name: member.name,
@@ -845,7 +845,7 @@ fn write_rar13_split_member(
 /// split driver refuses to roll in that state: a member-less first
 /// volume makes official tools (which start at `.rar`) report "No files
 /// to extract".
-fn rar13_first_volume_is_empty(cx: &dyn Engine, pending_chunks: usize) -> bool {
+fn rar13_first_volume_is_empty(cx: &dyn WriteEngine, pending_chunks: usize) -> bool {
     cx.write_ctx().output.current_volume == 1
         && pending_chunks == 0
         && cx
@@ -857,7 +857,7 @@ fn rar13_first_volume_is_empty(cx: &dyn Engine, pending_chunks: usize) -> bool {
 /// Append `header + payload` to the current volume and report the data
 /// position within the set (0-based volume index and offset).
 fn write_rar13_bytes(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     header: &[u8],
     payload: &[u8],
 ) -> RarResult<(usize, u64)> {
@@ -875,7 +875,7 @@ fn write_rar13_bytes(
 
 /// Catalog one emitted member (all of its volume fragments).
 fn push_rar13_entry(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     member: &MemberHeader<'_>,
     chunks: Vec<DataChunk>,
 ) -> RarResult<()> {
@@ -903,7 +903,7 @@ fn push_rar13_entry(
 
 /// RAR 1.3/1.4 filesystem-file member writer.
 pub(crate) fn add_file_rar13(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     path: &Path,
     arcname: Option<&str>,
     level: u8,
@@ -935,7 +935,7 @@ pub(crate) fn add_file_rar13(
 
 /// Write a zero-byte directory entry (no recursion).
 pub(crate) fn write_rar13_dir_entry(
-    cx: &mut dyn Engine,
+    cx: &mut dyn WriteEngine,
     name: &str,
     mtime: u32,
     mtime_ns: u32,

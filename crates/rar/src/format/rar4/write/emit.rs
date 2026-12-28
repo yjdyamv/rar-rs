@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use super::cbc::Rar4RangeEmitter;
-use crate::engine::Engine;
+use crate::engine::WriteEngine;
 use crate::error::{RarError, RarResult};
 use crate::version::LegacyCodec;
 /// Bytes a RAR4 segment reserves ahead of its payload in a volume: the fixed
@@ -38,7 +38,7 @@ fn rar4_segment_header_reserve(
 /// member paths.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_rar4_segment(
-    this: &mut dyn Engine,
+    this: &mut dyn WriteEngine,
     encoded_name: &[u8],
     name_flags: u16,
     file_crc: u32,
@@ -290,7 +290,7 @@ pub(super) struct Rar4SplitParams<'a> {
 /// being sized to fill, so the budget is bisected for the exact fill (see the
 /// RAR5 splitter's `data_budget`).
 fn legacy_data_budget(
-    cx: &dyn Engine,
+    cx: &dyn WriteEngine,
     used: u64,
     segment_reserve: u64,
     eoa: u64,
@@ -325,11 +325,11 @@ fn legacy_data_budget(
 /// yields the segment's on-disk (already encrypted) bytes; the closure may
 /// report progress itcx.
 pub(super) fn emit_rar4_split<'a>(
-    this: &mut dyn Engine,
+    this: &mut dyn WriteEngine,
     params: &Rar4SplitParams<'_>,
     volume_size: u64,
     packed_size: u64,
-    mut segment: impl FnMut(&mut dyn Engine, u64, u64) -> RarResult<Cow<'a, [u8]>>,
+    mut segment: impl FnMut(&mut dyn WriteEngine, u64, u64) -> RarResult<Cow<'a, [u8]>>,
 ) -> RarResult<Vec<crate::model::DataChunk>> {
     let mut volume_size = volume_size;
     let segment_reserve = rar4_segment_header_reserve(
