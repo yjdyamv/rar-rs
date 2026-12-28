@@ -5,8 +5,8 @@ extern crate rar_cli;
 
 #[allow(unused_imports)]
 use rar_cli::cli::{
-    archive_ops, attrs, charset, conout, error, input, listfile, name_policy, output, parse,
-    password, priority, progress, recycle, runtime, secret, selector, temp, time,
+    archive_ops, attrs, bootstrap, charset, conout, error, input, listfile, name_policy, output,
+    parse, password, priority, progress, recycle, runtime, secret, selector, temp, time,
 };
 
 mod args;
@@ -43,52 +43,34 @@ fn main() {
     // Configuration sources (priority: command line > RARINISWITCHES >
     // rar.ini); normalized first so `-cfg-` and `--no-config` are the same
     // check.
-    let cli_args: Vec<String> = raw
-        .iter()
-        .skip(1)
-        .flat_map(|a| parse::expand_id_switch(a))
-        .map(|a| parse::normalize_switch(&a))
-        .collect();
     let surface = Cli::command();
-    let value_options = parse::value_options(&surface);
-    let command = parse::command_name(&cli_args, &value_options);
-    let no_config = cli_args.iter().any(|a| a == "--no-config");
-    let defaults: Vec<String> = parse::default_switches(command.as_deref(), no_config)
-        .iter()
-        .map(|a| parse::normalize_switch(a))
-        .collect();
-    // WinRAR accepts switches before the command; clap's subcommand-scoped
-    // options do not, so move that block behind the command token. External
-    // commands (`i<string>`, `rv<N>`) get the same treatment.
-    let cli_args = parse::switches_after_command(cli_args, &surface);
-    let cli_args = parse::switches_after_external_command(cli_args);
-    let mut args = parse::merge_default_switches(defaults, cli_args, &value_options);
+    let bootstrap::PreparedArgs { command, mut args } = bootstrap::prepare_args(
+        &raw,
+        &surface,
+        |arg| {
+            parse::expand_id_switch(arg)
+                .into_iter()
+                .map(|arg| parse::normalize_switch(&arg))
+                .collect()
+        },
+        parse::normalize_switch,
+        parse::switches_after_external_command,
+    );
     // A bare `-p` is WinRAR's password prompt (console, no echo) and also
     // accepts a piped line; resolve it into `--password=<value>` before clap.
-    if let Err(e) = password::resolve_bare_password(&mut args) {
-        eprintln!();
-        eprintln!("rar: {e}");
-        process::exit(error::EXIT_USER_BREAK);
-    }
+    bootstrap::resolve_password_or_exit("rar", &mut args);
     // `rar -iver` prints the version and exits (no subcommand needed).
-    if args.iter().any(|a| a == "--version-info") {
-        println!("RAR 7.23 CLI parity (rar-rs {})", env!("CARGO_PKG_VERSION"));
+    if bootstrap::print_version_info(
+        &args,
+        &format!("RAR 7.23 CLI parity (rar-rs {})", env!("CARGO_PKG_VERSION")),
+    ) {
         return;
     }
-    let cli =
-        error::parse_args::<Cli>(std::iter::once("rar".to_string()).chain(args.iter().cloned()));
+    let cli = bootstrap::parse_args::<Cli>("rar", &args);
     password::zeroize_password_args(&mut args);
-    output::QUIET.store(
-        cli.quiet || cli.silent,
-        std::sync::atomic::Ordering::Relaxed,
-    );
-    output::SILENT.store(cli.silent, std::sync::atomic::Ordering::Relaxed);
-    output::ERR.store(cli.err, std::sync::atomic::Ordering::Relaxed);
+    bootstrap::configure_output(cli.quiet, cli.silent, cli.err);
     progress::configure(&cli.misc.id_flags, cli.quiet, cli.silent, cli.err);
-    charset::configure(cli.misc.charset.as_deref()).unwrap_or_else(|message| {
-        eprintln!("rar: {message}");
-        process::exit(error::EXIT_BAD_COMMAND);
-    });
+    bootstrap::configure_charset_or_exit("rar", cli.misc.charset.as_deref());
     // WinRAR's `-w<p>` selects the directory used for temporary files and
     // silently ignores a missing one (measured: `-w`, `-w.` and a bad path
     // all succeed). It never changes the working directory, so neither do
@@ -104,11 +86,7 @@ fn main() {
     let log_errors = cli.misc.log_errors.clone();
     // `-limt<sec>` arms the timer before the command opens anything.
     let mut ctx = runtime::CliContext::new(cli.misc.time_limit);
-    if let Err(message) = ctx.install_interrupt_handler()
-        && !output::silent()
-    {
-        eprintln!("rar: {message}");
-    }
+    bootstrap::install_interrupt_handler("rar", &mut ctx);
     if let Err(e) = run(cli, command.as_deref(), &mut ctx) {
         // A `-vp` answer cancelled the set: WinRAR exits 255 (or 12 after a
         // closed stdin) and prints nothing else.

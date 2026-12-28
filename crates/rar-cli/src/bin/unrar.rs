@@ -5,8 +5,8 @@ extern crate rar_cli;
 
 #[allow(unused_imports)]
 use rar_cli::cli::{
-    archive_ops, attrs, charset, conout, error, input, listfile, name_policy, output, parse,
-    password, priority, progress, recycle, runtime, secret, selector, time,
+    archive_ops, attrs, bootstrap, charset, conout, error, input, listfile, name_policy, output,
+    parse, password, priority, progress, recycle, runtime, secret, selector, time,
 };
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -238,66 +238,42 @@ fn main() {
     // Configuration sources (priority: command line > RARINISWITCHES >
     // rar.ini / .rarrc); normalized first so `-cfg-` and `--no-config` are
     // the same check.
-    let cli_args: Vec<String> = raw
-        .iter()
-        .skip(1)
-        .map(|a| {
+    let surface = Cli::command();
+    let bootstrap::PreparedArgs { command, mut args } = bootstrap::prepare_args(
+        &raw,
+        &surface,
+        |arg| {
             // `-ep` means "exclude paths" here (like the `e` command);
             // the shared normalize maps it to the rar-side `-ep`
             // (basename-only add), which does not exist in unrar.
-            if a == "-ep" {
+            vec![if arg == "-ep" {
                 "--flat".to_string()
             } else {
-                parse::normalize_switch(a)
-            }
-        })
-        .collect();
-    let surface = Cli::command();
-    let value_options = parse::value_options(&surface);
-    let command = parse::command_name(&cli_args, &value_options);
-    let no_config = cli_args.iter().any(|a| a == "--no-config");
-    let defaults: Vec<String> = parse::default_switches(command.as_deref(), no_config)
-        .iter()
-        .map(|a| parse::normalize_switch(a))
-        .collect();
-    // WinRAR accepts switches before the command; clap's subcommand-scoped
-    // options do not, so move that block behind the command token.
-    let cli_args = parse::switches_after_command(cli_args, &surface);
-    let mut args = parse::merge_default_switches(defaults, cli_args, &value_options);
+                parse::normalize_switch(arg)
+            }]
+        },
+        parse::normalize_switch,
+        |args| args,
+    );
     // A bare `-p` is WinRAR's password prompt (console, no echo) and also
     // accepts a piped line; resolve it into `--password=<value>` before clap.
-    if let Err(e) = password::resolve_bare_password(&mut args) {
-        eprintln!();
-        eprintln!("unrar: {e}");
-        process::exit(error::EXIT_USER_BREAK);
-    }
+    bootstrap::resolve_password_or_exit("unrar", &mut args);
     // `unrar -iver` prints the version and exits (no subcommand needed).
-    if args.iter().any(|a| a == "--version-info") {
-        println!(
+    if bootstrap::print_version_info(
+        &args,
+        &format!(
             "UNRAR 7.23 CLI parity (unrar-rs {})",
             env!("CARGO_PKG_VERSION")
-        );
+        ),
+    ) {
         return;
     }
-    let cli =
-        error::parse_args::<Cli>(std::iter::once("unrar".to_string()).chain(args.iter().cloned()));
+    let cli = bootstrap::parse_args::<Cli>("unrar", &args);
     password::zeroize_password_args(&mut args);
-    output::QUIET.store(
-        cli.quiet || cli.silent,
-        std::sync::atomic::Ordering::Relaxed,
-    );
-    output::SILENT.store(cli.silent, std::sync::atomic::Ordering::Relaxed);
-    output::ERR.store(cli.err, std::sync::atomic::Ordering::Relaxed);
-    charset::configure(cli.misc.charset.as_deref()).unwrap_or_else(|message| {
-        eprintln!("unrar: {message}");
-        process::exit(error::EXIT_BAD_COMMAND);
-    });
+    bootstrap::configure_output(cli.quiet, cli.silent, cli.err);
+    bootstrap::configure_charset_or_exit("unrar", cli.misc.charset.as_deref());
     let mut ctx = runtime::CliContext::new(None);
-    if let Err(message) = ctx.install_interrupt_handler()
-        && !output::silent()
-    {
-        eprintln!("unrar: {message}");
-    }
+    bootstrap::install_interrupt_handler("unrar", &mut ctx);
     if let Err(e) = run(cli, command.as_deref(), &mut ctx) {
         // Ctrl-C/SIGINT asked the run to stop: cooperative cancellation
         // unwound extraction and cleaned up staging files; report WinRAR's

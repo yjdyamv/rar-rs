@@ -200,7 +200,7 @@ Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选�
   容器。读取（旧命名分卷拼装）与创建（单卷 + `.rar/.rNN` 分卷、solid / 注释 /
   `-p`）。
 - `format/dispatch/` —
-  内部：跨格式派发与适配。读编排（`read/{mod,open,lookup,members,dest}` +
+  内部：跨格式派发与适配。读编排（`read/{mod,open,lookup,members/{mod,report,target},dest}` +
   每操作唯一 family match，并行抽取仅
   RAR5）、跨卷分片合并（`split_member.rs`）、legacy
   时间换算（`dos_time.rs`；civil 原语在 `crate::civil_time`，经
@@ -422,6 +422,8 @@ CLI crate `crates/rar-cli` 产出 `rar`、`unrar` 与 `rar-sfx`：
   `cli/selector.rs` / `cli/time.rs` / `cli/attrs.rs` / `cli/priority.rs` /
   `cli/recycle.rs` —
   退出码、运行上下文、开关/大小解析、路径与掩码、时间、属性、优先级与回收站。
+- `cli/bootstrap.rs` — `rar`/`unrar` 共享启动管线：参数归一化、默认开关合并、
+  口令解析、clap 解析、输出/字符集配置与中断处理安装；二进制差异通过钩子保留。
 - `bin/rar/` — 按角色拆分（`main` / `args` / `create` / `edit` / `update` /
   `list` / `extract` / `comment` / `recovery` / `sfx` / `filters` / `links` /
   `log` / `transaction`，`tests.rs` 放二进制侧单测）；`bin/unrar.rs` 是 `unrar`

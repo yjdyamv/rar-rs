@@ -8,6 +8,7 @@
 pub mod conout;
 pub mod archive_ops;
 pub mod attrs;
+pub mod bootstrap;
 pub mod charset;
 pub mod error;
 pub mod input;

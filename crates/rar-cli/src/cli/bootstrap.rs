@@ -1,0 +1,100 @@
+//! Shared startup pipeline for the CLI binaries.
+//!
+//! `rar` and `unrar` differ in switch normalization and a few binary-specific
+//! hooks, but the sequence around them is the same: resolve bare passwords,
+//! handle `-iver`, parse with clap, zeroize password arguments, configure
+//! output/charset, and install the interrupt handler. Keeping that order in
+//! one place prevents the two binaries from drifting apart.
+
+use std::process;
+
+use clap::{Command, Parser};
+
+use crate::cli::{charset, error, output, parse, password, runtime};
+
+/// Arguments after defaults and switch normalization, ready for clap.
+pub struct PreparedArgs {
+    pub command: Option<String>,
+    pub args: Vec<String>,
+}
+
+/// Normalize command-line arguments and merge configured default switches.
+///
+/// `normalize_arg` expands one command-line token (for example `-id` or
+/// `-ep`) and applies switch normalization; `normalize_default` normalizes
+/// switches read from configuration; `after_command` runs after
+/// `switches_after_command` for binary-specific post-processing.
+pub fn prepare_args<F, G, H>(
+    raw: &[String],
+    surface: &Command,
+    normalize_arg: F,
+    normalize_default: G,
+    after_command: H,
+) -> PreparedArgs
+where
+    F: Fn(&str) -> Vec<String>,
+    G: Fn(&str) -> String,
+    H: FnOnce(Vec<String>) -> Vec<String>,
+{
+    let cli_args: Vec<String> = raw.iter().skip(1).flat_map(|a| normalize_arg(a)).collect();
+    let value_options = parse::value_options(surface);
+    let command = parse::command_name(&cli_args, &value_options);
+    let no_config = cli_args.iter().any(|a| a == "--no-config");
+    let defaults: Vec<String> = parse::default_switches(command.as_deref(), no_config)
+        .iter()
+        .map(|a| normalize_default(a))
+        .collect();
+    let cli_args = parse::switches_after_command(cli_args, surface);
+    let cli_args = after_command(cli_args);
+    let args = parse::merge_default_switches(defaults, cli_args, &value_options);
+    PreparedArgs { command, args }
+}
+
+/// Resolve a bare `-p` (console prompt or piped line) before clap parses it.
+pub fn resolve_password_or_exit(program: &str, args: &mut Vec<String>) {
+    if let Err(e) = password::resolve_bare_password(args) {
+        eprintln!();
+        eprintln!("{program}: {e}");
+        process::exit(error::EXIT_USER_BREAK);
+    }
+}
+
+/// Handle `-iver`: print the version line and return `true` when requested.
+pub fn print_version_info(args: &[String], text: &str) -> bool {
+    if args.iter().any(|a| a == "--version-info") {
+        println!("{text}");
+        true
+    } else {
+        false
+    }
+}
+
+/// Parse arguments with clap, using the binary name as `argv[0]`.
+pub fn parse_args<T: Parser>(program: &str, args: &[String]) -> T {
+    error::parse_args::<T>(std::iter::once(program.to_string()).chain(args.iter().cloned()))
+}
+
+/// Apply quiet/silent/error output flags.
+pub fn configure_output(quiet: bool, silent: bool, err: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    output::QUIET.store(quiet || silent, Relaxed);
+    output::SILENT.store(silent, Relaxed);
+    output::ERR.store(err, Relaxed);
+}
+
+/// Configure filename charset handling or exit with WinRAR's bad-command code.
+pub fn configure_charset_or_exit(program: &str, charset: Option<&str>) {
+    if let Err(message) = charset::configure(charset) {
+        eprintln!("{program}: {message}");
+        process::exit(error::EXIT_BAD_COMMAND);
+    }
+}
+
+/// Install the Ctrl-C handler, warning unless output is fully muted.
+pub fn install_interrupt_handler(program: &str, ctx: &mut runtime::CliContext) {
+    if let Err(message) = ctx.install_interrupt_handler()
+        && !output::silent()
+    {
+        eprintln!("{program}: {message}");
+    }
+}
