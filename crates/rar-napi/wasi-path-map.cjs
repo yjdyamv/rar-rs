@@ -243,6 +243,7 @@ function mapExtractMemberArgs(
   destDir,
   password,
   signal,
+  options,
   platform = process.platform,
 ) {
   return [
@@ -253,6 +254,7 @@ function mapExtractMemberArgs(
     typeof destDir === 'string' ? toGuestPath(destDir, platform) : destDir,
     password,
     signal,
+    options,
   ]
 }
 

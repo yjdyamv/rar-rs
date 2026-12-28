@@ -3,7 +3,9 @@
 
 use napi::bindgen_prelude::*;
 
-use crate::{AppendArchiveOptions, CreateArchiveOptions, ExtractArchiveOptions};
+use crate::{
+  AppendArchiveOptions, CreateArchiveOptions, ExtractArchiveOptions, ExtractMemberOptions,
+};
 
 pub(crate) const JS_MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
@@ -255,22 +257,28 @@ impl ExtractArchiveOptions {
       Some(0) => None,
       Some(value) => Some(value),
     };
-    // Unset or 0 means unbounded: extraction to disk is streaming, so the
-    // limits are opt-in hardening (like the CLI's `--max-unpacked`).
-    let max_unpacked_bytes = checked_optional_js_integer(
+    // Unset keeps the library's safe defaults (4 GiB per member, 32 GiB per
+    // run); 0 removes the cap for trusted archives.
+    let max_unpacked_bytes = match checked_optional_js_integer(
       self.max_unpacked_bytes,
       "maxUnpackedBytes",
       0,
       JS_MAX_SAFE_INTEGER as u64,
-    )?
-    .filter(|&value| value != 0);
-    let max_total_unpacked_bytes = checked_optional_js_integer(
+    )? {
+      None => Some(rar_rs::ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES),
+      Some(0) => None,
+      Some(value) => Some(value),
+    };
+    let max_total_unpacked_bytes = match checked_optional_js_integer(
       self.max_total_unpacked_bytes,
       "maxTotalUnpackedBytes",
       0,
       JS_MAX_SAFE_INTEGER as u64,
-    )?
-    .filter(|&value| value != 0);
+    )? {
+      None => Some(rar_rs::ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES),
+      Some(0) => None,
+      Some(value) => Some(value),
+    };
     let threads = checked_optional_js_usize(self.threads, "threads")?;
     let mut options = rar_rs::ExtractOptions::new()
       .path_layout(if self.flat.unwrap_or(false) {
@@ -315,6 +323,39 @@ impl ExtractArchiveOptions {
     };
     options = options.existing_files(policy);
     Ok(options)
+  }
+}
+
+impl ExtractMemberOptions {
+  /// `max_unpacked_bytes` / `max_total_unpacked_bytes`: unset keeps the
+  /// library's safe defaults (4 GiB per member, 32 GiB per run); Some(0)
+  /// removes the corresponding cap for trusted archives.
+  pub(crate) fn to_extract_options(&self) -> Result<rar_rs::ExtractOptions> {
+    let max_unpacked_bytes = match checked_optional_js_integer(
+      self.max_unpacked_bytes,
+      "maxUnpackedBytes",
+      0,
+      JS_MAX_SAFE_INTEGER as u64,
+    )? {
+      None => Some(rar_rs::ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES),
+      Some(0) => None,
+      Some(value) => Some(value),
+    };
+    let max_total_unpacked_bytes = match checked_optional_js_integer(
+      self.max_total_unpacked_bytes,
+      "maxTotalUnpackedBytes",
+      0,
+      JS_MAX_SAFE_INTEGER as u64,
+    )? {
+      None => Some(rar_rs::ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES),
+      Some(0) => None,
+      Some(value) => Some(value),
+    };
+    Ok(
+      rar_rs::ExtractOptions::new()
+        .max_unpacked_bytes(max_unpacked_bytes)
+        .max_total_unpacked_bytes(max_total_unpacked_bytes),
+    )
   }
 }
 

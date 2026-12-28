@@ -31,6 +31,7 @@ import {
   testArchive,
   type CreateResult,
   type EntryInfo,
+  type ExtractMemberOptions,
   type ExtractionResult,
   type MemberFailure,
   type ProgressCallback,
@@ -89,6 +90,8 @@ export async function typeSurface(): Promise<void> {
 
   const path: string = await extractMember('a.rar', 'a', 'out', 'pw')
   assertExact<typeof path, string>(true)
+  const memberLimits: ExtractMemberOptions = { maxUnpackedBytes: 1024, maxTotalUnpackedBytes: 0 }
+  await extractMember('a.rar', 'a', 'out', 'pw', null, memberLimits)
 
   await deleteEntries('a.rar', ['a'], 'pw', onProgress)
   await renameEntries('a.rar', [{ from: 'a', to: 'b' }], 'pw')

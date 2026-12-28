@@ -114,7 +114,7 @@ either lands or fails); use `extractArchive` when you need progress.
 | `listEntriesDetailed(path, password?)`                        | `EntryInfo[]`                                                                |
 | `listEntriesQuick(path, password?)`                           | `EntryInfo[]` — uses the quick-open record when present                      |
 | `readMember(path, name, password?)`                           | `Buffer` — uncompressed bytes of one member                                  |
-| `extractMember(path, name, destDir, password?, signal?)`      | `string` — resolved output path                                              |
+| `extractMember(path, name, destDir, password?, signal?, opts?)` | `string` — resolved output path                                            |
 | `extractArchive(path, opts, onProgress?, signal?)`            | `ExtractionResult`                                                           |
 | `testArchive(path, password?)`                                | `[checked, failed]`                                                          |
 | `deleteEntries(path, names, password?, onProgress?, signal?)` | `number` deleted                                                             |
@@ -157,7 +157,10 @@ either lands or fails); use `extractArchive` when you need progress.
 - `flat` — basenames only; `autoRename` — `name(1).ext` on collision;
   `skipExisting` / `freshen` / `update` — `-o-` / `-f` / `-u` semantics.
 - Limits: `maxDictSize` (default 4 GiB), `maxMetadataBytes` (default 64 MiB),
-  `maxUnpackedBytes`, `maxTotalUnpackedBytes`; `threads`.
+  `maxUnpackedBytes` (default 4 GiB), `maxTotalUnpackedBytes` (default 32 GiB);
+  pass 0 to remove a cap for a trusted archive; `threads`.
+- `extractMember` takes the same `maxUnpackedBytes` / `maxTotalUnpackedBytes`
+  limits through its optional trailing options object.
 - `keepBroken`, `setCreationTime`, `setAccessTime`.
 - Links/names: `skipLinks`, `allowUnsafeLinks`, `allowIncompatibleNames`,
   `fileVersionSuffix`.

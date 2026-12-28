@@ -182,6 +182,7 @@ module.exports.extractMember = function __wasiExtractMemberWrapper(
   destDir,
   password,
   signal,
+  options,
 ) {
   return __wasiExtractMember(
     ...__wasiPathMap.mapExtractMemberArgs(
@@ -190,6 +191,7 @@ module.exports.extractMember = function __wasiExtractMemberWrapper(
       destDir,
       password,
       signal,
+      options,
     ),
   ).then((path) => __wasiPathMap.toHostPath(path))
 }`

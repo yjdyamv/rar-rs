@@ -255,11 +255,11 @@ pub struct ExtractArchiveOptions {
   /// default when unset.
   pub threads: Option<f64>,
   /// Maximum uncompressed size of a single member, in bytes (like
-  /// `-mdx`-style caps). Unset or 0 means no limit; extraction to disk is
-  /// streaming, so this is opt-in hardening.
+  /// `-mdx`-style caps). Unset keeps the 4 GiB default; pass 0 for no
+  /// limit.
   pub max_unpacked_bytes: Option<f64>,
-  /// Maximum total uncompressed size for this run, in bytes. Unset or 0
-  /// means no limit.
+  /// Maximum total uncompressed size for this run, in bytes. Unset keeps
+  /// the 32 GiB default; pass 0 for no limit.
   pub max_total_unpacked_bytes: Option<f64>,
   /// Rename colliding outputs `name(1).ext` instead of overwriting
   /// (like `-or`).
@@ -289,6 +289,19 @@ pub struct ExtractArchiveOptions {
   /// could not extract in `failures`, so a UI can report them individually.
   /// Cancel is never collected: it always rejects.
   pub collect_errors: Option<bool>,
+}
+
+/// Size limits for [`extract_member`]. Both caps default to safe bounds
+/// (4 GiB for the member, 32 GiB for the run); pass 0 to remove a cap for a
+/// trusted archive.
+#[napi(object)]
+pub struct ExtractMemberOptions {
+  /// Maximum uncompressed size of the member, in bytes. Unset keeps the
+  /// 4 GiB default; pass 0 for no limit.
+  pub max_unpacked_bytes: Option<f64>,
+  /// Maximum total uncompressed size for this extraction, in bytes. Unset
+  /// keeps the 32 GiB default; pass 0 for no limit.
+  pub max_total_unpacked_bytes: Option<f64>,
 }
 
 /// One member an extraction could not produce.

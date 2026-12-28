@@ -17,7 +17,7 @@ use crate::options::{
 };
 use crate::{
   AppendArchiveOptions, CreateArchiveOptions, CreateResult, EntryInfo, EntryInput,
-  ExtractArchiveOptions, ExtractionResult, ProgressData, RenameEntry,
+  ExtractArchiveOptions, ExtractMemberOptions, ExtractionResult, ProgressData, RenameEntry,
 };
 
 /// Maximum per-file size read into memory by the rar-rs library (4 GiB).
@@ -1245,8 +1245,10 @@ impl Task for ExtractArchiveTask {
   }
 }
 
-/// Extract an archive into a directory (fully streaming: no per-member or
-/// total size limits, so arbitrarily large members work).
+/// Extract an archive into a directory (streaming, so memory stays bounded).
+/// Limits default to 4 GiB per member and 32 GiB per run; pass
+/// `maxUnpackedBytes` / `maxTotalUnpackedBytes` as 0 to remove a cap for a
+/// trusted archive.
 ///
 /// Resolves with what the run did member by member. With `collectErrors` unset
 /// a failing member rejects the whole call (WinRAR's behaviour); with it set
@@ -1273,9 +1275,10 @@ pub fn extract_archive(
 }
 
 /// Extract one member into `dest_dir` by its archive name, streaming to
-/// disk (bounded memory, so arbitrarily large members work). The name must
-/// identify the member uniquely. Returns the resolved output path inside
-/// `dest_dir`.
+/// disk (bounded memory). Limits default to 4 GiB for the member and 32 GiB
+/// for the run; pass `options.maxUnpackedBytes` / `options.maxTotalUnpackedBytes`
+/// as 0 to remove a cap for a trusted archive. The name must identify the
+/// member uniquely. Returns the resolved output path inside `dest_dir`.
 #[napi(ts_return_type = "Promise<string>")]
 pub fn extract_member(
   archive_path: String,
@@ -1283,6 +1286,7 @@ pub fn extract_member(
   dest_dir: String,
   password: Option<String>,
   signal: Option<AbortSignal>,
+  options: Option<ExtractMemberOptions>,
 ) -> AsyncTask<ExtractMemberTask> {
   AsyncTask::with_optional_signal(
     ExtractMemberTask {
@@ -1290,6 +1294,7 @@ pub fn extract_member(
       name,
       dest_dir,
       password: password.map(rar_rs::Password::from),
+      options,
       cancel: abort_signal_flag(signal.as_ref()),
     },
     signal,
@@ -1301,6 +1306,7 @@ pub struct ExtractMemberTask {
   name: String,
   dest_dir: String,
   password: Option<rar_rs::Password>,
+  options: Option<ExtractMemberOptions>,
   cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -1322,11 +1328,13 @@ impl Task for ExtractMemberTask {
         fs::create_dir_all(dest)
           .map_err(|err| Error::new(Status::GenericFailure, format!("mkdir: {err}")))?;
       }
-      // Streaming extract: no per-member or total size caps (only the default
-      // 4 GiB dictionary cap, matching extract_archive).
-      let mut extract_opts = rar_rs::ExtractOptions::new()
-        .unlimited_unpacked_bytes()
-        .max_dict_size(Some(rar_rs::ExtractOptions::DEFAULT_MAX_DICT_SIZE));
+      // Streaming extract with the library's safe defaults (4 GiB per
+      // member, 32 GiB per run, 4 GiB dictionary). Callers can raise or
+      // remove the size caps through `options` for trusted archives.
+      let mut extract_opts = match &self.options {
+        Some(options) => options.to_extract_options()?,
+        None => rar_rs::ExtractOptions::new(),
+      };
       if let Some(cancel) = self.cancel.take() {
         extract_opts = extract_opts.with_cancel(cancel);
       }

@@ -298,8 +298,9 @@ test('create/append entry mappers pass redirect entries through untouched', () =
   )
 })
 
-test('extractMember args map archive, dest dir, and preserve name/password/signal', () => {
+test('extractMember args map archive, dest dir, and preserve name/password/signal/options', () => {
   const signal = new AbortController().signal
+  const options = { maxUnpackedBytes: 1024 }
   assert.deepEqual(
     mapExtractMemberArgs(
       'C:\\a.rar',
@@ -307,9 +308,10 @@ test('extractMember args map archive, dest dir, and preserve name/password/signa
       'C:\\out',
       'pw',
       signal,
+      options,
       'win32',
     ),
-    ['/C:/a.rar', 'sub/file.txt', '/C:/out', 'pw', signal],
+    ['/C:/a.rar', 'sub/file.txt', '/C:/out', 'pw', signal, options],
   )
 })
 

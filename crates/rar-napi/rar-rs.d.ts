@@ -18,6 +18,7 @@ import type {
   CreateArchiveOptions,
   CreateResult,
   ExtractArchiveOptions,
+  ExtractMemberOptions,
   ExtractionResult,
   RenameEntry,
 } from './binding.js'
@@ -29,6 +30,7 @@ export type {
   EntryInfo,
   EntryInput,
   ExtractArchiveOptions,
+  ExtractMemberOptions,
   ExtractionResult,
   MemberFailure,
   RenameEntry,
@@ -189,10 +191,12 @@ export declare function readMember(
 /**
  * Extract one member into `destDir`, streaming to disk.
  *
- * Resolves with the resolved output path. The name must identify the member
- * uniquely. No progress callback: the single member either lands or fails, and
- * a caller that needs progress through a long extraction should use
- * {@link extractArchive}.
+ * Limits default to 4 GiB for the member and 32 GiB for the run; pass
+ * `options.maxUnpackedBytes` / `options.maxTotalUnpackedBytes` as 0 to remove
+ * a cap for a trusted archive. Resolves with the resolved output path. The
+ * name must identify the member uniquely. No progress callback: the single
+ * member either lands or fails, and a caller that needs progress through a
+ * long extraction should use {@link extractArchive}.
  */
 export declare function extractMember(
   archivePath: string,
@@ -200,6 +204,7 @@ export declare function extractMember(
   destDir: string,
   password?: string | null,
   signal?: AbortSignal | null,
+  options?: ExtractMemberOptions | null,
 ): Promise<string>
 
 /**
@@ -209,7 +214,9 @@ export declare function extractMember(
  * ({@link ExtractionResult}). By default the first failing member rejects the
  * call (WinRAR's behaviour); with `opts.collectErrors` set, the call resolves
  * and names every failure in `failures` instead. A cancellation always
- * rejects.
+ * rejects. Size limits default to 4 GiB per member and 32 GiB per run; pass
+ * `maxUnpackedBytes` / `maxTotalUnpackedBytes` as 0 to remove a cap for a
+ * trusted archive.
  */
 export declare function extractArchive(
   archivePath: string,
