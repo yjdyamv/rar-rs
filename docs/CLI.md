@@ -393,10 +393,10 @@ WinRAR's console mode.
   count. The offending member is not created (earlier files remain), the run
   exits 15, and stderr prints `Disk write limit exceeded. Allowed <size> bytes,
   current <n> bytes.` (`-idq` keeps that diagnostic, `-inul` hides it). It
-  applies to `x`/`e`/`p`, works in both `rar` and `unrar`, and unlike
-  `--max-unpacked` there is no default cap. The rule of thumb: official
-  WinRAR has only this option, while `--max-unpacked` / `--max-total-unpacked`
-  are rar-rs safety extensions with safe defaults.
+  applies to `x`/`e`/`p`, works in both `rar` and `unrar`, and has no default
+  cap. The rule of thumb: official WinRAR has only this option, while
+  `--max-unpacked` / `--max-total-unpacked` are optional rar-rs safety
+  extensions that also default to unlimited.
 - `-limt<sec>` — abort a long operation once that many seconds have elapsed: the
   timer sets a cancel flag installed on every archive the run opens, and a
   timeout exits 15 with `Timeout exceeded.` (rar only; UnRAR rejects the switch,
@@ -423,17 +423,17 @@ WinRAR's console mode.
   before writing (`No files to extract`, exit 10); we write the surviving member
   and report it as extracted
 - `-ierr` / `-ilog` / `-iver`, `-cfg-`, `-sc<charset>`
-- `--max-unpacked <size>` / `--max-total-unpacked <size>` — bound how much an
-  extraction may write or stream: the first rejects any member whose _declared_
-  uncompressed size exceeds `<size>`, the second rejects a run whose total
-  would. Sizes take an optional binary `k`/`m`/`g`/`t` suffix. **The defaults
-  are 4 GiB per member and 32 GiB per run**, keeping a decompression bomb from
-  filling the disk or streaming forever; pass `0` to remove a cap for a trusted
-  archive. They apply to `x`/`e` disk output, the `-so` stdout stream and `p`
-  (the stdout commands accept the same two switches). A per-member cap larger
-  than the total cap is a usage error. Official WinRAR has no equivalent
-  switches; its closest option is `-limd<size>` (above), which is a cumulative
-  write limit with no default cap and exit code 15.
+- `--max-unpacked <size>` / `--max-total-unpacked <size>` — optional bounds on
+  how much an extraction may write or stream: the first rejects any member
+  whose _declared_ uncompressed size exceeds `<size>`, the second rejects a run
+  whose total would. Sizes take an optional binary `k`/`m`/`g`/`t` suffix.
+  **Extraction is unlimited by default, matching WinRAR 7.30**; pass a positive
+  size to opt in to a decompression-bomb guard, or `0` (or omit the switch) to
+  leave it unlimited. They apply to `x`/`e` disk output, the `-so` stdout
+  stream and `p` (the stdout commands accept the same two switches). A
+  per-member cap larger than the total cap is a usage error. Official WinRAR
+  has no equivalent switches; its closest option is `-limd<size>` (above),
+  which is a cumulative write limit with no default cap and exit code 15.
 - `-me<par>` — accepted as a no-op (only WinRAR's `s` parameter exists, and it
   is the separate `-mes` switch). `-mes` skips encrypted members on `x`/`e`/`t`
   instead of failing: members that need a missing password are passed over, an

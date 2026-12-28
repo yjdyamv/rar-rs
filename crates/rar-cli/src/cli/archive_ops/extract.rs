@@ -546,74 +546,33 @@ fn stdout_read_options(
 }
 
 /// Extraction size guards: reject a member (or a whole run) whose declared
-/// uncompressed size exceeds the given byte count. Extraction defaults to the
-/// library's safe ceilings (4 GiB per member, 32 GiB per run) so a
-/// decompression bomb cannot fill the disk or stream forever; `0` on a CLI
-/// switch removes that cap for a trusted archive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// uncompressed size exceeds the given byte count. Like WinRAR 7.30 there is
+/// no default cap; passing an explicit positive byte count opts in to a guard.
+/// `0` (or omitting the switch) means unlimited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ExtractLimits {
     /// Largest declared size of a single member (`None` = unlimited).
     pub max_unpacked_bytes: Option<u64>,
     /// Largest total declared size across the run (`None` = unlimited).
     pub max_total_unpacked_bytes: Option<u64>,
     /// Cumulative bytes allowed to be written to disk (`-limd`; `None` =
-    /// unlimited). Unlike the decompression-bomb guards this has no default
-    /// cap, matching WinRAR 7.30.
+    /// unlimited), matching WinRAR 7.30.
     pub disk_write_limit: Option<u64>,
 }
 
-impl Default for ExtractLimits {
-    fn default() -> Self {
-        Self {
-            max_unpacked_bytes: Some(rar_rs::ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES),
-            max_total_unpacked_bytes: Some(
-                rar_rs::ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES,
-            ),
-            disk_write_limit: None,
-        }
-    }
-}
-
 impl ExtractLimits {
-    /// Resolve CLI switch values into effective limits: an absent switch
-    /// keeps the safe default, and an explicit `0` removes that cap.
+    /// Resolve CLI switch values into effective limits. An absent switch or
+    /// `0` leaves that limit unlimited, matching WinRAR; only explicit,
+    /// non-zero values impose a cap.
     pub fn from_cli(
         max_unpacked: Option<u64>,
         max_total_unpacked: Option<u64>,
         disk_write_limit: Option<u64>,
     ) -> Result<Self, String> {
-        let mut per = max_unpacked.map_or(
-            Some(rar_rs::ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES),
-            |value| (value != 0).then_some(value),
-        );
-        let mut total = max_total_unpacked.map_or(
-            Some(rar_rs::ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES),
-            |value| (value != 0).then_some(value),
-        );
-        // A single explicit switch must not collide with the *default* of the
-        // other cap (e.g. `--max-total-unpacked 6k` would fail because the
-        // default 4 GiB per-member cap exceeded it). Widen the omitted default
-        // to match; only two explicit, contradictory caps are a usage error.
-        match (max_unpacked, max_total_unpacked) {
-            (Some(_), None) => {
-                if let (Some(per_file), Some(total_cap)) = (per, total)
-                    && per_file > total_cap
-                {
-                    total = Some(per_file);
-                }
-            }
-            (None, Some(_)) => {
-                if let (Some(per_file), Some(total_cap)) = (per, total)
-                    && per_file > total_cap
-                {
-                    per = Some(total_cap);
-                }
-            }
-            _ => {}
-        }
         Self {
-            max_unpacked_bytes: per,
-            max_total_unpacked_bytes: total,
+            max_unpacked_bytes: max_unpacked.and_then(|value| (value != 0).then_some(value)),
+            max_total_unpacked_bytes: max_total_unpacked
+                .and_then(|value| (value != 0).then_some(value)),
             disk_write_limit: disk_write_limit.and_then(|limit| (limit != 0).then_some(limit)),
         }
         .validate()

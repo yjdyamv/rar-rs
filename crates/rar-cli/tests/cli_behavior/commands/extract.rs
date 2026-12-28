@@ -41,13 +41,13 @@ fn cli_unrar_x_flat_flag_extracts_basenames() {
     assert!(!flat.join("sub").exists(), "-ep must drop the stored tree");
 }
 
-/// `--max-unpacked` / `--max-total-unpacked`: ceilings on the bytes an
-/// extraction may write. Defaults are 4 GiB per member and 32 GiB per run; an
-/// oversized member (or run) fails with the limit exit code instead of filling
-/// the disk, which is the CLI's guard against a decompression bomb. `0`
-/// removes a cap for a trusted archive. Both binaries accept the switches, and
-/// a per-member cap larger than the total cap is a usage error rather than a
-/// silent no-op.
+/// `--max-unpacked` / `--max-total-unpacked`: optional ceilings on the bytes
+/// an extraction may write. Like WinRAR 7.30, size is unlimited by default; a
+/// positive switch opts in, and an oversized member (or run) fails with the
+/// limit exit code instead of filling the disk, which is the CLI's guard
+/// against a decompression bomb. `0` (or omitting the switch) means unlimited.
+/// Both binaries accept the switches, and a per-member cap larger than the
+/// total cap is a usage error rather than a silent no-op.
 #[test]
 fn cli_extract_size_guards_bound_disk_growth() {
     let dir = make_temp_dir();

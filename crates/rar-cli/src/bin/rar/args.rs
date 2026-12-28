@@ -253,12 +253,12 @@ pub(crate) struct PrintArgs {
     #[arg(long = "dict-extract", value_name = "SIZE")]
     pub(crate) dict_extract: Option<String>,
     /// Reject any member whose declared uncompressed size exceeds SIZE when
-    /// printing to stdout (e.g. `--max-unpacked 2g`). Defaults to 4 GiB;
-    /// `0` removes the cap for a trusted archive.
+    /// printing to stdout (e.g. `--max-unpacked 2g`). Unlimited by default
+    /// (like WinRAR); pass a positive SIZE to opt in, or `0` for unlimited.
     #[arg(long = "max-unpacked", value_name = "SIZE", value_parser = parse_size)]
     pub(crate) max_unpacked: Option<u64>,
     /// Reject a print whose total uncompressed size would exceed SIZE
-    /// (default 32 GiB; `0` removes the cap).
+    /// (unlimited by default; `0` also means unlimited).
     #[arg(long = "max-total-unpacked", value_name = "SIZE", value_parser = parse_size)]
     pub(crate) max_total_unpacked: Option<u64>,
 }
@@ -349,14 +349,14 @@ pub(crate) struct ExtractArgs {
     #[arg(long = "dict-extract", value_name = "SIZE")]
     pub(crate) dict_extract: Option<String>,
     /// Reject any member whose declared uncompressed size exceeds SIZE on
-    /// extraction (e.g. `--max-unpacked 2g`). Defaults to 4 GiB; pass `0` to
-    /// remove the cap for a trusted archive. Bounds both disk extraction and
-    /// the `-so` stdout stream.
+    /// extraction (e.g. `--max-unpacked 2g`). Unlimited by default (like
+    /// WinRAR); pass a positive SIZE to opt in, or `0` for unlimited. Bounds
+    /// both disk extraction and the `-so` stdout stream.
     #[arg(long = "max-unpacked", value_name = "SIZE", value_parser = parse_size)]
     pub(crate) max_unpacked: Option<u64>,
     /// Reject an extraction whose total uncompressed size would exceed SIZE
     /// (e.g. `--max-total-unpacked 20g`), the whole-run companion to
-    /// `--max-unpacked` (default 32 GiB; `0` removes the cap).
+    /// `--max-unpacked` (unlimited by default; `0` also means unlimited).
     #[arg(long = "max-total-unpacked", value_name = "SIZE", value_parser = parse_size)]
     pub(crate) max_total_unpacked: Option<u64>,
     /// Restore file times (like `-ts[m,c,a][+,-,1]`; repeatable — `-tsc`
