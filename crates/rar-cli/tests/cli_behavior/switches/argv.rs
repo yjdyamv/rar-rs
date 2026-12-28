@@ -107,7 +107,11 @@ fn cli_hostile_switch_values_exit_cleanly() {
         .current_dir(dir.path())
         .status()
         .unwrap();
-    for sw in ["-mdx-1", "--max-unpacked=-1", "--max-total-unpacked=0"] {
+    for sw in [
+        "-mdx-1",
+        "--max-unpacked=-1",
+        "--max-total-unpacked=garbage",
+    ] {
         let out = std::process::Command::new(RAR_CLI)
             .args(["x", sw, "-idq"])
             .arg(&archive)

@@ -11,6 +11,7 @@ use rar_cli::info;
 /// Print a member to stdout (like `rar p`).
 pub(crate) fn cmd_print(args: &PrintArgs, ctx: &mut CliContext) -> CliResult<()> {
     let max_dict_size = dict_cap(args.dict_extract.as_deref())?;
+    let limits = archive_ops::ExtractLimits::from_cli(args.max_unpacked, args.max_total_unpacked)?;
     let opened = ctx.open(
         std::path::Path::new(&args.archive),
         args.password.password.as_deref(),
@@ -28,6 +29,7 @@ pub(crate) fn cmd_print(args: &PrintArgs, ctx: &mut CliContext) -> CliResult<()>
         &args.files,
         max_dict_size,
         missing_volume.as_deref(),
+        limits,
     )?;
     ctx.finish_read()
 }
@@ -40,11 +42,7 @@ fn dict_cap(spec: Option<&str>) -> Result<Option<u64>, String> {
 
 /// `--max-unpacked` / `--max-total-unpacked` as library extract limits.
 fn size_limits(args: &ExtractArgs) -> Result<archive_ops::ExtractLimits, String> {
-    archive_ops::ExtractLimits {
-        max_unpacked_bytes: args.max_unpacked,
-        max_total_unpacked_bytes: args.max_total_unpacked,
-    }
-    .validate()
+    archive_ops::ExtractLimits::from_cli(args.max_unpacked, args.max_total_unpacked)
 }
 
 /// Inline `-n`/`-x` masks plus the ones read from their `@list` files, which

@@ -192,6 +192,12 @@ impl ExtractOptions {
     /// raises the cap.
     pub const DEFAULT_MAX_DICT_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 
+    /// Default per-member uncompressed-size cap (4 GiB).
+    pub const DEFAULT_MAX_UNPACKED_BYTES: u64 = super::DEFAULT_MAX_UNPACKED_BYTES;
+
+    /// Default per-operation total-uncompressed cap (32 GiB).
+    pub const DEFAULT_MAX_TOTAL_UNPACKED_BYTES: u64 = super::DEFAULT_MAX_TOTAL_UNPACKED_BYTES;
+
     /// Default service-payload ceiling (64 MiB): generous enough for real
     /// comments and alternate data streams, small enough that a forged size
     /// cannot drive an enormous allocation.

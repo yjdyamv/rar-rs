@@ -410,14 +410,15 @@ WinRAR's console mode.
   before writing (`No files to extract`, exit 10); we write the surviving member
   and report it as extracted
 - `-ierr` / `-ilog` / `-iver`, `-cfg-`, `-sc<charset>`
-- `--max-unpacked <size>` / `--max-total-unpacked <size>` — bound how much a
-  disk extraction may write: the first rejects any member whose _declared_
+- `--max-unpacked <size>` / `--max-total-unpacked <size>` — bound how much an
+  extraction may write or stream: the first rejects any member whose _declared_
   uncompressed size exceeds `<size>`, the second rejects a run whose total
-  would. Sizes take an optional binary `k`/`m`/`g`/`t` suffix. **The default is
-  unbounded, exactly like WinRAR/UnRAR** — this is the opt-in guard that keeps a
-  decompression bomb from filling the disk. It applies to the files `x`/`e`
-  write; `-so` creates no files and is not bounded. A per-member cap larger than
-  the total cap is a usage error.
+  would. Sizes take an optional binary `k`/`m`/`g`/`t` suffix. **The defaults
+  are 4 GiB per member and 32 GiB per run**, keeping a decompression bomb from
+  filling the disk or streaming forever; pass `0` to remove a cap for a trusted
+  archive. They apply to `x`/`e` disk output, the `-so` stdout stream and `p`
+  (the stdout commands accept the same two switches). A per-member cap larger
+  than the total cap is a usage error.
 - `-me<par>` — accepted as a no-op (only WinRAR's `s` parameter exists, and it
   is the separate `-mes` switch). `-mes` skips encrypted members on `x`/`e`/`t`
   instead of failing: members that need a missing password are passed over, an
@@ -629,7 +630,7 @@ error, never a silent dump into a `<name>/` folder.
 
 `unrar` accepts the same password/path/time switches as `rar` where they apply
 (e.g. `-p<password>`, `-o±`, `-y`, `-kb`), plus `--max-unpacked` /
-`--max-total-unpacked` on `x`/`e` (see _Paths, time & misc_ above).
+`--max-total-unpacked` on `x`/`e`/`p` (see _Paths, time & misc_ above).
 
 ---
 

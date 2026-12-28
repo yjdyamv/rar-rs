@@ -8,6 +8,12 @@ use crate::crypto::{ENCR_PBKDF2_ITER_LOG, MAX_KDF_COUNT_LOG};
 use crate::error::{RarError, RarResult};
 use crate::version::ArchiveVersion;
 
+/// Default per-member uncompressed-size cap shared by reads and extractions
+/// (4 GiB).
+pub(crate) const DEFAULT_MAX_UNPACKED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Default per-operation total-uncompressed cap (32 GiB).
+pub(crate) const DEFAULT_MAX_TOTAL_UNPACKED_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+
 pub(crate) mod compression;
 mod dictionary;
 mod extract;

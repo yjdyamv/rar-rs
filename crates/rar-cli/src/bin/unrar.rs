@@ -163,26 +163,21 @@ struct ExtractArgs {
     #[arg(long = "archive-path", value_name = "PATH")]
     archive_path: Option<String>,
     /// Reject any member whose declared uncompressed size exceeds SIZE on
-    /// extraction (e.g. `--max-unpacked 2g`). Disk extraction is unbounded
-    /// by default, like official UnRAR, so this is the opt-in guard against
-    /// a decompression bomb. It bounds the files written to disk; the `-so`
-    /// stdout stream writes no files and is not bounded.
+    /// extraction (e.g. `--max-unpacked 2g`). Defaults to 4 GiB; pass `0` to
+    /// remove the cap for a trusted archive. Bounds both disk extraction and
+    /// the `-so` stdout stream.
     #[arg(long = "max-unpacked", value_name = "SIZE", value_parser = |s: &str| parse::parse_size(s, parse::SizeSyntax::ByteSuffix))]
     max_unpacked: Option<u64>,
     /// Reject an extraction whose total uncompressed size would exceed SIZE
     /// (e.g. `--max-total-unpacked 20g`), the whole-run companion to
-    /// `--max-unpacked` (disk extraction only, like it).
+    /// `--max-unpacked` (default 32 GiB; `0` removes the cap).
     #[arg(long = "max-total-unpacked", value_name = "SIZE", value_parser = |s: &str| parse::parse_size(s, parse::SizeSyntax::ByteSuffix))]
     max_total_unpacked: Option<u64>,
 }
 
 /// `--max-unpacked` / `--max-total-unpacked` as library extract limits.
 fn size_limits(args: &ExtractArgs) -> Result<archive_ops::ExtractLimits, String> {
-    archive_ops::ExtractLimits {
-        max_unpacked_bytes: args.max_unpacked,
-        max_total_unpacked_bytes: args.max_total_unpacked,
-    }
-    .validate()
+    archive_ops::ExtractLimits::from_cli(args.max_unpacked, args.max_total_unpacked)
 }
 
 /// Process-wide extraction settings shared by the `x` and `e` arms.
@@ -214,12 +209,18 @@ struct PrintArgs {
     archive: String,
     #[arg(value_name = "FILE")]
     files: Vec<String>,
+    /// Reject any member whose declared uncompressed size exceeds SIZE when
+    /// printing to stdout (default 4 GiB; `0` removes the cap).
+    #[arg(long = "max-unpacked", value_name = "SIZE", value_parser = |s: &str| parse::parse_size(s, parse::SizeSyntax::ByteSuffix))]
+    max_unpacked: Option<u64>,
+    /// Reject a print whose total uncompressed size would exceed SIZE
+    /// (default 32 GiB; `0` removes the cap).
+    #[arg(long = "max-total-unpacked", value_name = "SIZE", value_parser = |s: &str| parse::parse_size(s, parse::SizeSyntax::ByteSuffix))]
+    max_total_unpacked: Option<u64>,
 }
 
 fn main() {
-    let raw: Vec<String> = std::env::args_os()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
+    let raw = parse::utf8_args_or_exit("unrar");
     // `-limt<sec>` is a RAR-only switch: official UnRAR rejects it as an
     // unknown option (exit 7), so do not let the shared switch table swallow
     // it.
@@ -726,6 +727,7 @@ fn cmd_print(
     max_dict_size: Option<u64>,
     ctx: &mut crate::runtime::CliContext,
 ) -> CliResult<()> {
+    let limits = archive_ops::ExtractLimits::from_cli(args.max_unpacked, args.max_total_unpacked)?;
     let opened = ctx.open(
         std::path::Path::new(&args.archive),
         password,
@@ -736,6 +738,6 @@ fn cmd_print(
     archive_ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
     // The tolerant reader `open_reader` above never comes from a missing
     // volume (it refuses those outright), so there is no part to report.
-    archive_ops::print_members(&mut rar, &args.files, max_dict_size, None)?;
+    archive_ops::print_members(&mut rar, &args.files, max_dict_size, None, limits)?;
     ctx.finish_read()
 }

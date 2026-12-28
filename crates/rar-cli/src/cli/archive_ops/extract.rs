@@ -320,8 +320,8 @@ fn print_missing_volume_prefix(
     expected: &Path,
     files: &[String],
     max_dict_size: Option<u64>,
+    limits: ExtractLimits,
 ) -> CliResult<()> {
-    let options = stdout_read_options(max_dict_size);
     let wanted: Vec<_> = crate::cli::selector::select_entries(
         rar.entries()
             .filter(|entry| !entry.is_dir())
@@ -331,6 +331,7 @@ fn print_missing_volume_prefix(
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let mut last_name = String::new();
+    let mut total: u64 = 0;
     for id in wanted {
         let name = rar
             .entry(id)
@@ -338,16 +339,25 @@ fn print_missing_volume_prefix(
             .name()
             .to_string();
         last_name = name.clone();
-        if rar
-            .copy_entry_to_with(id, &mut out, options.clone())
-            .is_err()
-        {
-            // The salvaged catalog stops exactly where the missing volume
-            // begins; that is the report below, not an error for the caller
-            // to re-wrap. What the present volumes produced still belongs on
-            // stdout, and the buffered writer would drop it on the way out.
-            let _ = out.flush();
-            break;
+        let remaining = limits
+            .max_total_unpacked_bytes
+            .map(|limit| limit.saturating_sub(total));
+        let options = stdout_read_options(max_dict_size, limits.max_unpacked_bytes, remaining);
+        match rar.copy_entry_to_with(id, &mut out, options) {
+            Ok(written) => total = total.saturating_add(written),
+            Err(error) => {
+                // The salvaged catalog stops exactly where the missing volume
+                // begins; that is the report below, not an error for the caller
+                // to re-wrap. What the present volumes produced still belongs on
+                // stdout, and the buffered writer would drop it on the way out.
+                let _ = out.flush();
+                let error = CliError::from(error).context(format!("read {name}"));
+                // A size-limit hit is a real refusal, not the missing volume.
+                if error.exit_code() == crate::cli::error::EXIT_MEMORY {
+                    return Err(error);
+                }
+                break;
+            }
         }
     }
     let _ = out.flush();
@@ -505,23 +515,28 @@ pub fn verify_options() -> ReadOptions {
     ReadOptions::new().unlimited_unpacked_bytes()
 }
 
-/// Options for `p`/`x -so`: a size cap would only truncate what the caller
-/// asked to see, and a cut member's readable prefix still belongs on stdout —
-/// official Rar streams it and then reports. Only the volume-cut case differs;
-/// nothing is left on disk.
-fn stdout_read_options(max_dict_size: Option<u64>) -> ReadOptions {
+/// Options for `p`/`x -so`: the same per-member and total size caps as disk
+/// extraction apply (so a bomb cannot stream forever either), while a cut
+/// member's readable prefix still belongs on stdout — official Rar streams it
+/// and then reports. Nothing is left on disk.
+fn stdout_read_options(
+    max_dict_size: Option<u64>,
+    max_unpacked_bytes: Option<u64>,
+    max_total_unpacked_bytes: Option<u64>,
+) -> ReadOptions {
     ReadOptions::new()
-        .unlimited_unpacked_bytes()
+        .max_unpacked_bytes(max_unpacked_bytes)
+        .max_total_unpacked_bytes(max_total_unpacked_bytes)
         .max_dict_size(max_dict_size.or(Some(ReadOptions::DEFAULT_MAX_DICT_SIZE)))
         .allow_truncated(true)
 }
 
 /// Extraction size guards: reject a member (or a whole run) whose declared
-/// uncompressed size exceeds the given byte count. Disk extraction is
-/// otherwise unbounded like WinRAR/UnRAR, which is the right default for a
-/// desktop archiver but leaves a decompression bomb free to fill the disk;
-/// these switches let an untrusted archive be handled with a ceiling.
-#[derive(Debug, Clone, Copy, Default)]
+/// uncompressed size exceeds the given byte count. Extraction defaults to the
+/// library's safe ceilings (4 GiB per member, 32 GiB per run) so a
+/// decompression bomb cannot fill the disk or stream forever; `0` on a CLI
+/// switch removes that cap for a trusted archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExtractLimits {
     /// Largest declared size of a single member (`None` = unlimited).
     pub max_unpacked_bytes: Option<u64>,
@@ -529,9 +544,62 @@ pub struct ExtractLimits {
     pub max_total_unpacked_bytes: Option<u64>,
 }
 
+impl Default for ExtractLimits {
+    fn default() -> Self {
+        Self {
+            max_unpacked_bytes: Some(rar_rs::ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES),
+            max_total_unpacked_bytes: Some(
+                rar_rs::ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES,
+            ),
+        }
+    }
+}
+
 impl ExtractLimits {
-    /// Refuse any limit that no member could ever satisfy, so a mistyped
-    /// guard fails the command instead of silently extracting nothing.
+    /// Resolve CLI switch values into effective limits: an absent switch
+    /// keeps the safe default, and an explicit `0` removes that cap.
+    pub fn from_cli(
+        max_unpacked: Option<u64>,
+        max_total_unpacked: Option<u64>,
+    ) -> Result<Self, String> {
+        let mut per = max_unpacked.map_or(
+            Some(rar_rs::ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES),
+            |value| (value != 0).then_some(value),
+        );
+        let mut total = max_total_unpacked.map_or(
+            Some(rar_rs::ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES),
+            |value| (value != 0).then_some(value),
+        );
+        // A single explicit switch must not collide with the *default* of the
+        // other cap (e.g. `--max-total-unpacked 6k` would fail because the
+        // default 4 GiB per-member cap exceeded it). Widen the omitted default
+        // to match; only two explicit, contradictory caps are a usage error.
+        match (max_unpacked, max_total_unpacked) {
+            (Some(_), None) => {
+                if let (Some(per_file), Some(total_cap)) = (per, total)
+                    && per_file > total_cap
+                {
+                    total = Some(per_file);
+                }
+            }
+            (None, Some(_)) => {
+                if let (Some(per_file), Some(total_cap)) = (per, total)
+                    && per_file > total_cap
+                {
+                    per = Some(total_cap);
+                }
+            }
+            _ => {}
+        }
+        Self {
+            max_unpacked_bytes: per,
+            max_total_unpacked_bytes: total,
+        }
+        .validate()
+    }
+
+    /// Refuse a cap smaller than the per-member cap, so a mistyped guard
+    /// fails the command instead of silently extracting nothing.
     pub fn validate(self) -> Result<Self, String> {
         if let Some(limit) = self.max_total_unpacked_bytes
             && let Some(per_file) = self.max_unpacked_bytes
@@ -540,14 +608,6 @@ impl ExtractLimits {
             return Err(format!(
                 "--max-unpacked ({per_file}) is larger than --max-total-unpacked ({limit})"
             ));
-        }
-        for (name, limit) in [
-            ("--max-unpacked", self.max_unpacked_bytes),
-            ("--max-total-unpacked", self.max_total_unpacked_bytes),
-        ] {
-            if limit == Some(0) {
-                return Err(format!("{name} must be greater than zero"));
-            }
         }
         Ok(self)
     }
@@ -598,10 +658,10 @@ pub struct ExtractRequest {
     /// Raised dictionary cap (like `-mdx<N>`).
     pub max_dict_size: Option<u64>,
     /// Guard on the uncompressed size of a single member
-    /// (`--max-unpacked`); `None` = unbounded, like WinRAR/UnRAR.
+    /// (`--max-unpacked`); `None` = unbounded (explicit `0`).
     pub max_unpacked_bytes: Option<u64>,
     /// Guard on the total uncompressed size of the run
-    /// (`--max-total-unpacked`); `None` = unbounded.
+    /// (`--max-total-unpacked`); `None` = unbounded (explicit `0`).
     pub max_total_unpacked_bytes: Option<u64>,
     /// Mark of the Web propagation (like `-om`).
     pub mark_web: Option<rar_rs::MarkOfTheWeb>,
@@ -648,13 +708,12 @@ pub struct ExtractRequest {
 }
 
 impl ExtractRequest {
-    /// The library options for this request. Disk extraction is fully
-    /// streaming, so no size cap is needed to keep memory bounded (matching
-    /// UnRAR and WinRAR, which extract members of any size); the dictionary
-    /// cap stays, because it bounds decoder memory and WinRAR itself refuses
-    /// dictionaries over 4 GiB unless `-mdx` raises it. The two
-    /// `--max-*-unpacked` guards are opt-in ceilings on *disk* growth —
-    /// absent them, a decompression bomb is unconstrained.
+    /// The library options for this request. Extraction is fully streaming,
+    /// so memory stays bounded regardless; the size caps (`ExtractLimits`,
+    /// resolved from the CLI switches with safe defaults) bound *output*
+    /// growth so a decompression bomb cannot fill the disk or stream forever.
+    /// The dictionary cap stays, because it bounds decoder memory and WinRAR
+    /// itself refuses dictionaries over 4 GiB unless `-mdx` raises it.
     pub fn options(&self) -> ExtractOptions {
         let mut options = ExtractOptions::new()
             .path_layout(if self.flat {
@@ -730,7 +789,15 @@ pub fn extract(
     request: &ExtractRequest,
 ) -> CliResult<Option<ExtractionReport>> {
     if request.stdout {
-        extract_to_stdout(rar, &request.names, request.max_dict_size)?;
+        extract_to_stdout(
+            rar,
+            &request.names,
+            request.max_dict_size,
+            ExtractLimits {
+                max_unpacked_bytes: request.max_unpacked_bytes,
+                max_total_unpacked_bytes: request.max_total_unpacked_bytes,
+            },
+        )?;
         return Ok(None);
     }
     let mut options = request.options();
@@ -996,6 +1063,7 @@ fn extract_to_stdout(
     rar: &mut ArchiveReader,
     names: &[String],
     max_dict_size: Option<u64>,
+    limits: ExtractLimits,
 ) -> CliResult<()> {
     let wanted = crate::cli::selector::select_entries(
         rar.entries()
@@ -1008,17 +1076,23 @@ fn extract_to_stdout(
         return Err(CliError::silent(crate::cli::error::EXIT_NO_FILES));
     }
 
-    let options = stdout_read_options(max_dict_size);
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
+    let mut total: u64 = 0;
     for id in wanted {
         let name = rar
             .entry(id)
             .map_err(|error| CliError::from(error).context("resolve archive member"))?
             .name()
             .to_string();
-        rar.copy_entry_to_with(id, &mut out, options.clone())
+        let remaining = limits
+            .max_total_unpacked_bytes
+            .map(|limit| limit.saturating_sub(total));
+        let options = stdout_read_options(max_dict_size, limits.max_unpacked_bytes, remaining);
+        let written = rar
+            .copy_entry_to_with(id, &mut out, options)
             .map_err(|error| CliError::from(error).context(format!("read {name}")))?;
+        total = total.saturating_add(written);
     }
     out.flush().map_err(CliError::from)
 }
@@ -1033,6 +1107,7 @@ pub fn print_members(
     files: &[String],
     max_dict_size: Option<u64>,
     missing_volume: Option<&Path>,
+    limits: ExtractLimits,
 ) -> CliResult<()> {
     let wanted: Vec<_> = crate::cli::selector::select_entries(
         rar.entries()
@@ -1045,7 +1120,7 @@ pub fn print_members(
     // the tolerant catalog (RAR4 `SplitMerge`, RAR5 `rebuild_catalog_capped`),
     // so the chunks of the present volumes are readable.
     if let Some(expected) = missing_volume {
-        return print_missing_volume_prefix(rar, expected, files, max_dict_size);
+        return print_missing_volume_prefix(rar, expected, files, max_dict_size, limits);
     }
     if rar.entries().next().is_none()
         && let Some(code) = missing_volume_exit(rar)
@@ -1056,38 +1131,45 @@ pub fn print_members(
         return Err(CliError::silent(crate::cli::error::EXIT_NO_FILES));
     }
 
-    let options = stdout_read_options(max_dict_size);
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
+    let mut total: u64 = 0;
     for id in wanted {
         let name = rar
             .entry(id)
             .map_err(|error| CliError::from(error).context("resolve archive member"))?
             .name()
             .to_string();
-        if let Err(error) = rar.copy_entry_to_with(id, &mut out, options.clone()) {
-            let error = CliError::from(error).context(name);
-            // What the decoder managed to produce before failing still belongs
-            // on stdout (official streams the readable prefix, then reports),
-            // and the buffered writer would drop it on the way out.
-            let _ = out.flush();
-            // `p` streams payload to stdout, so diagnostics go to stderr with
-            // the blank line official tools put before them.
-            if let Some((member, truncated)) = checksum_failure(&error) {
-                start_diagnostics();
-                if !crate::cli::output::silent() {
-                    crate::cli::conout::print_stderr(format_args!(
-                        "{member:<21}- checksum error\r\n"
-                    ));
-                    if truncated {
+        let remaining = limits
+            .max_total_unpacked_bytes
+            .map(|limit| limit.saturating_sub(total));
+        let options = stdout_read_options(max_dict_size, limits.max_unpacked_bytes, remaining);
+        match rar.copy_entry_to_with(id, &mut out, options) {
+            Ok(written) => total = total.saturating_add(written),
+            Err(error) => {
+                let error = CliError::from(error).context(name);
+                // What the decoder managed to produce before failing still belongs
+                // on stdout (official streams the readable prefix, then reports),
+                // and the buffered writer would drop it on the way out.
+                let _ = out.flush();
+                // `p` streams payload to stdout, so diagnostics go to stderr with
+                // the blank line official tools put before them.
+                if let Some((member, truncated)) = checksum_failure(&error) {
+                    start_diagnostics();
+                    if !crate::cli::output::silent() {
                         crate::cli::conout::print_stderr(format_args!(
-                            "Unexpected end of archive\r\n"
+                            "{member:<21}- checksum error\r\n"
                         ));
+                        if truncated {
+                            crate::cli::conout::print_stderr(format_args!(
+                                "Unexpected end of archive\r\n"
+                            ));
+                        }
                     }
+                    return Err(CliError::silent(crate::cli::error::EXIT_CRC));
                 }
-                return Err(CliError::silent(crate::cli::error::EXIT_CRC));
+                return Err(error);
             }
-            return Err(error);
         }
     }
     out.flush().map_err(CliError::from)

@@ -383,8 +383,8 @@ mod tests {
             stdout: false,
             threads: None,
             max_dict_size: None,
-            max_unpacked_bytes: None,
-            max_total_unpacked_bytes: None,
+            max_unpacked_bytes: Some(ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES),
+            max_total_unpacked_bytes: Some(ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES),
             mark_web: None,
             overwrite: None,
             assume_yes: false,
@@ -467,17 +467,25 @@ mod tests {
         assert_eq!(super::list::dos_attributes(0x10), "...D...");
     }
 
-    /// Disk extraction streams, so the request clears the in-memory size caps
-    /// (the old `rar x`/`rar e` arms kept the 4 GiB/32 GiB read defaults,
-    /// refusing members `unrar x` extracted) and keeps the dictionary cap;
-    /// an explicit `-mdx` cap wins over the default.
+    /// Default extraction keeps the library's safe ceilings (4 GiB per
+    /// member, 32 GiB per run) and dictionary cap; explicit limits and an
+    /// explicit `0` (CLI: remove the cap) flow through unchanged.
     #[test]
-    fn extraction_request_clears_the_read_size_caps() {
+    fn extraction_request_applies_safe_size_defaults_and_honors_overrides() {
         let options = request().options();
         let rendered = format!("{options:?}");
-        assert!(rendered.contains("max_unpacked_bytes: None"), "{rendered}");
         assert!(
-            rendered.contains("max_total_unpacked_bytes: None"),
+            rendered.contains(&format!(
+                "max_unpacked_bytes: Some({})",
+                ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES
+            )),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!(
+                "max_total_unpacked_bytes: Some({})",
+                ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES
+            )),
             "{rendered}"
         );
         assert!(
@@ -491,6 +499,8 @@ mod tests {
         let raised = 8 * 1024 * 1024 * 1024;
         let request = ExtractRequest {
             max_dict_size: Some(raised),
+            max_unpacked_bytes: None,
+            max_total_unpacked_bytes: None,
             ..request()
         };
         let rendered = format!("{:?}", request.options());
@@ -498,6 +508,40 @@ mod tests {
             rendered.contains(&format!("max_dict_size: Some({raised})")),
             "{rendered}"
         );
+        assert!(rendered.contains("max_unpacked_bytes: None"), "{rendered}");
+        assert!(
+            rendered.contains("max_total_unpacked_bytes: None"),
+            "{rendered}"
+        );
+    }
+
+    /// CLI limits default to 4 GiB / 32 GiB, and `0` removes a cap.
+    #[test]
+    fn cli_limits_default_safely_and_zero_removes_a_cap() {
+        let default = super::ExtractLimits::from_cli(None, None).unwrap();
+        assert_eq!(
+            default,
+            super::ExtractLimits {
+                max_unpacked_bytes: Some(ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES),
+                max_total_unpacked_bytes: Some(ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES),
+            }
+        );
+        let removed = super::ExtractLimits::from_cli(Some(0), Some(0)).unwrap();
+        assert_eq!(removed.max_unpacked_bytes, None);
+        assert_eq!(removed.max_total_unpacked_bytes, None);
+        let per_only = super::ExtractLimits::from_cli(Some(1024), Some(0)).unwrap();
+        assert_eq!(per_only.max_unpacked_bytes, Some(1024));
+        assert_eq!(per_only.max_total_unpacked_bytes, None);
+        assert!(super::ExtractLimits::from_cli(Some(2_000), Some(1_000)).is_err());
+        // A single small total cap must not collide with the 4 GiB default.
+        let total_only = super::ExtractLimits::from_cli(None, Some(6144)).unwrap();
+        assert_eq!(total_only.max_total_unpacked_bytes, Some(6144));
+        assert_eq!(total_only.max_unpacked_bytes, Some(6144));
+        // A single per-member cap above the default total widens the total.
+        let large_per = 64 * 1024 * 1024 * 1024;
+        let per_only = super::ExtractLimits::from_cli(Some(large_per), None).unwrap();
+        assert_eq!(per_only.max_unpacked_bytes, Some(large_per));
+        assert_eq!(per_only.max_total_unpacked_bytes, Some(large_per));
     }
 
     /// A positional extraction destination is recognized through

@@ -25,8 +25,8 @@ pub(crate) struct ReadLimits {
 impl Default for ReadLimits {
     fn default() -> Self {
         Self {
-            max_unpacked_bytes: Some(4 * 1024 * 1024 * 1024),
-            max_total_unpacked_bytes: Some(32 * 1024 * 1024 * 1024),
+            max_unpacked_bytes: Some(super::DEFAULT_MAX_UNPACKED_BYTES),
+            max_total_unpacked_bytes: Some(super::DEFAULT_MAX_TOTAL_UNPACKED_BYTES),
             max_dict_size: Some(4 * 1024 * 1024 * 1024),
             max_kdf_strength: MAX_KDF_COUNT_LOG,
             max_metadata_bytes: Some(MAX_METADATA_BYTES),

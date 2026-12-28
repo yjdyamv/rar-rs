@@ -41,12 +41,12 @@ fn cli_unrar_x_flat_flag_extracts_basenames() {
     assert!(!flat.join("sub").exists(), "-ep must drop the stored tree");
 }
 
-/// `--max-unpacked` / `--max-total-unpacked`: opt-in ceilings on the bytes a
-/// disk extraction may write. Without them extraction is unbounded, matching
-/// WinRAR/UnRAR; with them an oversized member (or run) fails with the limit
-/// exit code instead of filling the disk, which is the CLI's only guard
-/// against a decompression bomb. Both binaries accept the switches, and a
-/// per-member cap larger than the total cap is a usage error rather than a
+/// `--max-unpacked` / `--max-total-unpacked`: ceilings on the bytes an
+/// extraction may write. Defaults are 4 GiB per member and 32 GiB per run; an
+/// oversized member (or run) fails with the limit exit code instead of filling
+/// the disk, which is the CLI's guard against a decompression bomb. `0`
+/// removes a cap for a trusted archive. Both binaries accept the switches, and
+/// a per-member cap larger than the total cap is a usage error rather than a
 /// silent no-op.
 #[test]
 fn cli_extract_size_guards_bound_disk_growth() {
@@ -149,5 +149,28 @@ fn cli_extract_size_guards_bound_disk_growth() {
         status.code(),
         Some(2),
         "an inconsistent pair of caps must be rejected up front"
+    );
+
+    // `0` removes a cap for a trusted archive (here: both caps).
+    let unlimited = dir.path().join("unlimited");
+    let status = std::process::Command::new(RAR_CLI)
+        .args([
+            "x",
+            "--max-unpacked",
+            "0",
+            "--max-total-unpacked",
+            "0",
+            "-idq",
+        ])
+        .arg(&archive)
+        .arg("--dest")
+        .arg(&unlimited)
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "explicit 0 must remove the size caps");
+    assert_eq!(
+        std::fs::read(unlimited.join("a.txt")).unwrap(),
+        payload.as_bytes()
     );
 }
