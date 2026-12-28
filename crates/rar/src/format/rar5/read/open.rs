@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-use crate::engine::{Engine, EntryMetadata, StreamRecord};
+use crate::engine::{EntryMetadata, ReadEngine, StreamRecord};
 use crate::error::{RarError, RarResult};
 use crate::format::dispatch::read::{
     MAX_CATALOG_ENTRIES, MAX_MEMBER_CHUNKS, check_chunk_cap, check_entry_cap,
@@ -433,7 +433,7 @@ pub(crate) struct MainHeader {
 /// error exist once. A caller that already scanned an archive resets the
 /// encryption state (`clear_archive_encryption`) before calling it.
 pub(crate) fn read_main_header<R: Read + Seek>(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     reader: &mut R,
 ) -> RarResult<MainHeader> {
     reader.seek(SeekFrom::Start(
@@ -479,7 +479,7 @@ pub(crate) fn read_main_header<R: Read + Seek>(
 
 /// Full RAR5 scan: one catalog walk serves single-volume archives and
 /// volume sets.
-pub(crate) fn open_read_rar5(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn open_read_rar5(cx: &mut dyn ReadEngine) -> RarResult<()> {
     rebuild_catalog(cx)
 }
 
@@ -488,7 +488,7 @@ pub(crate) fn open_read_rar5(cx: &mut dyn Engine) -> RarResult<()> {
 /// headers. Falls back to a full scan when the archive has no usable
 /// quick-open record (multi-volume, header-encrypted, no QO written,
 /// or a corrupt record).
-pub(crate) fn open_read_quick_rar5(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn open_read_quick_rar5(cx: &mut dyn ReadEngine) -> RarResult<()> {
     if cx.volume_paths().len() > 1 {
         return rebuild_catalog(cx);
     }
@@ -505,7 +505,7 @@ pub(crate) fn open_read_quick_rar5(cx: &mut dyn Engine) -> RarResult<()> {
 /// Returns `Ok(false)` when the archive has no usable record (the
 /// caller falls back to the full scan). QO-specific corruption falls
 /// back too; only genuine I/O errors propagate.
-fn try_quick_open_entries(cx: &mut dyn Engine) -> RarResult<bool> {
+fn try_quick_open_entries(cx: &mut dyn ReadEngine) -> RarResult<bool> {
     // Header-encrypted archives keep the record's header and data area under
     // the archive key, so the leading `ENCR` block has to be resolved before
     // anything else can be read.
@@ -641,7 +641,7 @@ fn try_quick_open_entries(cx: &mut dyn Engine) -> RarResult<bool> {
 /// identity (see `EntryId::resolve`), so IDs issued from the
 /// cached listing survive the reorder while an ID whose member the scan
 /// no longer contains still fails as stale.
-pub(crate) fn ensure_full_catalog(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn ensure_full_catalog(cx: &mut dyn ReadEngine) -> RarResult<()> {
     if !cx.read_ctx().quick_open_catalog {
         return Ok(());
     }
@@ -663,7 +663,7 @@ pub(crate) fn ensure_full_catalog(cx: &mut dyn Engine) -> RarResult<()> {
 /// end-of-archive block ([`crate::engine::ReadState::catalog_complete`]),
 /// not off the catalog's origin: a truncated archive ends the scan early
 /// and stays incomplete rather than being rescanned forever.
-pub(crate) fn ensure_complete_catalog(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn ensure_complete_catalog(cx: &mut dyn ReadEngine) -> RarResult<()> {
     if cx.read_ctx().catalog_complete {
         return Ok(());
     }
@@ -689,14 +689,14 @@ pub(crate) fn ensure_complete_catalog(cx: &mut dyn Engine) -> RarResult<()> {
 /// Rebuild the catalog from every volume (a single-volume archive is one
 /// source): the single-volume stream is rewound to the archive start,
 /// while volume sets are reopened from the volume paths.
-fn rebuild_catalog(cx: &mut dyn Engine) -> RarResult<()> {
+fn rebuild_catalog(cx: &mut dyn ReadEngine) -> RarResult<()> {
     rebuild_catalog_capped(cx, MAX_CATALOG_ENTRIES, MAX_MEMBER_CHUNKS, false)
 }
 
 /// [`rebuild_catalog`] tolerating corrupt block headers: the scanner resyncs
 /// past them and the catalog keeps the members that still parse. Used by
 /// `rar r`'s reconstruct fallback on a damaged archive.
-pub(crate) fn rebuild_catalog_salvage(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn rebuild_catalog_salvage(cx: &mut dyn ReadEngine) -> RarResult<()> {
     rebuild_catalog_capped(cx, MAX_CATALOG_ENTRIES, MAX_MEMBER_CHUNKS, true)
 }
 
@@ -711,7 +711,7 @@ pub(crate) fn rebuild_catalog_salvage(cx: &mut dyn Engine) -> RarResult<()> {
 /// the end block, so the sequential scan never reaches it. This check reads
 /// the main header for that offset and compares the record's declared size
 /// with the bytes actually present, which is what WinRAR reports.
-fn detect_qo_truncation(cx: &mut dyn Engine) -> RarResult<Option<String>> {
+fn detect_qo_truncation(cx: &mut dyn ReadEngine) -> RarResult<Option<String>> {
     let base = cx.sfx_offset() + RAR5_SIGNATURE.len() as u64;
     let stream = cx.stream_mut()?;
     let saved = stream.stream_position()?;
@@ -785,7 +785,7 @@ fn classify_service_at<R: Read + Seek>(
 }
 
 fn rebuild_catalog_capped(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     max_entries: usize,
     max_chunks: usize,
     salvage: bool,
@@ -967,7 +967,7 @@ fn rebuild_catalog_capped(
 /// the data-area offset follows. Returns an error for any structural,
 /// CRC or entry-count violation (the caller falls back to a full scan).
 /// Archive start after any SFX stub.
-fn cx_sfx_start(cx: &dyn Engine) -> RarResult<u64> {
+fn cx_sfx_start(cx: &dyn ReadEngine) -> RarResult<u64> {
     Ok(cx.sfx_offset() + crate::format::rar5::RAR5_SIGNATURE.len() as u64)
 }
 

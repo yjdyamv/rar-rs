@@ -5,7 +5,7 @@ use std::io::{Seek, SeekFrom};
 
 use crate::detect::ArchiveFamily;
 use crate::detect::RAR5_SIGNATURE;
-use crate::engine::Engine;
+use crate::engine::ReadEngine;
 use crate::engine::discover_volumes;
 use crate::error::{RarError, RarResult};
 
@@ -23,11 +23,11 @@ enum CatalogDepth {
 }
 
 /// Open the archive and scan its catalog (every volume).
-pub(crate) fn open_read(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn open_read(cx: &mut dyn ReadEngine) -> RarResult<()> {
     open_catalog(cx, CatalogDepth::Full)
 }
 
-fn open_catalog(cx: &mut dyn Engine, depth: CatalogDepth) -> RarResult<()> {
+fn open_catalog(cx: &mut dyn ReadEngine, depth: CatalogDepth) -> RarResult<()> {
     open_common(cx)?;
     match (cx.family(), depth) {
         (ArchiveFamily::Rar13To14, _) => {
@@ -54,7 +54,7 @@ fn open_catalog(cx: &mut dyn Engine, depth: CatalogDepth) -> RarResult<()> {
 /// that still parse. RAR 1.3/1.4 has no tolerant header walk, but its salvage
 /// scan publishes split fragments at a missing-volume boundary so listings of
 /// a set with a hole still show the members its volumes carry.
-pub(crate) fn open_read_salvage(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn open_read_salvage(cx: &mut dyn ReadEngine) -> RarResult<()> {
     open_common(cx)?;
     match cx.family() {
         ArchiveFamily::Rar5Plus => crate::format::rar5::read::open::rebuild_catalog_salvage(cx)?,
@@ -69,7 +69,7 @@ pub(crate) fn open_read_salvage(cx: &mut dyn Engine) -> RarResult<()> {
 
 /// Open without a full block scan where the family supports a quick
 /// catalog; families without one fall back to their full scan.
-pub(crate) fn open_read_quick(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn open_read_quick(cx: &mut dyn ReadEngine) -> RarResult<()> {
     open_catalog(cx, CatalogDepth::Quick)
 }
 
@@ -81,7 +81,7 @@ pub(crate) fn open_read_quick(cx: &mut dyn Engine) -> RarResult<()> {
 /// user asked which members exist), so a lister calls this after opening and
 /// gets a full header scan when needed. Extraction of a named member does not
 /// need it: the cached header is what the caller asked for.
-pub(crate) fn open_read_complete(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn open_read_complete(cx: &mut dyn ReadEngine) -> RarResult<()> {
     open_read_quick(cx)?;
     if cx.family() == ArchiveFamily::Rar5Plus {
         crate::format::rar5::read::open::ensure_complete_catalog(cx)?;
@@ -96,7 +96,7 @@ pub(crate) fn open_read_complete(cx: &mut dyn Engine) -> RarResult<()> {
 /// 1.5–4.x records `MHD_PASSWORD` from its main header, and an `-hp` RAR5
 /// archive always begins with a plaintext `ENCR` block (probed here). RAR
 /// 1.3/1.4 has no header encryption and reports `false`.
-pub(crate) fn probe_header_encryption(cx: &dyn Engine) -> bool {
+pub(crate) fn probe_header_encryption(cx: &dyn ReadEngine) -> bool {
     if cx.header_encryption() {
         return true;
     }
@@ -111,7 +111,7 @@ pub(crate) fn probe_header_encryption(cx: &dyn Engine) -> bool {
 
 /// Discover the volume set, open the primary stream and verify the
 /// signature (setting the container family and SFX offset).
-fn open_common(cx: &mut dyn Engine) -> RarResult<()> {
+fn open_common(cx: &mut dyn ReadEngine) -> RarResult<()> {
     let paths = discover_volumes(cx.path());
     cx.set_volume_paths(paths);
     let primary = cx.volume_paths()[0].clone();
@@ -119,7 +119,7 @@ fn open_common(cx: &mut dyn Engine) -> RarResult<()> {
     verify_signature(cx)
 }
 
-fn verify_signature(cx: &mut dyn Engine) -> RarResult<()> {
+fn verify_signature(cx: &mut dyn ReadEngine) -> RarResult<()> {
     // The signature must appear at the start for plain archives and
     // after the embedded stub for SFX archives. Scan the stream in bounded
     // chunks so large SFX stubs do not need a fixed head buffer.

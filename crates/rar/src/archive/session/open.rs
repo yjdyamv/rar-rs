@@ -193,6 +193,7 @@ impl RarArchive {
             Mode::Append,
             settings.password.clone(),
         );
+        archive.drop_finalize = Some(Self::close);
         {
             let write = archive
                 .write

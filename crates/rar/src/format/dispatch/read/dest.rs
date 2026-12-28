@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::engine::Engine;
+use crate::engine::ReadEngine;
 use crate::error::{RarError, RarResult};
 use crate::format::dispatch::entry_view::{
     REDIR_FILE_COPY, REDIR_HARDLINK, REDIR_UNIX_SYMLINK, REDIR_WINDOWS_JUNCTION,
@@ -125,7 +125,7 @@ fn filter_motw_zone(stream: &[u8]) -> Option<Vec<u8>> {
 /// Write the "STM" stream records attached to member `idx` onto the
 /// extracted file (`file:name`); Windows only.
 pub(crate) fn extract_member_streams(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     dest_path: &Path,
     spec: &crate::options::DecodeSpec,
@@ -148,7 +148,7 @@ pub(crate) fn extract_member_streams(
 /// Copy the archive file's Mark of the Web (its `Zone.Identifier`
 /// stream) onto an extracted file (WinRAR's `-om`); Windows only.
 pub(crate) fn propagate_member_mark_of_the_web(
-    cx: &dyn Engine,
+    cx: &dyn ReadEngine,
     dest_path: &Path,
     plan: &crate::options::ExtractPlan,
 ) {

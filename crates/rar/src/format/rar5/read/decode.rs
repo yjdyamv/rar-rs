@@ -11,7 +11,7 @@ use std::io::{self, Write};
 
 use crate::codec::lzss_huff::DecoderState;
 use crate::engine::DecryptedPayload;
-use crate::engine::Engine;
+use crate::engine::ReadEngine;
 use crate::error::{RarError, RarResult};
 use crate::format::dispatch::stream_mut;
 /// Write sink that computes CRC32 and optional BLAKE2sp over streamed
@@ -209,7 +209,7 @@ pub(crate) fn read_streams_with<R: crate::format::rar5::read::payload::ChunkRead
 /// `idx`, returning `(name, bytes)` pairs in archive order.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn read_member_streams(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<Vec<(String, Vec<u8>)>> {
@@ -256,7 +256,7 @@ pub(crate) fn read_member_streams(
 /// The returned payload is decrypted (when applicable) together with
 /// the derived keys needed for integrity verification.
 pub(crate) fn read_packed_data(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<DecryptedPayload> {
@@ -301,7 +301,7 @@ pub(crate) fn read_packed_data(
 /// same way; returning early without this check would let a crafted
 /// zero-size header bypass integrity verification.
 fn verify_empty_member(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<()> {
@@ -326,7 +326,7 @@ fn verify_empty_member(
 /// there is nothing to decode — a directory, or an empty member whose hash was
 /// just checked over zero bytes.
 fn prepare_member(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<bool> {
@@ -359,7 +359,7 @@ fn reject_truncated(payload: &DecryptedPayload, name: &str) -> RarResult<()> {
 /// header carries one, BLAKE2sp — under the parameters the payload was
 /// decrypted with.
 fn verify_decoded(
-    cx: &dyn Engine,
+    cx: &dyn ReadEngine,
     idx: usize,
     crc: u32,
     blake: Option<[u8; 32]>,
@@ -378,7 +378,7 @@ fn verify_decoded(
 /// Decode a single file into memory, optionally with a shared
 /// DecoderState (solid archives), verifying CRC32/BLAKE2sp.
 pub(crate) fn decode_file_at(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     spec: &crate::options::DecodeSpec,
     state: Option<&mut DecoderState>,
@@ -414,7 +414,7 @@ pub(crate) fn decode_file_at(
 /// power of two. Enforces the extraction dictionary cap
 /// (`ExtractOptions::max_dict_size`, WinRAR's `-mdx`).
 pub(crate) fn member_dict_window(
-    cx: &dyn Engine,
+    cx: &dyn ReadEngine,
     idx: usize,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<usize> {
@@ -430,7 +430,7 @@ pub(crate) fn member_dict_window(
 /// Decode a single file, streaming output to `writer` (bounded memory),
 /// verifying CRC32/BLAKE2sp over the written bytes.
 pub(crate) fn decode_file_to(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     writer: &mut dyn Write,
     spec: &crate::options::DecodeSpec,

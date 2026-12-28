@@ -1259,21 +1259,26 @@ jobs:
       - name: Build
         working-directory: crates/rar-napi
         run: ${{ matrix.settings.build }}
-      - name: Build the rar/unrar CLI
+      - name: Build the rar/unrar/rar-sfx CLI
         if: matrix.settings.cli != ''
-        # The two executables crates/rar-cli publishes, built for the same
+        # The three executables crates/rar-cli publishes, built for the same
         # target as the addon above: `cargo zigbuild` for the static musl rows
         # (zig and cargo-zigbuild are on PATH from the step above), plain
-        # `cargo build` otherwise. The target itself is already installed.
+        # `cargo build` otherwise. `rar`/`unrar` keep the speed-oriented release
+        # profile and parallel feature; `rar-sfx` uses the size-first `sfx`
+        # profile without `parallel` so every embedded self-extractor stays
+        # small. The target itself is already installed.
         timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
           target='${{ matrix.settings.target }}'
           if [[ "$target" == *musl* ]]; then
-            cargo zigbuild --release -p rar-cli --target "$target"
+            cargo zigbuild --release -p rar-cli --target "$target" --bin rar --bin unrar
+            cargo zigbuild --profile sfx --no-default-features -p rar-cli --bin rar-sfx --target "$target"
           else
-            cargo build --release -p rar-cli --target "$target"
+            cargo build --release -p rar-cli --target "$target" --bin rar --bin unrar
+            cargo build --profile sfx --no-default-features -p rar-cli --bin rar-sfx --target "$target"
           fi
       - name: Package the rar/unrar/rar-sfx CLI
         if: matrix.settings.cli != ''
@@ -1289,8 +1294,9 @@ jobs:
           ext=''
           case "$target" in *windows*) ext='.exe';; esac
           src="target/$target/release"
+          sfx_src="target/$target/sfx"
           staging=$(mktemp -d)
-          cp "$src/rar$ext" "$src/unrar$ext" "$src/rar-sfx$ext" "$staging/"
+          cp "$src/rar$ext" "$src/unrar$ext" "$sfx_src/rar-sfx$ext" "$staging/"
           tar -czf "crates/rar-napi/${{ matrix.settings.cli }}" -C "$staging" "rar$ext" "unrar$ext" "rar-sfx$ext"
       - name: Typecheck the binding's public types
         if: matrix.settings.target == 'x86_64-unknown-linux-gnu'

@@ -26,8 +26,15 @@ path = "src/bin/unrar.rs"
 name = "rar-sfx"
 path = "src/bin/rar_sfx.rs"
 
+[features]
+default = ["parallel"]
+# `rar`/`unrar` want the Rayon extraction/compression pools; the console SFX
+# stub does not, so release builds build it with `--no-default-features` to
+# keep rayon out of its binary.
+parallel = ["rar-rs/parallel"]
+
 [dependencies]
-rar-rs = { workspace = true, features = ["parallel"] }
+rar-rs = { workspace = true }
 clap = { workspace = true }
 crc32fast = { workspace = true }
 rand = { workspace = true }

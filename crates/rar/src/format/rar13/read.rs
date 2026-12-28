@@ -9,7 +9,7 @@ use std::io::{Seek, SeekFrom};
 use super::{
     LHD_SPLIT_AFTER, LHD_SPLIT_BEFORE, MHD_SOLID, MHD_VOLUME, archive_comment, parse_volume,
 };
-use crate::engine::Engine;
+use crate::engine::ReadEngine;
 use crate::error::{RarError, RarResult};
 use crate::format::dispatch::split_member::{SplitMerge, SplitMergeError};
 
@@ -36,7 +36,7 @@ fn map_rar13_split_error(error: SplitMergeError) -> RarError {
 }
 
 /// Archive comment from the first volume's main-header extension.
-pub(crate) fn rar13_archive_comment(cx: &dyn Engine) -> RarResult<Option<Vec<u8>>> {
+pub(crate) fn rar13_archive_comment(cx: &dyn ReadEngine) -> RarResult<Option<Vec<u8>>> {
     let legacy = &cx.read_ctx().legacy;
     archive_comment(legacy.rar13_flags, &legacy.rar13_extra)
 }
@@ -44,7 +44,7 @@ pub(crate) fn rar13_archive_comment(cx: &dyn Engine) -> RarResult<Option<Vec<u8>
 /// Scan every volume of a RAR 1.3/1.4 set into the entry catalog,
 /// merging split members across volumes (old-style `.rar`/`.r00`/`.r01`
 /// naming, discovered by `discover_volumes`).
-pub(crate) fn open_read_rar13(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn open_read_rar13(cx: &mut dyn ReadEngine) -> RarResult<()> {
     open_read_rar13_with(cx, false)
 }
 
@@ -52,11 +52,11 @@ pub(crate) fn open_read_rar13(cx: &mut dyn Engine) -> RarResult<()> {
 /// ends inside a split member keeps the present fragments as an entry
 /// marked with its missing edge, so listings of a set with a missing part
 /// can show the members that volume carries.
-pub(crate) fn open_read_rar13_salvage(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn open_read_rar13_salvage(cx: &mut dyn ReadEngine) -> RarResult<()> {
     open_read_rar13_with(cx, true)
 }
 
-fn open_read_rar13_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
+fn open_read_rar13_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()> {
     cx.clear_catalog();
     cx.read_ctx_mut().streams.clear();
 

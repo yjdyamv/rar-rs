@@ -12,7 +12,7 @@ use std::io::Write;
 use crate::hooks::{MemberByteCounter, ProgressHandle};
 use std::path::{Path, PathBuf};
 
-use crate::engine::Engine;
+use crate::engine::ReadEngine;
 use crate::engine::{EntryMetadata, MAX_DICT_SIZE_LOG};
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::{create_temp, replace_file};
@@ -530,7 +530,7 @@ fn check_member_limits(hdr: &crate::model::FileHeader, spec: &DecodeSpec) -> Rar
 
 /// Validate per-entry header limits against the active decode policy.
 pub(crate) fn validate_entry_limits(
-    cx: &dyn Engine,
+    cx: &dyn ReadEngine,
     idx: usize,
     spec: &DecodeSpec,
 ) -> RarResult<()> {
@@ -685,7 +685,7 @@ impl<'a> ExtractRun<'a> {
 /// Extract all archive contents with explicit options, returning what was
 /// written and what the skip-existing policy left untouched.
 pub(crate) fn extract_all(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     dest_dir: impl AsRef<Path>,
     opts: crate::options::ExtractOptions,
 ) -> RarResult<ExtractionReport> {
@@ -725,7 +725,7 @@ pub(crate) fn extract_all(
 
 /// Extract the listed archive-order indices while sharing one [`ExtractRun`].
 pub(crate) fn extract_indices(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     indices: &[usize],
     dest_dir: impl AsRef<Path>,
     plan: &ExtractPlan,
@@ -760,13 +760,13 @@ pub(crate) fn extract_indices(
 
 /// Make the catalog extractable from by replacing a quick-open catalog with
 /// the fully scanned one (which also carries the STM service records).
-fn prepare_extraction(cx: &mut dyn Engine) -> RarResult<()> {
+fn prepare_extraction(cx: &mut dyn ReadEngine) -> RarResult<()> {
     crate::format::dispatch::read::ensure_full_catalog(cx)
 }
 
 /// Extract one entry by its archive-order catalog index and return the path.
 pub(crate) fn extract_entry_at(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     dest_dir: impl AsRef<Path>,
     plan: &ExtractPlan,
@@ -1175,7 +1175,7 @@ fn resolve_member_target(
 /// unless `-kb` asked for the partial file
 /// ([`materialize_member_file`]).
 fn extract_entry(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     entry: &EntryMetadata,
     dest_dir: &Path,
@@ -1248,7 +1248,7 @@ fn extract_entry(
 /// parallel paths: restore mtime and attributes, attach NTFS streams, and
 /// carry the mark of the web over.
 fn post_process_member(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     entry: &EntryMetadata,
     dest_path: &Path,
@@ -1355,7 +1355,7 @@ struct LegacyParallelContext {
 /// Whether `idx` belongs to a solid run in either family. Solid chains
 /// share decoder state and must stay on the sequential path.
 #[cfg(feature = "parallel")]
-fn parallel_solid_member(cx: &dyn Engine, idx: usize) -> bool {
+fn parallel_solid_member(cx: &dyn ReadEngine, idx: usize) -> bool {
     if cx.family().is_rar13_to40() {
         crate::format::rar4::read::is_rar4_solid_member(cx, idx)
     } else {
@@ -1364,7 +1364,7 @@ fn parallel_solid_member(cx: &dyn Engine, idx: usize) -> bool {
 }
 #[cfg(feature = "parallel")]
 fn legacy_parallel_context(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     spec: &DecodeSpec,
 ) -> Option<LegacyParallelContext> {
     if cx.family().is_rar5_plus() {
@@ -1435,7 +1435,7 @@ struct ParallelInputs {
 /// through the same cursor in the same order.
 #[cfg(feature = "parallel")]
 fn read_parallel_inputs(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     order: &[usize],
     spec: &DecodeSpec,
 ) -> RarResult<ParallelInputs> {
@@ -1542,7 +1542,7 @@ struct PoolPlan {
 /// "stay sequential", which is what every gate amounts to.
 #[cfg(feature = "parallel")]
 fn pool_plan<'a>(
-    cx: &dyn Engine,
+    cx: &dyn ReadEngine,
     spec: &DecodeSpec,
     overwrite_prompt: bool,
     count: usize,
@@ -1600,7 +1600,7 @@ fn pool_plan<'a>(
 /// members. Ineligible archives fall back to the sequential path unchanged.
 #[cfg_attr(not(feature = "parallel"), allow(unused_variables, dead_code))]
 pub(crate) fn extract_all_parallel(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     dest: &Path,
     run: &mut ExtractRun<'_>,
 ) -> RarResult<bool> {
@@ -1675,7 +1675,7 @@ pub(crate) fn extract_all_parallel(
         let mut pending: std::collections::BTreeMap<usize, DecodedMember> =
             std::collections::BTreeMap::new();
         let mut next = 0usize;
-        let replay = |cx: &mut dyn Engine,
+        let replay = |cx: &mut dyn ReadEngine,
                       run: &mut ExtractRun<'_>,
                       member: DecodedMember|
          -> RarResult<()> {
@@ -1821,7 +1821,7 @@ pub(crate) fn extract_all_parallel(
 /// largest member buffer per worker.
 #[cfg_attr(not(feature = "parallel"), allow(unused_variables, dead_code))]
 pub(crate) fn verify_members_parallel(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     indices: &[usize],
     spec: &DecodeSpec,
 ) -> RarResult<Option<VerifyBatch>> {

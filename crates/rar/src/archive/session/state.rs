@@ -40,6 +40,7 @@ impl RarArchive {
             progress_member: 0,
             volume_start: None,
             cancel: None,
+            drop_finalize: None,
             read,
             write,
         }

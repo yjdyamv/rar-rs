@@ -136,6 +136,7 @@ impl RarArchive {
             recovery_volumes_percent: opts.recovery_volumes.percent(),
             recovery_volumes_count: opts.recovery_volumes.count(),
             cancel: None,
+            drop_finalize: Some(Self::close),
             volume_paths: Vec::new(),
             progress: None,
             progress_member: 0,

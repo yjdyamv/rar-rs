@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 
 use super::{LegacyDecoder, MemberDecodeOptions, Rar4VolumeScan};
 use crate::detect::RAR4_SIGNATURE;
-use crate::engine::Engine;
+use crate::engine::ReadEngine;
 use crate::error::{RarError, RarResult};
 use crate::format::dispatch::read::{MAX_CATALOG_ENTRIES, check_entry_cap};
 use crate::format::dispatch::stream_mut;
@@ -32,14 +32,14 @@ fn is_rar29_codec(hdr: &FileHeader) -> bool {
 /// the entry catalog. Volume 0 is the already-open primary stream,
 /// positioned right after the signature (SFX-aware); later volumes open
 /// fresh and each starts with its own 7-byte signature.
-pub(crate) fn open_read_rar4(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn open_read_rar4(cx: &mut dyn ReadEngine) -> RarResult<()> {
     open_read_rar4_with(cx, false)
 }
 
 /// [`open_read_rar4`] tolerating corrupt block headers: the scanner resyncs
 /// past them and keeps the members that still parse (used by `rar r`'s
 /// reconstruct fallback on a damaged legacy archive).
-pub(crate) fn open_read_rar4_salvage(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn open_read_rar4_salvage(cx: &mut dyn ReadEngine) -> RarResult<()> {
     open_read_rar4_with(cx, true)
 }
 
@@ -47,7 +47,7 @@ pub(crate) fn open_read_rar4_salvage(cx: &mut dyn Engine) -> RarResult<()> {
 /// already-open primary stream, positioned right after the signature
 /// (SFX-aware); later volumes open fresh and each starts with its own 7-byte
 /// signature.
-fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
+fn open_read_rar4_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()> {
     cx.clear_catalog();
     let mut scan = Rar4VolumeScan::default();
     let mut out = Vec::new();
@@ -121,7 +121,7 @@ fn open_read_rar4_with(cx: &mut dyn Engine, salvage: bool) -> RarResult<()> {
 /// being directly followed by a flagged member). Pre-RAR3 codecs never
 /// write that bit: when the main header carried MHD_SOLID, every
 /// compressed member of such a codec is part of one shared-window run.
-pub(crate) fn is_rar4_solid_member(cx: &dyn Engine, idx: usize) -> bool {
+pub(crate) fn is_rar4_solid_member(cx: &dyn ReadEngine, idx: usize) -> bool {
     let hdr = &cx.entries()[idx].header;
     if !is_rar29_codec(hdr) {
         return cx.archive_solid() && !cx.entries()[idx].is_dir();
@@ -135,7 +135,7 @@ pub(crate) fn is_rar4_solid_member(cx: &dyn Engine, idx: usize) -> bool {
 /// Find the start index of the legacy solid chain containing `idx` (the
 /// first member at or before it that is not solid, followed by solid
 /// members; directory entries do not break the run).
-fn rar4_find_chain_start(cx: &dyn Engine, target_idx: usize) -> usize {
+fn rar4_find_chain_start(cx: &dyn ReadEngine, target_idx: usize) -> usize {
     // Pre-RAR3 codecs under MHD_SOLID do not write FHD_SOLID. STORE
     // members leave the shared window untouched, so the run reaches back
     // across them to the first compressed member.
@@ -174,7 +174,7 @@ fn rar4_find_chain_start(cx: &dyn Engine, target_idx: usize) -> usize {
 }
 
 /// Reset the legacy solid decoder to immediately before the current run.
-fn reset_rar4_solid_decoder(cx: &mut dyn Engine, chain_start: usize) {
+fn reset_rar4_solid_decoder(cx: &mut dyn ReadEngine, chain_start: usize) {
     let ctx = cx.read_ctx_mut();
     ctx.legacy.decoder = None;
     ctx.legacy.decoded_through = chain_start as isize - 1;
@@ -186,7 +186,7 @@ fn reset_rar4_solid_decoder(cx: &mut dyn Engine, chain_start: usize) {
 /// or RAR1.5 chain do not advance the window but do not break the chain
 /// either (the decoder is simply not called).
 pub(crate) fn rar4_decode_solid_through(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     target_idx: usize,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<Vec<u8>> {
@@ -274,7 +274,7 @@ pub(crate) fn rar4_decode_solid_through(
 /// Decode a single RAR4 member in memory, verifying its CRC32. Solid
 /// chain members decode through their chain prefix (shared window).
 pub(crate) fn decode_rar4_at(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<Vec<u8>> {
@@ -300,7 +300,7 @@ pub(crate) fn decode_rar4_at(
 /// members decode incrementally); solid-chain members keep the shared
 /// window semantics and decode in one pass.
 pub(crate) fn decode_rar4_to(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     writer: &mut dyn Write,
     spec: &crate::options::DecodeSpec,
@@ -352,7 +352,7 @@ pub(crate) fn decode_rar4_to(
 /// persistent legacy decoder so their look-behind window covers the
 /// chain prefix.
 fn rar4_decode_member(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<Vec<u8>> {

@@ -13,7 +13,7 @@ pub(crate) mod open;
 
 pub use members::{ExtractionFailure, ExtractionReport};
 
-use crate::engine::Engine;
+use crate::engine::ReadEngine;
 use crate::error::{RarError, RarResult};
 
 /// Ceiling on how many entries a catalog may hold. A full scan's entry count
@@ -60,7 +60,7 @@ pub(crate) fn check_chunk_cap(count: usize, max: usize, member: &str) -> RarResu
 /// produced by the streaming decoder and is not recomputable from the
 /// decoded bytes.
 #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
-pub(crate) fn supports_parallel_extract(cx: &dyn Engine) -> bool {
+pub(crate) fn supports_parallel_extract(cx: &dyn ReadEngine) -> bool {
     !cx.family().is_rar13()
 }
 
@@ -68,7 +68,7 @@ pub(crate) fn supports_parallel_extract(cx: &dyn Engine) -> bool {
 /// extraction. A quick-open catalog carries no "STM" service records, and
 /// only RAR5 has one — the legacy families always scan, so this is a no-op
 /// for them. The family reference stays in this dispatcher.
-pub(crate) fn ensure_full_catalog(cx: &mut dyn Engine) -> RarResult<()> {
+pub(crate) fn ensure_full_catalog(cx: &mut dyn ReadEngine) -> RarResult<()> {
     if cx.family().is_rar13_to40() {
         return Ok(());
     }
@@ -77,7 +77,7 @@ pub(crate) fn ensure_full_catalog(cx: &mut dyn Engine) -> RarResult<()> {
 
 /// Decode member `idx` to memory, honoring the family's solid chains.
 pub(crate) fn decode_entry_at(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<Vec<u8>> {
@@ -93,7 +93,7 @@ pub(crate) fn decode_entry_at(
 /// Decode member `idx` streaming into `writer`, honoring the family's
 /// solid chains.
 pub(crate) fn decode_entry_to(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     idx: usize,
     writer: &mut dyn std::io::Write,
     spec: &crate::options::DecodeSpec,

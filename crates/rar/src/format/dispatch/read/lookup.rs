@@ -2,13 +2,13 @@
 
 use std::io::Write;
 
-use crate::engine::Engine;
+use crate::engine::ReadEngine;
 use crate::error::{RarError, RarResult};
 use crate::options::DecodeSpec;
 
 /// Read an entry selected by its archive-order catalog index.
 pub(crate) fn read_entry_at(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     target_idx: usize,
     spec: &DecodeSpec,
 ) -> RarResult<Vec<u8>> {
@@ -23,7 +23,7 @@ pub(crate) fn read_entry_at(
 
 /// Stream an entry selected by its archive-order catalog index.
 pub(crate) fn copy_entry_to_index(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     target_idx: usize,
     writer: &mut dyn Write,
     spec: &DecodeSpec,

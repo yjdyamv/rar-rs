@@ -116,6 +116,10 @@ pub struct RarArchive {
     /// create/extract/repair operations abort at their next check point
     /// with [`crate::RarError::Cancelled`]. `None` = never cancelled.
     pub(crate) cancel: Option<crate::hooks::CancelToken>,
+    /// Drop-time finalizer for write/append sessions. Stored as a function
+    /// pointer (and only set by write constructors) so a read-only binary does
+    /// not statically reference the writer finalization graph.
+    pub(crate) drop_finalize: Option<fn(&mut RarArchive) -> RarResult<()>>,
     /// Read-side state (solid decode, extract options, NTFS streams).
     /// Present when the archive is opened for reading or appending.
     /// Boxed: it inlines the decoder's Huffman tables (~19 KiB), and a
@@ -167,8 +171,12 @@ impl Drop for RarArchive {
         // Once finalization has been attempted, never re-enter it: a failed
         // or partial finalize may have left the stream mid-write, and a
         // retry would corrupt the archive. The caller already saw the error.
-        if !self.finalize_started {
-            let _ = self.close();
+        // Only write/append constructors install the finalizer, so a
+        // read-only binary never statically references the writer graph.
+        if let Some(close) = self.drop_finalize.take()
+            && !self.finalize_started
+        {
+            let _ = close(self);
         }
         // `close` may have failed (or never been reached); remove any
         // staged files that were not committed so a failed or interrupted

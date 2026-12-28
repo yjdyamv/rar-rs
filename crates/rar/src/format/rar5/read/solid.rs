@@ -7,13 +7,13 @@
 use std::io::{self, Write};
 
 use crate::codec::lzss_huff::DecoderState;
-use crate::engine::Engine;
+use crate::engine::ReadEngine;
 use crate::error::RarResult;
 use crate::format::rar5::COMP_METHOD_STORE;
 
 /// Check if entry at `idx` is in a solid chain (is solid itself, or
 /// the next entry after it is solid).
-pub(crate) fn is_solid_chain_member(cx: &dyn Engine, idx: usize) -> bool {
+pub(crate) fn is_solid_chain_member(cx: &dyn ReadEngine, idx: usize) -> bool {
     let hdr = &cx.entries()[idx].header;
     if hdr.comp_solid {
         return true;
@@ -28,7 +28,7 @@ pub(crate) fn is_solid_chain_member(cx: &dyn Engine, idx: usize) -> bool {
 /// Reset RAR5 solid state to immediately before the current chain. Keeping
 /// the state and marker in lockstep is essential after a decoder or writer
 /// error because the local decoder may already have been partially mutated.
-fn reset_solid_decoder(cx: &mut dyn Engine, chain_start: usize) {
+fn reset_solid_decoder(cx: &mut dyn ReadEngine, chain_start: usize) {
     let ctx = cx.read_ctx_mut();
     ctx.solid_state = None;
     ctx.solid_decoded_through = chain_start as isize - 1;
@@ -37,7 +37,7 @@ fn reset_solid_decoder(cx: &mut dyn Engine, chain_start: usize) {
 /// Decode all files in the solid chain up through `target_idx`,
 /// returning the data for `target_idx`.
 pub(crate) fn decode_solid_through(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     target_idx: usize,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<Vec<u8>> {
@@ -51,7 +51,7 @@ pub(crate) fn decode_solid_through(
 /// predecessor) to the first member that is not solid. A member that is
 /// not solid itself starts a new group even when its predecessor is
 /// solid (`-se`/`-sv` resets), so the walk must not cross it.
-fn find_solid_chain_start(cx: &dyn Engine, target_idx: usize) -> usize {
+fn find_solid_chain_start(cx: &dyn ReadEngine, target_idx: usize) -> usize {
     let mut chain_start = target_idx;
     while cx.entries()[chain_start].header.comp_solid {
         let Some(previous) = (0..chain_start).rev().find(|&i| !cx.entries()[i].is_dir()) else {
@@ -67,7 +67,7 @@ fn find_solid_chain_start(cx: &dyn Engine, target_idx: usize) -> usize {
 /// `writer` (intermediate members are decoded to a discard sink so the
 /// shared window advances).
 pub(crate) fn decode_solid_through_to(
-    cx: &mut dyn Engine,
+    cx: &mut dyn ReadEngine,
     target_idx: usize,
     writer: &mut dyn Write,
     spec: &crate::options::DecodeSpec,

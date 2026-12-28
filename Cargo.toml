@@ -73,3 +73,16 @@ opt-level = 2
 [profile.release]
 lto = true
 strip = "symbols"
+
+# Size-first profile for the console SFX stub. `rar`/`unrar` keep the speed
+# profile above; `rar-sfx` is embedded in every SFX archive, so optimize it
+# for footprint instead (`--profile sfx --no-default-features -p rar-cli
+# --bin rar-sfx`). Panic unwinding alone costs a large amount of code in a
+# binary this small; the stub exits on panic anyway.
+[profile.sfx]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

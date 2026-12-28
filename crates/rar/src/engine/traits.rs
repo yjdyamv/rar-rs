@@ -274,3 +274,159 @@ impl<T> Engine for T where
     T: EngineState + CatalogOps + StreamOps + HeaderCryptoOps + VolumeOps + WriteServices + ?Sized
 {
 }
+
+/// The narrow engine surface used by the read path.
+///
+/// A `dyn Engine` vtable includes every method of [`WriteServices`] and the
+/// write-only halves of [`HeaderCryptoOps`] and [`VolumeOps`], which makes a
+/// reader-only binary link the encoder, editor and recovery-record writer
+/// even though it never calls them. Read-side family code therefore takes
+/// `&mut dyn ReadEngine`; the blanket impl forwards to the full engine for
+/// concrete archive types, while the trait object only carries the methods
+/// the reader actually uses.
+pub(crate) trait ReadEngine {
+    /// Read-side state. Panics if the archive was not opened for reading.
+    fn read_ctx(&self) -> &ReadState;
+    /// Mutable read-side state. Panics if not opened for reading.
+    fn read_ctx_mut(&mut self) -> &mut ReadState;
+    /// Disjoint borrows of the state fields.
+    fn parts(&mut self) -> Parts<'_>;
+    /// The container family this archive belongs to.
+    fn family(&self) -> ArchiveFamily;
+    /// Note the detected family while opening.
+    fn set_family(&mut self, family: ArchiveFamily);
+    /// The member catalog built so far, in archive order.
+    fn entries(&self) -> &[EntryMetadata];
+    /// Drop every catalog entry (a scan rebuilds it from scratch).
+    fn clear_catalog(&mut self);
+    /// Replace the whole catalog (a scan publishes its result at once).
+    fn replace_catalog(&mut self, entries: Vec<EntryMetadata>);
+    /// Rotate the catalog identity token.
+    fn reset_catalog_token(&mut self) -> RarResult<()>;
+    /// Append one catalog entry during a scan.
+    fn push_entry(&mut self, entry: EntryMetadata);
+
+    /// The underlying stream, or an error when there is none.
+    fn stream_mut(&mut self) -> RarResult<&mut Box<dyn ArchiveStream>>;
+    /// Replace the underlying stream (used while opening).
+    fn set_stream(&mut self, stream: Box<dyn ArchiveStream>);
+
+    /// The archive password, when one was supplied.
+    fn password(&self) -> Option<&str>;
+    /// Whether archive headers are encrypted (`-hp`).
+    fn header_encryption(&self) -> bool;
+    /// Parsed archive-level encryption parameters, when headers are encrypted.
+    fn archive_encr(&self) -> Option<&crypto::EncryptionParams>;
+    /// The derived header-encryption keys, when header encryption is active.
+    fn archive_keys(&self) -> Option<&crypto::DerivedKeys>;
+    /// Adopt the archive-level encryption header read by the family code.
+    fn handle_archive_encrypt_header(&mut self, params: crypto::EncryptionParams) -> RarResult<()>;
+
+    /// Path of the volume the archive was opened as.
+    fn path(&self) -> &Path;
+    /// Every volume of the set, in order.
+    fn volume_paths(&self) -> &[PathBuf];
+    /// Record the volume set found on disk (during opening).
+    fn set_volume_paths(&mut self, paths: Vec<PathBuf>);
+    /// Byte offset where the archive signature starts.
+    fn sfx_offset(&self) -> u64;
+    /// Record where the signature was found (during opening).
+    fn set_sfx_offset(&mut self, offset: u64);
+    /// Whether the container is solid at archive level.
+    fn archive_solid(&self) -> bool;
+    /// Record the container-level solid flag (during opening).
+    fn set_archive_solid(&mut self, solid: bool);
+
+    /// The shared progress handle, when a callback is installed.
+    #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
+    fn progress_handle(&self) -> Option<ProgressHandle>;
+    /// The caller's cancellation token, when one is installed.
+    fn cancel_token(&self) -> Option<CancelToken>;
+    /// Fail with [`RarError::Cancelled`](crate::RarError::Cancelled) when the
+    /// caller's token has been signalled.
+    fn check_cancel(&self) -> RarResult<()>;
+}
+
+impl<T: Engine + ?Sized> ReadEngine for T {
+    fn read_ctx(&self) -> &ReadState {
+        EngineState::read_ctx(self)
+    }
+    fn read_ctx_mut(&mut self) -> &mut ReadState {
+        EngineState::read_ctx_mut(self)
+    }
+    fn parts(&mut self) -> Parts<'_> {
+        EngineState::parts(self)
+    }
+    fn family(&self) -> ArchiveFamily {
+        EngineState::family(self)
+    }
+    fn set_family(&mut self, family: ArchiveFamily) {
+        EngineState::set_family(self, family)
+    }
+    fn entries(&self) -> &[EntryMetadata] {
+        CatalogOps::entries(self)
+    }
+    fn clear_catalog(&mut self) {
+        CatalogOps::clear_catalog(self)
+    }
+    fn replace_catalog(&mut self, entries: Vec<EntryMetadata>) {
+        CatalogOps::replace_catalog(self, entries)
+    }
+    fn reset_catalog_token(&mut self) -> RarResult<()> {
+        CatalogOps::reset_catalog_token(self)
+    }
+    fn push_entry(&mut self, entry: EntryMetadata) {
+        CatalogOps::push_entry(self, entry)
+    }
+    fn stream_mut(&mut self) -> RarResult<&mut Box<dyn ArchiveStream>> {
+        StreamOps::stream_mut(self)
+    }
+    fn set_stream(&mut self, stream: Box<dyn ArchiveStream>) {
+        StreamOps::set_stream(self, stream)
+    }
+    fn password(&self) -> Option<&str> {
+        HeaderCryptoOps::password(self)
+    }
+    fn header_encryption(&self) -> bool {
+        HeaderCryptoOps::header_encryption(self)
+    }
+    fn archive_encr(&self) -> Option<&crypto::EncryptionParams> {
+        HeaderCryptoOps::archive_encr(self)
+    }
+    fn archive_keys(&self) -> Option<&crypto::DerivedKeys> {
+        HeaderCryptoOps::archive_keys(self)
+    }
+    fn handle_archive_encrypt_header(&mut self, params: crypto::EncryptionParams) -> RarResult<()> {
+        HeaderCryptoOps::handle_archive_encrypt_header(self, params)
+    }
+    fn path(&self) -> &Path {
+        VolumeOps::path(self)
+    }
+    fn volume_paths(&self) -> &[PathBuf] {
+        VolumeOps::volume_paths(self)
+    }
+    fn set_volume_paths(&mut self, paths: Vec<PathBuf>) {
+        VolumeOps::set_volume_paths(self, paths)
+    }
+    fn sfx_offset(&self) -> u64 {
+        VolumeOps::sfx_offset(self)
+    }
+    fn set_sfx_offset(&mut self, offset: u64) {
+        VolumeOps::set_sfx_offset(self, offset)
+    }
+    fn archive_solid(&self) -> bool {
+        VolumeOps::archive_solid(self)
+    }
+    fn set_archive_solid(&mut self, solid: bool) {
+        VolumeOps::set_archive_solid(self, solid)
+    }
+    fn progress_handle(&self) -> Option<ProgressHandle> {
+        WriteServices::progress_handle(self)
+    }
+    fn cancel_token(&self) -> Option<CancelToken> {
+        WriteServices::cancel_token(self)
+    }
+    fn check_cancel(&self) -> RarResult<()> {
+        WriteServices::check_cancel(self)
+    }
+}

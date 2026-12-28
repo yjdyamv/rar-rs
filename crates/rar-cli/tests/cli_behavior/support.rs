@@ -34,9 +34,10 @@ pub(crate) const RAR_CLI: &str = env!("CARGO_BIN_EXE_rar");
 
 /// A **release** `rar-sfx` stub, built once per test process.
 ///
-/// The debug ELF carries ~40 MiB of DWARF, so the stripped release build keeps
+/// The debug ELF carries ~40 MiB of DWARF, so the stripped `sfx` profile keeps
 /// each SFX fixture small and fast to copy. LTO is disabled for this one build
-/// so the stub appears quickly; `strip` still keeps it small.
+/// so the stub appears quickly; `strip` still keeps it small. The stub is
+/// built without the `parallel` feature, matching the release packaging.
 ///
 /// Built for the test suite's own target: CI runs this suite under
 /// `--target i686-unknown-linux-gnu`, where a host-architecture stub would
@@ -57,10 +58,12 @@ pub(crate) fn sfx_stub() -> &'static str {
         let mut command = std::process::Command::new(env!("CARGO"));
         command.args([
             "build",
-            "--release",
+            "--profile",
+            "sfx",
+            "--no-default-features",
             "--locked",
             "--config",
-            "profile.release.lto=false",
+            "profile.sfx.lto=false",
             "-p",
             "rar-cli",
             "--bin",
@@ -77,7 +80,7 @@ pub(crate) fn sfx_stub() -> &'static str {
             .parent()
             .expect("target directory above the debug binaries");
         target
-            .join("release")
+            .join("sfx")
             .join(format!("rar-sfx{}", std::env::consts::EXE_SUFFIX))
             .to_string_lossy()
             .into_owned()
