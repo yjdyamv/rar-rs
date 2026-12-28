@@ -22,4 +22,5 @@ pub mod recycle;
 pub mod runtime;
 pub mod secret;
 pub mod selector;
+pub mod temp;
 pub mod time;

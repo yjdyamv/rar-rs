@@ -87,7 +87,7 @@ pub(crate) fn cmd_create(
     if let Some(pw) = &args.header_encrypt
         && !pw.is_empty()
     {
-        password = Some(pw.clone());
+        password = Some(rar_rs::Password::from(pw.as_str()));
     }
     let ts = time::parse_ts_specs(&args.ts_specs)?;
 

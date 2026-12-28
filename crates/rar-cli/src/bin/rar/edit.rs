@@ -545,6 +545,27 @@ pub(crate) fn cmd_move(
     files_only: bool,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
+    // `m`/`mf` delete the sources of exactly what they archived. Silently
+    // ignoring an include/exclude mask or @listfile would archive (and then
+    // delete) files the caller asked to leave alone, so reject them instead.
+    if !misc.include_masks.is_empty()
+        || !misc.exclude_masks.is_empty()
+        || !misc.include_list_files.is_empty()
+        || !misc.exclude_list_files.is_empty()
+    {
+        return Err(CliError::with_code(
+            "m/mf does not support -n/-x include/exclude masks; expand the file list first",
+            crate::error::EXIT_BAD_COMMAND,
+        ));
+    }
+    if crate::listfile::enabled(misc.list_files.as_deref())
+        && args.files.iter().any(|file| file.starts_with('@'))
+    {
+        return Err(CliError::with_code(
+            "m/mf does not support @listfiles; pass the files directly",
+            crate::error::EXIT_BAD_COMMAND,
+        ));
+    }
     let archive_path = &args.archive;
     let files = &args.files;
     let password = &args.password.password;
@@ -989,17 +1010,8 @@ pub(crate) fn cmd_change(
         // data; the editor's rewrite path rejects an empty plan, so copy the
         // bytes (and let the timestamp handling below apply).
         drop(editor);
-        let name = archive_path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "archive".to_string());
-        let staged = archive_path.with_file_name(format!(".{name}.ch.tmp"));
-        std::fs::copy(archive_path, &staged)
+        crate::temp::replace_with_copy(archive_path, archive_path, "ch")
             .map_err(|e| format!("copy {archive}: {e}", archive = args.archive))?;
-        std::fs::rename(&staged, archive_path).map_err(|e| {
-            let _ = std::fs::remove_file(&staged);
-            format!("replace {archive}: {e}", archive = args.archive)
-        })?;
         rar_rs::EditReport::default()
     } else {
         editor

@@ -165,11 +165,7 @@ fn extract_archive(
                 // Close the unterminated member line before the error text.
                 crate::progress::finish("All OK", false);
             }
-            if error
-                .message()
-                .to_ascii_lowercase()
-                .contains("wrong password")
-            {
+            if error.exit_code() == error::EXIT_WRONG_PASSWORD {
                 let names: Vec<String> = rar
                     .entries()
                     .filter(|entry| {

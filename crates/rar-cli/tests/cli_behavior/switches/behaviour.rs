@@ -1690,6 +1690,48 @@ fn cli_move_does_not_follow_symlinked_directories() {
     assert!(dir.path().join("outside").join("keep.txt").exists());
 }
 
+/// `m`/`mf` delete the sources of exactly what they archived, so include and
+/// exclude masks (and `@listfiles`) are rejected instead of being silently
+/// ignored: ignoring `-x` would archive and delete files the caller asked to
+/// leave alone.
+#[test]
+fn cli_move_rejects_masks_and_listfiles() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("keep.txt"), b"keep").unwrap();
+    std::fs::write(dir.path().join("move.txt"), b"move").unwrap();
+    std::fs::write(dir.path().join("files.lst"), b"ok.txt\n").unwrap();
+    std::fs::write(dir.path().join("ok.txt"), b"ok").unwrap();
+
+    let archive = dir.path().join("m.rar");
+    let output = std::process::Command::new(RAR_CLI)
+        .args(["m", "-x*.txt", "-idq"])
+        .arg(&archive)
+        .arg("move.txt")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(7),
+        "-x must be rejected as usage"
+    );
+    assert!(!archive.exists(), "no archive is created");
+    assert!(dir.path().join("move.txt").exists(), "the source survives");
+
+    for arg in ["@files.lst", "-n*.txt"] {
+        let output = std::process::Command::new(RAR_CLI)
+            .args(["mf", "-idq"])
+            .arg(dir.path().join("mf.rar"))
+            .arg(arg)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(7), "{arg} must be rejected");
+        assert!(dir.path().join("move.txt").exists());
+        assert!(dir.path().join("keep.txt").exists());
+    }
+}
+
 /// `lta` / `vta` are accepted aliases of `lt` / `vt`.
 #[test]
 fn cli_lta_vta_aliases_accepted() {

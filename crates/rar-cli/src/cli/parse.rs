@@ -3,6 +3,20 @@
 use clap::Args;
 use std::collections::{HashMap, HashSet};
 
+/// Collect the process arguments as UTF-8, refusing a non-UTF-8 token instead
+/// of replacing it with U+FFFD (which could name a different file).
+pub fn utf8_args_or_exit(program: &str) -> Vec<String> {
+    std::env::args_os()
+        .map(|arg| match arg.into_string() {
+            Ok(text) => text,
+            Err(arg) => {
+                eprintln!("{program}: argument is not valid UTF-8: {arg:?}");
+                std::process::exit(crate::cli::error::EXIT_BAD_COMMAND);
+            }
+        })
+        .collect()
+}
+
 /// Long options that may legitimately repeat (kept out of the default
 /// switch deduplication).
 const REPEATABLE_LONG: &[&str] = &[

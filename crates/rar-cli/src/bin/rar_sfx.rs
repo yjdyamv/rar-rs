@@ -2,7 +2,7 @@
 //!
 //! The RAR payload is appended to this executable; when run it extracts every
 //! member of that payload. `rar a -sfx` / `rar s` embed this binary as the SFX
-//! module (`find_sfx_module`), so creating an SFX needs no WinRAR install. The
+//! module (`read_default_sfx_module`), so creating an SFX needs no WinRAR install. The
 //! GUI stub is out of scope.
 //!
 //! Its command line follows WinRAR's console SFX module (`WinCon.SFX`): the

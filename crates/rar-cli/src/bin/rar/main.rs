@@ -6,7 +6,7 @@ extern crate rar_cli;
 #[allow(unused_imports)]
 use rar_cli::cli::{
     archive_ops, attrs, charset, conout, error, input, listfile, name_policy, output, parse,
-    password, priority, progress, recycle, runtime, secret, selector, time,
+    password, priority, progress, recycle, runtime, secret, selector, temp, time,
 };
 
 mod args;
@@ -33,9 +33,7 @@ use args::{Cli, Command, RecoveryArgs, RecoveryVolumesArgs, SfxArgs};
 use error::{CliResult, FailureSite};
 
 fn main() {
-    let raw: Vec<String> = std::env::args_os()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
+    let raw = parse::utf8_args_or_exit("rar");
     // `-x@`/`-n@` take their masks from stdin, so resolve them before clap
     // parses a value it does not have yet.
     let raw = parse::expand_stdin_masks(raw).unwrap_or_else(|error| {
@@ -77,7 +75,9 @@ fn main() {
         println!("RAR 7.23 CLI parity (rar-rs {})", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let cli = error::parse_args::<Cli>(std::iter::once("rar".to_string()).chain(args));
+    let cli =
+        error::parse_args::<Cli>(std::iter::once("rar".to_string()).chain(args.iter().cloned()));
+    password::zeroize_password_args(&mut args);
     output::QUIET.store(
         cli.quiet || cli.silent,
         std::sync::atomic::Ordering::Relaxed,
@@ -455,16 +455,16 @@ fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliRes
 /// and the positionals. Normalized switches arrive as their long forms
 /// (`-m0` became `--level=0`), so anything starting with `--` is a switch;
 /// `--password` accepts both the attached and the spaced value forms.
-fn split_external_args(args: &[String]) -> (Option<String>, Vec<String>) {
+fn split_external_args(args: &[String]) -> (Option<rar_rs::Password>, Vec<String>) {
     let mut password = None;
     let mut positionals = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if let Some(value) = arg.strip_prefix("--password=") {
-            password = Some(value.to_string());
+            password = Some(rar_rs::Password::from(value));
         } else if arg == "--password" {
             if let Some(value) = iter.next() {
-                password = Some(value.clone());
+                password = Some(rar_rs::Password::from(value.as_str()));
             }
         } else if arg.starts_with("--") {
             // Another switch: accepted and ignored for these commands.

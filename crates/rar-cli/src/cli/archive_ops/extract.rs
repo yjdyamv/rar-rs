@@ -465,8 +465,7 @@ pub fn report_member_failures<'a>(
             if matches!(
                 error.code(),
                 rar_rs::ErrorCode::WrongPassword | rar_rs::ErrorCode::Encrypted
-            ) && text.to_ascii_lowercase().contains("password")
-            {
+            ) {
                 crate::cli::conout::print_stderr(format_args!("Incorrect password for {name}\r\n"));
             } else {
                 crate::cli::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
@@ -796,16 +795,20 @@ pub struct StdinArchive {
 impl StdinArchive {
     /// Copy stdin to a uniquely named temporary file.
     pub fn read() -> CliResult<Self> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let path =
-            std::env::temp_dir().join(format!("rar-rs-stdin-{}-{nanos}.rar", std::process::id()));
+        let (path, mut file) =
+            crate::cli::temp::create_in(&std::env::temp_dir(), "rar-rs-stdin", "rar").map_err(
+                |error| {
+                    crate::cli::error::CliError::with_code(
+                        format!("read stdin: {error}"),
+                        crate::cli::error::EXIT_BAD_COMMAND,
+                    )
+                },
+            )?;
         let copy = (|| -> std::io::Result<()> {
-            let mut file = std::fs::File::create(&path)?;
             std::io::copy(&mut std::io::stdin().lock(), &mut file)?;
             file.sync_all()
         })();
+        drop(file);
         if let Err(error) = copy {
             let _ = std::fs::remove_file(&path);
             return Err(crate::cli::error::CliError::with_code(

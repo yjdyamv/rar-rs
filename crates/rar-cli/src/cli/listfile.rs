@@ -2,12 +2,34 @@
 //!
 //! A parameter starting with `@` names a plain text file whose lines are
 //! file/member names; `@` alone reads the list from stdin. `//` starts a
-//! comment, and `-@` disables list processing (`-@+` re-enables it), like
-//! WinRAR. `-sc<charset>l` overrides the automatic decoding (UTF-8 with a
-//! Windows ANSI (`CP_ACP`, e.g. CP936) then Latin-1 fallback; UTF-16 lists
-//! are detected by their byte order mark).
+//! comment (it and the rest of the line are discarded, even inside a name),
+//! and `-@` disables list processing (`-@+` re-enables it), like WinRAR.
+//! `-sc<charset>l` overrides the automatic decoding (UTF-8 with a Windows ANSI
+//! (`CP_ACP`, e.g. CP936) then Latin-1 fallback; UTF-16 lists are detected by
+//! their byte order mark).
+//!
+//! List sources are capped at [`MAX_LISTFILE_BYTES`] so a malformed or hostile
+//! list file cannot make the CLI allocate without bound.
 
 use std::io::Read;
+
+/// Maximum number of bytes accepted from one list file (or stdin).
+const MAX_LISTFILE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Read a list source up to [`MAX_LISTFILE_BYTES`], rejecting anything larger.
+fn read_bounded(reader: impl Read, what: &str) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    reader
+        .take(MAX_LISTFILE_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|error| format!("read {what}: {error}"))?;
+    if buf.len() > MAX_LISTFILE_BYTES {
+        return Err(format!(
+            "{what} exceeds the {MAX_LISTFILE_BYTES}-byte list file limit"
+        ));
+    }
+    Ok(buf)
+}
 
 /// Whether `@listfile` processing is enabled (`-@` disables it, `-@+`
 /// re-enables it; the last switch wins).
@@ -28,13 +50,11 @@ pub fn expand(specs: &[String], list_files: Option<&str>) -> Result<Vec<String>,
             continue;
         };
         let bytes = if path.is_empty() {
-            let mut buf = Vec::new();
-            std::io::stdin()
-                .read_to_end(&mut buf)
-                .map_err(|error| format!("read stdin: {error}"))?;
-            buf
+            read_bounded(std::io::stdin().lock(), "stdin")?
         } else {
-            std::fs::read(path).map_err(|error| format!("read list file {path}: {error}"))?
+            let file = std::fs::File::open(path)
+                .map_err(|error| format!("read list file {path}: {error}"))?;
+            read_bounded(file, &format!("list file {path}"))?
         };
         let text = crate::cli::charset::decode(&bytes, crate::cli::charset::OBJECT_LIST)
             .unwrap_or_else(|| decode(&bytes));
@@ -120,7 +140,9 @@ pub fn decode(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, enabled, expand};
+    use std::io::Read as _;
+
+    use super::{decode, enabled, expand, read_bounded};
 
     #[test]
     fn listfiles_expand_with_comments_and_passthrough() {
@@ -144,6 +166,13 @@ mod tests {
         assert!(raw[0].starts_with('@'));
         assert!(!enabled(Some("")));
         assert!(enabled(Some("+")));
+    }
+
+    #[test]
+    fn bounded_list_reader_rejects_oversized_sources() {
+        let err = read_bounded(std::io::repeat(b'a').take(17 * 1024 * 1024), "list").unwrap_err();
+        assert!(err.contains("list file limit"), "{err}");
+        assert_eq!(read_bounded(&b"a.txt\n"[..], "list").unwrap(), b"a.txt\n");
     }
 
     #[test]

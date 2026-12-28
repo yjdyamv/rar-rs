@@ -393,6 +393,7 @@ pub fn collect(
         store_links,
         skip_links,
         mode: policy.recursion_mode(),
+        ancestors: HashSet::new(),
     };
     for arg in args {
         add_argument(&mut ctx, arg, base).map_err(|e| format!("add {arg}: {e}"))?;
@@ -408,11 +409,95 @@ struct WalkCtx<'a> {
     store_links: bool,
     skip_links: bool,
     mode: Mode,
+    /// Canonical identities of directories on the active descent path, so a
+    /// symlink/junction back to an ancestor is skipped instead of recursed
+    /// forever (or escaping the requested tree).
+    ancestors: HashSet<PathBuf>,
 }
 
 impl WalkCtx<'_> {
     fn links_active(&self) -> bool {
         self.store_links || self.skip_links
+    }
+
+    fn canonical_dir_id(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    fn is_ancestor(&self, path: &Path) -> bool {
+        self.ancestors.contains(&Self::canonical_dir_id(path))
+    }
+
+    /// Record `path` as an ancestor; returns the id when it was newly inserted
+    /// (nested same-directory walks see `None` and must not remove it).
+    fn push_ancestor(&mut self, path: &Path) -> Option<PathBuf> {
+        let id = Self::canonical_dir_id(path);
+        self.ancestors.insert(id.clone()).then_some(id)
+    }
+
+    fn pop_ancestor(&mut self, id: Option<PathBuf>) {
+        if let Some(id) = id {
+            self.ancestors.remove(&id);
+        }
+    }
+
+    /// Add a directory's whole subtree (a plain directory argument or an
+    /// officially-expanded directory): every entry and file, in sorted order.
+    fn walk_directory(&mut self, dir: &Path, rel_dir: &str) -> Result<(), String> {
+        let mounted = self.push_ancestor(dir);
+        let result = self.walk_directory_inner(dir, rel_dir);
+        self.pop_ancestor(mounted);
+        result
+    }
+
+    fn walk_directory_inner(&mut self, dir: &Path, rel_dir: &str) -> Result<(), String> {
+        let mut children: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("read dir {}: {e}", dir.display()))?
+            .filter_map(|e| e.ok())
+            .collect();
+        children.sort_by_key(|e| e.file_name());
+        let level = self.level;
+        let store_links = self.store_links;
+        let skip_links = self.skip_links;
+        let no_recurse = self.policy.no_recurse;
+        for child in children {
+            let file_name = child.file_name().to_string_lossy().into_owned();
+            let rel = if rel_dir.is_empty() {
+                file_name
+            } else {
+                format!("{rel_dir}/{file_name}")
+            };
+            let link_leaf = (store_links || skip_links) && is_link_like(&child.path());
+            if child.path().is_dir() && !link_leaf {
+                if self.is_ancestor(&child.path()) {
+                    continue;
+                }
+                if self.policy.dir_subtree_skipped(&rel) {
+                    continue;
+                }
+                if self.policy.dir_entry_kept(&rel) {
+                    let member = Collected {
+                        path: child.path(),
+                        name: self.policy.stored_name(&rel),
+                        is_dir: true,
+                        level,
+                    };
+                    push_dedup(&mut self.out.members, self.added, member);
+                }
+                if !no_recurse {
+                    self.walk_directory(&child.path(), &rel)?;
+                }
+            } else if self.policy.file_kept(&rel) {
+                let member = Collected {
+                    path: child.path(),
+                    name: self.policy.stored_name(&rel),
+                    is_dir: false,
+                    level,
+                };
+                push_dedup(&mut self.out.members, self.added, member);
+            }
+        }
+        Ok(())
     }
 
     fn push_collected(&mut self, member: Collected) {
@@ -525,16 +610,7 @@ fn add_argument(ctx: &mut WalkCtx<'_>, arg: &str, base: Option<&Path>) -> Result
     if ctx.policy.no_recurse {
         return Ok(());
     }
-    walk_directory(
-        &mut ctx.out.members,
-        &path,
-        &rel,
-        ctx.level,
-        ctx.policy,
-        ctx.store_links,
-        ctx.skip_links,
-        ctx.added,
-    )
+    ctx.walk_directory(&path, &rel)
 }
 
 /// Expand a wildcard argument against the filesystem the way official 7.23
@@ -645,6 +721,20 @@ impl MaskWalk<'_, '_> {
         seen: bool,
         prev_wild: bool,
     ) -> Result<(), String> {
+        let mounted = self.ctx.push_ancestor(dir);
+        let result = self.walk_impl(dir, rel, i, seen, prev_wild);
+        self.ctx.pop_ancestor(mounted);
+        result
+    }
+
+    fn walk_impl(
+        &mut self,
+        dir: &Path,
+        rel: &str,
+        i: usize,
+        seen: bool,
+        prev_wild: bool,
+    ) -> Result<(), String> {
         let Some(seg) = self.segs.get(i) else {
             return Ok(());
         };
@@ -668,6 +758,9 @@ impl MaskWalk<'_, '_> {
                         continue;
                     }
                     if is_dir {
+                        if self.ctx.is_ancestor(&child.path()) {
+                            continue;
+                        }
                         if last {
                             self.final_dir(seg, &child.path(), &rel_child, seen, prev_wild)?;
                         } else {
@@ -712,6 +805,9 @@ impl MaskWalk<'_, '_> {
                                 let link_leaf =
                                     self.ctx.links_active() && is_link_like(&child.path());
                                 let is_dir = child.path().is_dir() && !link_leaf;
+                                if is_dir && self.ctx.is_ancestor(&child.path()) {
+                                    continue;
+                                }
                                 if is_dir && !self.ctx.policy.dir_subtree_skipped(&rel_child) {
                                     crossing.push((child.path(), rel_child.clone()));
                                 }
@@ -761,6 +857,9 @@ impl MaskWalk<'_, '_> {
                         if !is_dir {
                             continue;
                         }
+                        if self.ctx.is_ancestor(&child.path()) {
+                            continue;
+                        }
                         if self.wild_gate(i) {
                             self.ctx.push_member(&child.path(), &rel_child, true);
                         }
@@ -801,16 +900,7 @@ impl MaskWalk<'_, '_> {
                 };
                 if expand && self.ctx.push_member(path, rel, true) {
                     if self.ctx.mode != Mode::NoRecurse {
-                        walk_directory(
-                            &mut self.ctx.out.members,
-                            path,
-                            rel,
-                            self.ctx.level,
-                            self.ctx.policy,
-                            self.ctx.store_links,
-                            self.ctx.skip_links,
-                            self.ctx.added,
-                        )?;
+                        self.ctx.walk_directory(path, rel)?;
                     }
                 } else {
                     self.ctx.push_member(path, rel, true);
@@ -822,16 +912,7 @@ impl MaskWalk<'_, '_> {
                     if seen {
                         if seg.is_star() {
                             if self.ctx.push_member(path, rel, true) {
-                                walk_directory(
-                                    &mut self.ctx.out.members,
-                                    path,
-                                    rel,
-                                    self.ctx.level,
-                                    self.ctx.policy,
-                                    self.ctx.store_links,
-                                    self.ctx.skip_links,
-                                    self.ctx.added,
-                                )?;
+                                self.ctx.walk_directory(path, rel)?;
                             }
                         } else {
                             self.ctx.push_member(path, rel, true);
@@ -866,6 +947,20 @@ impl MaskWalk<'_, '_> {
         i: usize,
         pat: &str,
     ) -> Result<(), String> {
+        let mounted = self.ctx.push_ancestor(dir);
+        let result = self.cross_descend_inner_impl(dir, rel, pass_rel, i, pat);
+        self.ctx.pop_ancestor(mounted);
+        result
+    }
+
+    fn cross_descend_inner_impl(
+        &mut self,
+        dir: &Path,
+        rel: &str,
+        pass_rel: &str,
+        i: usize,
+        pat: &str,
+    ) -> Result<(), String> {
         let mut children: Vec<_> = std::fs::read_dir(dir)
             .map_err(|e| format!("read dir {}: {e}", dir.display()))?
             .filter_map(|e| e.ok())
@@ -882,6 +977,9 @@ impl MaskWalk<'_, '_> {
             }
             let matched = cross_match(pat, &pass_child);
             if is_dir {
+                if self.ctx.is_ancestor(&child.path()) {
+                    continue;
+                }
                 if matched {
                     if self.wild_gate(i) {
                         self.ctx.push_member(&child.path(), &rel_child, true);
@@ -899,6 +997,19 @@ impl MaskWalk<'_, '_> {
     /// (`-r d1/*` stores everything under `d1`); without `-r` only the
     /// directories re-apply (`*/d*` stores `d1\d2\d3` but no files).
     fn reapply(&mut self, dir: &Path, rel: &str, pat: &str, dirs_only: bool) -> Result<(), String> {
+        let mounted = self.ctx.push_ancestor(dir);
+        let result = self.reapply_impl(dir, rel, pat, dirs_only);
+        self.ctx.pop_ancestor(mounted);
+        result
+    }
+
+    fn reapply_impl(
+        &mut self,
+        dir: &Path,
+        rel: &str,
+        pat: &str,
+        dirs_only: bool,
+    ) -> Result<(), String> {
         let mut children: Vec<_> = std::fs::read_dir(dir)
             .map_err(|e| format!("read dir {}: {e}", dir.display()))?
             .filter_map(|e| e.ok())
@@ -916,6 +1027,9 @@ impl MaskWalk<'_, '_> {
                 continue;
             }
             if is_dir {
+                if self.ctx.is_ancestor(&child.path()) {
+                    continue;
+                }
                 if self.ctx.push_member(&child.path(), &rel_child, true) {
                     self.reapply(&child.path(), &rel_child, pat, dirs_only)?;
                 }
@@ -933,6 +1047,21 @@ impl MaskWalk<'_, '_> {
     /// matched directory re-enters [`MaskWalk::final_dir`]'s rules
     /// (`-r */d*` stores `d1\d2\f3.txt` but neither `d1\d2` nor `d1\d2\d3`).
     fn deep_pass(
+        &mut self,
+        dir: &Path,
+        rel: &str,
+        pass_rel: &str,
+        pat: &str,
+        seen: bool,
+        prev_wild: bool,
+    ) -> Result<(), String> {
+        let mounted = self.ctx.push_ancestor(dir);
+        let result = self.deep_pass_impl(dir, rel, pass_rel, pat, seen, prev_wild);
+        self.ctx.pop_ancestor(mounted);
+        result
+    }
+
+    fn deep_pass_impl(
         &mut self,
         dir: &Path,
         rel: &str,
@@ -959,6 +1088,9 @@ impl MaskWalk<'_, '_> {
             let matched =
                 component_match(pat, &name) || (allow_cross && cross_match(pat, &pass_child));
             if is_dir {
+                if self.ctx.is_ancestor(&child.path()) {
+                    continue;
+                }
                 if matched {
                     self.final_dir(
                         &Seg::Wild(pat.to_string()),
@@ -1017,76 +1149,6 @@ pub fn member_matches(name: &str, include: &[String], exclude: &[String]) -> boo
     let included = include.is_empty() || include.iter().any(|mask| mask_match(mask, &rel));
     let excluded = exclude.iter().any(|mask| mask_match(mask, &rel));
     included && !excluded
-}
-
-/// Add a directory's whole subtree (a plain directory argument or an
-/// officially-expanded directory): every entry and file, in sorted order.
-#[allow(clippy::too_many_arguments)]
-fn walk_directory(
-    pending: &mut Vec<Collected>,
-    dir: &Path,
-    rel_dir: &str,
-    level: u8,
-    policy: &NamePolicy,
-    store_links: bool,
-    skip_links: bool,
-    added: &mut HashSet<PathBuf>,
-) -> Result<(), String> {
-    let mut children: Vec<_> = std::fs::read_dir(dir)
-        .map_err(|e| format!("read dir {}: {e}", dir.display()))?
-        .filter_map(|e| e.ok())
-        .collect();
-    children.sort_by_key(|e| e.file_name());
-    for child in children {
-        let file_name = child.file_name().to_string_lossy().into_owned();
-        let rel = if rel_dir.is_empty() {
-            file_name
-        } else {
-            format!("{rel_dir}/{file_name}")
-        };
-        let link_leaf = (store_links || skip_links) && is_link_like(&child.path());
-        if child.path().is_dir() && !link_leaf {
-            if policy.dir_subtree_skipped(&rel) {
-                continue;
-            }
-            if policy.dir_entry_kept(&rel) {
-                push_dedup(
-                    pending,
-                    added,
-                    Collected {
-                        path: child.path(),
-                        name: policy.stored_name(&rel),
-                        is_dir: true,
-                        level,
-                    },
-                );
-            }
-            if !policy.no_recurse {
-                walk_directory(
-                    pending,
-                    &child.path(),
-                    &rel,
-                    level,
-                    policy,
-                    store_links,
-                    skip_links,
-                    added,
-                )?;
-            }
-        } else if policy.file_kept(&rel) {
-            push_dedup(
-                pending,
-                added,
-                Collected {
-                    path: child.path(),
-                    name: policy.stored_name(&rel),
-                    is_dir: false,
-                    level,
-                },
-            );
-        }
-    }
-    Ok(())
 }
 
 /// Wildcard mask match: the canonical implementation lives in

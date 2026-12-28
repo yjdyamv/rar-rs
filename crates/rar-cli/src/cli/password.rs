@@ -9,7 +9,7 @@
 //! stdin is a terminal and reading the piped line otherwise.
 
 use clap::Args;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Common `-p<password>` argument shared by every command.
 #[derive(Args, Clone)]
@@ -21,9 +21,32 @@ pub struct PasswordArgs {
         global = true,
         value_name = "PASSWORD",
         num_args = 1,
+        value_parser = parse_password,
         overrides_with = "password"
     )]
-    pub password: Option<String>,
+    pub password: Option<rar_rs::Password>,
+}
+
+/// Parse a password into the zeroizing library type so the parsed copy is
+/// wiped when the command finishes.
+fn parse_password(value: &str) -> Result<rar_rs::Password, String> {
+    Ok(rar_rs::Password::from(value))
+}
+
+/// Wipe password values out of the normalized argv vector once clap has read
+/// them. Explicit `-p<value>` arguments and the value injected for a bare
+/// prompt would otherwise stay in process memory in plaintext.
+pub fn zeroize_password_args(args: &mut [String]) {
+    for index in 0..args.len() {
+        if args[index] == "--password" {
+            args[index].zeroize();
+            if let Some(value) = args.get_mut(index + 1) {
+                value.zeroize();
+            }
+        } else if args[index].starts_with("--password=") {
+            args[index].zeroize();
+        }
+    }
 }
 
 /// Prompt text, matching the official tools ("Enter password: ").
@@ -87,7 +110,7 @@ fn resolve_bare_password_with(
 
 #[cfg(test)]
 mod tests {
-    use super::{PROMPT, resolve_bare_password_with};
+    use super::{PROMPT, resolve_bare_password_with, zeroize_password_args};
     use zeroize::Zeroizing;
 
     fn resolve(args: &mut Vec<String>, password: Option<&str>) -> Result<(), String> {
@@ -187,5 +210,19 @@ mod tests {
     #[test]
     fn the_prompt_matches_the_official_wording() {
         assert_eq!(PROMPT, "Enter password: ");
+    }
+
+    #[test]
+    fn password_tokens_are_zeroized_after_parsing() {
+        let mut given = args(&["x", "--password=secret", "--password", "other", "texts.rar"]);
+        zeroize_password_args(&mut given);
+        assert_eq!(given[0], "x");
+        assert_eq!(given[4], "texts.rar");
+        assert!(
+            !given
+                .iter()
+                .any(|arg| arg.contains("secret") || arg.contains("other")),
+            "{given:?}"
+        );
     }
 }

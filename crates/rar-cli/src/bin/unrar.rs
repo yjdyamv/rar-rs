@@ -271,7 +271,9 @@ fn main() {
         );
         return;
     }
-    let cli = error::parse_args::<Cli>(std::iter::once("unrar".to_string()).chain(args));
+    let cli =
+        error::parse_args::<Cli>(std::iter::once("unrar".to_string()).chain(args.iter().cloned()));
+    password::zeroize_password_args(&mut args);
     output::QUIET.store(
         cli.quiet || cli.silent,
         std::sync::atomic::Ordering::Relaxed,
@@ -589,11 +591,7 @@ fn extract_one(
             // one line per member, a checksum failure is 3 with the member
             // line and (when the payload was cut short) the truncation line.
             // Without it `unrar x` answered 2 with a raw library message.
-            if error
-                .message()
-                .to_ascii_lowercase()
-                .contains("wrong password")
-            {
+            if error.exit_code() == error::EXIT_WRONG_PASSWORD {
                 crate::archive_ops::start_diagnostics();
                 if !crate::output::silent() {
                     let names: Vec<String> = rar
