@@ -1,6 +1,8 @@
 //! SFX conversion and the `default.sfx` module lookup.
 
-use std::io::Read as _;
+use std::fs::File;
+use std::io::{Read as _, Seek as _, SeekFrom, Write};
+use std::path::Path;
 
 use crate::args::{ArchiveArgs, SfxArgs};
 use crate::error::{self, CliResult};
@@ -9,23 +11,26 @@ use rar_cli::info;
 /// Convert an archive to or from SFX (like `rar s` / `rar s-`).
 pub(crate) fn cmd_sfx_strip(args: &ArchiveArgs) -> CliResult<()> {
     let archive_path = &args.archive;
-    let input = std::fs::read(archive_path).map_err(|e| format!("read: {e}"))?;
-    // `sfx_offset_of` only returns an offset that begins a parseable main
-    // header, so a signature that is merely *present* (a random executable, or
-    // our own stub's embedded constants) yields `None` here instead of a bogus
-    // slice — WinRAR reports "Bad archive" and writes nothing. That rule lives
-    // in `detect`; the CLI must not re-implement it.
-    let sfx_offset = rar_rs::sfx_offset_of(&input)
+    let mut input = File::open(archive_path).map_err(|e| format!("read: {e}"))?;
+    let file_len = input.metadata().map_err(|e| format!("read: {e}"))?.len();
+    // `sfx_offset_of_reader` only returns an offset that begins a parseable
+    // main header, so a signature that is merely *present* (a random
+    // executable, or our own stub's embedded constants) yields `None` here
+    // instead of a bogus slice — WinRAR reports "Bad archive" and writes
+    // nothing. That rule lives in `detect`; the CLI streams it instead of
+    // re-implementing it.
+    let sfx_offset = rar_rs::detect::sfx_offset_of_reader(&mut input)
+        .map_err(|e| format!("read: {e}"))?
         .ok_or_else(|| format!("{archive_path} is not an SFX archive"))?;
-    let payload = &input[sfx_offset..];
     let base = [".exe", ".EXE", ".sfx", ".SFX"]
         .into_iter()
         .find_map(|suffix| archive_path.strip_suffix(suffix))
         .map(|b| b.to_string())
         .unwrap_or_else(|| format!("{archive_path}.plain"));
     let out_path = format!("{base}.rar");
-    rar_cli::cli::temp::replace_sibling(std::path::Path::new(&out_path), "sfx", payload)
-        .map_err(|e| format!("write: {e}"))?;
+    replace_staged(Path::new(&out_path), "sfx", |output| {
+        copy_file_range(&mut input, sfx_offset, file_len - sfx_offset, output)
+    })?;
     info!("Removed SFX module: {out_path}");
     Ok(())
 }
@@ -51,9 +56,9 @@ pub(crate) fn cmd_sfx(args: &SfxArgs, assume_yes: bool) -> CliResult<()> {
     }
 
     // Creation: prepend the SFX module.
-    let module_bytes = match &args.module {
-        Some(m) => read_sfx_module(m, false)?,
-        None => read_default_sfx_module()?,
+    let mut module = match &args.module {
+        Some(m) => open_sfx_module(m, false)?,
+        None => open_default_sfx_module()?,
     };
     let base = std::path::Path::new(archive_path)
         .file_stem()
@@ -82,12 +87,15 @@ pub(crate) fn cmd_sfx(args: &SfxArgs, assume_yes: bool) -> CliResult<()> {
     // fields, rebuilt quick-open catalog, no inline recovery record, recomputed
     // locator), so mirror it rather than prepending the module verbatim.
     let payload = rar_rs::wire::reserialize_for_sfx(&input);
-    let mut out = Vec::with_capacity(module_bytes.len() + payload.len());
-    out.extend_from_slice(&module_bytes);
-    out.extend_from_slice(&payload);
-    rar_cli::cli::temp::replace_sibling(std::path::Path::new(&out_path), "sfx", &out)
-        .map_err(|e| format!("write: {e}"))?;
-    make_executable(std::path::Path::new(&out_path));
+    drop(input);
+    replace_staged(Path::new(&out_path), "sfx", |output| {
+        module.copy_to(output)?;
+        output
+            .write_all(&payload)
+            .map_err(|e| format!("write: {e}"))?;
+        Ok(())
+    })?;
+    make_executable(Path::new(&out_path));
     info!("Created {out_path}");
     Ok(())
 }
@@ -98,17 +106,24 @@ pub(crate) fn prepend_module_in_place(
     archive: &std::path::Path,
     module: Option<&str>,
 ) -> CliResult<()> {
-    let input = std::fs::read(archive).map_err(|e| format!("read: {e}"))?;
-    let module_bytes = match module {
-        Some(m) if !m.is_empty() => read_sfx_module(m, false)?,
-        _ => read_default_sfx_module()?,
+    let mut input = File::open(archive).map_err(|e| format!("read: {e}"))?;
+    let file_len = input.metadata().map_err(|e| format!("read: {e}"))?.len();
+    let mut module = match module {
+        Some(m) if !m.is_empty() => open_sfx_module(m, false)?,
+        _ => open_default_sfx_module()?,
     };
-    let payload = &input[rar_rs::sfx_offset_of(&input).unwrap_or(0)..];
-    let mut out = Vec::with_capacity(module_bytes.len() + payload.len());
-    out.extend_from_slice(&module_bytes);
-    out.extend_from_slice(payload);
-    rar_cli::cli::temp::replace_sibling(archive, "sfxtmp", &out)
-        .map_err(|e| format!("write: {e}"))?;
+    let payload_offset = rar_rs::detect::sfx_offset_of_reader(&mut input)
+        .map_err(|e| format!("read: {e}"))?
+        .unwrap_or(0);
+    replace_staged(archive, "sfxtmp", |output| {
+        module.copy_to(output)?;
+        copy_file_range(
+            &mut input,
+            payload_offset,
+            file_len - payload_offset,
+            output,
+        )
+    })?;
     make_executable(archive);
     Ok(())
 }
@@ -167,22 +182,44 @@ fn confirm_sfx_overwrite(path: &str) -> CliResult<Option<bool>> {
     }
 }
 
-/// Largest SFX module we accept; official stubs are under a megabyte and our
-/// console stub is a few megabytes, so anything larger is a mistake or abuse.
-const MAX_SFX_MODULE_BYTES: u64 = 64 * 1024 * 1024;
+/// An opened SFX module. Streamed from disk so the module size is not bounded
+/// by RAM (debug builds of `rar-sfx` are larger than release builds).
+struct SfxModule {
+    file: File,
+    len: u64,
+    path: String,
+}
 
-/// Read a module only if it is a regular, bounded file that other local users
-/// cannot modify. Explicit `-sfx<module>` paths may be arbitrary data (tests
-/// and custom stubs), while automatically discovered modules must also look
-/// like a native executable image.
-fn read_sfx_module(path: &str, require_executable_image: bool) -> Result<Vec<u8>, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("read module: {e}"))?;
+impl SfxModule {
+    fn copy_to(&mut self, output: &mut impl Write) -> Result<(), String> {
+        let mut remaining = self.len;
+        let mut buf = [0u8; 64 * 1024];
+        while remaining > 0 {
+            let want = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
+            let n = read_up_to(&mut self.file, &mut buf[..want])
+                .map_err(|e| format!("read module: {e}"))?;
+            if n == 0 {
+                return Err(format!("read module: {} shrank while copying", self.path));
+            }
+            output
+                .write_all(&buf[..n])
+                .map_err(|e| format!("write: {e}"))?;
+            remaining -= n as u64;
+        }
+        Ok(())
+    }
+}
+
+/// Open a module only if it is a regular file that other local users cannot
+/// modify. Explicit `-sfx<module>` paths may be arbitrary data (tests and
+/// custom stubs), while automatically discovered modules must also look like a
+/// native executable image. The file is streamed later rather than read into
+/// memory.
+fn open_sfx_module(path: &str, require_executable_image: bool) -> Result<SfxModule, String> {
+    let mut file = File::open(path).map_err(|e| format!("read module: {e}"))?;
     let metadata = file.metadata().map_err(|e| format!("read module: {e}"))?;
     if !metadata.is_file() {
         return Err(format!("module {path} is not a regular file"));
-    }
-    if metadata.len() > MAX_SFX_MODULE_BYTES {
-        return Err(format!("module {path} is too large"));
     }
     #[cfg(unix)]
     {
@@ -191,45 +228,115 @@ fn read_sfx_module(path: &str, require_executable_image: bool) -> Result<Vec<u8>
             return Err(format!("module {path} is writable by other users"));
         }
     }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    let mut reader = file.take(MAX_SFX_MODULE_BYTES + 1);
-    reader
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("read module: {e}"))?;
-    if bytes.len() as u64 > MAX_SFX_MODULE_BYTES {
-        return Err(format!("module {path} is too large"));
+    if require_executable_image {
+        let mut head = [0u8; 4];
+        let mut filled = 0usize;
+        while filled < head.len() {
+            match file.read(&mut head[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(format!("read module: {error}")),
+            }
+        }
+        if !is_executable_image(&head[..filled]) {
+            return Err(format!("module {path} is not an executable image"));
+        }
+        file.seek(SeekFrom::Start(0))
+            .map_err(|e| format!("read module: {e}"))?;
     }
-    if require_executable_image && !is_executable_image(&bytes) {
-        return Err(format!("module {path} is not an executable image"));
+    Ok(SfxModule {
+        file,
+        len: metadata.len(),
+        path: path.to_string(),
+    })
+}
+
+fn read_up_to(reader: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
+    loop {
+        match reader.read(buf) {
+            Ok(n) => return Ok(n),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
     }
-    Ok(bytes)
 }
 
 fn is_executable_image(bytes: &[u8]) -> bool {
     if bytes.starts_with(b"MZ") || bytes.starts_with(b"\x7fELF") {
         return true;
     }
-    if let Some(head) = bytes.first_chunk::<4>() {
-        return matches!(
-            u32::from_ne_bytes(*head),
-            0xFEED_FACE | 0xCEFA_EDFE | 0xFEED_FACF | 0xCFFA_EDFE
-        );
+    if bytes.len() < 4 {
+        return false;
     }
-    false
+    let head = [bytes[0], bytes[1], bytes[2], bytes[3]];
+    matches!(
+        u32::from_ne_bytes(head),
+        0xFEED_FACE | 0xCEFA_EDFE | 0xFEED_FACF | 0xCFFA_EDFE
+    )
 }
 
-/// Locate and read an SFX module. Our own console stub (`rar-sfx[.exe]` next
+/// Locate and open an SFX module. Our own console stub (`rar-sfx[.exe]` next
 /// to the running `rar`, or `$RAR_SFX_STUB`) is preferred so SFX creation needs
 /// no WinRAR install; the official modules are a fallback (Windows console
 /// `WinCon.SFX` before the GUI `Default.SFX`; Linux `default.sfx`). Candidates
 /// that fail validation are skipped rather than trusted.
-fn read_default_sfx_module() -> Result<Vec<u8>, String> {
+fn open_default_sfx_module() -> Result<SfxModule, String> {
     for candidate in sfx_module_candidates() {
-        if let Ok(bytes) = read_sfx_module(&candidate, true) {
-            return Ok(bytes);
+        if let Ok(module) = open_sfx_module(&candidate, true) {
+            return Ok(module);
         }
     }
     Err("default.sfx not found (use -sfx<module>)".to_string())
+}
+
+fn copy_file_range(
+    input: &mut File,
+    offset: u64,
+    len: u64,
+    output: &mut File,
+) -> Result<(), String> {
+    input
+        .seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("read: {e}"))?;
+    let mut remaining = len;
+    let mut buf = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let want = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
+        let n = read_up_to(input, &mut buf[..want]).map_err(|e| format!("read: {e}"))?;
+        if n == 0 {
+            return Err("read: unexpected end of file".to_string());
+        }
+        output
+            .write_all(&buf[..n])
+            .map_err(|e| format!("write: {e}"))?;
+        remaining -= n as u64;
+    }
+    Ok(())
+}
+
+fn replace_staged(
+    target: &Path,
+    tag: &str,
+    write: impl FnOnce(&mut File) -> Result<(), String>,
+) -> Result<(), String> {
+    let (staged, mut file) =
+        rar_cli::cli::temp::new_sibling(target, tag).map_err(|e| format!("write: {e}"))?;
+    let result = (|| -> Result<(), String> {
+        write(&mut file)?;
+        file.sync_all().map_err(|e| format!("write: {e}"))?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&staged);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&staged, target) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(format!("write: {error}"));
+    }
+    Ok(())
 }
 
 fn sfx_module_candidates() -> Vec<String> {
@@ -303,7 +410,7 @@ fn sfx_module_candidates() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_executable_image, read_sfx_module};
+    use super::{is_executable_image, open_sfx_module};
 
     #[test]
     fn executable_image_check_accepts_native_magics_only() {
@@ -319,7 +426,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("module.sfx");
         std::fs::write(&path, b"DUMMY-SFX-STUB-BYTES").unwrap();
-        let bytes = read_sfx_module(path.to_str().unwrap(), false).unwrap();
+        let mut module = open_sfx_module(path.to_str().unwrap(), false).unwrap();
+        let mut bytes = Vec::new();
+        module.copy_to(&mut bytes).unwrap();
         assert_eq!(bytes, b"DUMMY-SFX-STUB-BYTES");
     }
 
@@ -328,15 +437,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("default.sfx");
         std::fs::write(&path, b"DUMMY-SFX-STUB-BYTES").unwrap();
-        assert!(read_sfx_module(path.to_str().unwrap(), true).is_err());
+        assert!(open_sfx_module(path.to_str().unwrap(), true).is_err());
         std::fs::write(&path, b"MZSTUB").unwrap();
-        assert!(read_sfx_module(path.to_str().unwrap(), true).is_ok());
+        assert!(open_sfx_module(path.to_str().unwrap(), true).is_ok());
     }
 
     #[test]
     fn modules_must_be_regular_files() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(read_sfx_module(dir.path().to_str().unwrap(), false).is_err());
+        assert!(open_sfx_module(dir.path().to_str().unwrap(), false).is_err());
+    }
+
+    #[test]
+    fn modules_are_not_bounded_by_the_old_memory_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.sfx");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(65 * 1024 * 1024).unwrap();
+        drop(file);
+        let module = open_sfx_module(path.to_str().unwrap(), false).unwrap();
+        assert_eq!(module.len, 65 * 1024 * 1024);
     }
 
     #[cfg(unix)]
@@ -347,7 +467,7 @@ mod tests {
         let path = dir.path().join("module.sfx");
         std::fs::write(&path, b"MZSTUB").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
-        let error = read_sfx_module(path.to_str().unwrap(), false).expect_err("world-writable");
+        let error = open_sfx_module(path.to_str().unwrap(), false).expect_err("world-writable");
         assert!(error.contains("writable by other users"), "{error}");
     }
 }

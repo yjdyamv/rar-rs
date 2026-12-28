@@ -3,6 +3,8 @@
 //! Mirrors the reference layout's `detect` module: locating the archive
 //! start (plain or self-extracting) lives here, not in the format modules.
 
+use std::io::{self, Read, Seek, SeekFrom};
+
 /// The RAR5/RAR7 container signature (8 bytes, `Rar!\x1a\x07\x01\x00`).
 ///
 /// The signature table's single owner: every other layer (including the
@@ -231,6 +233,197 @@ pub fn sfx_offset_of(input: &[u8]) -> Option<usize> {
     first_plausible_strong(input, input.len()).map(|start| start.offset)
 }
 
+/// Streaming counterpart of [`sfx_offset_of`] for a seekable reader.
+///
+/// Scans in bounded chunks instead of requiring the whole input in memory and
+/// returns the same earliest plausible strong-signature offset. The reader's
+/// position is unspecified on return.
+pub fn sfx_offset_of_reader<R: Read + Seek>(reader: &mut R) -> io::Result<Option<u64>> {
+    let file_len = reader.seek(SeekFrom::End(0))?;
+    const CHUNK: usize = 1024 * 1024;
+    const LOOKAHEAD: usize = RAR5_SIGNATURE.len() - 1;
+    let mut pos = 0u64;
+    while pos < file_len {
+        let remaining = file_len - pos;
+        let search_limit = remaining.min(CHUNK as u64) as usize;
+        let want = remaining.min((CHUNK + LOOKAHEAD) as u64) as usize;
+        let mut buf = vec![0u8; want];
+        reader.seek(SeekFrom::Start(pos))?;
+        let n = read_up_to(reader, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let search_limit = search_limit.min(n);
+        for i in 0..search_limit {
+            let rest = &buf[i..n];
+            let abs = pos + i as u64;
+            if rest.starts_with(RAR5_SIGNATURE) {
+                if rar5_main_header_starts_reader(reader, file_len, abs)? {
+                    return Ok(Some(abs));
+                }
+            } else if rest.starts_with(RAR4_SIGNATURE)
+                && rar4_main_header_starts_reader(reader, file_len, abs)?
+            {
+                return Ok(Some(abs));
+            }
+        }
+        pos += search_limit as u64;
+    }
+    Ok(None)
+}
+
+fn read_up_to<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(filled)
+}
+
+fn read_fully<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<bool> {
+    Ok(read_up_to(reader, buf)? == buf.len())
+}
+
+fn rar5_main_header_starts_reader<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+    offset: u64,
+) -> io::Result<bool> {
+    let Some(rest_start) = offset.checked_add(RAR5_SIGNATURE.len() as u64) else {
+        return Ok(false);
+    };
+    if rest_start > file_len {
+        return Ok(false);
+    }
+    let rest_len = file_len - rest_start;
+    if rest_len < 5 {
+        return Ok(false);
+    }
+    reader.seek(SeekFrom::Start(rest_start))?;
+    let mut crc = [0u8; 4];
+    if !read_fully(reader, &mut crc)? {
+        return Ok(false);
+    }
+    let stored_crc = u32::from_le_bytes(crc);
+    let mut size_bytes = [0u8; 10];
+    let mut size_len = 0usize;
+    let mut header_size = 0u64;
+    let mut shift = 0u32;
+    loop {
+        if size_len >= size_bytes.len() {
+            return Ok(false);
+        }
+        let mut byte = [0u8; 1];
+        if !read_fully(reader, &mut byte)? {
+            return Ok(false);
+        }
+        let b = byte[0];
+        size_bytes[size_len] = b;
+        size_len += 1;
+        if shift < 64 {
+            header_size |= u64::from(b & 0x7f) << shift;
+        }
+        shift += 7;
+        if b & 0x80 == 0 {
+            break;
+        }
+    }
+    let body_start_rel = 4u64 + size_len as u64;
+    let Some(body_end_rel) = body_start_rel.checked_add(header_size) else {
+        return Ok(false);
+    };
+    if body_end_rel > rest_len {
+        return Ok(false);
+    }
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(&size_bytes[..size_len]);
+    let mut remaining = header_size;
+    let mut body_head = [0u8; 10];
+    let mut body_head_len = 0usize;
+    let mut buf = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let want = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
+        let mut got = 0usize;
+        while got < want {
+            match reader.read(&mut buf[got..want]) {
+                Ok(0) => return Ok(false),
+                Ok(n) => got += n,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        if body_head_len < body_head.len() {
+            let copy = (body_head.len() - body_head_len).min(got);
+            body_head[body_head_len..body_head_len + copy].copy_from_slice(&buf[..copy]);
+            body_head_len += copy;
+        }
+        hasher.update(&buf[..got]);
+        remaining -= got as u64;
+    }
+    if hasher.finalize() != stored_crc {
+        return Ok(false);
+    }
+    Ok(matches!(
+        read_vint(&body_head[..body_head_len], 0),
+        Some((1, _)) | Some((4, _))
+    ))
+}
+
+fn rar4_main_header_starts_reader<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+    offset: u64,
+) -> io::Result<bool> {
+    let Some(rest_start) = offset.checked_add(RAR4_SIGNATURE.len() as u64) else {
+        return Ok(false);
+    };
+    if rest_start > file_len {
+        return Ok(false);
+    }
+    let rest_len = file_len - rest_start;
+    if rest_len < RAR4_MAIN_HEADER_SIZE as u64 {
+        return Ok(false);
+    }
+    reader.seek(SeekFrom::Start(rest_start))?;
+    let mut fixed = [0u8; RAR4_MAIN_HEADER_SIZE];
+    if !read_fully(reader, &mut fixed)? {
+        return Ok(false);
+    }
+    if fixed[2] != 0x73 {
+        return Ok(false);
+    }
+    let head_size = u16::from_le_bytes([fixed[5], fixed[6]]) as usize;
+    if head_size < RAR4_MAIN_HEADER_SIZE || head_size as u64 > rest_len {
+        return Ok(false);
+    }
+    let head_crc = u16::from_le_bytes([fixed[0], fixed[1]]);
+    if head_crc == 0xFFFF {
+        return Ok(true);
+    }
+    let flags = u16::from_le_bytes([fixed[3], fixed[4]]);
+    let crc_end = if flags & RAR4_MHD_COMMENT != 0 {
+        RAR4_MAIN_HEADER_SIZE.min(head_size)
+    } else {
+        head_size
+    };
+    let actual = if crc_end <= fixed.len() {
+        (crc32fast::hash(&fixed[2..crc_end]) & 0xffff) as u16
+    } else {
+        reader.seek(SeekFrom::Start(rest_start + 2))?;
+        let mut data = vec![0u8; crc_end - 2];
+        if !read_fully(reader, &mut data)? {
+            return Ok(false);
+        }
+        (crc32fast::hash(&data) & 0xffff) as u16
+    };
+    Ok(actual == head_crc)
+}
+
 /// Find the first occurrence of `needle` within the first `limit` bytes of
 /// `haystack`. The single owner of the bounded byte search: a signature can
 /// sit behind an SFX stub, so callers search a prefix rather than the whole
@@ -245,7 +438,10 @@ pub(crate) fn find_bytes(haystack: &[u8], needle: &[u8], limit: usize) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::{ArchiveFamily, ArchiveStart, RAR13_SIGNATURE, find_archive_start};
+    use super::{
+        ArchiveFamily, ArchiveStart, RAR13_SIGNATURE, find_archive_start, sfx_offset_of,
+        sfx_offset_of_reader,
+    };
 
     /// A minimal valid RAR4 main header (13 bytes): `HEAD_CRC(2) HEAD_TYPE(1)
     /// HEAD_FLAGS(2) HEAD_SIZE(2) …`, with a correct 16-bit HEAD_CRC so the
@@ -398,5 +594,35 @@ mod tests {
     fn rejects_unknown_data() {
         assert_eq!(find_archive_start(b"not an archive", 128), None);
         assert_eq!(find_archive_start(b"", 128), None);
+    }
+
+    #[test]
+    fn streaming_offset_matches_slice_scan() {
+        let mut cases: Vec<(&str, Vec<u8>)> = Vec::new();
+        let mut rar5 = super::RAR5_SIGNATURE.to_vec();
+        rar5.extend_from_slice(&rar5_main_header());
+        cases.push(("plain rar5", rar5));
+
+        let mut boundary = vec![0u8; 1024 * 1024];
+        boundary.extend_from_slice(super::RAR5_SIGNATURE);
+        boundary.extend_from_slice(&rar5_main_header());
+        cases.push(("rar5 on a chunk boundary", boundary));
+
+        let mut comment_header = [0u8; 20];
+        comment_header[2] = 0x73;
+        comment_header[3..5].copy_from_slice(&super::RAR4_MHD_COMMENT.to_le_bytes());
+        comment_header[5..7].copy_from_slice(&20u16.to_le_bytes());
+        let crc =
+            (crc32fast::hash(&comment_header[2..super::RAR4_MAIN_HEADER_SIZE]) & 0xffff) as u16;
+        comment_header[..2].copy_from_slice(&crc.to_le_bytes());
+        let mut rar4 = super::RAR4_SIGNATURE.to_vec();
+        rar4.extend_from_slice(&comment_header);
+        cases.push(("rar4 comment header", rar4));
+
+        for (name, input) in cases {
+            let expected = sfx_offset_of(&input).map(|offset| offset as u64);
+            let actual = sfx_offset_of_reader(&mut std::io::Cursor::new(input.as_slice())).unwrap();
+            assert_eq!(actual, expected, "{name}");
+        }
     }
 }
