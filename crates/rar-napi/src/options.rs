@@ -37,15 +37,21 @@ pub(crate) fn checked_optional_js_integer(
     .transpose()
 }
 
-/// Like [`checked_optional_js_integer`], but for a `usize` field. A value above
-/// `usize::MAX` (possible on a 32-bit target) saturates instead of truncating:
-/// a thread count above the core count is harmless and the worker pool clamps
-/// it to the host, so saturation is the right failure mode here.
+/// Like [`checked_optional_js_integer`], but for a `usize` field. A value
+/// above `usize::MAX` (possible on a 32-bit target) is an argument error
+/// instead of silently clamping to a different number than the caller asked
+/// for.
 pub(crate) fn checked_optional_js_usize(value: Option<f64>, field: &str) -> Result<Option<usize>> {
-  Ok(
-    checked_optional_js_integer(value, field, 0, JS_MAX_SAFE_INTEGER as u64)?
-      .map(|value| usize::try_from(value).unwrap_or(usize::MAX)),
-  )
+  checked_optional_js_integer(value, field, 0, JS_MAX_SAFE_INTEGER as u64)?
+    .map(|value| {
+      usize::try_from(value).map_err(|_| {
+        Error::new(
+          Status::InvalidArg,
+          format!("`{field}` is too large for this platform"),
+        )
+      })
+    })
+    .transpose()
 }
 
 /// Fill one optional builder field without repeating a five-line `if let`

@@ -175,15 +175,24 @@ pub struct EntryInfo {
   /// Compression method: 0 = store, 1..=5 (level).
   pub method: u8,
   pub is_dir: bool,
-  /// Modification time as Unix seconds (0 when unknown).
+  /// Modification time as whole Unix seconds (0 when unknown). Combine with
+  /// `mtimeNs` when sub-second precision is needed.
   pub mtime: f64,
+  /// Nanosecond component of the modification time (undefined when the
+  /// archive stores only whole seconds).
+  pub mtime_ns: Option<u32>,
   /// CRC32 of the member (undefined when unknown, e.g. while streaming).
   pub crc32: Option<u32>,
-  /// Creation time as Unix seconds (undefined for members without a
-  /// FILE_TIME extra record).
+  /// Creation time as whole Unix seconds (undefined for members without a
+  /// FILE_TIME extra record). Combine with `ctimeNs` for nanoseconds.
   pub ctime: Option<f64>,
-  /// Last-access time as Unix seconds (undefined when not recorded).
+  /// Nanosecond component of the creation time (undefined when absent).
+  pub ctime_ns: Option<u32>,
+  /// Last-access time as whole Unix seconds (undefined when not recorded).
+  /// Combine with `atimeNs` for nanoseconds.
   pub atime: Option<f64>,
+  /// Nanosecond component of the last-access time (undefined when absent).
+  pub atime_ns: Option<u32>,
   /// Host OS normalized across containers: 0 = Windows, 1 = Unix (RAR4's
   /// raw DOS/OS2/Win32/Unix/… values are mapped onto these two).
   pub host_os: f64,

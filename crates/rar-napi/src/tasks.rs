@@ -25,6 +25,17 @@ const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Maximum total input size across all entries (32 GiB).
 const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 
+/// Convert an item count to the `u32` the JS surface reports. Counts are
+/// bounded by the archive/plan size in practice, but never truncate silently.
+fn count_to_u32(value: usize, what: &str) -> Result<u32> {
+  u32::try_from(value).map_err(|_| {
+    Error::new(
+      Status::GenericFailure,
+      format!("{what} count {value} exceeds the u32 limit"),
+    )
+  })
+}
+
 /// Open a reader for a read task: seed `options` (e.g. the scan strategy), then
 /// attach the task's password unless it is empty. The one place the empty
 /// password rule lives; every read path goes through here.
@@ -715,7 +726,7 @@ impl Task for DeleteEntriesTask {
       let progress = self.progress.take();
       let options = rar_rs::EditOptions::new().with_progress(progress_callback(progress));
       let report = editor.apply_with(plan, options).map_err(to_napi_error)?;
-      Ok(report.deleted() as u32)
+      count_to_u32(report.deleted(), "deleted")
     })
   }
 
@@ -753,7 +764,10 @@ impl Task for TestArchiveTask {
         rar_rs::OpenOptions::new(),
       )?;
       let report = archive.verify().map_err(to_napi_error)?;
-      Ok(vec![report.checked() as u32, report.failed() as u32])
+      Ok(vec![
+        count_to_u32(report.checked(), "checked")?,
+        count_to_u32(report.failed(), "failed")?,
+      ])
     })
   }
 
@@ -881,27 +895,30 @@ impl Task for ListEntriesDetailedTask {
 fn entry_infos(archive: &rar_rs::ArchiveReader) -> Vec<EntryInfo> {
   archive
     .entries()
-    .map(|e| EntryInfo {
-      name: e.name().to_string(),
-      size: e.unpacked_size() as f64,
-      packed_size: e.packed_size() as f64,
-      method: e.method(),
-      is_dir: e.is_dir(),
-      mtime: e.raw_mtime() as f64,
-      crc32: e.crc32(),
-      ctime: e
-        .raw_ctime()
-        .map(|(secs, ns)| secs as f64 + ns as f64 / 1e9),
-      atime: e
-        .raw_atime()
-        .map(|(secs, ns)| secs as f64 + ns as f64 / 1e9),
-      host_os: e.host_os() as f64,
-      attributes: e.attributes() as f64,
-      comp_version: e.comp_version(),
-      version: e.version().as_str().to_string(),
-      dict_size_bytes: e.dict_size_bytes().map(|bytes| bytes as f64),
-      comment: e.comment().map(|bytes| bytes.to_vec().into()),
-      solid: e.comp_solid(),
+    .map(|e| {
+      let ctime = e.raw_ctime();
+      let atime = e.raw_atime();
+      EntryInfo {
+        name: e.name().to_string(),
+        size: e.unpacked_size() as f64,
+        packed_size: e.packed_size() as f64,
+        method: e.method(),
+        is_dir: e.is_dir(),
+        mtime: e.raw_mtime() as f64,
+        mtime_ns: e.raw_mtime_ns(),
+        crc32: e.crc32(),
+        ctime: ctime.map(|(secs, _)| secs as f64),
+        ctime_ns: ctime.map(|(_, ns)| ns),
+        atime: atime.map(|(secs, _)| secs as f64),
+        atime_ns: atime.map(|(_, ns)| ns),
+        host_os: e.host_os() as f64,
+        attributes: e.attributes() as f64,
+        comp_version: e.comp_version(),
+        version: e.version().as_str().to_string(),
+        dict_size_bytes: e.dict_size_bytes().map(|bytes| bytes as f64),
+        comment: e.comment().map(|bytes| bytes.to_vec().into()),
+        solid: e.comp_solid(),
+      }
     })
     .collect()
 }
@@ -984,7 +1001,10 @@ impl Task for RenameEntriesTask {
         chosen.push(id);
         ids.push((id, pair.to.clone()));
       }
-      let renamed = editor.rename_entries(&ids).map_err(to_napi_error)? as u32;
+      let renamed = count_to_u32(
+        editor.rename_entries(&ids).map_err(to_napi_error)?,
+        "renamed",
+      )?;
       Ok(renamed)
     })
   }

@@ -166,10 +166,12 @@ either lands or fails); use `extractArchive` when you need progress.
 
 ### `EntryInfo`
 
-`name`, `size`, `packedSize`, `method`, `isDir`, `mtime`, `crc32`, `ctime`,
-`atime`, `hostOs`, `attributes`, `compVersion`, `version`, `dictSizeBytes`,
-`comment`, `solid`. Sizes and times are JS numbers (bytes / Unix seconds);
-optional fields are `undefined` when the header does not record them.
+`name`, `size`, `packedSize`, `method`, `isDir`, `mtime`, `mtimeNs`, `crc32`,
+`ctime`, `ctimeNs`, `atime`, `atimeNs`, `hostOs`, `attributes`, `compVersion`,
+`version`, `dictSizeBytes`, `comment`, `solid`. Sizes and whole seconds are JS
+numbers (bytes / Unix seconds; exact up to 2^53), while the `*Ns` fields carry
+the exact nanosecond component when stored; optional fields are `undefined`
+when the header does not record them.
 
 ## Passwords
 
