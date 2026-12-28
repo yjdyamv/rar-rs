@@ -225,7 +225,6 @@ fn extract_archive(
                     crate::progress::abandon_next_member();
                 }
                 crate::progress::program_aborted();
-                return Err(error);
             }
             return Err(error);
         }

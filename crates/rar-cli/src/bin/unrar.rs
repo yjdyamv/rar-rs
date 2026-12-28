@@ -309,16 +309,7 @@ fn main() {
             process::exit(error::EXIT_USER_BREAK);
         }
         if let Some((limit, current)) = e.disk_write_limit() {
-            if !output::silent() {
-                conout::print_stderr(format_args!(
-                    "\r\nDisk write limit exceeded. Allowed {limit} bytes, current {current} bytes."
-                ));
-            }
-            {
-                use std::io::Write as _;
-                let _ = std::io::stderr().flush();
-                let _ = std::io::stdout().flush();
-            }
+            error::report_disk_write_limit(limit, current);
             process::exit(e.exit_code());
         }
         // A silent outcome (exit code only) was already reported on stdout.
@@ -670,7 +661,6 @@ fn extract_one(
             if error.disk_write_limit().is_some() {
                 crate::progress::abandon_next_member();
                 crate::progress::program_aborted();
-                return Err(error);
             }
             return Err(error);
         }

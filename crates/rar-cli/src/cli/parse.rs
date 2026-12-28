@@ -196,35 +196,9 @@ fn parse_byte_suffix(s: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("size is too large: {s}"))
 }
 
-fn parse_winrar_volume(s: &str) -> Result<u64, String> {
+fn parse_winrar_size(s: &str, default_mult: f64, empty_is_zero: bool) -> Result<u64, String> {
     let s = s.trim();
-    let (num, mult) = match s.chars().last() {
-        Some('b') | Some('B') => (&s[..s.len() - 1], 1f64),
-        Some('k') => (&s[..s.len() - 1], 1024f64),
-        Some('K') => (&s[..s.len() - 1], 1000f64),
-        Some('m') => (&s[..s.len() - 1], 1024f64 * 1024f64),
-        Some('M') => (&s[..s.len() - 1], 1_000_000f64),
-        Some('g') => (&s[..s.len() - 1], 1024f64 * 1024f64 * 1024f64),
-        Some('G') => (&s[..s.len() - 1], 1_000_000_000f64),
-        Some('t') => (&s[..s.len() - 1], 1024f64 * 1024f64 * 1024f64 * 1024f64),
-        Some('T') => (&s[..s.len() - 1], 1_000_000_000_000f64),
-        _ => (s, 1000f64),
-    };
-    let value: f64 = num.parse().map_err(|_| format!("invalid size: {s}"))?;
-    if !value.is_finite() || value < 0.0 {
-        return Err(format!("invalid size: {s}"));
-    }
-    let bytes = (value * mult).round();
-    if bytes >= (u64::MAX as f64) {
-        return Err(format!("size is too large: {s}"));
-    }
-    Ok(bytes as u64)
-}
-
-fn parse_winrar_limit(s: &str) -> Result<u64, String> {
-    let s = s.trim();
-    // Bare `-limd` and `-limd0` both mean "no limit" in WinRAR.
-    if s.is_empty() {
+    if empty_is_zero && s.is_empty() {
         return Ok(0);
     }
     let (num, mult) = match s.chars().last() {
@@ -237,7 +211,7 @@ fn parse_winrar_limit(s: &str) -> Result<u64, String> {
         Some('G') => (&s[..s.len() - 1], 1_000_000_000f64),
         Some('t') => (&s[..s.len() - 1], 1024f64 * 1024f64 * 1024f64 * 1024f64),
         Some('T') => (&s[..s.len() - 1], 1_000_000_000_000f64),
-        _ => (s, 1f64),
+        _ => (s, default_mult),
     };
     let value: f64 = num.parse().map_err(|_| format!("invalid size: {s}"))?;
     if !value.is_finite() || value < 0.0 {
@@ -248,6 +222,15 @@ fn parse_winrar_limit(s: &str) -> Result<u64, String> {
         return Err(format!("size is too large: {s}"));
     }
     Ok(bytes as u64)
+}
+
+fn parse_winrar_volume(s: &str) -> Result<u64, String> {
+    parse_winrar_size(s, 1000f64, false)
+}
+
+fn parse_winrar_limit(s: &str) -> Result<u64, String> {
+    // Bare `-limd` and `-limd0` both mean "no limit" in WinRAR.
+    parse_winrar_size(s, 1f64, true)
 }
 
 /// Long options that may consume a separate value token, collected from

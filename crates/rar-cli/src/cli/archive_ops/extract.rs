@@ -560,6 +560,11 @@ pub struct ExtractLimits {
     pub disk_write_limit: Option<u64>,
 }
 
+/// Map WinRAR's `0`/absent size cap to `None` (unlimited).
+fn nonzero_limit(limit: Option<u64>) -> Option<u64> {
+    limit.filter(|&value| value != 0)
+}
+
 impl ExtractLimits {
     /// Resolve CLI switch values into effective limits. An absent switch or
     /// `0` leaves that limit unlimited, matching WinRAR; only explicit,
@@ -570,10 +575,9 @@ impl ExtractLimits {
         disk_write_limit: Option<u64>,
     ) -> Result<Self, String> {
         Self {
-            max_unpacked_bytes: max_unpacked.and_then(|value| (value != 0).then_some(value)),
-            max_total_unpacked_bytes: max_total_unpacked
-                .and_then(|value| (value != 0).then_some(value)),
-            disk_write_limit: disk_write_limit.and_then(|limit| (limit != 0).then_some(limit)),
+            max_unpacked_bytes: nonzero_limit(max_unpacked),
+            max_total_unpacked_bytes: nonzero_limit(max_total_unpacked),
+            disk_write_limit: nonzero_limit(disk_write_limit),
         }
         .validate()
     }
@@ -709,7 +713,7 @@ impl ExtractRequest {
             })
             .max_unpacked_bytes(self.max_unpacked_bytes)
             .max_total_unpacked_bytes(self.max_total_unpacked_bytes)
-            .max_disk_write_bytes(self.disk_write_limit.and_then(|l| (l != 0).then_some(l)))
+            .max_disk_write_bytes(nonzero_limit(self.disk_write_limit))
             .max_dict_size(
                 self.max_dict_size
                     .or(Some(ExtractOptions::DEFAULT_MAX_DICT_SIZE)),
@@ -786,9 +790,7 @@ pub fn extract(
             ExtractLimits {
                 max_unpacked_bytes: request.max_unpacked_bytes,
                 max_total_unpacked_bytes: request.max_total_unpacked_bytes,
-                disk_write_limit: request
-                    .disk_write_limit
-                    .and_then(|limit| (limit != 0).then_some(limit)),
+                disk_write_limit: nonzero_limit(request.disk_write_limit),
             },
             request.cancel.as_ref(),
         )?;

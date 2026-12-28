@@ -138,6 +138,22 @@ impl CliError {
     }
 }
 
+/// Print WinRAR's `-limd` diagnostic without a program-name prefix and flush
+/// both streams before the process exits. Callers that support `-ilog` append
+/// the same text to the log separately.
+pub fn report_disk_write_limit(limit: u64, current: u64) {
+    if !crate::cli::output::silent() {
+        crate::cli::conout::print_stderr(format_args!(
+            "\r\nDisk write limit exceeded. Allowed {limit} bytes, current {current} bytes."
+        ));
+    }
+    {
+        use std::io::Write as _;
+        let _ = std::io::stderr().flush();
+        let _ = std::io::stdout().flush();
+    }
+}
+
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
