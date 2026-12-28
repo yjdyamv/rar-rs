@@ -738,12 +738,17 @@ fn cli_create_sfx_names_first_volume_exe() {
     // A single-volume SFX archive is `{base}.<ext>` (no `.part1`).
     let output = std::process::Command::new(RAR_CLI)
         .args(["a", "-sfx", "-idq"])
+        .env("RAR_SFX_STUB", sfx_stub())
         .arg("solo.rar")
         .arg("payload.bin")
         .current_dir(dir.path())
         .output()
         .unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "a -sfx failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(dir.path().join(format!("solo.{}", sfx_ext())).exists());
     assert!(!dir.path().join("solo.rar").exists());
 }
