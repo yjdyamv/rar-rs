@@ -1297,6 +1297,37 @@ fn explicit_p_minus_on_encrypted_is_wrong_password() {
     }
 }
 
+/// `--` ends switch parsing so `-dash.txt` can be archived or selected as a
+/// literal member name through the pre-clap switch filter.
+#[test]
+fn double_dash_allows_dash_prefixed_member_and_source() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("-dash.txt"), b"dash").unwrap();
+    let archive = dir.path().join("d.rar");
+    let out = run(
+        &["a", "-idq", archive.to_str().unwrap(), "--", "-dash.txt"],
+        dir.path(),
+    );
+    assert!(out.status.success(), "{out:?}");
+    let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+    let entries: Vec<String> = rar
+        .entries()
+        .filter(|entry| !entry.is_dir())
+        .map(|entry| entry.name().to_string())
+        .collect();
+    assert_eq!(entries, ["-dash.txt"]);
+    std::fs::remove_file(dir.path().join("-dash.txt")).unwrap();
+    let out = run(
+        &["x", "-idq", archive.to_str().unwrap(), "--", "-dash.txt"],
+        dir.path(),
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        std::fs::read(dir.path().join("-dash.txt")).unwrap(),
+        b"dash"
+    );
+}
+
 /// `-@-` disables listfile expansion like `-@`, a missing `@listfile` is the
 /// open error (exit 6), and `-cl`/`-cu` follow last-one-wins on `a` and `ch`.
 #[test]

@@ -100,6 +100,9 @@ fn dedupe_last_wins(
     let mut index = 0;
     while index < list.len() {
         let arg = &list[index];
+        if arg == "--" {
+            break;
+        }
         let mut end = index + 1;
         if let Some(key) = long_key(arg)
             && !keep.contains(&key)
@@ -515,6 +518,12 @@ fn drop_undeclared(args: Vec<String>, cmd: &clap::Command) -> Vec<String> {
     let mut cursor = index + 1;
     while cursor < args.len() {
         let arg = &args[cursor];
+        // Everything after `--` is a positional argument, including tokens
+        // that look like switches (`-dash.txt`).
+        if arg == "--" {
+            out.extend_from_slice(&args[cursor..]);
+            break;
+        }
         let key = long_key(arg);
         let known = key
             .as_ref()
