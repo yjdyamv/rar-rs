@@ -1439,6 +1439,56 @@ fn double_dash_allows_dash_prefixed_member_and_source() {
     );
 }
 
+/// WinRAR clamps tiny positive `-v` requests to its ~1 KiB minimum volume
+/// size: a small archive stays single, a larger one still splits instead of
+/// erroring on the tiny header budget.
+#[test]
+fn tiny_volume_size_is_clamped_to_the_minimum_like_winrar() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("small.bin"), vec![7u8; 200]).unwrap();
+    let small = dir.path().join("tiny.rar");
+    let out = run(
+        &[
+            "a",
+            "-idq",
+            "-m0",
+            "-v1b",
+            small.to_str().unwrap(),
+            "small.bin",
+        ],
+        dir.path(),
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(small.is_file());
+    assert!(!dir.path().join("tiny.part1.rar").exists());
+
+    std::fs::write(
+        dir.path().join("large.bin"),
+        (0..3000).map(|i| (i * 37 % 256) as u8).collect::<Vec<u8>>(),
+    )
+    .unwrap();
+    let large = dir.path().join("large.rar");
+    let out = run(
+        &[
+            "a",
+            "-idq",
+            "-m0",
+            "-v1b",
+            large.to_str().unwrap(),
+            "large.bin",
+        ],
+        dir.path(),
+    );
+    assert!(out.status.success(), "{out:?}");
+    let volumes = rar_rs::discover_volumes(&large);
+    assert!(
+        volumes.len() > 1,
+        "large member must still split: {volumes:?}"
+    );
+    let rar = rar_rs::ArchiveReader::open(&large).unwrap();
+    assert_eq!(rar.entries().next().unwrap().name(), "large.bin");
+}
+
 /// `-@-` disables listfile expansion like `-@`, a missing `@listfile` is the
 /// open error (exit 6), and `-cl`/`-cu` follow last-one-wins on `a` and `ch`.
 #[test]

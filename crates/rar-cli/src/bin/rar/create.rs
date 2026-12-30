@@ -254,11 +254,16 @@ pub(crate) fn cmd_create(
     } else {
         opts
     };
+    // Official rar clamps a positive `-v` request below 1000 bytes to 1000
+    // (sub_435150 in rar 7.30: `max(requested, 0x3E8)` before subtracting
+    // header/tail reserves, with a 512-byte floor). Small archives then fit
+    // in one volume, while a large member still splits.
     let volumes: Vec<u64> = args
         .volume_sizes
         .iter()
         .copied()
         .filter(|s| *s > 0)
+        .map(|s| s.max(1000))
         .collect();
     let opts = if volumes.is_empty() {
         opts
