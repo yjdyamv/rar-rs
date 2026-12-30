@@ -918,13 +918,18 @@ CHANGELOG。
   探针对已存在的 目录给 5，`ReplaceFileW` 对只读目标给 5，而 `unlink`
   **无视**只读属性——所以"归档变空就删掉 归档"的路径会把用户 `k`
   锁过（或光盘拷来）的只读归档直接删了，退出 0。官方（Windows）对只读归档： `a`/`u`
-  打 `Cannot create <名字>` + 原因、退 9；`d` 打 `<名字> is read-only` 与
-  `Cannot open <名字>`、退 6（归档原样保留）；`ch`/`c`/`rr` 打一行
-  `<名字> is read-only` 后 **退出 0 且不改动**。因此写命令在暂存之前统一过
-  `ops::read_only_guard`（`ReadOnlyFamily:: Create`/`Open`/`Warn`），`lock`
-  本身要设只读所以不过闸。回归用例在
+  打 `Cannot create <名字>` + 原因、退 9；`d`/`m`/`mf`/`rn` 打
+  `<名字> is read-only` 与 `Cannot open <名字>`、退 6（归档原样保留）；
+  `ch`/`c`/`rr` 打一行 `<名字> is read-only` 后 **退出 0 且不改动**。因此写命令
+  在暂存之前统一过 `ops::read_only_guard`（`ReadOnlyFamily:: Create`/`Open`/`Warn`），
+  `lock` 本身要设只读所以不过闸。回归用例在
   `crates/rar-cli/tests/cli_behavior/parity_extended.rs`（`deleting_from_a_read_only_archive_leaves_it_untouched`
   等三个）。
+  跨平台核对：Linux 官方 7.30 走 Unix unlink/replace 语义，实测只读档 `d` 直接
+  删除退 0、`c`/`rr`/`ch` 改写后退 0、`a` 退 9；Windows 语义下才会 `d`/`m`/`mf`/`rn`
+  退 6、`c`/`rr`/`ch` 警告退 0 不改。我们统一采用 Windows 语义并在所有宿主启用
+  guard：与 Windows 官方更接近、比 Linux 官方更安全（不删除/改写只读档），这是
+  有意保留的跨平台差异。
 
 ## 恢复与编辑
 
