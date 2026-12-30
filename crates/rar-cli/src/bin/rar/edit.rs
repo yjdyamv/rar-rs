@@ -1179,6 +1179,10 @@ pub(crate) fn cmd_change(
             let percent = u8::try_from(sectors)
                 .map_err(|_| format!("invalid recovery percent: -rr{sectors}"))?;
             plan.set_recovery(percent)
+        } else if sectors == 0 {
+            // Zero removes the legacy record; the sector-count edit op itself
+            // requires a positive count.
+            plan.set_recovery(0)
         } else {
             plan.set_recovery_sectors(sectors)
         };

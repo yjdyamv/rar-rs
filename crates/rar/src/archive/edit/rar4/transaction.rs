@@ -414,6 +414,11 @@ pub(crate) fn edit_rar4(
     force_sectors: Option<u32>,
     member_comments: &[(usize, Option<Vec<u8>>)],
 ) -> RarResult<EditSummary> {
+    if force_sectors == Some(0) {
+        return Err(RarError::invalid_option(
+            "recovery sector count must be greater than zero",
+        ));
+    }
     let layout = {
         let mut src = File::open(&archive.path).map_err(RarError::Io)?;
         scan_layout_stream(

@@ -56,10 +56,12 @@ pub(crate) fn cmd_rr(args: &RecoveryArgs, ctx: &CliContext) -> CliResult<()> {
     // Conflicting strength spellings prefer the percent form, like `a`.
     let (label, plan) = if rar4 {
         if let Some(count) = args.recovery_sectors {
-            (
-                format!("{count} parity sectors"),
-                rar_rs::EditPlan::new().set_recovery_sectors(count),
-            )
+            let plan = if count == 0 {
+                rar_rs::EditPlan::new().set_recovery(0)
+            } else {
+                rar_rs::EditPlan::new().set_recovery_sectors(count)
+            };
+            (format!("{count} parity sectors"), plan)
         } else {
             let percent = args.recovery_percent.or(trailing).unwrap_or(3);
             (
