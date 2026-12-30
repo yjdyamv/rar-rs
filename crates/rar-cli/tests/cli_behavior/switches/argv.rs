@@ -1190,6 +1190,117 @@ fn missing_output_directory_is_a_create_error() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(text.contains("Cannot create missingdir/out.rar"), "{text}");
+    // Freshen does not create an archive, but an unusable output path is
+    // still the create error (exit 9), not "No files" (exit 10).
+    let out = run(&["f", "-idq", "missingdir/out.rar", "f.txt"], dir.path());
+    assert_eq!(out.status.code(), Some(9), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("Cannot create missingdir/out.rar"),
+        "{out:?}"
+    );
+}
+
+/// `u`/`f`/`m` without file arguments imply `*.*`; a mixed missing source
+/// during `u`/`f` still applies the real changes but ends with exit 10.
+#[test]
+fn update_freshen_and_move_imply_all_and_report_missing_sources() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"old").unwrap();
+    let archive = dir.path().join("u.rar");
+    assert!(
+        run(
+            &["a", "-idq", archive.to_str().unwrap(), "a.txt"],
+            dir.path()
+        )
+        .status
+        .success()
+    );
+    std::fs::write(dir.path().join("a.txt"), b"new").unwrap();
+    std::fs::write(dir.path().join("b.txt"), b"added").unwrap();
+    let out = run(&["u", "-idq", archive.to_str().unwrap()], dir.path());
+    assert!(out.status.success(), "{out:?}");
+    let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+    let mut names: Vec<String> = rar
+        .entries()
+        .filter(|entry| !entry.is_dir())
+        .map(|entry| entry.name().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["a.txt", "b.txt"]);
+
+    // Freshen all existing: replaces a.txt, does not add b.txt.
+    let freshen = dir.path().join("f.rar");
+    std::fs::write(dir.path().join("a.txt"), b"old").unwrap();
+    assert!(
+        run(
+            &["a", "-idq", freshen.to_str().unwrap(), "a.txt"],
+            dir.path()
+        )
+        .status
+        .success()
+    );
+    std::fs::write(dir.path().join("a.txt"), b"newer").unwrap();
+    let out = run(&["f", "-idq", freshen.to_str().unwrap()], dir.path());
+    assert!(out.status.success(), "{out:?}");
+    let rar = rar_rs::ArchiveReader::open(&freshen).unwrap();
+    let entries: Vec<String> = rar
+        .entries()
+        .filter(|entry| !entry.is_dir())
+        .map(|entry| entry.name().to_string())
+        .collect();
+    assert_eq!(entries, ["a.txt"]);
+
+    // Mixed missing source in update: add new file, warn, exit 10.
+    std::fs::write(dir.path().join("c.txt"), b"c").unwrap();
+    let out = run(
+        &["u", "-idq", archive.to_str().unwrap(), "nope.txt", "c.txt"],
+        dir.path(),
+    );
+    assert_eq!(out.status.code(), Some(10), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Cannot open nope.txt"));
+
+    // Move with no arguments moves everything in the current directory.
+    let move_dir = dir.path().join("move-all");
+    std::fs::create_dir_all(&move_dir).unwrap();
+    std::fs::write(move_dir.join("x.txt"), b"x").unwrap();
+    std::fs::write(move_dir.join("y.txt"), b"y").unwrap();
+    let moved = move_dir.join("m.rar");
+    let out = run(&["m", "-idq", moved.to_str().unwrap()], &move_dir);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!move_dir.join("x.txt").exists());
+    assert!(!move_dir.join("y.txt").exists());
+    let rar = rar_rs::ArchiveReader::open(&moved).unwrap();
+    assert_eq!(rar.entries().filter(|entry| !entry.is_dir()).count(), 2);
+}
+
+/// `rar m` with a missing source still moves the present files, warns
+/// `Cannot open <name>`, and exits 10 like WinRAR; all-missing moves create
+/// nothing and also exit 10.
+#[test]
+fn move_missing_sources_warn_after_moving_present_ones() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
+    let archive = dir.path().join("m.rar");
+    let out = run(
+        &["m", "-idq", archive.to_str().unwrap(), "nope.txt", "a.txt"],
+        dir.path(),
+    );
+    assert_eq!(out.status.code(), Some(10), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Cannot open nope.txt"));
+    assert!(
+        !dir.path().join("a.txt").exists(),
+        "the present source moved"
+    );
+    let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+    assert_eq!(rar.entries().filter(|entry| !entry.is_dir()).count(), 1);
+
+    let only_missing = dir.path().join("none.rar");
+    let out = run(
+        &["m", "-idq", only_missing.to_str().unwrap(), "nope.txt"],
+        dir.path(),
+    );
+    assert_eq!(out.status.code(), Some(10), "{out:?}");
+    assert!(!only_missing.exists(), "no archive for all-missing move");
 }
 
 /// Explicit `-p-` on encrypted data is WinRAR's wrong-password error (exit 11

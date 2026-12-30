@@ -393,7 +393,7 @@ pub(crate) struct FilesArgs {
     pub(crate) password: password::PasswordArgs,
     #[arg(value_name = "ARCHIVE")]
     pub(crate) archive: String,
-    #[arg(value_name = "FILES", required = true)]
+    #[arg(value_name = "FILES")]
     pub(crate) files: Vec<String>,
     /// Compression level 0-5
     #[arg(

@@ -54,6 +54,22 @@ fn cmd_update_freshen(
         if !freshen {
             return crate::create::cmd_create(&crate::args::as_create_args(args), misc, ctx);
         }
+        // Freshen does not create the archive, but WinRAR still reports an
+        // unusable output path as the create error (exit 9) instead of
+        // pretending there was simply nothing to freshen.
+        if let Some(parent) = archive_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            && !parent.is_dir()
+        {
+            return Err(CliError::with_fixed_code(
+                format!(
+                    "Cannot create {}: no such directory",
+                    archive_path.display()
+                ),
+                crate::error::EXIT_CREATE,
+            ));
+        }
         rar_cli::info!("Creating archive {}", archive_path.display());
         rar_cli::info!("WARNING: No files");
         return Err(crate::error::CliError::silent(crate::error::EXIT_NO_FILES));
@@ -105,15 +121,22 @@ fn cmd_update_freshen(
         None
     };
 
-    let mut collected = collect_inputs(
+    // Like `a`, `u`/`f` with no file arguments imply `*.*`.
+    let source_specs = if args.files.is_empty() {
+        vec!["*.*".to_string()]
+    } else {
+        args.files.clone()
+    };
+    let collection = collect_inputs(
         &crate::name_policy::NamePolicy::default(),
-        &crate::listfile::expand(&args.files, misc.list_files.as_deref())?,
+        &crate::listfile::expand(&source_specs, misc.list_files.as_deref())?,
         args.level,
         &args.archive,
         args.store_links,
         misc.skip_links,
-    )?
-    .members;
+    )?;
+    let missing_args = collection.missing_args;
+    let mut collected = collection.members;
     let attr_filter = crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?;
     crate::attrs::retain_collected(&mut collected, attr_filter, misc.archive_attr);
     let opened = ctx
@@ -702,5 +725,8 @@ fn cmd_update_freshen(
         "{verb} {} ({updated_count} file(s))",
         archive_path.display()
     );
+    if !missing_args.is_empty() {
+        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+    }
     Ok(())
 }

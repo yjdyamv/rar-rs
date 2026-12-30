@@ -565,14 +565,45 @@ pub(crate) fn cmd_move(
         ));
     }
     let archive_path = &args.archive;
-    let files = &args.files;
     let password = &args.password.password;
-    for file in files {
-        let path = std::path::Path::new(file);
-        if !path.exists() {
-            return Err(format!("path not found: {file}").into());
+    // `m`/`mf` with no file arguments imply `*.*` in the current directory.
+    let source_specs = if args.files.is_empty() {
+        let archive_name = std::path::Path::new(archive_path)
+            .file_name()
+            .map(std::ffi::OsStr::to_os_string);
+        let mut names: Vec<String> = std::fs::read_dir(".")
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|entry| {
+                        let name = entry.file_name();
+                        let text = name.to_str()?.to_string();
+                        (Some(name) != archive_name && !text.starts_with('.')).then_some(text)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    } else {
+        args.files.clone()
+    };
+    let mut present: Vec<String> = Vec::with_capacity(source_specs.len());
+    let mut missing: Vec<String> = Vec::new();
+    for file in &source_specs {
+        if std::path::Path::new(file).exists() {
+            present.push(file.clone());
+        } else {
+            if !crate::output::silent() {
+                eprintln!("Cannot open {file}");
+            }
+            missing.push(file.clone());
         }
     }
+    if present.is_empty() {
+        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+    }
+    let files = &present;
     let (dict_size_log, dict_size_bytes) = match args.dict_size.as_deref() {
         Some(s) => resolve_dict_switch(s, args.archive_format.as_deref())?,
         None => (None, None),
@@ -698,6 +729,9 @@ pub(crate) fn cmd_move(
         }
     }
     info!("Moved {moved} file(s) to {archive_path}");
+    if !missing.is_empty() {
+        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+    }
     Ok(())
 }
 
