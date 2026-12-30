@@ -783,7 +783,35 @@ fn over_4gib_dictionary_reports_exact_switch_and_md_also_raises_cap() {
             "{binary} t: {text}"
         );
 
-        for (switch, name) in [("-mdx5g", "out_mdx"), ("-md5g", "out_md")] {
+        // Below 4 GiB WinRAR's tolerant parser accepts up to 1/32 above a
+        // power of two; the exact boundary stays a hard rejection.
+        let out = std::process::Command::new(binary)
+            .args(["x", "-mdx528m", "-idq"])
+            .arg(&archive)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(7), "{binary} -mdx528m");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("Unknown option: mdx528m"),
+            "{binary} -mdx528m"
+        );
+        let out = std::process::Command::new(binary)
+            .args(["x", "-mdx527m", "-idq"])
+            .arg(&archive)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(8), "{binary} -mdx527m");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("-mdx5g or -md5g"),
+            "{binary} -mdx527m"
+        );
+
+        for (switch, name) in [
+            ("-mdx5g", "out_mdx"),
+            ("-md5g", "out_md"),
+            ("-mdx5.5g", "out_mdx_frac"),
+            ("-md5.5g", "out_md_frac"),
+        ] {
             for command in ["x", "e"] {
                 let dest = dir.path().join(format!("{name}_{command}"));
                 std::fs::create_dir_all(&dest).unwrap();
@@ -843,6 +871,7 @@ fn invalid_dictionary_cap_switches_match_winrar_unknown_option() {
         ("-mdxabc", "Unknown option: mdxabc"),
         ("-mdx-1", "Unknown option: mdx-1"),
         ("-mdx0g", "Unknown option: mdx0g"),
+        ("-mdx528m", "Unknown option: mdx528m"),
         ("-mdabc", "Unknown option: mdabc"),
     ];
     for binary in [RAR_CLI, UNRAR_CLI] {
@@ -856,6 +885,262 @@ fn invalid_dictionary_cap_switches_match_winrar_unknown_option() {
             assert_eq!(out.status.code(), Some(7), "{binary} {switch}: {stderr}");
             assert!(stderr.contains(expected), "{binary} {switch}: {stderr}");
         }
+    }
+}
+
+/// WinRAR's dictionary parsing on creation: binary units, fractional parts
+/// dropped, powers of two (and its 1/32 tolerance) below 4 GiB, and
+/// `-mdx` validated even on commands that ignore it.
+#[test]
+fn dictionary_switches_follow_winrar_fraction_and_range_rules() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("big.bin"), vec![0u8; 1024 * 1024]).unwrap();
+    for (switch, want_log) in [("-md1.5", 3u8), ("-md2.5m", 4), ("-md128k", 0)] {
+        let archive = dir
+            .path()
+            .join(format!("d{}.rar", switch.trim_start_matches('-')));
+        let out = run(
+            &["a", switch, "-idq", archive.to_str().unwrap(), "big.bin"],
+            dir.path(),
+        );
+        assert!(
+            out.status.success(),
+            "{switch}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+        let entry = rar.entry(rar.unique_entry("big.bin").unwrap()).unwrap();
+        assert_eq!(entry.comp_dict_size(), want_log, "{switch}");
+    }
+    for (switch, expected) in [
+        ("-md3m", "Unknown option: md3m"),
+        ("-md5", "Unknown option: md5"),
+        ("-md3g", "Unknown option: md3g"),
+        ("-mdxabc", "Unknown option: mdxabc"),
+        ("-mdx3g", "Unknown option: mdx3g"),
+    ] {
+        let archive = dir.path().join("bad.rar");
+        let out = run(
+            &["a", switch, "-idq", archive.to_str().unwrap(), "big.bin"],
+            dir.path(),
+        );
+        assert_eq!(out.status.code(), Some(7), "{switch}: {out:?}");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(text.contains(expected), "{switch}: {text}");
+    }
+    // Valid but ignored on create/listing, like WinRAR.
+    for args in [
+        vec!["a", "-mdx1.5g", "-idq", "ignored.rar", "big.bin"],
+        vec!["l", "-mdx1.5g", "ignored.rar"],
+        vec!["l", "-md4224m", "ignored.rar"],
+    ] {
+        let out = run(&args, dir.path());
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+    // Invalid `-md` on a listing command is rejected too.
+    for switch in ["-mdxabc", "-mdx3g", "-mdabc", "-md3g", "-md5"] {
+        let out = run(&["l", switch, "ignored.rar"], dir.path());
+        assert_eq!(out.status.code(), Some(7), "{switch}: {out:?}");
+    }
+}
+
+/// `-s-` disables solid mode and the last `-s`/`-s-` wins, like WinRAR.
+#[test]
+fn s_minus_disables_solid_and_last_one_wins() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f.txt"), b"x").unwrap();
+    for (flags, want_solid) in [
+        (vec!["-s-"], false),
+        (vec!["-s", "-s-"], false),
+        (vec!["-s-", "-s"], true),
+        (vec!["-s", "-s"], true),
+    ] {
+        let archive = dir.path().join(format!("s{}.rar", want_solid));
+        let out = std::process::Command::new(RAR_CLI)
+            .args(["a", "-idq"])
+            .args(&flags)
+            .arg(&archive)
+            .arg("f.txt")
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{flags:?}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            rar_rs::ArchiveReader::open(&archive).unwrap().is_solid(),
+            want_solid,
+            "{flags:?}"
+        );
+    }
+}
+
+/// Bare `-o` is WinRAR's ask/default overwrite mode; it participates in
+/// last-wins with `-o+`/`-o-` instead of being an unknown switch.
+#[test]
+fn bare_o_selects_the_default_overwrite_mode() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f.txt"), b"new").unwrap();
+    let archive = dir.path().join("o.rar");
+    assert!(
+        run(
+            &["a", "-idq", archive.to_str().unwrap(), "f.txt"],
+            dir.path()
+        )
+        .status
+        .success()
+    );
+    for (binary_index, binary) in [RAR_CLI, UNRAR_CLI].into_iter().enumerate() {
+        for (case_index, (flags, stale)) in [
+            (vec!["-o"], true),
+            (vec!["-o+", "-o"], true),
+            (vec!["-o", "-o+"], false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dest = dir.path().join(format!("out-{binary_index}-{case_index}"));
+            std::fs::create_dir_all(&dest).unwrap();
+            std::fs::write(dest.join("f.txt"), b"OLD").unwrap();
+            let out = std::process::Command::new(binary)
+                .args(["x"])
+                .args(&flags)
+                .arg(&archive)
+                .arg(&dest)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.code().is_some() && out.status.code() != Some(7),
+                "{binary} {flags:?}: usage error: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let got = std::fs::read(dest.join("f.txt")).unwrap();
+            assert_eq!(
+                got,
+                if stale { b"OLD" } else { b"new" },
+                "{binary} {flags:?}"
+            );
+        }
+    }
+}
+
+/// Contradictory/overlapping extraction switches follow WinRAR: empty `-n`
+/// imposes no filter, `-f` wins over `-u` in either order, and `-or` vs
+/// `-o+`/`-o-` is decided by the last switch.
+#[test]
+fn conflicting_extraction_switches_follow_winrar() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f.txt"), b"new").unwrap();
+    let archive = dir.path().join("c.rar");
+    assert!(
+        run(
+            &["a", "-idq", archive.to_str().unwrap(), "f.txt"],
+            dir.path()
+        )
+        .status
+        .success()
+    );
+
+    // Empty `-n` must not filter everything out.
+    let all = dir.path().join("all");
+    std::fs::create_dir_all(&all).unwrap();
+    let out = run(
+        &[
+            "x",
+            "-n",
+            "-idq",
+            "--dest",
+            all.to_str().unwrap(),
+            archive.to_str().unwrap(),
+        ],
+        dir.path(),
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(std::fs::read(all.join("f.txt")).unwrap(), b"new");
+
+    // Both timestamp switches strip down to freshen: a missing destination
+    // stays missing in either order.
+    for flags in [["-f", "-u"], ["-u", "-f"]] {
+        let dest = dir.path().join(format!(
+            "fu-{}-{}",
+            flags[0].trim_start_matches('-'),
+            flags[1].trim_start_matches('-')
+        ));
+        std::fs::create_dir_all(&dest).unwrap();
+        let mut args = vec!["x", "-idq"];
+        args.extend(flags);
+        args.extend(["--dest", dest.to_str().unwrap(), archive.to_str().unwrap()]);
+        let out = run(&args, dir.path());
+        assert_eq!(out.status.code(), Some(10), "{flags:?}: {out:?}");
+        assert!(!dest.join("f.txt").exists(), "{flags:?}");
+    }
+
+    for (binary_index, binary) in [RAR_CLI, UNRAR_CLI].into_iter().enumerate() {
+        for (case_index, (flags, stale, renamed)) in [
+            (vec!["-or", "-o+"], false, false),
+            (vec!["-o+", "-or"], true, true),
+            (vec!["-or", "-o-"], true, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dest = dir.path().join(format!("ov-{binary_index}-{case_index}"));
+            std::fs::create_dir_all(&dest).unwrap();
+            std::fs::write(dest.join("f.txt"), b"OLD").unwrap();
+            let out = std::process::Command::new(binary)
+                .args(["x", "-idq"])
+                .args(&flags)
+                .arg("--dest")
+                .arg(&dest)
+                .arg(&archive)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.code().is_some() && out.status.code() != Some(7),
+                "{binary} {flags:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                std::fs::read(dest.join("f.txt")).unwrap(),
+                if stale { b"OLD" } else { b"new" },
+                "{binary} {flags:?}"
+            );
+            assert_eq!(
+                dest.join("f(1).txt").exists(),
+                renamed,
+                "{binary} {flags:?}"
+            );
+        }
+    }
+}
+
+/// A missing `-z<file>` comment source is WinRAR's open error (exit 6), not a
+/// generic fatal error, while a create that already wrote the archive still
+/// leaves it in place.
+#[test]
+fn missing_comment_file_is_an_open_error() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f.txt"), b"x").unwrap();
+    for args in [
+        vec!["a", "-zmissing.txt", "-idq", "c.rar", "f.txt"],
+        vec!["c", "-zmissing.txt", "c.rar"],
+    ] {
+        let out = run(&args, dir.path());
+        assert_eq!(out.status.code(), Some(6), "{args:?}: {out:?}");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(text.contains("Cannot open missing.txt"), "{args:?}: {text}");
     }
 }
 

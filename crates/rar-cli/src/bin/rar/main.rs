@@ -150,8 +150,44 @@ fn main() {
     }
 }
 
+/// Validate `-mdx`/`-md` values on commands that accept them even when the
+/// command ignores the switch (WinRAR rejects malformed dictionary switches
+/// everywhere with exit 7). Creation-side `-md` keeps its `-ma7` exception and
+/// is validated where it is resolved.
+fn validate_dictionary_switches(command: &Command) -> CliResult<()> {
+    match command {
+        Command::Create(args) => {
+            archive_ops::dictionary_cap(args.dict_extract.as_deref(), None)?;
+        }
+        Command::Update(args)
+        | Command::Freshen(args)
+        | Command::Move(args)
+        | Command::MoveFiles(args) => {
+            archive_ops::dictionary_cap(args.dict_extract.as_deref(), None)?;
+        }
+        Command::Extract(args) | Command::ExtractFlat(args) => {
+            archive_ops::dictionary_cap(args.dict_extract.as_deref(), args.dict_size.as_deref())?;
+        }
+        Command::Print(args) => {
+            archive_ops::dictionary_cap(args.dict_extract.as_deref(), args.dict_size.as_deref())?;
+        }
+        Command::Test(args)
+        | Command::VerboseList(args)
+        | Command::List(args)
+        | Command::ListBare(args)
+        | Command::ListTechnical(args)
+        | Command::VerboseListBare(args)
+        | Command::VerboseListTechnical(args) => {
+            archive_ops::dictionary_cap(args.dict_extract.as_deref(), args.dict_size.as_deref())?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliResult<()> {
     let misc = &cli.misc;
+    validate_dictionary_switches(&cli.command)?;
     // WinRAR's `a` list modifier (`la`/`va`/`lba`/`vba`/`lta`/`vta`).
     let has_a = command.is_some_and(|name| name.ends_with('a'));
     if misc.erase_disk {

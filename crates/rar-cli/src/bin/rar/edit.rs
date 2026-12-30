@@ -106,9 +106,7 @@ fn read_comment_switch(misc: &parse::MiscSwitches) -> CliResult<Vec<u8>> {
             .read_to_end(&mut comment)
             .map_err(|e| format!("stdin: {e}"))?;
     } else {
-        std::fs::File::open(file)
-            .and_then(|mut handle| handle.read_to_end(&mut comment))
-            .map_err(|e| format!("read comment file {file}: {e}"))?;
+        comment = crate::comment::read_comment_file(file)?;
     }
     Ok(comment)
 }
@@ -602,7 +600,7 @@ pub(crate) fn cmd_move(
     // archive; appending to an existing archive keeps its own mode.
     let solid_mode = match (
         misc.solid_reset.as_str(),
-        args.solid || misc.solid_reset != "off",
+        !args.no_solid && (args.solid || misc.solid_reset != "off"),
     ) {
         (_, false) => rar_rs::SolidMode::Disabled,
         ("volume", _) => rar_rs::SolidMode::PerVolume,
@@ -959,9 +957,7 @@ pub(crate) fn cmd_change(
                 .read_to_end(&mut comment)
                 .map_err(|e| format!("stdin: {e}"))?;
         } else {
-            std::fs::File::open(file)
-                .and_then(|mut handle| handle.read_to_end(&mut comment))
-                .map_err(|e| format!("read comment file {file}: {e}"))?;
+            comment = crate::comment::read_comment_file(file)?;
         }
         plan = plan.set_comment(crate::charset::comment_input(comment));
     }

@@ -783,19 +783,22 @@ impl ExtractRequest {
         if let Some(threads) = self.threads {
             options = options.thread_count(rar_rs::ThreadCount::from(threads));
         }
+        // `-o` (bare) is WinRAR's default ask mode, same as no switch.
+        let overwrite = self.overwrite.as_deref().filter(|mode| *mode != "ask");
         // `-f`/`-u` decide overwrites by timestamp themselves; without them
         // the non-interactive default is skip-except-`-y`. An explicit `-o-`
         // still wins.
-        let policy = if (self.freshen || self.update) && self.overwrite.as_deref() != Some("never")
-        {
-            if self.update {
-                rar_rs::ExistingFilePolicy::Update
-            } else {
+        // When both `-f` and `-u` are present, WinRAR behaves like `-f`
+        // (freshen, skipping missing destinations) in either order.
+        let policy = if (self.freshen || self.update) && overwrite != Some("never") {
+            if self.freshen {
                 rar_rs::ExistingFilePolicy::Freshen
+            } else {
+                rar_rs::ExistingFilePolicy::Update
             }
         } else if self.auto_rename {
             rar_rs::ExistingFilePolicy::Rename
-        } else if output::skip_existing(self.overwrite.as_deref(), self.assume_yes, false) {
+        } else if output::skip_existing(overwrite, self.assume_yes, false) {
             rar_rs::ExistingFilePolicy::Skip
         } else {
             rar_rs::ExistingFilePolicy::Overwrite
@@ -812,7 +815,7 @@ impl ExtractRequest {
             && !self.update
             && !self.assume_yes
             && !self.auto_rename
-            && self.overwrite.is_none()
+            && self.overwrite.as_deref().is_none_or(|mode| mode == "ask")
     }
 }
 

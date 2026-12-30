@@ -2,6 +2,7 @@
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::error::{CliError, EXIT_BAD_COMMAND};
 use crate::parse;
 use crate::password;
 
@@ -212,7 +213,7 @@ pub(crate) struct ChangeArgs {
     #[arg(
         long = "overwrite",
         value_name = "MODE",
-        value_parser = ["always", "never"]
+        value_parser = ["always", "never", "ask"]
     )]
     pub(crate) overwrite: Option<String>,
     /// Set the archive modification time to its newest member (`-tl`)
@@ -333,7 +334,8 @@ pub(crate) struct ExtractArgs {
     #[arg(
         long = "overwrite",
         value_name = "MODE",
-        value_parser = ["always", "never"]
+        value_parser = ["always", "never", "ask"],
+        overrides_with = "auto_rename"
     )]
     pub(crate) overwrite: Option<String>,
     /// Extract to stdout instead of writing files (like `-so`); convenient
@@ -351,7 +353,7 @@ pub(crate) struct ExtractArgs {
     pub(crate) delete_archive: bool,
     /// Rename the destination automatically when it already exists
     /// (like `-or`): `name.ext` becomes `name(1).ext`, ...
-    #[arg(long = "auto-rename")]
+    #[arg(long = "auto-rename", overrides_with = "overwrite")]
     pub(crate) auto_rename: bool,
     /// Output path (like `-op<path>`); overrides the `--dest` base
     #[arg(long = "output-path", value_name = "PATH")]
@@ -405,8 +407,11 @@ pub(crate) struct FilesArgs {
     pub(crate) level: u8,
     /// Solid archive (`-s`; accepted for update/freshen parity, honored
     /// when a move creates the archive)
-    #[arg(short = 's', long, overrides_with = "solid")]
+    #[arg(short = 's', long, overrides_with = "no_solid")]
     pub(crate) solid: bool,
+    /// Disable solid archive (`-s-`)
+    #[arg(long = "no-solid", overrides_with = "solid")]
+    pub(crate) no_solid: bool,
     /// Disable name sorting for the appended members (like `-ds`)
     #[arg(long = "no-sort")]
     pub(crate) no_sort: bool,
@@ -548,8 +553,11 @@ pub(crate) struct CreateArgs {
     #[arg(long = "old-numbering")]
     pub(crate) old_numbering: bool,
     /// Solid archive
-    #[arg(short = 's', long, overrides_with = "solid")]
+    #[arg(short = 's', long, overrides_with = "no_solid")]
     pub(crate) solid: bool,
+    /// Disable solid archive (`-s-`)
+    #[arg(long = "no-solid", overrides_with = "solid")]
+    pub(crate) no_solid: bool,
     /// Split the solid chain (WinRAR `-s` modifiers `-sd`/`-sv`/`-se`).
     /// BLAKE2sp hash records
     #[arg(long = "blake2")]
@@ -817,11 +825,15 @@ pub(crate) fn parse_size(s: &str) -> Result<u64, String> {
 /// for the RAR5 auto v50/v70 mode). Under `-ma7` the dictionary may be
 /// any supported byte count; non-power-of-two sizes through 4 GiB land
 /// here through [`resolve_dict_switch`].
+fn unknown_option(message: String) -> CliError {
+    CliError::with_code(message, EXIT_BAD_COMMAND)
+}
+
 pub(crate) fn archive_version(
     ma: Option<&str>,
     dict_size_log: Option<u8>,
     dict_size_bytes: Option<u64>,
-) -> Result<(rar_rs::ArchiveVersion, Option<u64>), String> {
+) -> Result<(rar_rs::ArchiveVersion, Option<u64>), CliError> {
     match ma {
         Some("4") => Ok((rar_rs::ArchiveVersion::V29, None)),
         Some("2") => Ok((rar_rs::ArchiveVersion::V20, None)),
@@ -834,34 +846,41 @@ pub(crate) fn archive_version(
                 .unwrap_or(32 * 1024 * 1024);
             Ok((rar_rs::ArchiveVersion::V70, Some(bytes)))
         }
-        Some(other) => Err(format!("Unknown option: ma{other}")),
+        Some(other) => Err(unknown_option(format!("Unknown option: ma{other}"))),
     }
 }
 
-/// Parse a `-md<size>` switch, resolving it strictly for the RAR5 range
-/// (powers of two only, matching WinRAR's rejection of e.g. `-md3m`) and
-/// falling back to a raw byte count when the `-ma7` extension forces v70:
-/// a non-power-of-two size through 4 GiB (like `6m`) is representable
-/// exactly in the v70 byte-dictionary header, so the `-ma7` path accepts
-/// it while plain v50 (`-ma5`/default) still reports "Unknown option".
+/// Parse a `-md<size>` switch the way WinRAR 7.30 does: binary units, no unit
+/// means MiB, fractional digits are dropped (`-md1.5` = 1 MiB), and sizes up
+/// to 4 GiB must map to a RAR5 dictionary log (powers of two, or within the
+/// first 1/32 increment above one). `-ma7` forces v70 and accepts any byte
+/// count in the format's range, including non-power-of-two values like `6m`.
 pub(crate) fn resolve_dict_switch(
     spec: &str,
     ma: Option<&str>,
-) -> Result<(Option<u8>, Option<u64>), String> {
+) -> Result<(Option<u8>, Option<u64>), CliError> {
     // `-ma4` uses a fixed-width window; its `-md` is parsed and bounded by
     // `rar4_dict_bits`, which accepts the 64 KiB floor this parser rejects.
     if ma == Some("4") {
         return Ok((None, None));
     }
-    if let Some(parsed) = rar_rs::parse_dict_size(spec) {
-        return Ok(parsed);
-    }
-    if ma == Some("7")
-        && let Some(bytes) = rar_rs::parse_dict_bytes(spec)
-    {
+    let invalid = || unknown_option(format!("Unknown option: md{spec}"));
+    let bytes = parse::parse_dictionary_bytes(spec, 1024 * 1024).map_err(|_| invalid())?;
+    let max = rar_rs::DictionarySize::MAX.bytes();
+    if ma == Some("7") {
+        if bytes < 128 * 1024 || bytes > max {
+            return Err(invalid());
+        }
         return Ok((None, Some(bytes)));
     }
-    Err(format!("Unknown option: md{spec}"))
+    if bytes <= 4 * 1024 * 1024 * 1024 {
+        let log = parse::rar5_dictionary_log(bytes).ok_or_else(invalid)?;
+        return Ok((Some(log), None));
+    }
+    if bytes > max {
+        return Err(invalid());
+    }
+    Ok((None, Some(bytes)))
 }
 
 /// The RAR4 `-md` window bits (`0` = 64 KiB … `6` = 4 MiB) for a `-ma4`
@@ -872,15 +891,15 @@ pub(crate) fn resolve_dict_switch(
 pub(crate) fn rar4_dict_bits(
     ma: Option<&str>,
     dict_size: Option<&str>,
-) -> Result<Option<u8>, String> {
+) -> Result<Option<u8>, CliError> {
     if ma != Some("4") {
         return Ok(None);
     }
     let Some(spec) = dict_size else {
         return Ok(None);
     };
-    let bytes =
-        rar_rs::parse_dict_size_rar4(spec).ok_or_else(|| format!("Unknown option: md{spec}"))?;
+    let bytes = rar_rs::parse_dict_size_rar4(spec)
+        .ok_or_else(|| unknown_option(format!("Unknown option: md{spec}")))?;
     // Floor to the 64 KiB unit; a sub-64 KiB request becomes 64 KiB.
     let units = (bytes / 1024).max(64) / 64;
     Ok(Some((63 - units.leading_zeros()).min(6) as u8))
@@ -964,6 +983,7 @@ pub(crate) fn as_files_args(args: &CreateArgs) -> FilesArgs {
         files: args.files.clone(),
         level: args.level,
         solid: args.solid,
+        no_solid: args.no_solid,
         no_sort: args.no_sort,
         dict_size: args.dict_size.clone(),
         archive_format: args.archive_format.clone(),
@@ -994,6 +1014,7 @@ pub(crate) fn as_create_args(args: &FilesArgs) -> CreateArgs {
         ts_specs: args.ts_specs.clone(),
         keep_time: args.keep_time.clone(),
         solid: args.solid,
+        no_solid: args.no_solid,
         store_links: args.store_links,
         store_hardlinks: args.store_hardlinks,
         no_sort: args.no_sort,

@@ -46,7 +46,13 @@ where
         .collect();
     let cli_args = parse::switches_after_command(cli_args, surface);
     let cli_args = after_command(cli_args);
-    let args = parse::merge_default_switches(defaults, cli_args, &value_options);
+    // An empty `-n`/`-x` mask (`-n` with no value) imposes no filter in
+    // WinRAR; drop the empty `--include=`/`--exclude=` tokens so it behaves
+    // like an absent mask instead of matching nothing.
+    let args: Vec<String> = parse::merge_default_switches(defaults, cli_args, &value_options)
+        .into_iter()
+        .filter(|arg| arg != "--include=" && arg != "--exclude=")
+        .collect();
     PreparedArgs { command, args }
 }
 

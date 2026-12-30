@@ -122,7 +122,7 @@ struct ExtractArgs {
     flat: bool,
     /// Rename existing destination files automatically (like `-or`):
     /// `name.ext` becomes `name(1).ext`
-    #[arg(long = "auto-rename")]
+    #[arg(long = "auto-rename", overrides_with = "overwrite")]
     auto_rename: bool,
     /// Keep broken extracted files (like `-kb`)
     #[arg(long = "keep-broken")]
@@ -148,7 +148,8 @@ struct ExtractArgs {
     #[arg(
         long = "overwrite",
         value_name = "MODE",
-        value_parser = ["always", "never"]
+        value_parser = ["always", "never", "ask"],
+        overrides_with = "auto_rename"
     )]
     overwrite: Option<String>,
     /// Extract to stdout instead of writing files (like `-so`); convenient

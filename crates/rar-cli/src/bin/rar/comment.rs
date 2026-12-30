@@ -7,6 +7,20 @@ use crate::error::CliResult;
 use crate::parse;
 use crate::runtime::CliContext;
 use rar_cli::info;
+
+/// Read a `-z<file>` comment source. A missing or unreadable file is
+/// WinRAR's open error (exit 6), not a generic fatal failure.
+pub(crate) fn read_comment_file(file: &str) -> CliResult<Vec<u8>> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|mut handle| handle.read_to_end(&mut data))
+        .map_err(|e| {
+            CliError::with_fixed_code(format!("Cannot open {file}: {e}"), crate::error::EXIT_OPEN)
+        })?;
+    Ok(data)
+}
+
 /// Set the archive comment (like `rar c`), from stdin or `-z<file>`;
 /// empty input removes the comment.
 pub(crate) fn cmd_comment_set(
@@ -18,9 +32,7 @@ pub(crate) fn cmd_comment_set(
     let mut comment = Vec::new();
     // A bare `-z` (empty value) reads stdin, like WinRAR.
     if let Some(file) = misc.comment_file.as_deref().filter(|file| !file.is_empty()) {
-        std::fs::File::open(file)
-            .and_then(|mut f| f.read_to_end(&mut comment))
-            .map_err(|e| format!("read comment file {file}: {e}"))?;
+        comment = read_comment_file(file)?;
     } else {
         std::io::stdin()
             .read_to_end(&mut comment)
@@ -57,9 +69,7 @@ pub(crate) fn cmd_file_comment_set(
     let mut comment = Vec::new();
     // A bare `-z` (empty value) reads stdin, like WinRAR.
     if let Some(file) = misc.comment_file.as_deref().filter(|file| !file.is_empty()) {
-        std::fs::File::open(file)
-            .and_then(|mut f| f.read_to_end(&mut comment))
-            .map_err(|e| format!("read comment file {file}: {e}"))?;
+        comment = read_comment_file(file)?;
     } else {
         std::io::stdin()
             .read_to_end(&mut comment)

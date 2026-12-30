@@ -181,12 +181,11 @@ pub(crate) fn cmd_create(
             })
             .transpose()?
     };
-    // `--solid-reset` implies solid mode unless `-s-`-style off (the CLI
-    // has no explicit off switch, matching WinRAR: `-sd`/`-sv`/`-se` all
-    // enable solid creation).
+    // `--solid-reset` implies solid mode unless `-s-` explicitly disables it;
+    // `-sd`/`-sv`/`-se` all enable solid creation.
     let solid_mode = match (
         misc.solid_reset.as_str(),
-        args.solid || args.solid_params.is_some() || misc.solid_reset != "off",
+        !args.no_solid && (args.solid || args.solid_params.is_some() || misc.solid_reset != "off"),
     ) {
         (_, false) => rar_rs::SolidMode::Disabled,
         // Stored members cannot form a solid chain, so a bare `-s`/`-sd -m0` is
@@ -591,7 +590,8 @@ pub(crate) fn cmd_create(
     // group by name (`sort_solid_by_extension`). Both are skipped for stored
     // archives (`-m0`), which WinRAR leaves in collection order, and for
     // `-ds`.
-    let sorted_solid = (args.solid || args.solid_params.is_some() || misc.solid_reset != "off")
+    let sorted_solid = !args.no_solid
+        && (args.solid || args.solid_params.is_some() || misc.solid_reset != "off")
         && !args.no_sort
         && args.level > 0;
     if sorted_solid {
@@ -698,7 +698,7 @@ pub(crate) fn cmd_create(
                     .map_err(|e| CliError::from(e).context("stdin"))?;
                 data
             } else {
-                std::fs::read(comment_file).map_err(|e| CliError::from(e).context("comment"))?
+                crate::comment::read_comment_file(comment_file)?
             };
             let data = crate::charset::comment_input(data);
             writer

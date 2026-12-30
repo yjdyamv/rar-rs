@@ -155,17 +155,73 @@ pub fn parse_size(spec: &str, syntax: SizeSyntax) -> Result<u64, String> {
     }
 }
 
-fn parse_dict_with_default_unit(s: &str, default_unit: u64) -> Result<u64, String> {
+/// Parse a WinRAR dictionary size into its raw byte count. Units are binary
+/// and case-insensitive; no unit uses `default_unit`. WinRAR drops any
+/// fractional part (`-md1.5` and `-md1.9` both request 1 MiB).
+pub fn parse_dictionary_bytes(s: &str, default_unit: u64) -> Result<u64, String> {
+    let s = s.trim();
     let (num, mult) = match s.chars().last() {
         Some('k') | Some('K') => (&s[..s.len() - 1], 1024u64),
         Some('m') | Some('M') => (&s[..s.len() - 1], 1024 * 1024),
         Some('g') | Some('G') => (&s[..s.len() - 1], 1024 * 1024 * 1024),
         _ => (s, default_unit),
     };
-    num.parse::<u64>()
+    let (whole, fraction) = match num.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (num, ""),
+    };
+    if whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || (num.contains('.') && fraction.is_empty())
+        || !fraction.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(format!("invalid dictionary size: {s}"));
+    }
+    whole
+        .parse::<u64>()
         .map_err(|_| format!("invalid dictionary size: {s}"))?
         .checked_mul(mult)
         .ok_or_else(|| format!("dictionary size is too large: {s}"))
+}
+
+/// WinRAR's dictionary-size validity rule: below 4 GiB the size must be a
+/// power of two from 128 KiB upwards, or within the first 1/32 increment above
+/// one (WinRAR's own tolerant parser, e.g. `-mdx129m` and `-mdx513m` are
+/// accepted while `-mdx3m` and `-mdx600m` are "Unknown option"). Larger
+/// dictionaries use the RAR7 non-power-of-two byte encoding.
+fn dictionary_size_is_valid(bytes: u64) -> bool {
+    if bytes == 0 {
+        return false;
+    }
+    if bytes > 4 * 1024 * 1024 * 1024 {
+        return true;
+    }
+    if bytes < 128 * 1024 {
+        return false;
+    }
+    let power = 1u64 << (63 - bytes.leading_zeros());
+    bytes == power || bytes - power < power / 32
+}
+
+/// The RAR5 dictionary log for a valid <= 4 GiB size (the lower power of two
+/// when WinRAR's tolerance accepted a value just above one).
+pub fn rar5_dictionary_log(bytes: u64) -> Option<u8> {
+    if bytes == 0 || bytes > 4 * 1024 * 1024 * 1024 || bytes < 128 * 1024 {
+        return None;
+    }
+    let power = 1u64 << (63 - bytes.leading_zeros());
+    if bytes != power && bytes - power >= power / 32 {
+        return None;
+    }
+    Some((power.trailing_zeros() - 17) as u8)
+}
+
+fn parse_dict_with_default_unit(s: &str, default_unit: u64) -> Result<u64, String> {
+    let bytes = parse_dictionary_bytes(s, default_unit)?;
+    if !dictionary_size_is_valid(bytes) {
+        return Err(format!("invalid dictionary size: {s}"));
+    }
+    Ok(bytes)
 }
 
 fn parse_extraction_dict(s: &str) -> Result<u64, String> {
@@ -962,6 +1018,7 @@ const EXACT_SWITCHES: &[(&str, &str)] = &[
     ("-ow", "--owner"),
     ("-o+", "--overwrite=always"),
     ("-o-", "--overwrite=never"),
+    ("-o", "--overwrite=ask"),
     ("-or", "--auto-rename"),
     ("-kb", "--keep-broken"),
     ("-tk", "--keep-time"),
@@ -1080,6 +1137,9 @@ pub fn normalize_switch(arg: &str) -> String {
     // and `-rr` mixes a percent (`-rr10%`, bare `-rr`/`-rr%` = 3%) with a
     // legacy RAR4 parity-sector count (`-rr10`), which `create` turns into a
     // percentage for RAR5. All three are measured against 6.23.
+    if arg == "-s-" {
+        return "--no-solid".into();
+    }
     if let Some(rest) = arg.strip_prefix("-s=") {
         return match rest {
             "d" => "--solid-reset=continuous".into(),
@@ -1349,20 +1409,46 @@ mod tests {
     }
 
     #[test]
-    fn mdx_size_parsing_checks_multiplication_overflow() {
+    fn mdx_size_parsing_checks_units_validation_and_overflow() {
         let parse = |s| parse_size(s, SizeSyntax::ExtractionDict);
-        assert_eq!(parse("2k"), Ok(2 * 1024));
-        assert_eq!(parse("2"), Ok(2 * 1024 * 1024 * 1024));
-        assert!(parse("18446744073709551615g").is_err());
+        for (spec, want) in [
+            ("128k", 128 * 1024),
+            ("2m", 2 * 1024 * 1024),
+            ("2", 2 * 1024 * 1024 * 1024),
+            ("129m", 129 * 1024 * 1024),
+            ("513m", 513 * 1024 * 1024),
+            ("1.5g", 1024 * 1024 * 1024),
+            ("5.5g", 5 * 1024 * 1024 * 1024),
+        ] {
+            assert_eq!(parse(spec), Ok(want), "{spec}");
+        }
+        for bad in [
+            "0",
+            "0g",
+            "64k",
+            "2k",
+            "3m",
+            "600m",
+            "3g",
+            "1.",
+            ".5g",
+            "18446744073709551615g",
+        ] {
+            assert!(parse(bad).is_err(), "{bad} must be rejected");
+        }
     }
 
     #[test]
     fn md_extraction_size_defaults_to_mebibytes() {
         let parse = |s| parse_size(s, SizeSyntax::DictionaryMebi);
-        assert_eq!(parse("5"), Ok(5 * 1024 * 1024));
+        assert_eq!(parse("5"), Err("invalid dictionary size: 5".to_string()));
+        assert_eq!(parse("4"), Ok(4 * 1024 * 1024));
+        assert_eq!(parse("1.9"), Ok(1024 * 1024));
+        assert_eq!(parse("2.5m"), Ok(2 * 1024 * 1024));
         assert_eq!(parse("5g"), Ok(5 * 1024 * 1024 * 1024));
-        assert_eq!(parse("4224m"), Ok(4224 * 1024 * 1024));
+        assert_eq!(parse("5.001G"), Ok(5 * 1024 * 1024 * 1024));
         assert!(parse("18446744073709551615g").is_err());
+        assert!(parse("3g").is_err());
     }
 
     /// Any positive count, no upper cap (deliberate divergence from official,
@@ -1524,6 +1610,7 @@ mod tests {
             ("-ep2", "--full-paths"),
             ("-e+rh", "--exclude-attrs=+rh"),
             ("-s", "--solid"),
+            ("-s-", "--no-solid"),
             ("-se", "--solid-reset=extension"),
             ("-s=e", "--solid-reset=extension"),
             ("-s=x", "--solid-params=x"),
@@ -1552,6 +1639,7 @@ mod tests {
             ("-ol", "--links"),
             ("-o+", "--overwrite=always"),
             ("-o-", "--overwrite=never"),
+            ("-o", "--overwrite=ask"),
             ("-or", "--auto-rename"),
             ("-opout", "--output-path=out"),
             ("-x@list", "--exclude-list=list"),

@@ -55,6 +55,9 @@ pub struct CliError {
     exit_code: i32,
     missing_volume_member: Option<String>,
     disk_write_limit: Option<(u64, u64)>,
+    /// Set when the command site must not reclassify the exit code (for
+    /// example a `-z<file>` open error inside a create stays exit 6).
+    fixed_code: bool,
 }
 
 pub type CliResult<T> = Result<T, CliError>;
@@ -67,6 +70,7 @@ impl CliError {
             exit_code: EXIT_FATAL,
             missing_volume_member: None,
             disk_write_limit: None,
+            fixed_code: false,
         }
     }
 
@@ -77,6 +81,19 @@ impl CliError {
             exit_code,
             missing_volume_member: None,
             disk_write_limit: None,
+            fixed_code: false,
+        }
+    }
+
+    /// An explicit exit code that later command-site reclassification must
+    /// preserve.
+    pub fn with_fixed_code(message: impl Into<String>, exit_code: i32) -> Self {
+        Self {
+            message: message.into(),
+            exit_code,
+            missing_volume_member: None,
+            disk_write_limit: None,
+            fixed_code: true,
         }
     }
 
@@ -88,6 +105,7 @@ impl CliError {
             exit_code,
             missing_volume_member: None,
             disk_write_limit: None,
+            fixed_code: false,
         }
     }
 
@@ -99,6 +117,7 @@ impl CliError {
             exit_code: EXIT_TIMEOUT,
             missing_volume_member: None,
             disk_write_limit: Some((limit, current)),
+            fixed_code: false,
         }
     }
 
@@ -227,6 +246,7 @@ impl CliError {
                 message: error.to_string(),
                 missing_volume_member: None,
                 disk_write_limit: None,
+                fixed_code: false,
             },
         };
         if out.missing_volume_member.is_none() {
@@ -238,7 +258,7 @@ impl CliError {
     /// Reclassify an already-mapped error for a create/update command: an
     /// "Open error" (6) is WinRAR's create error (9) there.
     pub fn at_site(mut self, site: FailureSite) -> Self {
-        if site == FailureSite::OpenCreate && self.exit_code == EXIT_OPEN {
+        if site == FailureSite::OpenCreate && self.exit_code == EXIT_OPEN && !self.fixed_code {
             self.exit_code = EXIT_CREATE;
         }
         self
