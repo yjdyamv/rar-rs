@@ -32,6 +32,15 @@ pub(crate) fn status_retrying_busy(
 }
 pub(crate) const RAR_CLI: &str = env!("CARGO_BIN_EXE_rar");
 
+/// Run the `rar` binary in `cwd` and capture its output.
+pub(crate) fn run_rar(args: &[&str], cwd: &std::path::Path) -> std::process::Output {
+    std::process::Command::new(RAR_CLI)
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap()
+}
+
 /// A **release** `rar-sfx` stub, built once per test process.
 ///
 /// The debug ELF carries ~40 MiB of DWARF, so the stripped `sfx` profile keeps

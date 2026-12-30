@@ -189,6 +189,18 @@ impl RarArchive {
         }
     }
 
+    /// Whether the archive carries the lock flag (the first volume of a
+    /// RAR4/RAR5 set, or the single file).
+    pub(crate) fn is_locked(&mut self) -> RarResult<bool> {
+        if self.is_rar15_to40() {
+            return crate::archive::edit::rar4::archive_is_locked(self);
+        }
+        if self.is_rar13() {
+            return Ok(false);
+        }
+        self.main_header_is_locked()
+    }
+
     /// Lock the archive (like `rar k`): sets the `LOCKED` flag in the main
     /// archive header, making the archive read-only. Locking is
     /// irreversible.

@@ -9,3 +9,4 @@ mod formats;
 mod input;
 mod timestamps;
 mod wildcard_separators;
+mod winrar_parity;

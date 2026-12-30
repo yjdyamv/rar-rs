@@ -906,7 +906,7 @@ fn cli_rr_accepts_zero_high_strength_and_malformed_trailing() {
         .success()
     );
 
-    let record = |dir: &std::path::Path| {
+    let record = || {
         let mut rar = rar_rs::ArchiveReader::open(archive.clone()).unwrap();
         rar.recovery_record().unwrap().is_some()
     };
@@ -915,24 +915,21 @@ fn cli_rr_accepts_zero_high_strength_and_malformed_trailing() {
         &["rr", "-idq", "-rr101", archive.to_str().unwrap()],
     );
     assert!(out.status.success(), "{out:?}");
-    assert!(record(dir.path()), "above-100 strength must write a record");
+    assert!(record(), "above-100 strength must write a record");
 
     let out = run(
         dir.path(),
         &["rr", "-idq", "-rr0", archive.to_str().unwrap()],
     );
     assert!(out.status.success(), "{out:?}");
-    assert!(!record(dir.path()), "-rr0 must remove the record");
+    assert!(!record(), "-rr0 must remove the record");
 
     let out = run(
         dir.path(),
         &["rr", "-idq", archive.to_str().unwrap(), "abc"],
     );
     assert!(out.status.success(), "malformed trailing token: {out:?}");
-    assert!(
-        record(dir.path()),
-        "malformed trailing token falls back to 3%"
-    );
+    assert!(record(), "malformed trailing token falls back to 3%");
 
     let out = run(
         dir.path(),

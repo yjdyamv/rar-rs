@@ -851,13 +851,7 @@ impl ArchiveEditor {
 
     /// Whether the archive already carries the lock flag.
     pub fn is_locked(&mut self) -> RarResult<bool> {
-        if self.archive.is_rar15_to40() {
-            return crate::archive::edit::rar4::archive_is_locked(&self.archive);
-        }
-        if self.archive.is_rar13() {
-            return Ok(false);
-        }
-        self.archive.main_header_is_locked()
+        self.archive.is_locked()
     }
 
     /// Lock the archive (like `rar k`): sets the `LOCKED` flag in the main
