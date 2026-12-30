@@ -578,7 +578,7 @@ pub(crate) fn cmd_move(
                     .filter_map(|entry| {
                         let name = entry.file_name();
                         let text = name.to_str()?.to_string();
-                        (Some(name) != archive_name && !text.starts_with('.')).then_some(text)
+                        (entry.path().is_file() && Some(name) != archive_name).then_some(text)
                     })
                     .collect()
             })

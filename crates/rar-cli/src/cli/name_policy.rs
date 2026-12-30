@@ -242,6 +242,17 @@ fn parse_segments(arg: &str) -> Vec<Seg> {
 /// component, `?` exactly one; ASCII case is folded on Windows like
 /// [`crate::cli::selector::mask_match`].
 fn component_match(pattern: &str, name: &str) -> bool {
+    // WinRAR/DOS wildcard rule: a trailing `.*` extension pattern also
+    // matches extensionless names (`*.*` matches `noext`, `f.*` matches `f`).
+    if let Some(base) = pattern.strip_suffix(".*")
+        && component_match_inner(base, name)
+    {
+        return true;
+    }
+    component_match_inner(pattern, name)
+}
+
+fn component_match_inner(pattern: &str, name: &str) -> bool {
     fn eq(a: char, b: char) -> bool {
         if cfg!(windows) {
             a.eq_ignore_ascii_case(&b)

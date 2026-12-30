@@ -24,6 +24,18 @@ pub fn normalize_mask_separators(mask: &str) -> std::borrow::Cow<'_, str> {
 pub fn mask_match(mask: &str, name: &str) -> bool {
     let mask = normalize_mask_separators(mask);
     let mask = mask.as_ref();
+    // WinRAR/DOS wildcard rule: a trailing `.*` extension pattern also
+    // matches a name with no extension (`*.*` matches `noext`, `f.*` matches
+    // `f`, `dir/*.*` matches `dir/a`).
+    if let Some(base) = mask.strip_suffix(".*")
+        && mask_match_inner(base, name)
+    {
+        return true;
+    }
+    mask_match_inner(mask, name)
+}
+
+fn mask_match_inner(mask: &str, name: &str) -> bool {
     fn char_eq(mask: char, name: char) -> bool {
         if cfg!(windows) {
             mask.eq_ignore_ascii_case(&name)
@@ -203,6 +215,9 @@ mod tests {
         assert!(!name_matches("other/sub/f3.txt", "sub/*.txt"));
         assert!(!name_matches("a.bin", "*.txt"));
         assert!(name_matches("big.txt", "big?txt"));
+        assert!(name_matches("noext", "*.*"));
+        assert!(name_matches("f", "f.*"));
+        assert!(name_matches("dir/a", "dir/*.*"));
     }
 
     /// WinRAR matches a mask on one side only: a mask with a separator is

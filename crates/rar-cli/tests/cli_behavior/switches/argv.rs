@@ -1200,6 +1200,53 @@ fn missing_output_directory_is_a_create_error() {
     );
 }
 
+/// WinRAR's `*.*` also matches extensionless names, and an implicit `*.*`
+/// on `a`/`m` selects the top-level files (hidden included) without moving
+/// or archiving directories.
+#[test]
+fn wildcard_star_dot_star_matches_extensionless_files_like_winrar() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f.txt"), b"dot").unwrap();
+    std::fs::write(dir.path().join("noext"), b"none").unwrap();
+    std::fs::write(dir.path().join(".hidden"), b"hidden").unwrap();
+    std::fs::create_dir(dir.path().join("dir")).unwrap();
+    std::fs::write(dir.path().join("dir").join("in.txt"), b"in").unwrap();
+
+    let all = dir.path().join("all.rar");
+    let out = run(&["a", "-idq", all.to_str().unwrap()], dir.path());
+    assert!(out.status.success(), "{out:?}");
+    let rar = rar_rs::ArchiveReader::open(&all).unwrap();
+    let mut names: Vec<String> = rar
+        .entries()
+        .filter(|entry| !entry.is_dir())
+        .map(|entry| entry.name().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(names, [".hidden", "f.txt", "noext"]);
+
+    let mv_dir = dir.path().join("mv");
+    std::fs::create_dir_all(mv_dir.join("dir")).unwrap();
+    for name in ["f.txt", "noext", ".hidden"] {
+        std::fs::write(mv_dir.join(name), b"x").unwrap();
+    }
+    std::fs::write(mv_dir.join("dir").join("in.txt"), b"in").unwrap();
+    let moved = mv_dir.join("m.rar");
+    let out = run(&["m", "-idq", moved.to_str().unwrap()], &mv_dir);
+    assert!(out.status.success(), "{out:?}");
+    let rar = rar_rs::ArchiveReader::open(&moved).unwrap();
+    let mut names: Vec<String> = rar
+        .entries()
+        .filter(|entry| !entry.is_dir())
+        .map(|entry| entry.name().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(names, [".hidden", "f.txt", "noext"]);
+    assert!(mv_dir.join("dir").join("in.txt").is_file());
+    for name in ["f.txt", "noext", ".hidden"] {
+        assert!(!mv_dir.join(name).exists(), "{name} should have moved");
+    }
+}
+
 /// `u`/`f`/`m` without file arguments imply `*.*`; a mixed missing source
 /// during `u`/`f` still applies the real changes but ends with exit 10.
 #[test]
