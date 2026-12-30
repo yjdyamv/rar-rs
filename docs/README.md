@@ -96,7 +96,7 @@ CI 的 job 图、职责与成本见 [`ci.md`](ci.md)（`.github/workflows/` 的�
   / 已删除 / 被否方案 / 上游 rars 路径（「旧名」「已删」「未采用」）；CLI
   开关与语义对 `crates/rar-cli/src/bin/rar/args.rs` 的 clap 面与
   `crates/rar-cli/tests/` 断言；常量与数值 grep 源码定义，不凭记忆；行为差异 /
-  退出码用官方 WinRAR 7.23 实测；基准 /
+  退出码用官方 WinRAR 7.30 实测；基准 /
   性能数字是特定机器上的**快照**，必须给出可复现命令，不视为契约。
 - **时点记录不同**：`adr/` 与 `issues/` 是当时点的决策 /
   实验记录，允许保留旧名与已回退方案，但必须写清状态（accepted /

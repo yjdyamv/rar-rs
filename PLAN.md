@@ -1,6 +1,6 @@
 # rar-rs 计划
 
-> 最后核对：2026-12-23 @ `413bd87e`；实现细节以源码为准。
+> 最后核对：2026-12-30 @ `9d2fdb7b`；实现细节以源码为准。
 
 本文件只留**下一步**与**当前判断**。规则、契约与「别改回去」的地雷在
 [`docs/PITFALLS.md`](docs/PITFALLS.md)；模块地图与设计不变量在
@@ -30,19 +30,22 @@
 
 ## 现状
 
-- **RAR5 / RAR7**：创建与读取全功能对齐 WinRAR 7.23——压缩（m0–m5、DP
+- **RAR5 / RAR7**：创建与读取全功能对齐 WinRAR 7.30——压缩（m0–m5、DP
   最优解析）、`-hp` 头加密、分卷（小写后缀按 1024、大写按
   1000，裸数字按千字节，`-v1.5m` 接受分数，重复 `-v` 逐卷定尺寸，`-v0`
-  单卷，`-v-` 取消；已有档上 `-v` 被忽略，与 6.23/7.23
+  单卷，`-v-` 取消；已有档上 `-v` 被忽略，与 6.23/7.30
   一致）、solid、内联恢复记录（`-rr0` 关闭）、`.rev`
   恢复卷、quick-open（默认按官方的自动阀值写，`-qo` / `-qo-` / `-qo+`
   三档，`-hp` 下随档一起加密）、NTFS ADS 与压缩流（`-os`，`compInfo` method
   3）、三时间戳、owner、`-mt` 多线程、长距离匹配、v70 大字典。
-- **WinRAR 7.30 兼容**：`-si` 加密分卷的非末卷文件头可带
+- **WinRAR 7.30 CLI 对齐**：CLI 行为与退出码以官方 7.30 为基准（非 RAR
+  输入的退出码区分、`-o-` 跳过已有成员、`-rr0` 移除记录、缺失归档参数、
+  `--` 字面量、无扩展名归档参数、SFX 与 RAR5 `r` 加密成员重建等）。同时兼容：
+  `-si` 加密分卷的非末卷文件头可带
   `FHFL_UNPUNKNOWN` 未知解包大小，读取时用末块头的真实大小覆盖；RAR4
   恢复卷集里短于 7 字节 trailer 的 `.rev` 直接跳过，不影响其余有效卷恢复。
-  7.30 新增的 `la`/`va`/`lba`/`vba` 列表已接；`-limd`/`-limm` 尚未实现（只有
-  `-limt`）。互操作测试 `winrar_730_encrypted_multivolume_stdin_interop`
+  7.30 新增的 `la`/`va`/`lba`/`vba` 列表已接；`-limd` 与 `-limt` 已实现，
+  `-limm` 尚未实现。互操作测试 `winrar_730_encrypted_multivolume_stdin_interop`
   （7.30 双向对拍）与 `short_rev_file_does_not_break_recovery` 钉住。
 - **老容器族读取（RAR 1.3–4.x）**：三代解码器（RAR29/20/15）+ PPMd + 五大标准 VM
   过滤器 + 通用 RARVM 解释器，solid 链、分卷、`-hp`、各代数据解密。
@@ -176,8 +179,8 @@
       每卷预留量」**（**已实现并对拍**）：布局早已追平（每卷 QO 服务块 + 主头
       `LOCATOR`、条目 `rel` 重算，有官方 `UnRAR` 对拍）；卷尾 trailer
       的预留与补零也已逐卷一致。旧记录里的「末卷差 ~20–22 字节」「`-rr`
-      松弛量不规则」都是下面这套规则的副产物。**机制（`Rar7.exe`
-      7-23）**：`FUN_14003631c(stream,size)` =
+      松弛量不规则」都是下面这套规则的副产物。**机制（历史逆向：`Rar7.exe`
+      7.23）**：`FUN_14003631c(stream,size)` =
       `seek`+`SetEndOfFile`，把每个非末卷预分配到计划大小，扩出来的零就是卷尾；多卷驱动
       `FUN_14005be6c` 在 L428 对每卷调用它，大小取自
       `[base+vol*0x40+0x30]`。每卷数据预算在
@@ -241,8 +244,9 @@
 
 ### 性能（已结案，结论留档）
 
-**当前基线**（2026-11-17，`exp/non-dp-official-shape`；`ntoskrnl.exe` 13,917,568
-B、`-md32m -mt24`，我们取三次最小、官方 7.23 取两次最小）：
+**当前基线**（历史性能快照，2026-11-17，`exp/non-dp-official-shape`；
+`ntoskrnl.exe` 13,917,568 B、`-md32m -mt24`，我们取三次最小、当时官方 7.23
+取两次最小）：
 
 | `-m` | 我们（内核镜像） | 官方 7.23       | dRatio   | 时间  |
 | ---- | ---------------- | --------------- | -------- | ----- |
@@ -430,7 +434,7 @@ ms。当前本机（第 1–24 项落地后）text 315 / mixed 336 / code-ish 26
   列那一卷自己的成员（`part3`/`set.r01`；RAR5、RAR4、RAR 1.3/1.4 一致）。
   实现与逐条坑见 [`PITFALLS.md`](docs/PITFALLS.md)「恢复与编辑」，
   回归 `listing_a_volume_after_a_hole_lists_that_volumes_members`。
-- **`lb` 与分卷成员**：跨卷成员在首卷和每个后续卷各打印一次，官方 4.20/6.23/7.23
+- **`lb` 与分卷成员**：跨卷成员在首卷和每个后续卷各打印一次，官方 4.20/6.23/7.30
   同；`lb` 也接受套系基名（官方要求 `part1`，退 10），是有意宽松。测试
   `cli_bare_list_prints_split_member_on_every_volume`、`cli_behavior::volume_base_name::base_name_addresses_the_set_like_the_first_part`。
 - **`u`/`f` 成员顺序**：单卷 RAR5 就地替换被刷新成员（solid
@@ -441,10 +445,10 @@ ms。当前本机（第 1–24 项落地后）text 315 / mixed 336 / code-ish 26
 - **`-oh` 硬链接声明大小**：redirect
   成员写目标文件大小（`LinkRedirect.size`），与官方 `lt` 逐字段一致；`-ol`
   符号链接元数据也逐字段一致。
-- **SFX 产物**：`rar s` 写 `<base>.exe`（3.93–7.23 同）；无 `-y` 不覆盖已有
+- **SFX 产物**：`rar s` 写 `<base>.exe`（3.93–7.30 同）；无 `-y` 不覆盖已有
   exe，`s-` 先校验合法主头再剥离，并识别 7 字节 RAR4 签名。测试
   `cli_sfx_roundtrip_with_module`、`cli_sfx_strip_rejects_non_archive`、`cli_sfx_asks_before_replacing_an_existing_exe`、`cli_sfx_roundtrip_rar4`。
-- **文件头编码与 WinRAR 版本无关**：固定 mtime 下 RAR5 `-m0` 与 6.23/7.23 的
+- **文件头编码与 WinRAR 版本无关**：固定 mtime 下 RAR5 `-m0` 与 6.23/7.30 的
   sha256 相同；RAR4 文件头 4.20 与 6.23 逐字节相同。
 - **RAR4 奇数秒 EXTTIME**：按容器 `unp_ver` 决定，`-ma4` 写 2 字节
   `PRESENT|ADD_SECOND` 与官方 4.20/6.23 逐字节相同；`-ma2`/`-ma15` 不写以保

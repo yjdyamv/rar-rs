@@ -1,6 +1,6 @@
 # RAR4 Creation Feature Spec
 
-> 最后核对：2026-12-17 @ `9e457a01`；字节级行为由测试与官方工具对拍锁定。
+> 最后核对：2026-12-30 @ `9d2fdb7b`；字节级行为由测试与官方工具对拍锁定。
 
 ## 目标
 
@@ -29,7 +29,7 @@ rar-rs 支持创建 RAR 1.5 / 2.x / 3.x-4.x（unp_ver
 - 方法字节仍按 `-m` 级写（`0x30+m`），块内首个标志位指示 PPMd。
 - **续模型**：首个 PPMd 成员发新模型头（0xA7），其后连续的 PPMd
   成员发续模型头（0x87）并共享模型，中间夹 LZ 成员则回到新模型；官方 6.23 与
-  7.23 都能解出。**6.23 的 RAR4 写入器不产 PPMd，所以写入侧没有官方参考。**
+  7.30 都能解出。**6.23 的 RAR4 写入器不产 PPMd，所以写入侧没有官方参考。**
 
 **Recovery volumes（`.rev`）** 两种布局均已支持；格式细节见
 [`../CONTEXT.md`](../CONTEXT.md) 的「Recovery volumes」条目。
@@ -152,7 +152,7 @@ FILE_HEAD，只含压缩数据流）。写管线负责：
 `codec/legacy/rar20/encoder.rs::encode_member_windowed_streaming` 每 64 KiB
 写一块（有界内存），块间用 `ParseState` 续传
 `old_offsets`/last-match——解码端这两个寄存器本来就不随块边界重置，所以与单块路径压缩率一致。因此**大成员产物与单块路径不同**（多块/多表），两者都被官方
-UnRAR 7.23 接受。
+UnRAR 7.30 接受。
 
 **并行。** `parallel` 下 ≥4 MiB 的成员（含 solid，每块 2 MiB）改走
 `codec/legacy/rar20/encoder.rs::encode_member_blocks`：每块独立分析（每块 fresh

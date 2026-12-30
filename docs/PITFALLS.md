@@ -1,6 +1,10 @@
 # 不变量与地雷（改代码前先看）
 
-> 最后核对：2026-12-23 @ `413bd87e`；实现细节以源码为准。
+> 最后核对：2026-12-30 @ `9d2fdb7b`；实现细节以源码为准。
+>
+> 当前 CLI 行为 / 退出码的对齐基准是 **WinRAR 7.30**。下文若出现 “7.23”，
+> 仅指明确标注的历史逆向/计时记录或固定测试夹具，不代表当前目标；新增或修改
+> 的行为按 7.30 对拍。
 
 本文件是**长期规则**的单一来源：所有「改回去就是 bug」「看着像 bug 其实是设计」
 「与官方有意不同」的结论都收在这里，**一条一行**。每条都由源码或测试钉住
@@ -38,8 +42,8 @@ CHANGELOG。
 
 - **`rar a` 的通配符展开按官方逐 mask
   对拍**（`crates/rar-cli/src/name_policy.rs` 的 `MaskWalk`；回归
-  `wildcard_expansion_matches_official_*`，141 个 mask × 开关组合与 7.23
-  完全一致）。这些门控全是实测钉死的，**别按 "合理化" 直觉改**：尾斜杠 ≡
+  `wildcard_expansion_matches_official_*`，141 个 mask × 开关组合与官方
+  逐条对拍一致）。这些门控全是实测钉死的，**别按 "合理化" 直觉改**：尾斜杠 ≡
   追加一个 `*` 段（`d1/` 只存 `d1` 自己的文件， `d1/*/` ≡
   `d1/*/*`）；非末通配段匹配到目录时，只有"下一段恰为 `*` 且（本段 非纯 `*`
   或下一段即末段）"才发目录项（`*/*` 存 `d1`、`ee`，`*/*/*` 存 `d1\d2` 不存
@@ -60,7 +64,7 @@ CHANGELOG。
   先写头后回填，故更宽）。契约 `member_size_fields_use_a_two_byte_minimum` /
   `stream_block_size_fields_use_the_reserved_width`。
 - **成员头的 `data_size`/`unpacked_size` 宽度按成员总大小分档预留**：
-  成员总大小超过阈值后官方不再写最小宽度，而是**预留**（实测 7.23： < 7 680 →
+  成员总大小超过阈值后官方不再写最小宽度，而是**预留**（实测： < 7 680 →
   最小宽度（下限 2 字节）、7 680–1 048 063 → 3 字节、 1 048 064–1 048 575 → 4
   字节、1 048 576–8 388 607 → 5 字节、 ≥8 388 608 → 6 字节，256 MiB 仍是 6）。3
   字节那一档最容易漏（阈值 `2^13 - 512`）：7.5 KiB 的成员头因此比按值算宽 2
@@ -90,11 +94,11 @@ CHANGELOG。
   文件大小求和后交给 `WriterOptions::estimated_size`（压缩只会变小，故输入总量
   是安全上界；每档宽度还留了约 32 倍余量，估小了也不会溢出，真放不下时
   `patch_locator_fields` 会把偏移降级成 0＝「没有记录」）。
-- **QO 服务块没有 `SUBDATA` extra 记录**：官方 7.23 的 `QO` 块 flags 是
+- **QO 服务块没有 `SUBDATA` extra 记录**：官方 7.30 的 `QO` 块 flags 是
   `0x06`（`DATA_AREA|SKIP_IF_UNKNOWN`）、extra 区为空，载荷就是 data area；`RR`
   块相反，`0x07` + extra 里的百分比字节。多发一条空 `SUBDATA` 记录（`type`
   only）会让每个归档多 3 字节且 flags 不同。
-- **QO 条目 CRC 覆盖「体长 vint + 体」**：官方 7.23 的条目是
+- **QO 条目 CRC 覆盖「体长 vint + 体」**：官方 7.30 的条目是
   `[crc32][body size vint][body]`，校验和从 body size 那个字节算起；只覆盖 body
   会让官方读到校验失败。契约 `decode_qo`（`tests/format_parity.rs`）按官方口径
   校验，字节级对拍才能一致。
@@ -139,7 +143,7 @@ CHANGELOG。
   `emit`，最容易漏）。 分卷路径要在 `volume_tail_reserve`
   之前打点，否则挣来的记录没进卷预算、 写完才溢出。契约
   `quick_open_automatic_matches_official`。
-- **`-qo` + 分卷：每卷各带一份目录**。官方 7.23 跑 `-ma5 -m0 -v32k -qo+`
+- **`-qo` + 分卷：每卷各带一份目录**。官方 7.30 跑 `-ma5 -m0 -v32k -qo+`
   时**每卷各写一个 QO 服务块**（紧贴 ENDARC 之前，单成员时头 14 字节 + 载荷 50
   字节），并在**每卷主头**的 extra 区加一条 `LOCATOR` 记录；`-qo-`
   两样都没有。条目布局与单卷完全一致，`rel` 仍是「从本卷 QO
@@ -265,7 +269,7 @@ CHANGELOG。
 - **卷大小必须精确**：新增块类型（如 QO）记得同步配额记账。
 - **x86 滤镜（E8/E8E9）的减法必须照旧回绕，不要加 `addr >= offset` 之类的
   守卫**：官方流里确实存在操作数小于 `offset` 的情况，官方的逆变换同样回绕。加
-  守卫会把那些字节原样留下、**解坏真实归档**——实测官方 7.23 `-m3` 压 80 MiB 的
+  守卫会把那些字节原样留下、**解坏真实归档**——实测官方 `-m3` 压 80 MiB 的
   `MRT.exe`，加守卫后回环 CRC 报错（`0x775C0113` vs `0xC449A434`），去掉即恢复。
   滤镜其余语义与官方逐条一致（操作码 `0xE8`、`!e8_only` 时加 `0xE9`；操作数位置
   `(CurPos + FileOffset) % 0x1000000`；命中跳 5、否则跳 1；5 字节下界），且它是
@@ -326,7 +330,7 @@ CHANGELOG。
   P%，偏差是扇区上的加性常数且随尺寸变），我们的规则是
   `max(2, ceil(prefix*P/(100*512)))`——只向上取整、绝不少于请求的百分比。裸
   `-rr<N>`（计数）精确对齐。
-- **带 `-rr` 的分卷：卷尾预算 + 零填充已对齐**。官方 7.23 先为记录预留
+- **带 `-rr` 的分卷：卷尾预算 + 零填充已对齐**。官方 7.30 先为记录预留
   （`FUN_14007de58` 的 `term`），非末卷再按「gap ≤ max(V/128, 1024) 就补零到
   `V`」填满；我们复刻了同一预算（`volume_tail_reserve` 的 `volume_term`）与补零
   规则（`pad_volume_tail`），故非末卷**逐字节一致**。唯一差别是 `{RB}` 头的随机
@@ -337,7 +341,7 @@ CHANGELOG。
   `data_end`；把填充一起搬过去会让我们比官方长 8 字节（这次踩过，见
   `insert_volume_recovery_record`）。同理，用两个工具建“同名档案”才知道 RAR5 RR
   载荷尺寸其实一致：差 3 字节是 `../f` 与 `f` 的成员名，不是奇偶。
-- **`rar rr` 只在 3% 上写记录是官方缺陷**：6.23/7.23 无视
+- **`rar rr` 只在 3% 上写记录是官方缺陷**：6.23/7.30 无视
   `-rr10`/`-rr20`/已有记录一律写 3%。我们**显式强度照样生效**（与 `a`
   同一套单位），裸 `-rr` 才 3%。
 - **0% 等于「不写记录」，两条记录都没有 0 这个档位**：RAR5 至少一个 shard、 RAR4
@@ -362,7 +366,7 @@ CHANGELOG。
 - **官方对载荷损坏不校验、原样拷坏成员**；我们丢坏成员并逐条打印。
 - **WinRAR 的 RAR4
   修复对周期数据有缺陷**：恢复记录块落在其保护的最后部分扇区且成员数据短周期重复时，官方
-  `rar r` 会修坏 RR 尾部（6.23 与 7.23 一致）。我们的 parity
+  `rar r` 会修坏 RR 尾部（6.23 上确认）。我们的 parity
   组与官方一致，差别只在**只写回落在前缀里的字节、记录自身永不改写**，故能逐字节修复同样损坏。互操作测试因此用伪随机成员数据。
 - **无控制台且非静默时的覆盖询问**：官方先打印再读 stdin 失败并
   `Program aborted`；我们直接按跳过处理（不询问、继续、全跳则 exit 10）。同一
@@ -410,7 +414,7 @@ CHANGELOG。
 - **RAR4 的 `-m5` 会比官方小一大截，这是对的**：6.23 的 RAR4 写入器根本 不产
   PPMd，所以同为 `-m5`，30 MB 文本官方出 4 237 187 B（纯 LZ）、我们出 2 734 467
   B（PPMd 胜）；纯 LZ 那条线双方同档（`-m3` 30 MB：5.7 s vs 5.9 s，
-  尺寸也只差几个百分点）。别把“和官方不一样”当 bug 去砍 PPMd——读取侧 6.23/7.23
+  尺寸也只差几个百分点）。别把“和官方不一样”当 bug 去砍 PPMd——读取侧 6.23/7.30
   都能解，这是 RAR4 唯一能拿到 PPMd 比率的路径 （见
   `docs/rar4-creation-spec.md`）。代价是 PPMd 试压比 LZ 慢约 4 倍 （30 MB
   文本、`-mt1`、匹配查找器优化后：18.9 s vs 5.0 s）。
@@ -450,7 +454,7 @@ CHANGELOG。
   `editor_delete_selector_plan`（`crates/rar-cli/src/bin/rar/edit.rs`），内部只剩「精确名 +
   必存在」语义的 `editor_delete_plan`
   保留给替换/更新/超量版本丢弃那些已经算好名的路径。**唯一不追平**的官方怪癖：带尾斜杠的名字（`d/`、`sub/`）在官方会匹配一切并删空归档（6.23
-  与 7.23
+  与 7.30
   一致，`Erasing empty archive`），我们只把它当普通选择器：去尾斜杠后删该子树，没命中就
   `member not found` 退 10。契约 `cli_delete_expands_directories_and_masks`。
 - **成员掩码的匹配面按官方实测对齐**：无分隔符的掩码（`d*`、`*sub*`）只比**基本名**，因此
@@ -462,13 +466,11 @@ CHANGELOG。
   `crosses` 判定 + `name_matches` 的两分支），单测
   `masks_match_the_stored_path_or_the_basename_but_never_a_subtree`。旧实现是「掩码一律再兜底比一次基本名」，会让
   `d*` 命中整棵子树，已废弃。
-- **「什么都没解出来」的退出码分两种**：`-o-` 是用户显式选择，官方 6.23/7.23 的
-  `Rar.exe x -o-` 与 `UnRAR.exe x -o-` 在「所有成员都已存在」时都 **exit
-  0**（只打印 `All OK`），所以我们也不再退 10；只有 `-f`/`-u`
-  把候选集过滤空（目标都比归档新）时才退 **10**（`No files to extract`）。实现在
-  `crates/rar-cli/src/bin/{rar/extract.rs,unrar.rs}` 的
-  `report.written_count() == 0 && report.skipped_count() > 0` 分支，靠
-  `ExtractRequest::explicit_overwrite_never` 区分，契约
+- **「什么都没解出来」都退 10**：官方 6.23/7.30 的 `Rar.exe x -o-` 与
+  `UnRAR.exe x -o-` 在「所有成员都已存在」时都打印 `No files to extract` 并
+  **exit 10**；`-f`/`-u` 把候选集过滤空（目标都比归档新）时同样退 **10**。实现
+  在 `crates/rar-cli/src/bin/{rar/extract.rs,unrar.rs}` 的
+  `report.written_count() == 0 && report.skipped_count() > 0` 分支，契约
   `cli_all_skipped_exit_codes_match_the_official_tools`、`cli_overwrite_never_skips_existing_files`、`cli_repeated_switches_last_wins`。注意同一批情形里
   `x -u` 的**非静默**官方行为是逐文件询问覆盖（无 tty 时 `Program aborted`、exit
   255），那是交互语义，不是本仓库的差异项。
@@ -514,16 +516,16 @@ CHANGELOG。
   `delete_empty_source_dirs` 按路径深度倒序 `remove_dir`，非空就静默跳过，`a` 与
   `u` 两条 `-df` 路径都接上了。契约
   `cli_delete_after_df_removes_empty_source_directories`。
-- **`-mt` / `--threads` 不设上限**：官方 `Rar.exe`/`UnRAR.exe`（6.23、7.23
+- **`-mt` / `--threads` 不设上限**：官方 `Rar.exe`/`UnRAR.exe`（6.23、7.30
   实测）拒绝 `-mt65`+（退 7），但我们接受任意正整数，只拒 0 与非数字；worker
   池按宿主 `available_parallelism` clamp、OS
   拒绝时退回单线程（`parallel::build_pool`），所以 `-mt100` 在 128
   核机器上正常、也不会 panic。这是**有意不追平官方**，别按官方把它修回 64。
 - **`rar info` 的 `Quick open:` 行是扩展，官方没有可对拍的对象**：官方 CLI
-  完全不报告 QO——6.23 与 7.23 Linux 实测 `lt`、`lt -v`、`vt`、`l` 均无此信息，
+  完全不报告 QO——6.23 与 7.30 Linux 实测 `lt`、`lt -v`、`vt`、`l` 均无此信息，
   `Rar.txt` 只有 `-qo` 写开关，二进制里也搜不到 “quick open”。该行取自主头
   LOCATOR 的 QO 偏移：`-qo+` 为 `yes`，RAR4、`-hp`、`-qo-` 为 `no`。别因为
-  “官方没这行”删掉它，也别把它加进 `lt`——`lt` 的字节输出要跟 7.23 对拍； `info`
+  “官方没这行”删掉它，也别把它加进 `lt`——`lt` 的字节输出要跟 7.30 对拍； `info`
   本来就是 WinRAR 没有的命令，扩展行放这里不破坏任何对照。
 
 ## RAR4 读取
@@ -577,8 +579,8 @@ CHANGELOG。
   用两次遍历换更少内存。
 - **取证方法**：把 `Rar723.exe` 本体丢进 IDA，扫 `0x2cdd` / `0x2cde` / `0x2cd8`
   / `0x2cda` 的立即数用法，确认 `+0x2cdd` 的写点只有 `sub_14007A6C4`
-  一处；落地验证 用「2 MiB 随机 + 6 MiB 零 + 8 MiB 外复制同一段」的样例（官方
-  7.23 `-m5 -md64m` 得 2,102,692 B），我们 `t`/`x` 回环逐字节一致。
+  一处；落地验证 用「2 MiB 随机 + 6 MiB 零 + 8 MiB 外复制同一段」的样例（当时
+  官方 7.23 `-m5 -md64m` 得 2,102,692 B），我们 `t`/`x` 回环逐字节一致。
 - **读完整个函数再下结论**：`FUN_140074aec` 有 440 行，类型 4 分支在**第 429
   行**； 先前两次错误结论（"没有 type 4 分支"、"type 4 是延迟拷贝"）都来自只读前
   400 行。
@@ -614,7 +616,7 @@ CHANGELOG。
   `PermissionDenied` 都算 9"：打开归档被拒是 6 （`open_denied`
   那条），两类错误的差别是"读不到归档"与"写不进目标"。
 
-- **成员路径上的链接一律换成真目录/真文件，绝不穿过去写**：官方 7.23 解
+- **成员路径上的链接一律换成真目录/真文件，绝不穿过去写**：官方 7.30 解
   `sub/c.txt` 到目标目录时，若 `sub` 是
   junction/symlink（指向目标外或目标内都一样），
   它删掉链接、建真目录、文件落在目标里；我们原先对"指向外"的那种直接
@@ -713,7 +715,7 @@ CHANGELOG。
 - **缺卷不是损坏，别用"容错扫描"兜底**：分卷集少了一卷时，块级扫描在
   "数据延续到下一卷"处停下，容错（salvage）扫描会把该成员丢掉，于是目录为空——
   修之前 `t` 因此退出 10 且不打任何消息、`x` 直接退出
-  0（看起来成功），这在脚本里 等于把坏集当完好。官方 6.23/7.23 对"给了
+  0（看起来成功），这在脚本里 等于把坏集当完好。官方 6.23/7.30 对"给了
   `part1`、少一卷"一律：`t`/`x`/`p` 退出 6，打
   `Cannot find volume <缺失的那一卷>` 与 `<成员> - checksum error`；`l` 照常
   列出在场卷里能读到的成员、退出 0；`a`/`d` 退出 4 `Cannot modify volume`。所以
@@ -764,8 +766,8 @@ CHANGELOG。
   `l`/`v` 据此把该片段排除在起始成员合计外并显示 `<--`/`<->` 箭头。RAR5、RAR4
   与 RAR 1.3/1.4 的容错扫描都这样做（RAR13 只做缺卷边界的残片发布、不重同步
   坏头）——官方 `l` 正是照成员头里的名字与大小列出一行、退 0，而 `t`/`x` 在 CLI
-  层因缺卷拒绝（7.23 实测）。 `ch`/`rr`/`cw`
-  在缺卷集上是**单卷**操作，不是集级重打包：官方 6.23/7.23 实测
+  层因缺卷拒绝（7.30 实测）。 `ch`/`rr`/`cw`
+  在缺卷集上是**单卷**操作，不是集级重打包：官方 6.23/7.30 实测
   `ch -rr`、`ch -z` 只改被给到的那一卷、退 0 打 `Done`，`cw` 照常读出注释。为此
   `ch` 有两条旁路（`crates/rar-cli/src/bin/rar/edit.rs` 的 `recovery_only` /
   `comment_only`）：RAR5 的注释由 `crates/rar/src/format/rar5/splice.rs` 把
@@ -785,7 +787,7 @@ CHANGELOG。
 
 - **截断的归档要报告，不能报成功**：文件在成员数据中间断掉时，旧代码的
   `l`/`lt`/`lb` 与 `t` 一律退 0——目录只是归档的一个前缀，脚本无法区分"列完了"和
-  "只列到断点"。官方 7.23 在 stderr 打 `Unexpected end of archive`（RAR4
+  "只列到断点"。官方 7.30 在 stderr 打 `Unexpected end of archive`（RAR4
   一次，RAR5 两次：扫描与最后一遍各报一次，末行不带换行）并退
   1。判据不能用"没看到 ENDARC"： 官方接受**正好在两个块之间结束**的文件（缺整块
   ENDARC 不报），只在"还应有字节却 没了"时报——所以 RAR5 记在 `scan_source`
@@ -905,7 +907,7 @@ CHANGELOG。
 - **只读归档：任何写命令都不许碰，退出码按命令分**：Windows 上 `create_new`
   探针对已存在的 目录给 5，`ReplaceFileW` 对只读目标给 5，而 `unlink`
   **无视**只读属性——所以"归档变空就删掉 归档"的路径会把用户 `k`
-  锁过（或光盘拷来）的只读归档直接删了，退出 0。官方 7.23 对只读归档： `a`/`u`
+  锁过（或光盘拷来）的只读归档直接删了，退出 0。官方（Windows）对只读归档： `a`/`u`
   打 `Cannot create <名字>` + 原因、退 9；`d` 打 `<名字> is read-only` 与
   `Cannot open <名字>`、退 6（归档原样保留）；`ch`/`c`/`rr` 打一行
   `<名字> is read-only` 后 **退出 0 且不改动**。因此写命令在暂存之前统一过
@@ -938,7 +940,7 @@ CHANGELOG。
   `open_salvage` 对它只发布缺卷边界的残片，供缺卷 `l`/`v` 列目录。
 - **损坏的明文头是「报告」，不是「丢弃」**：打捞扫描（`ScanStrategy` 之外的
   `ArchiveReader::open_salvage`）里，块头 CRC
-  对不上但**块体仍能解析**时，不许把它当垃圾跳过——官方 7.23
+  对不上但**块体仍能解析**时，不许把它当垃圾跳过——官方 7.30
   会把这个成员按它残存的元数据列出来、照常解出（数据区完好时逐字节一致）、并以 3
   退出，只在 stderr 打 `Corrupt header is found` +
   `<name> - the file header is corrupt`（同一行无结尾换行；RAR5 才有前一句，RAR4
@@ -1027,7 +1029,7 @@ CHANGELOG。
   对不存在的输入会回退成单元素，不能拿它判断“有没有卷集”。
   追加成员另起非固实链（合法，且不需要旧链窗口）；多卷 SFX 的编辑/append
   仍拒绝。**对已有档显式 `-v<size>` 被忽略**：单文件档保持单文件、卷集保持原卷
-  大小与编号（官方 6.23/7.23 实测同样忽略，`-v0` 也只是「不切」）；`-v` 只在创建
+  大小与编号（官方 6.23/7.30 实测同样忽略，`-v0` 也只是「不切」）；`-v` 只在创建
   时生效——曾经的「按新大小整集重切」是已修掉的偏差（`7c9d929b`），回归
   `cli_rar5_set_keeps_its_size_on_append`、
   `cli_rar5_single_file_stays_single_on_append`。 无 `-v` 时 RAR4
@@ -1248,7 +1250,7 @@ CHANGELOG。
   `cli_legacy_comment_is_embedded_at_creation`、`patch_main_header_preserves_an_embedded_comment`。
 - **测试归档不落盘、不提交**：legacy 套件一律现场生成
   （`crates/rar/tests/support/generate.rs`，配方见同目录 `corpus.rs`；crate 内用
-  `crate::test_winrar`，同一个 `#[path]` 文件）。铁律：**7.23 不能写 `-ma4`**
+  `crate::test_winrar`，同一个 `#[path]` 文件）。铁律：**7.30 不能写 `-ma4`**
   （RAR4 写入上限 6.23）、`cf` 文件注释在 5.00 起被删（上限 4.20）、`rv3` 到
   RAR5 消失（4.20 是最后一个现代布局）、没有任何官方版本能写 v14/v15/v26/v36/v70
   （用我们自己的 writer 或改 `unp_ver` 字节）。缺工具时打 `SKIP:`
