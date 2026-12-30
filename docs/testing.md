@@ -1,6 +1,6 @@
 # Testing
 
-> Last verified: 2026-12-30 @ `7a79b322`; every timing number here is a
+> Last verified: 2026-12-30 @ `b1b6bdf5`; every timing number here is a
 > host-specific snapshot, not a contract.
 
 Suite layout, cost and the traps to know before changing it. For the CI side —
@@ -224,15 +224,16 @@ existing RAR5 corpus/interop fixtures still pin **7.23** as a fixture reference,
 not as the current parity target (`scripts/dev/wsl/ci-linux.sh` uses
 `SA_OFFICIAL_RAR=rar623` + `SA_OFFICIAL_UNRAR=rar723`). `7-30/` is pinned by the
 `-si` encrypted multi-volume stdin interop test
-(`winrar_730_encrypted_multivolume_stdin_interop`) and by the 7.30 CLI parity
-suites; fetch the cache with `scripts/dev/fetch_winrar.py`, or rely on WinRAR's
-default install path.
+(`winrar_730_encrypted_multivolume_stdin_interop`), the 7.30 CLI parity suites
+and the Windows `winrar_interop` run (legacy RAR4 writer validation pins 6-23,
+and RAR5 corpus fixtures still pin 7-23); fetch the cache with
+`scripts/dev/fetch_winrar.py`, or rely on WinRAR's default install path.
 
 - `SA_WINRAR_DIR` — whole tool directory, for `rar-cli`'s `winrar_interop`.
 - `SA_OFFICIAL_RAR` / `SA_OFFICIAL_UNRAR` — explicit executables, for `rar-rs`'s
   `official_interop`.
 
-Run from the repository root and pass **Windows** paths (in Git Bash:
+Run from the repository root. On Windows pass **Windows** paths (in Git Bash:
 `cygpath -w "$PWD/.cache/winrar"`):
 
 ```sh
@@ -243,6 +244,24 @@ SA_OFFICIAL_RAR='C:\path\to\rar-rs\.cache\winrar\6-23\Rar.exe' \
 SA_OFFICIAL_UNRAR='C:\path\to\rar-rs\.cache\winrar\7-23\UnRAR.exe' \
   cargo test -p rar-rs --test official_interop
 ```
+
+**Linux local interop trap (must do after CLI changes):** `rar-cli`'s
+`winrar_interop` does **not** fall back to `.cache/winrar/` on Linux. Without
+`SA_WINRAR_DIR`, `rar_bin()` / `unrar_bin()` skip every test in that target and
+cargo still reports green. Always point it at a fetched Linux tool directory and
+require the tools so a missing or broken binary is a hard failure, not a skip:
+
+```sh
+SA_WINRAR_DIR="$PWD/.cache/winrar/7-30" \
+SA_REQUIRE_WINRAR=1 \
+  cargo test -p rar-cli --test winrar_interop --locked
+```
+
+This is how a Linux-only run of `cargo test --workspace` can stay green while
+Windows CI later fails: `winrar_interop` self-skips on Linux unless
+`SA_WINRAR_DIR` is set, while Windows CI sets it and `SA_REQUIRE_WINRAR=1`.
+CLI-behavior changes therefore need both `--test cli_behavior` and an explicit
+`--test winrar_interop` run above locally.
 
 **Skips and hard failures.** A missing tool prints `SKIPPED` and the suite
 passes, and so does a tool that cannot be executed or do its job here — the

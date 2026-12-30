@@ -206,8 +206,8 @@ fn our_middle_volumes_expose_nanosecond_times_to_unrar() {
     assert!(ok, "UnRAR lt failed:\n{out}");
     let line = out
         .lines()
-        .find(|line| line.contains("Modified:"))
-        .expect("a Modified line");
+        .find(|line| line.contains("Modified:") || line.contains("mtime:"))
+        .expect("a Modified/mtime line");
     let fraction = line.rsplit(',').next().unwrap_or("").trim();
     assert_ne!(
         fraction, "000000000",

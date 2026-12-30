@@ -6,8 +6,7 @@ use rar_rs::{
 };
 
 use crate::support::{
-    file_sha256, file_sha256_bytes, run, temp_dir, unrar_bin, unrar_extract, unrar_test,
-    write_correlated_pcm,
+    cached_tool, file_sha256, file_sha256_bytes, run, temp_dir, unrar_bin, write_correlated_pcm,
 };
 
 /// A Windows writer stores the file's real DOS attributes (read-only/hidden/
@@ -109,21 +108,24 @@ fn rar4_stores_and_restores_dos_attributes() {
     }
 }
 
-/// (unp_ver 20) members via `ArchiveVersion::V15`/`V20`. Real WinRAR
-/// UnRAR still carries the old unpack tables (versions 15..36), so it must
-/// test and extract such members byte-for-byte — an external
-/// cross-validation of the rars encoder ports beyond our own decoders.
+/// (unp_ver 20) members via `ArchiveVersion::V15`/`V20`. WinRAR 6.23's
+/// UnRAR still carries the old unpack tables (versions 15..36) and tests and
+/// extracts such members byte-for-byte — an external cross-validation of the
+/// rars encoder ports beyond our own decoders. Pin 6-23 here: UnRAR 7.30
+/// rejects our RAR 1.5 output as corrupt, so the generic 7.30 tool would
+/// turn this legacy fixture check into a false failure.
 #[test]
 fn winrar_validates_our_legacy_version_writers() {
-    let Some(_unrar) = unrar_bin() else {
-        eprintln!("skipped: WinRAR not found");
+    let unrar_exe = if cfg!(windows) { "UnRAR.exe" } else { "unrar" };
+    let Some(unrar) = cached_tool("6-23", unrar_exe) else {
+        eprintln!("skipped: WinRAR 6.23 UnRAR not cached");
         return;
     };
     let dir = temp_dir();
     // Repetitive text, a long literal run (RAR 1.5 `st` run mode) and
     // correlated PCM (RAR 2.x audio blocks: m2+ enable try_audio).
     let text = b"legacy writer interop payload ".repeat(4000);
-    let run = vec![b'a'; 64_000];
+    let run_payload = vec![b'a'; 64_000];
     let pcm_path = dir.path().join("pcm.bin");
     write_correlated_pcm(&pcm_path, 2, 20_000);
     let pcm = std::fs::read(&pcm_path).unwrap();
@@ -140,7 +142,7 @@ fn winrar_validates_our_legacy_version_writers() {
             let opts = EntryWriteOptions::new()
                 .compression_level(CompressionLevel::try_from(3u8).unwrap());
             rar.add_bytes_with("text.txt", &text, opts).unwrap();
-            rar.add_bytes_with("run.bin", &run, opts).unwrap();
+            rar.add_bytes_with("run.bin", &run_payload, opts).unwrap();
             rar.add_bytes_with("pcm.bin", &pcm, opts).unwrap();
             rar.finish().unwrap();
         }
@@ -157,17 +159,30 @@ fn winrar_validates_our_legacy_version_writers() {
             );
         }
 
-        let (ok, out) = unrar_test(&arc, None);
+        let mut test_cmd = Command::new(&unrar);
+        test_cmd.arg("t").arg("-idq").arg(&arc);
+        let (ok, out) = run(&mut test_cmd);
         assert!(ok, "WinRAR rejected {name}:\n{out}");
         let dest = dir.path().join(format!("out-{name}"));
         std::fs::create_dir_all(&dest).unwrap();
-        let (ok, out) = unrar_extract(&arc, &dest, None);
+        let mut extract_cmd = Command::new(&unrar);
+        extract_cmd
+            .arg("x")
+            .arg("-idq")
+            .arg("-o+")
+            .arg("-y")
+            .arg(&arc)
+            .arg(&dest);
+        let (ok, out) = run(&mut extract_cmd);
         assert!(ok, "WinRAR failed to extract {name}:\n{out}");
         assert_eq!(
             file_sha256(&dest.join("text.txt")),
             file_sha256_bytes(&text)
         );
-        assert_eq!(file_sha256(&dest.join("run.bin")), file_sha256_bytes(&run));
+        assert_eq!(
+            file_sha256(&dest.join("run.bin")),
+            file_sha256_bytes(&run_payload)
+        );
         assert_eq!(file_sha256(&dest.join("pcm.bin")), file_sha256_bytes(&pcm));
     }
 }

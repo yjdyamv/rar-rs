@@ -1141,11 +1141,11 @@ jobs:
         run: cargo test -p rar-rs --locked --no-fail-fast --test official_interop --test edit --test rar4_edge_cases
       - name: Cargo test (WinRAR interop, rar-cli)
         # `rar-cli`'s Windows-native suite drives a real `WinRAR.exe`/`UnRAR.exe`
-        # for the switch contract. `SA_WINRAR_DIR` is the fetched 7-23 dir;
+        # for the switch contract. `SA_WINRAR_DIR` is the fetched 7-30 dir;
         # `rar4_623_bin()` still pulls 6-23 from the cache for the RAR4 writer.
         if: ${{ !cancelled() }}
         env:
-          SA_WINRAR_DIR: ${{ github.workspace }}/.cache/winrar/7-23
+          SA_WINRAR_DIR: ${{ github.workspace }}/.cache/winrar/7-30
           SA_REQUIRE_WINRAR: "1"
         run: cargo test -p rar-cli --test winrar_interop --locked --no-fail-fast
   # Chooses the `build` matrix per event. The list itself lives in

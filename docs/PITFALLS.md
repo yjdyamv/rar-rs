@@ -1,6 +1,6 @@
 # 不变量与地雷（改代码前先看）
 
-> 最后核对：2026-12-30 @ `7a79b322`；实现细节以源码为准。
+> 最后核对：2026-12-30 @ `b1b6bdf5`；实现细节以源码为准。
 >
 > 当前 CLI 行为 / 退出码的对齐基准是 **WinRAR 7.30**。下文若出现 “7.23”，
 > 仅指明确标注的历史逆向/计时记录或固定测试夹具，不代表当前目标；新增或修改
@@ -1236,7 +1236,11 @@ CHANGELOG。
   `test-napi`（native + `NAPI_RS_FORCE_WASI=error`）和 Windows
   `test-napi-windows` 运行，都带 `SA_OFFICIAL_UNRAR`；只有 Windows 宿主的
   forced-WASI 仍留本地。**改行为后本地必须自己跑受影响套件**——0.12.0 曾带着
-  过期断言发布。
+  过期断言发布。**Linux 上跑 `rar-cli` 的 `winrar_interop` 必须显式设置
+  `SA_WINRAR_DIR="$PWD/.cache/winrar/7-30"` 和 `SA_REQUIRE_WINRAR=1`**：该
+  测试目标在 Linux 不会自动读 `.cache/winrar/`，缺变量时整目标自跳过、cargo
+  仍显示绿色，只有 Windows CI 才会真正执行并暴露用例错误；改过 CLI 行为后
+  本地要同时跑 `--test cli_behavior` 和带这两个变量的 `--test winrar_interop`。
 - **文档一致性靠人工**：面向实现的文档在标题下标注
   `最后核对：YYYY-MM-DD @ <短 commit>`（清单见
   [`README.md`](README.md)），改行为要同步刷新。
