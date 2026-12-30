@@ -1010,6 +1010,7 @@ const EXACT_SWITCHES: &[(&str, &str)] = &[
     ("-idn", "--id=n"),
     ("-idp", "--id=p"),
     ("-@", "--list-files="),
+    ("-@-", "--list-files="),
     ("-@+", "--list-files=+"),
     ("-ac", "--clear-attr"),
     ("-ai", "--ignore-attr"),

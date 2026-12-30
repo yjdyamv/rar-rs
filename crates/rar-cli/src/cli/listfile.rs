@@ -13,6 +13,8 @@
 
 use std::io::Read;
 
+use crate::cli::error::{CliError, CliResult, EXIT_OPEN};
+
 /// Maximum number of bytes accepted from one list file (or stdin).
 const MAX_LISTFILE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -39,7 +41,7 @@ pub fn enabled(spec: Option<&str>) -> bool {
 
 /// Expand `@listfile` arguments into their lines; every other argument is
 /// passed through unchanged.
-pub fn expand(specs: &[String], list_files: Option<&str>) -> Result<Vec<String>, String> {
+pub fn expand(specs: &[String], list_files: Option<&str>) -> CliResult<Vec<String>> {
     if !enabled(list_files) {
         return Ok(specs.to_vec());
     }
@@ -50,11 +52,12 @@ pub fn expand(specs: &[String], list_files: Option<&str>) -> Result<Vec<String>,
             continue;
         };
         let bytes = if path.is_empty() {
-            read_bounded(std::io::stdin().lock(), "stdin")?
+            read_bounded(std::io::stdin().lock(), "stdin").map_err(CliError::from)?
         } else {
-            let file = std::fs::File::open(path)
-                .map_err(|error| format!("read list file {path}: {error}"))?;
-            read_bounded(file, &format!("list file {path}"))?
+            let file = std::fs::File::open(path).map_err(|error| {
+                CliError::with_fixed_code(format!("Cannot open {path}: {error}"), EXIT_OPEN)
+            })?;
+            read_bounded(file, &format!("list file {path}")).map_err(CliError::from)?
         };
         let text = crate::cli::charset::decode(&bytes, crate::cli::charset::OBJECT_LIST)
             .unwrap_or_else(|| decode(&bytes));

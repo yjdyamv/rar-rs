@@ -902,8 +902,7 @@ pub(crate) fn cmd_change(
     let kind = match (args.lowercase, args.uppercase) {
         (true, false) => Some(crate::name_policy::CaseKind::Lower),
         (false, true) => Some(crate::name_policy::CaseKind::Upper),
-        (false, false) => None,
-        _ => return Err("usage: rar ch [-cl | -cu] <archive.rar>".into()),
+        _ => None,
     };
     // WinRAR's `ch -rr` rewrites only the volume it was opened on: the main
     // header gains the recovery flag and an RR offset, the body shifts, and

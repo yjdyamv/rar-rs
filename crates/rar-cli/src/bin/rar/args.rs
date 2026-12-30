@@ -194,10 +194,10 @@ pub(crate) struct ChangeArgs {
     #[arg(value_name = "ARCHIVE")]
     pub(crate) archive: String,
     /// Convert stored names to lowercase (-cl)
-    #[arg(long = "lowercase")]
+    #[arg(long = "lowercase", overrides_with = "uppercase")]
     pub(crate) lowercase: bool,
     /// Convert stored names to uppercase (-cu)
-    #[arg(long = "uppercase")]
+    #[arg(long = "uppercase", overrides_with = "lowercase")]
     pub(crate) uppercase: bool,
     /// Keep the archive's original modification time, or set it to the given
     /// date (like `-tk[<date>]`)
@@ -644,10 +644,10 @@ pub(crate) struct CreateArgs {
     #[arg(long = "recurse-zero")]
     pub(crate) recurse_zero: bool,
     /// Convert stored names to lowercase
-    #[arg(long = "lowercase")]
+    #[arg(long = "lowercase", overrides_with = "uppercase")]
     pub(crate) lowercase: bool,
     /// Convert stored names to uppercase
-    #[arg(long = "uppercase")]
+    #[arg(long = "uppercase", overrides_with = "lowercase")]
     pub(crate) uppercase: bool,
     /// Prefix for stored names
     #[arg(long = "archive-path", value_name = "PATH")]

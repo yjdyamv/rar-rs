@@ -13,7 +13,7 @@ pub fn extract_names_and_dest(
     output_path: Option<&str>,
     append_dir: Option<&str>,
     archive: &str,
-) -> Result<(Vec<String>, std::path::PathBuf), String> {
+) -> CliResult<(Vec<String>, std::path::PathBuf)> {
     let mut names = crate::cli::listfile::expand(names, list_files)?;
     let dest_given = dest.is_some();
     let mut dest = dest.unwrap_or(".").to_string();
@@ -32,7 +32,7 @@ pub fn extract_names_and_dest(
         dest = names.pop().expect("checked above");
     }
     let base = output_path.unwrap_or(&dest);
-    let mode = crate::cli::output::parse_append_dir(append_dir)?;
+    let mode = crate::cli::output::parse_append_dir(append_dir).map_err(CliError::from)?;
     Ok((names, crate::cli::output::extract_dest(base, archive, mode)))
 }
 

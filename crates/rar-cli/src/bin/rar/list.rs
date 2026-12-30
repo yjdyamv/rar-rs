@@ -8,7 +8,7 @@ use crate::parse;
 use crate::runtime::CliContext;
 
 /// Expand `@listfiles` in a list/test command's member filter.
-fn filter_names(args: &ListArgs, misc: &parse::MiscSwitches) -> Result<Vec<String>, String> {
+fn filter_names(args: &ListArgs, misc: &parse::MiscSwitches) -> CliResult<Vec<String>> {
     crate::listfile::expand(&args.names, misc.list_files.as_deref())
 }
 
@@ -30,7 +30,7 @@ fn for_each_listed_volume<F>(
 where
     F: FnMut(&mut rar_rs::ArchiveReader, &str, &[String]) -> CliResult<()>,
 {
-    let names = filter_names(args, misc).map_err(error::CliError::from)?;
+    let names = filter_names(args, misc)?;
     if !misc.auto_volumes {
         let opened = ctx.open(
             std::path::Path::new(&args.archive),
@@ -279,7 +279,7 @@ pub(crate) fn cmd_test(
     misc: &parse::MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
-    let names = filter_names(args, misc).map_err(error::CliError::from)?;
+    let names = filter_names(args, misc)?;
     let stdin_archive = if args.stdin_name.is_some() {
         Some(archive_ops::StdinArchive::read()?)
     } else {

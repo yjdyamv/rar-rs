@@ -312,7 +312,7 @@ fn write_extract_logs(
 fn resolve_target(
     args: &ExtractArgs,
     misc: &parse::MiscSwitches,
-) -> Result<(Vec<String>, std::path::PathBuf), String> {
+) -> CliResult<(Vec<String>, std::path::PathBuf)> {
     archive_ops::extract_names_and_dest(
         &args.names,
         misc.list_files.as_deref(),

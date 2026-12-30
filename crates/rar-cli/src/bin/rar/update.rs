@@ -107,8 +107,7 @@ fn cmd_update_freshen(
 
     let mut collected = collect_inputs(
         &crate::name_policy::NamePolicy::default(),
-        &crate::listfile::expand(&args.files, misc.list_files.as_deref())
-            .map_err(crate::error::CliError::from)?,
+        &crate::listfile::expand(&args.files, misc.list_files.as_deref())?,
         args.level,
         &args.archive,
         args.store_links,

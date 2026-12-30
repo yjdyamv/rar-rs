@@ -1297,6 +1297,66 @@ fn explicit_p_minus_on_encrypted_is_wrong_password() {
     }
 }
 
+/// `-@-` disables listfile expansion like `-@`, a missing `@listfile` is the
+/// open error (exit 6), and `-cl`/`-cu` follow last-one-wins on `a` and `ch`.
+#[test]
+fn listfile_switch_forms_and_case_switch_order_match_winrar() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("Ab.txt"), b"x").unwrap();
+    std::fs::write(dir.path().join("names.lst"), b"Ab.txt\n").unwrap();
+
+    // -@- behaves like -@: the @name is a literal source, which does not exist.
+    let out = run(
+        &["a", "-idq", "-@-", "nolist.rar", "@names.lst"],
+        dir.path(),
+    );
+    assert_eq!(out.status.code(), Some(10), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("@names.lst"), "{text}");
+
+    // A missing listfile is WinRAR's open error (exit 6), not a generic 2.
+    let out = run(&["a", "-idq", "missinglist.rar", "@nope.lst"], dir.path());
+    assert_eq!(out.status.code(), Some(6), "{out:?}");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("Cannot open nope.lst"), "{text}");
+
+    for (flags, expected) in [(["-cl", "-cu"], "AB.TXT"), (["-cu", "-cl"], "ab.txt")] {
+        let archive = dir.path().join(format!("case-{expected}.rar"));
+        let mut args = vec!["a", "-idq"];
+        args.extend(flags);
+        args.extend([archive.to_str().unwrap(), "Ab.txt"]);
+        let out = run(&args, dir.path());
+        assert!(out.status.success(), "{flags:?}: {out:?}");
+        let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+        let names: Vec<String> = rar
+            .entries()
+            .filter(|entry| !entry.is_dir())
+            .map(|entry| entry.name().to_string())
+            .collect();
+        assert_eq!(names, [expected], "{flags:?}");
+    }
+
+    let archive = dir.path().join("case-AB.TXT.rar");
+    let out = run(
+        &["ch", "-idq", "-cl", "-cu", archive.to_str().unwrap()],
+        dir.path(),
+    );
+    assert!(out.status.success(), "{out:?}");
+    let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+    assert_eq!(rar.entries().next().unwrap().name(), "AB.TXT");
+    let out = run(
+        &["ch", "-idq", "-cu", "-cl", archive.to_str().unwrap()],
+        dir.path(),
+    );
+    assert!(out.status.success(), "{out:?}");
+    let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+    assert_eq!(rar.entries().next().unwrap().name(), "ab.txt");
+}
+
 /// A missing `-z<file>` comment source is WinRAR's open error (exit 6), not a
 /// generic fatal error, while a create that already wrote the archive still
 /// leaves it in place.

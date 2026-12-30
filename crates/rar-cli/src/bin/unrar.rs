@@ -445,8 +445,7 @@ fn open_for_listing(
     misc: &parse::MiscSwitches,
     ctx: &mut crate::runtime::CliContext,
 ) -> CliResult<(rar_rs::ArchiveReader, Vec<String>)> {
-    let names =
-        listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
+    let names = listfile::expand(&args.names, misc.list_files.as_deref())?;
     let opened = ctx.open(
         std::path::Path::new(&args.archive),
         password,
@@ -495,7 +494,7 @@ fn resolve_target_for(
     archive: &str,
     args: &ExtractArgs,
     misc: &parse::MiscSwitches,
-) -> Result<(Vec<String>, std::path::PathBuf), String> {
+) -> CliResult<(Vec<String>, std::path::PathBuf)> {
     archive_ops::extract_names_and_dest(
         &args.names,
         misc.list_files.as_deref(),
@@ -687,8 +686,7 @@ fn cmd_test(
     misc: &parse::MiscSwitches,
     ctx: &mut crate::runtime::CliContext,
 ) -> CliResult<()> {
-    let names =
-        listfile::expand(&args.names, misc.list_files.as_deref()).map_err(error::CliError::from)?;
+    let names = listfile::expand(&args.names, misc.list_files.as_deref())?;
     let stdin_archive = if args.stdin_name.is_some() {
         Some(archive_ops::StdinArchive::read()?)
     } else {

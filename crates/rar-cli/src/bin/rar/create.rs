@@ -79,9 +79,7 @@ pub(crate) fn cmd_create(
         (false, false) => None,
         (true, false) => Some(crate::name_policy::CaseKind::Lower),
         (false, true) => Some(crate::name_policy::CaseKind::Upper),
-        (true, true) => {
-            return Err("-cl and -cu cannot be combined; choose one case conversion".into());
-        }
+        (true, true) => None,
     };
     let header_encrypt = args.header_encrypt.is_some();
     if let Some(pw) = &args.header_encrypt
@@ -124,8 +122,7 @@ pub(crate) fn cmd_create(
         archive_path.push_str(".rar");
     }
     let archive_path = &archive_path;
-    let mut files = crate::listfile::expand(&args.files, misc.list_files.as_deref())
-        .map_err(error::CliError::from)?;
+    let mut files = crate::listfile::expand(&args.files, misc.list_files.as_deref())?;
     // WinRAR implies `*.*` when neither files nor listfiles are given
     // (`-si` supplies its own member instead).
     if args.files.is_empty() && args.stdin_name.is_none() {
