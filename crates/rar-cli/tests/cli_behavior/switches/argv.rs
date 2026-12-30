@@ -1122,6 +1122,60 @@ fn conflicting_extraction_switches_follow_winrar() {
     }
 }
 
+/// Extension-less archive arguments infer `.rar`/`.part1.rar` even when the
+/// literal path exists as a directory, while an existing extension-less
+/// regular file is still opened literally.
+#[test]
+fn extensionless_archive_arguments_infer_rar_names() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f.txt"), b"x").unwrap();
+    std::fs::create_dir(dir.path().join("d")).unwrap();
+    assert!(
+        run(&["a", "-idq", "d.rar", "f.txt"], dir.path())
+            .status
+            .success()
+    );
+    // `d` is a directory, but WinRAR resolves `d.rar` for the archive argument.
+    let out = run(&["l", "-idq", "d"], dir.path());
+    assert!(out.status.success(), "{out:?}");
+
+    // Existing extension-less regular file: open literally, not `<name>.rar`.
+    std::fs::rename(dir.path().join("d.rar"), dir.path().join("raw")).unwrap();
+    let out = run(&["l", "-idq", "raw"], dir.path());
+    assert!(out.status.success(), "{out:?}");
+
+    // Missing extension-less name: error names the inferred `.rar` file.
+    let out = run(&["l", "missingname"], dir.path());
+    assert_eq!(out.status.code(), Some(10), "{out:?}");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("missingname.rar"), "{text}");
+}
+
+/// `rv` on a single-volume archive and `rc` without `.rev` files are exit-0
+/// no-ops in WinRAR (the former with a stderr note).
+#[test]
+fn recovery_commands_without_a_volume_set_or_revs_are_noops() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f.txt"), b"x").unwrap();
+    assert!(
+        run(&["a", "-idq", "a.rar", "f.txt"], dir.path())
+            .status
+            .success()
+    );
+    let out = run(&["rv", "a.rar"], dir.path());
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("a.rar is not volume"),
+        "{out:?}"
+    );
+    let out = run(&["rc", "a.rar"], dir.path());
+    assert!(out.status.success(), "{out:?}");
+}
+
 /// A missing `-z<file>` comment source is WinRAR's open error (exit 6), not a
 /// generic fatal error, while a create that already wrote the archive still
 /// leaves it in place.

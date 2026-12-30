@@ -130,11 +130,29 @@ fn open_with_strategy(
         Ok(rar) => return Ok(rar),
         Err(error) => error,
     };
-    if !path.exists() && path.extension().is_none() {
+    // WinRAR infers `.rar` / `.part1.rar` for an extension-less argument even
+    // when that path exists as a directory, and reports the inferred name when
+    // neither exists. An existing regular file is still opened literally (a
+    // non-RAR file keeps its "not a RAR archive" error instead of looking for
+    // `<name>.rar`).
+    let literal_file = std::fs::metadata(path).is_ok_and(|meta| meta.is_file());
+    if path.extension().is_none() && !literal_file {
+        let mut inferred_error = None;
         for candidate in super::inferred_archive_paths(path) {
-            if let Ok(rar) = open(&candidate) {
-                return Ok(rar);
+            match open(&candidate) {
+                Ok(rar) => return Ok(rar),
+                Err(error) => {
+                    if inferred_error.is_none() {
+                        inferred_error = Some(error);
+                    }
+                }
             }
+        }
+        if let Some(error) = inferred_error {
+            return Err(CliError::from_rar(
+                error,
+                crate::cli::error::FailureSite::OpenRead,
+            ));
         }
     }
     Err(CliError::from_rar(

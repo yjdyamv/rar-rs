@@ -95,7 +95,12 @@ pub(crate) fn cmd_recovery_volumes(args: &RecoveryVolumesArgs) -> CliResult<()> 
     let volumes = rar_rs::discover_volumes(first);
     let nd = volumes.len();
     if nd <= 1 {
-        return Err(format!("rv: {} is not part of a multi-volume set", first.display()).into());
+        // WinRAR answers a single-volume (or missing) archive with a stderr
+        // note and exit 0 instead of failing.
+        if !output::silent() {
+            crate::conout::print_stderr(format_args!("{} is not volume\r\n", first.display()));
+        }
+        return Ok(());
     }
     let spec = args.count_spec.trim();
     let rec_count = if let Some(pct) = spec.strip_suffix('%') {
@@ -320,8 +325,12 @@ pub(crate) fn cmd_rebuild_volumes(args: &ArchiveArgs, ctx: &CliContext) -> CliRe
     if let Some(token) = ctx.cancel() {
         options = options.with_cancel(token.clone());
     }
-    let rebuilt = rar_rs::rebuild_missing_volumes_with(std::path::Path::new(first), options)
-        .map_err(|e| CliError::from(e).context("rc"))?;
+    let rebuilt = match rar_rs::rebuild_missing_volumes_with(std::path::Path::new(first), options) {
+        Ok(rebuilt) => rebuilt,
+        // No `.rev` set next to the archive: WinRAR exits 0 without a message.
+        Err(error) if error.to_string().contains("no recovery volumes found") => return Ok(()),
+        Err(error) => return Err(CliError::from(error).context("rc")),
+    };
     if rebuilt.is_empty() {
         info!("All volumes present");
     } else {
