@@ -606,7 +606,9 @@ pub(crate) fn cmd_rename(args: &RenameArgs, ctx: &mut CliContext) -> CliResult<(
     let archive_path = &archive_path;
     let pairs: Vec<(&str, &str)> = args
         .pairs
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| (c[0].as_str(), c[1].as_str()))
         .collect();
     // A `-hp` archive needs its password: the rename rewrites the encrypted

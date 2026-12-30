@@ -209,7 +209,7 @@ fn dictionary_size_is_valid(bytes: u64) -> bool {
 /// The RAR5 dictionary log for a valid <= 4 GiB size (the lower power of two
 /// when WinRAR's tolerance accepted a value just above one).
 pub fn rar5_dictionary_log(bytes: u64) -> Option<u8> {
-    if bytes == 0 || bytes > 4 * 1024 * 1024 * 1024 || bytes < 128 * 1024 {
+    if !(128 * 1024..=4 * 1024 * 1024 * 1024).contains(&bytes) {
         return None;
     }
     let power = 1u64 << (63 - bytes.leading_zeros());
