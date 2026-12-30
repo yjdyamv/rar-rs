@@ -22,7 +22,7 @@ pub(crate) fn cmd_print(
     )?;
     let opened = ctx.open(
         std::path::Path::new(&args.archive),
-        args.password.password.as_deref(),
+        args.password.read_password(),
         archive_ops::OpenPurpose::Print,
     )?;
     let mut rar = opened.reader;
@@ -155,7 +155,7 @@ fn extract_archive(
     );
     let opened = ctx.open(
         &source,
-        args.password.password.as_deref(),
+        args.password.read_password(),
         archive_ops::OpenPurpose::Read,
     )?;
     let mut rar = opened.reader;

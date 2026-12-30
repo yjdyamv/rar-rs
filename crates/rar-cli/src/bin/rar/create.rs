@@ -565,13 +565,10 @@ pub(crate) fn cmd_create(
     let created: Option<rar_rs::ArchiveWriter> = if existing {
         None
     } else {
-        Some(
-            ctx.create_writer(
-                archive_path,
-                with_cli_writer_progress(opts.clone(), misc.pause_volumes),
-            )
-            .map_err(|e| CliError::from(e).context("create"))?,
-        )
+        Some(ctx.create_writer(
+            archive_path,
+            with_cli_writer_progress(opts.clone(), misc.pause_volumes),
+        )?)
     };
     // Directory entries always come after the files, like WinRAR, deepest
     // first (see `sort_directories_deepest_first`).
@@ -974,12 +971,10 @@ pub(crate) fn cmd_create(
                         None => {}
                     }
                 }
-                let writer = ctx
-                    .create_writer(
-                        staged_path,
-                        with_cli_writer_progress(recreate, misc.pause_volumes),
-                    )
-                    .map_err(|e| CliError::from(e).context("create"))?;
+                let writer = ctx.create_writer(
+                    staged_path,
+                    with_cli_writer_progress(recreate, misc.pause_volumes),
+                )?;
                 (write_members(writer)?, true)
             };
             if recreated && let Some(comment) = archive_comment {

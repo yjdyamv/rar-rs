@@ -536,8 +536,7 @@ fn cmd_update_freshen(
                         writer_opts.with_volume_start(crate::progress::pause_before_volume);
                 }
                 recreated = true;
-                ctx.create_writer(staged_path, writer_opts)
-                    .map_err(|error| CliError::from(error).context("recreate staged archive"))?
+                ctx.create_writer(staged_path, writer_opts)?
             };
             let mut write_entries: Vec<rar_rs::WriteEntry<'_>> =
                 Vec::with_capacity(write_items.len());

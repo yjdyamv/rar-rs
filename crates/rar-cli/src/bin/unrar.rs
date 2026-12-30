@@ -329,7 +329,7 @@ fn run_inner(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> 
             error::EXIT_BAD_COMMAND,
         ));
     }
-    let password = cli.password.password.as_deref();
+    let password = cli.password.read_password();
     let ts = time::parse_ts_specs(&cli.ts_specs)?;
     let max_dict_size =
         archive_ops::dictionary_cap(cli.dict_extract.as_deref(), cli.dict_size.as_deref())?;

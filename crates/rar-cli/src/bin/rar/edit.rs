@@ -660,8 +660,7 @@ pub(crate) fn cmd_move(
         if version.is_rar50_plus() {
             writer_opts = writer_opts.estimated_size(input_total.max(1));
         }
-        ctx.create_writer(archive_path, writer_opts)
-            .map_err(|e| CliError::from(e).context("create"))?
+        ctx.create_writer(archive_path, writer_opts)?
     };
     let options = rar_rs::EntryWriteOptions::new().compression_level(
         rar_rs::CompressionLevel::try_from(args.level)

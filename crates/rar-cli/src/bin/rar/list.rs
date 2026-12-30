@@ -34,7 +34,7 @@ where
     if !misc.auto_volumes {
         let opened = ctx.open(
             std::path::Path::new(&args.archive),
-            args.password.password.as_deref(),
+            args.password.read_password(),
             archive_ops::OpenPurpose::ListQuick,
         )?;
         let mut rar = opened.reader;
@@ -61,7 +61,7 @@ where
         let name = path.to_string_lossy().into_owned();
         let opened = ctx.open(
             &path,
-            args.password.password.as_deref(),
+            args.password.read_password(),
             archive_ops::OpenPurpose::ListQuick,
         )?;
         let mut rar = opened.reader;
@@ -292,7 +292,7 @@ pub(crate) fn cmd_test(
     let opened = ctx
         .open(
             &source,
-            args.password.password.as_deref(),
+            args.password.read_password(),
             archive_ops::OpenPurpose::Read,
         )
         .map_err(|e| e.context("open"))?;
@@ -433,7 +433,7 @@ fn write_list_logs(
 pub(crate) fn cmd_info(args: &ArchiveArgs, ctx: &mut CliContext) -> CliResult<()> {
     let opened = ctx.open(
         std::path::Path::new(&args.archive),
-        args.password.password.as_deref(),
+        args.password.read_password(),
         archive_ops::OpenPurpose::ListQuick,
     )?;
     let rar = opened.reader;

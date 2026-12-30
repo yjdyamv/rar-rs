@@ -27,6 +27,28 @@ pub struct PasswordArgs {
     pub password: Option<rar_rs::Password>,
 }
 
+/// A string that cannot come from argv (NUL), used to make an explicit `-p-`
+/// behave like a wrong password on read commands: WinRAR reports
+/// `Incorrect password` exit 11 for `-p-` against encrypted data, while an
+/// absent `-p` is the "password required" exit 12.
+const EXPLICIT_CLEARED_PASSWORD: &str = "\0";
+
+impl PasswordArgs {
+    /// Password to hand to read/list/test/print operations. An explicit `-p-`
+    /// (empty password) becomes an impossible wrong password so encrypted
+    /// archives answer exit 11 like WinRAR, while unencrypted ones ignore it.
+    #[allow(dead_code)] // each binary uses this on its read commands
+    pub fn read_password(&self) -> Option<&str> {
+        self.password.as_deref().map(|password| {
+            if password.is_empty() {
+                EXPLICIT_CLEARED_PASSWORD
+            } else {
+                password
+            }
+        })
+    }
+}
+
 /// Parse a password into the zeroizing library type so the parsed copy is
 /// wiped when the command finishes.
 fn parse_password(value: &str) -> Result<rar_rs::Password, String> {

@@ -1176,6 +1176,127 @@ fn recovery_commands_without_a_volume_set_or_revs_are_noops() {
     assert!(out.status.success(), "{out:?}");
 }
 
+/// Unwritable archive destination is WinRAR's create error (exit 9) with a
+/// `Cannot create <path>` diagnostic, not a generic I/O failure.
+#[test]
+fn missing_output_directory_is_a_create_error() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f.txt"), b"x").unwrap();
+    let out = run(&["a", "-idq", "missingdir/out.rar", "f.txt"], dir.path());
+    assert_eq!(out.status.code(), Some(9), "{out:?}");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("Cannot create missingdir/out.rar"), "{text}");
+}
+
+/// Explicit `-p-` on encrypted data is WinRAR's wrong-password error (exit 11
+/// plus `Incorrect password for ...`), unlike an absent `-p` (exit 12).
+#[test]
+fn explicit_p_minus_on_encrypted_is_wrong_password() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("f.txt"), b"secret").unwrap();
+    for args in [
+        vec!["a", "-idq", "-psecret", "enc.rar", "f.txt"],
+        vec!["a", "-idq", "-hpsecret", "-psecret", "hdr.rar", "f.txt"],
+        vec!["a", "-idq", "plain.rar", "f.txt"],
+    ] {
+        let out = run(&args, dir.path());
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+    let enc = dir.path().join("enc.rar");
+    let hdr = dir.path().join("hdr.rar");
+    let plain = dir.path().join("plain.rar");
+    for (binary_index, binary) in [RAR_CLI, UNRAR_CLI].into_iter().enumerate() {
+        let checks: Vec<(Vec<String>, &str)> = vec![
+            (
+                vec![
+                    "x".into(),
+                    "-idq".into(),
+                    "-p-".into(),
+                    enc.display().to_string(),
+                ],
+                "f.txt",
+            ),
+            (
+                vec![
+                    "t".into(),
+                    "-idq".into(),
+                    "-p-".into(),
+                    enc.display().to_string(),
+                ],
+                "f.txt",
+            ),
+            (
+                vec![
+                    "p".into(),
+                    "-idq".into(),
+                    "-p-".into(),
+                    enc.display().to_string(),
+                    "f.txt".into(),
+                ],
+                "f.txt",
+            ),
+            (
+                vec![
+                    "l".into(),
+                    "-idq".into(),
+                    "-p-".into(),
+                    hdr.display().to_string(),
+                ],
+                "hdr.rar",
+            ),
+            (
+                vec![
+                    "x".into(),
+                    "-idq".into(),
+                    "-p-".into(),
+                    hdr.display().to_string(),
+                ],
+                "hdr.rar",
+            ),
+            (
+                vec![
+                    "t".into(),
+                    "-idq".into(),
+                    "-p-".into(),
+                    hdr.display().to_string(),
+                ],
+                "hdr.rar",
+            ),
+        ];
+        for (case_index, (args, expected_name)) in checks.into_iter().enumerate() {
+            let cwd = dir
+                .path()
+                .join(format!("pminus-{binary_index}-{case_index}"));
+            std::fs::create_dir_all(&cwd).unwrap();
+            let out = std::process::Command::new(binary)
+                .args(&args)
+                .current_dir(&cwd)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(11), "{binary} {args:?}: {out:?}");
+            let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+            assert!(
+                stderr.contains("Incorrect password for ") && stderr.contains(expected_name),
+                "{binary} {args:?}: {stderr}"
+            );
+        }
+        let cwd = dir.path().join(format!("pminus-plain-{binary_index}"));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let out = std::process::Command::new(binary)
+            .args(["x", "-idq", "-p-"])
+            .arg(&plain)
+            .current_dir(&cwd)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{binary} plain -p-: {out:?}");
+        assert_eq!(std::fs::read(cwd.join("f.txt")).unwrap(), b"secret");
+    }
+}
+
 /// A missing `-z<file>` comment source is WinRAR's open error (exit 6), not a
 /// generic fatal error, while a create that already wrote the archive still
 /// leaves it in place.

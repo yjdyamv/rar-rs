@@ -61,12 +61,26 @@ impl CliContext {
         password: Option<&str>,
         purpose: OpenPurpose,
     ) -> crate::cli::error::CliResult<OpenedArchive> {
-        let mut opened = crate::cli::archive_ops::open_archive(&OpenRequest {
+        let mut opened = match crate::cli::archive_ops::open_archive(&OpenRequest {
             path,
             password,
             cancel: Some(&self.cancel),
             purpose,
-        })?;
+        }) {
+            Ok(opened) => opened,
+            Err(error) if error.exit_code() == crate::cli::error::EXIT_WRONG_PASSWORD => {
+                if !crate::cli::output::silent() {
+                    crate::cli::conout::print_stderr(format_args!(
+                        "Incorrect password for {}\r\n",
+                        path.display()
+                    ));
+                }
+                return Err(crate::cli::error::CliError::silent(
+                    crate::cli::error::EXIT_WRONG_PASSWORD,
+                ));
+            }
+            Err(error) => return Err(error),
+        };
         self.diagnostics.absorb(opened.diagnostics);
         opened.diagnostics = self.diagnostics;
         Ok(opened)
@@ -96,9 +110,15 @@ impl CliContext {
         &self,
         path: impl AsRef<std::path::Path>,
         options: WriterOptions,
-    ) -> rar_rs::RarResult<ArchiveWriter> {
+    ) -> crate::cli::error::CliResult<ArchiveWriter> {
+        let path = path.as_ref();
         let options = options.with_cancel(self.cancel.clone());
-        ArchiveWriter::create_with(path, options)
+        ArchiveWriter::create_with(path, options).map_err(|error| {
+            crate::cli::error::CliError::with_fixed_code(
+                format!("Cannot create {}: {error}", path.display()),
+                crate::cli::error::EXIT_CREATE,
+            )
+        })
     }
 
     /// Append to an archive with the context's cancellation token attached.
