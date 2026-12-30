@@ -246,6 +246,7 @@ impl RarArchive {
     /// the official `rar` CLI drops the record unless `-rr` is repeated).
     pub(crate) fn carry_multivolume_recovery(&mut self, force_rr: Option<u8>) -> RarResult<()> {
         self.recovery_percent = match force_rr {
+            Some(0) => None,
             Some(percent) => Some(percent),
             None => self.volume_recovery_percent()?,
         };
@@ -471,7 +472,15 @@ impl RarArchive {
     /// locked. Runs before any destructive step of [`crate::archive::EditPlan::delete`] so the
     /// erase-everything path is covered too.
     pub(crate) fn main_header_is_locked(&mut self) -> RarResult<bool> {
-        let mut reader = File::open(&self.path)?;
+        // A volume set may be addressed by its (missing) base name or a
+        // later part; the main header lives in the first discovered volume.
+        let header_path = self
+            .volume_paths
+            .first()
+            .filter(|path| path.exists())
+            .cloned()
+            .unwrap_or_else(|| self.path.clone());
+        let mut reader = File::open(&header_path)?;
         self.clear_archive_encryption();
         let main = crate::format::rar5::read::open::read_main_header(self, &mut reader)?;
         Ok(main.parsed.flags & ARCHIVE_FLAG_LOCKED != 0)

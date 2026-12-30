@@ -395,6 +395,13 @@ pub(crate) struct FilesArgs {
     pub(crate) archive: String,
     #[arg(value_name = "FILES")]
     pub(crate) files: Vec<String>,
+    /// Overwrite mode for existing archive members (like `-o+` / `-o-`)
+    #[arg(
+        long = "overwrite",
+        value_name = "MODE",
+        value_parser = ["always", "never", "ask"]
+    )]
+    pub(crate) overwrite: Option<String>,
     /// Compression level 0-5
     #[arg(
         short = 'm',
@@ -477,7 +484,8 @@ pub(crate) struct RenameArgs {
     pub(crate) password: password::PasswordArgs,
     #[arg(value_name = "ARCHIVE")]
     pub(crate) archive: String,
-    #[arg(value_name = "OLD", required = true, num_args = 2..)]
+    /// Old/new pairs; a trailing unpaired name is ignored like WinRAR.
+    #[arg(value_name = "OLD")]
     pub(crate) pairs: Vec<String>,
 }
 
@@ -489,9 +497,9 @@ pub(crate) struct RecoveryArgs {
     #[arg(value_name = "ARCHIVE")]
     pub(crate) archive: String,
     /// Recovery percent as a trailing argument (`20` or `20%`); WinRAR's `rr`
-    /// ignores it, we honor it.
-    #[arg(value_name = "PERCENT", value_parser = parse_recovery_percent)]
-    pub(crate) percent: Option<u8>,
+    /// ignores it, we honor it (and ignore a malformed trailing token).
+    #[arg(value_name = "PERCENT")]
+    pub(crate) percent: Option<String>,
     /// Recovery record percentage (WinRAR's `-rr<N>%`)
     #[arg(
         long = "recovery-percent",
@@ -775,15 +783,13 @@ pub(crate) struct CreateArgs {
     pub(crate) archive: String,
     #[arg(value_name = "FILES")]
     pub(crate) files: Vec<String>,
-}
-
-/// `rr`'s trailing strength argument: `N` or `N%`, both a percentage (our own
-/// extension — WinRAR's `rr` ignores the argument entirely).
-fn parse_recovery_percent(s: &str) -> Result<u8, String> {
-    let digits = s.strip_suffix('%').unwrap_or(s);
-    digits
-        .parse::<u8>()
-        .map_err(|_| format!("invalid recovery percent: {s}"))
+    /// Overwrite mode for existing archive members (like `-o+` / `-o-`)
+    #[arg(
+        long = "overwrite",
+        value_name = "MODE",
+        value_parser = ["always", "never", "ask"]
+    )]
+    pub(crate) overwrite: Option<String>,
 }
 
 /// Recovery volumes parameter: an exact count or a percentage.
@@ -804,6 +810,18 @@ fn parse_recovery_volumes(s: &str) -> Result<RecoveryVolumes, String> {
         .parse::<u32>()
         .map_err(|_| format!("invalid recovery volume count: {s}"))?;
     Ok(RecoveryVolumes::Count(count))
+}
+
+/// Resolve an extensionless archive argument the way WinRAR does: when it is
+/// not an existing regular file (a directory or a missing name), address
+/// `<arg>.rar`; an existing extensionless file stays literal.
+pub(crate) fn resolve_archive_path(arg: &str) -> String {
+    let path = std::path::Path::new(arg);
+    if path.extension().is_none() && !path.is_file() {
+        format!("{arg}.rar")
+    } else {
+        arg.to_string()
+    }
 }
 
 pub(crate) fn parse_size(s: &str) -> Result<u64, String> {
@@ -981,6 +999,7 @@ pub(crate) fn as_files_args(args: &CreateArgs) -> FilesArgs {
         password: args.password.clone(),
         archive: args.archive.clone(),
         files: args.files.clone(),
+        overwrite: args.overwrite.clone(),
         level: args.level,
         solid: args.solid,
         no_solid: args.no_solid,
@@ -1023,6 +1042,7 @@ pub(crate) fn as_create_args(args: &FilesArgs) -> CreateArgs {
         test_after: args.test_after,
         archive: args.archive.clone(),
         files: args.files.clone(),
+        overwrite: args.overwrite.clone(),
         volume_sizes: Vec::new(),
         no_volumes: false,
         old_numbering: false,

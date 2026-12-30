@@ -64,6 +64,8 @@ impl OpenPurpose {
 /// Open an archive according to the purpose's strict/salvage policy.
 pub fn open_archive(request: &OpenRequest<'_>) -> CliResult<OpenedArchive> {
     let path = request.path;
+    let classify_non_rar_extension =
+        matches!(request.purpose, OpenPurpose::Read | OpenPurpose::Print);
     let strict = open_with_strategy(request, request.purpose.strategy());
     let (reader, missing_volume) = match strict {
         Ok(reader) => (reader, None),
@@ -74,15 +76,29 @@ pub fn open_archive(request: &OpenRequest<'_>) -> CliResult<OpenedArchive> {
                     return Err(super::cannot_modify_volume());
                 }
                 OpenPurpose::Read if missing_volume_error => {
-                    return Err(super::bad_archive_error(path, strict));
+                    return Err(super::bad_archive_error(
+                        path,
+                        strict,
+                        classify_non_rar_extension,
+                    ));
                 }
                 OpenPurpose::ListQuick => match open_salvage(request) {
                     Ok(reader) => (reader, None),
-                    Err(_) => return Err(strict),
+                    Err(_) => {
+                        return Err(super::bad_archive_error(
+                            path,
+                            strict,
+                            classify_non_rar_extension,
+                        ));
+                    }
                 },
                 OpenPurpose::Print => {
                     if !request.purpose.salvage_on_missing_volume() {
-                        return Err(super::bad_archive_error(path, strict));
+                        return Err(super::bad_archive_error(
+                            path,
+                            strict,
+                            classify_non_rar_extension,
+                        ));
                     }
                     match open_salvage(request) {
                         Ok(reader) => {
@@ -93,12 +109,24 @@ pub fn open_archive(request: &OpenRequest<'_>) -> CliResult<OpenedArchive> {
                             };
                             (reader, missing)
                         }
-                        Err(_) => return Err(super::bad_archive_error(path, strict)),
+                        Err(_) => {
+                            return Err(super::bad_archive_error(
+                                path,
+                                strict,
+                                classify_non_rar_extension,
+                            ));
+                        }
                     }
                 }
                 OpenPurpose::Read | OpenPurpose::CreateSource => match open_salvage(request) {
                     Ok(reader) => (reader, None),
-                    Err(_) => return Err(super::bad_archive_error(path, strict)),
+                    Err(_) => {
+                        return Err(super::bad_archive_error(
+                            path,
+                            strict,
+                            classify_non_rar_extension,
+                        ));
+                    }
                 },
             }
         }

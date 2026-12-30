@@ -159,6 +159,18 @@ impl ArchiveReader {
         Self::open_with(path, OpenOptions::default())
     }
 
+    /// Whether the archive is locked (`rar k`), including a RAR4/RAR5 volume
+    /// set whose first volume carries the lock flag.
+    pub fn is_locked(&mut self) -> RarResult<bool> {
+        if self.archive.is_rar15_to40() {
+            return crate::archive::edit::rar4::archive_is_locked(&self.archive);
+        }
+        if self.archive.is_rar13() {
+            return Ok(false);
+        }
+        self.archive.main_header_is_locked()
+    }
+
     /// Open an archive using explicit password and catalog scan options.
     pub fn open_with(path: impl AsRef<Path>, options: OpenOptions) -> RarResult<Self> {
         let OpenOptions {

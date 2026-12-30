@@ -55,7 +55,10 @@ impl RarArchive {
         // Cursor into the sorted, disjoint affected-chain ranges: advance it
         // as each chain closes.
         let mut chain_cursor = 0usize;
-        let mut rr_percent = force_rr;
+        // Some(0) is an explicit removal: do not carry an existing RR block
+        // over and do not rebuild one.
+        let explicit_rr = force_rr;
+        let mut rr_percent = force_rr.filter(|p| *p > 0);
         // Service blocks flagged as dependent on the previous block (e.g.
         // NTFS streams/ACLs) belong to their file: drop them when that file
         // was deleted.
@@ -188,8 +191,12 @@ impl RarArchive {
                 }
                 BLOCK_TYPE_SERVICE_HEADER => {
                     let name = parse_service_block_name(&meta.raw.header_data)?;
-                    if name.as_deref() == Some("RR") && rr_percent.is_none() {
-                        rr_percent = parse_service_recovery_percent(&meta.raw.header_data);
+                    if name.as_deref() == Some("RR")
+                        && explicit_rr.is_none()
+                        && rr_percent.is_none()
+                    {
+                        rr_percent = parse_service_recovery_percent(&meta.raw.header_data)
+                            .filter(|p| *p > 0);
                     }
                     let drops = name.as_deref() == Some("QO")
                         || name.as_deref() == Some("RR")
@@ -219,7 +226,7 @@ impl RarArchive {
             ops,
             encrypt_header,
             main_meta,
-            rr_percent: rr_percent.filter(|p| *p <= 100),
+            rr_percent: rr_percent.filter(|p| *p > 0),
             comment: comment.map(|c| c.to_vec()),
         })
     }

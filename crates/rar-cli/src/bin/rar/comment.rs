@@ -39,20 +39,24 @@ pub(crate) fn cmd_comment_set(
             .map_err(|e| format!("stdin: {e}"))?;
     }
     let comment = crate::charset::comment_input(comment);
-    let mut editor = open_editor_or(
-        &args.archive,
+    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let Some(mut editor) = crate::edit::open_editor_or_optional(
+        &resolved_archive,
         args.password.password.as_deref(),
         crate::error::EXIT_NO_FILES,
         ctx,
-    )?;
+    )?
+    else {
+        return Ok(());
+    };
     let remove = comment.is_empty();
     editor
         .apply(rar_rs::EditPlan::new().set_comment(comment))
         .map_err(|e| CliError::from(e).context("comment"))?;
     if remove {
-        info!("Comment removed from {archive}", archive = args.archive);
+        info!("Comment removed from {archive}", archive = resolved_archive);
     } else {
-        info!("Comment added to {archive}", archive = args.archive);
+        info!("Comment added to {archive}", archive = resolved_archive);
     }
     Ok(())
 }
@@ -107,6 +111,7 @@ pub(crate) fn cmd_file_comment_set(
 
 /// Write the archive comment to stdout or a file (like `rar cw`).
 pub(crate) fn cmd_comment_write(args: &CommentWriteArgs, ctx: &mut CliContext) -> CliResult<()> {
+    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
     let mut options = rar_rs::OpenOptions::new();
     if let Some(pw) = &args.password.password {
         options = options.password(pw);
@@ -114,7 +119,7 @@ pub(crate) fn cmd_comment_write(args: &CommentWriteArgs, ctx: &mut CliContext) -
     if let Some(token) = ctx.cancel() {
         options = options.with_cancel(token.clone());
     }
-    let mut rar = match rar_rs::ArchiveReader::open_with(&args.archive, options) {
+    let mut rar = match rar_rs::ArchiveReader::open_with(&resolved_archive, options) {
         Ok(rar) => rar,
         // A set with a missing part still carries its comment in the volumes
         // that are present, and WinRAR prints it (`cw` never decodes a
@@ -127,7 +132,7 @@ pub(crate) fn cmd_comment_write(args: &CommentWriteArgs, ctx: &mut CliContext) -
             if let Some(token) = ctx.cancel() {
                 salvage = salvage.with_cancel(token.clone());
             }
-            rar_rs::ArchiveReader::open_salvage_with(&args.archive, salvage)
+            rar_rs::ArchiveReader::open_salvage_with(&resolved_archive, salvage)
                 .map_err(|error| CliError::from_rar(error, crate::error::FailureSite::OpenRead))?
         }
         Err(error) => {

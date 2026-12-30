@@ -2630,6 +2630,19 @@ fn missing_archive_edit_commands_use_winrar_exit_codes() {
     assert_eq!(code(&["ch", "-idq", "gone.rar"]), Some(10), "ch");
     assert_eq!(code(&["c", "-idq", "gone.rar"]), Some(10), "c");
     assert_eq!(code(&["cw", "-idq", "gone.rar"]), Some(10), "cw");
+    assert_eq!(code(&["k", "-idq", "gone.rar"]), Some(10), "k");
+    assert_eq!(code(&["r", "-idq", "gone.rar"]), Some(10), "r");
+    assert_eq!(code(&["rc", "-idq", "gone.rar"]), Some(10), "rc");
+    assert_eq!(code(&["rv", "-idq", "gone.rar"]), Some(10), "rv");
+
+    let out = std::process::Command::new(RAR_CLI)
+        .args(["rn", "-idq", "gone.rar", "a", "b"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(10), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Cannot open gone.rar"), "{stderr}");
 }
 
 #[test]

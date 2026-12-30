@@ -118,6 +118,7 @@ pub fn volume_is_rar5(path: &Path) -> bool {
 fn bad_archive_error(
     path: &Path,
     error: crate::cli::error::CliError,
+    classify_non_rar_extension: bool,
 ) -> crate::cli::error::CliError {
     // A member whose data needs a volume that is not there is not a bad
     // archive: official tools name the absent part, the member it breaks, and
@@ -144,9 +145,25 @@ fn bad_archive_error(
         return crate::cli::error::CliError::silent(crate::cli::error::EXIT_OPEN);
     }
     if error.exit_code() == crate::cli::error::EXIT_BAD_ARCHIVE {
+        // Read/test/print commands in 7.30 treat only an existing `.rar` path
+        // as a corrupt RAR (exit 13, `Bad archive`); any other extension
+        // (or extensionless file) that is not an archive is WinRAR's "is not
+        // RAR archive" / no-files outcome (exit 10). Edit/create commands
+        // keep the 13 `Bad archive` classification for every suffix.
+        let rar_extension = !classify_non_rar_extension
+            || path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rar"));
+        if rar_extension {
+            return crate::cli::error::CliError::with_code(
+                format!("Bad archive {}", path.display()),
+                crate::cli::error::EXIT_BAD_ARCHIVE,
+            );
+        }
         return crate::cli::error::CliError::with_code(
-            format!("Bad archive {}", path.display()),
-            crate::cli::error::EXIT_BAD_ARCHIVE,
+            format!("{} is not RAR archive", path.display()),
+            crate::cli::error::EXIT_NO_FILES,
         );
     }
     error
@@ -269,7 +286,12 @@ where
                 // already reported ("No files to extract") by the op; a
                 // member-mask no-match has a real message and prints here.
                 if !e.message().is_empty() && !crate::cli::output::silent() {
-                    eprintln!("ERROR: {e}");
+                    if e.message().ends_with(" is not RAR archive") {
+                        crate::info!("{}", e.message());
+                        crate::info!("No files to extract");
+                    } else {
+                        eprintln!("ERROR: {e}");
+                    }
                 }
             }
             Err(e) => {
@@ -331,9 +353,16 @@ where
     }
     for archive in &archives {
         if let Err(e) = op(archive) {
-            if e.exit_code() == crate::cli::error::EXIT_BAD_ARCHIVE {
+            let bad = e.exit_code() == crate::cli::error::EXIT_BAD_ARCHIVE;
+            let not_rar = e.exit_code() == crate::cli::error::EXIT_NO_FILES
+                && e.message().ends_with(" is not RAR archive");
+            if bad || not_rar {
                 if !e.message().is_empty() && !crate::cli::output::silent() {
-                    eprintln!("ERROR: {e}");
+                    if let Some(path) = e.message().strip_prefix("Bad archive ") {
+                        crate::info!("{path} is not RAR archive");
+                    } else {
+                        crate::info!("{}", e.message());
+                    }
                 }
             } else {
                 return Err(e);

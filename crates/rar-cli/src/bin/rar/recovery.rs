@@ -1,8 +1,6 @@
 //! Lock, recovery records, recovery volumes, repair and rebuild.
 
 use crate::args::{ArchiveArgs, RecoveryArgs, RecoveryVolumesArgs};
-use crate::edit::open_editor;
-use crate::edit::open_editor_or;
 use crate::error;
 use crate::error::CliError;
 use crate::error::CliResult;
@@ -12,12 +10,28 @@ use rar_cli::info;
 
 /// Lock the archive (like `rar k`).
 pub(crate) fn cmd_lock(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {
-    let mut editor = open_editor(&args.archive, args.password.password.as_deref(), ctx)
-        .map_err(|e| e.context("open"))?;
+    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let Some(mut editor) = crate::edit::open_editor_or_optional(
+        &resolved_archive,
+        args.password.password.as_deref(),
+        error::EXIT_NO_FILES,
+        ctx,
+    )?
+    else {
+        return Ok(());
+    };
+    // Official `rar k` on an already-locked archive fails with exit 4
+    // (`Locked archive`); the library call itself stays idempotent.
+    if editor
+        .is_locked()
+        .map_err(|e| CliError::from(e).context("lock"))?
+    {
+        return Err(CliError::with_code("Locked archive", error::EXIT_LOCKED));
+    }
     editor
         .lock()
         .map_err(|e| CliError::from(e).context("lock"))?;
-    info!("Locked {archive}", archive = args.archive);
+    info!("Locked {archive}", archive = resolved_archive);
     Ok(())
 }
 
@@ -29,57 +43,62 @@ pub(crate) fn cmd_lock(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {
 /// 3% default but honor an explicit strength: the same forms as `a` (`-rr<N>`,
 /// `-rr<N>%`, bare `-rr`) plus a trailing percent, which is our own extension.
 pub(crate) fn cmd_rr(args: &RecoveryArgs, ctx: &CliContext) -> CliResult<()> {
-    let path = std::path::Path::new(&args.archive);
-    let strength = match (
-        args.recovery_sectors,
-        args.recovery_percent.or(args.percent),
-    ) {
-        (Some(_), Some(_)) => {
-            return Err(
-                "give the recovery strength once: -rr<N>, -rr<N>% or a trailing percent".into(),
-            );
+    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let path = std::path::Path::new(&resolved_archive);
+    // Our trailing-strength extension: `20` or `20%`. WinRAR treats an
+    // unrecognized trailing token as ignored, so a malformed one falls back
+    // to the default instead of failing the command.
+    let trailing = args
+        .percent
+        .as_deref()
+        .and_then(|spec| spec.strip_suffix('%').unwrap_or(spec).parse::<u8>().ok());
+    let rar4 = crate::list::is_rar4_file(path);
+    // Conflicting strength spellings prefer the percent form, like `a`.
+    let (label, plan) = if rar4 {
+        if let Some(count) = args.recovery_sectors {
+            (
+                format!("{count} parity sectors"),
+                rar_rs::EditPlan::new().set_recovery_sectors(count),
+            )
+        } else {
+            let percent = args.recovery_percent.or(trailing).unwrap_or(3);
+            (
+                format!("{percent}%"),
+                rar_rs::EditPlan::new().set_recovery(percent),
+            )
         }
-        // A bare `-rr<N>` is the legacy RAR4 record's parity-sector count; the
-        // formats sized by percent only (RAR5) read the same number as that
-        // percent, exactly like `a` (and WinRAR).
-        (Some(count), None) if crate::list::is_rar4_file(path) => (count, None),
-        (Some(percent), None) => {
-            let percent = u8::try_from(percent)
-                .ok()
-                .filter(|value| *value <= 100)
-                .ok_or_else(|| {
-                    error::CliError::from(format!("invalid recovery percent: -rr{percent}"))
-                })?;
-            (0, Some(percent))
-        }
-        (None, Some(percent)) => (0, Some(percent)),
-        // WinRAR's default strength.
-        (None, None) => (0, Some(3)),
-    };
-    let (label, plan) = match strength {
-        (count, None) => (
-            format!("{count} parity sectors"),
-            rar_rs::EditPlan::new().set_recovery_sectors(count),
-        ),
-        (_, Some(percent)) => (
+    } else {
+        let percent = if let Some(percent) = args.recovery_percent {
+            percent
+        } else if let Some(sectors) = args.recovery_sectors {
+            u8::try_from(sectors).map_err(|_| {
+                error::CliError::from(format!("invalid recovery percent: -rr{sectors}"))
+            })?
+        } else {
+            trailing.unwrap_or(3)
+        };
+        (
             format!("{percent}%"),
             rar_rs::EditPlan::new().set_recovery(percent),
-        ),
+        )
     };
     // A set with a missing part cannot be repacked, and official answers 10
     // (`Cannot open <name>`) rather than the generic 2.
-    let mut editor = open_editor_or(
-        &args.archive,
+    let Some(mut editor) = crate::edit::open_editor_or_optional(
+        &resolved_archive,
         args.password.password.as_deref(),
         crate::error::EXIT_NO_FILES,
         ctx,
-    )?;
+    )?
+    else {
+        return Ok(());
+    };
     editor
         .apply(plan)
         .map_err(|e| CliError::from(e).context("rr"))?;
     info!(
         "Recovery record {label} added to {archive}",
-        archive = args.archive
+        archive = resolved_archive
     );
     Ok(())
 }
@@ -91,7 +110,14 @@ pub(crate) fn cmd_rr(args: &RecoveryArgs, ctx: &CliContext) -> CliResult<()> {
 /// matching WinRAR. Only the raw volume bytes are read, so encrypted
 /// sets need no password.
 pub(crate) fn cmd_recovery_volumes(args: &RecoveryVolumesArgs) -> CliResult<()> {
-    let first = std::path::Path::new(&args.archive);
+    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let first = std::path::Path::new(&resolved_archive);
+    if !first.exists() {
+        if !output::silent() {
+            eprintln!("Cannot open {}", first.display());
+        }
+        return Err(error::CliError::silent(error::EXIT_NO_FILES));
+    }
     let volumes = rar_rs::discover_volumes(first);
     let nd = volumes.len();
     if nd <= 1 {
@@ -140,7 +166,14 @@ fn repair_failure(error: rar_rs::RarError) -> error::CliError {
 /// that still decode, like WinRAR. Writes `fixed.<name>` when damage was
 /// repaired and `rebuilt.<name>` when there was no record to repair with.
 pub(crate) fn cmd_repair(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {
-    let archive_path = &args.archive;
+    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let archive_path = &resolved_archive;
+    if !std::path::Path::new(archive_path).exists() {
+        if !output::silent() {
+            eprintln!("Cannot open {archive_path}");
+        }
+        return Err(error::CliError::silent(error::EXIT_NO_FILES));
+    }
     let name = std::path::Path::new(archive_path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -184,6 +217,14 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> 
                 Some("Data recovery record not found"),
                 ctx,
             );
+        }
+        Err(other) if other.to_string().contains("not a RAR archive") => {
+            if !output::silent() {
+                eprintln!("Unexpected end of archive");
+                eprintln!("Corrupt header is found");
+                eprintln!("No files found");
+            }
+            return Err(error::CliError::silent(error::EXIT_NO_FILES));
         }
         Err(other) => return Err(repair_failure(other)),
     };
@@ -320,7 +361,14 @@ fn reconstruct(
 
 /// Rebuild missing volumes from the `.rev` recovery volumes (like `rar rc`).
 pub(crate) fn cmd_rebuild_volumes(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {
-    let first = &args.archive;
+    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let first = &resolved_archive;
+    if !std::path::Path::new(first).exists() {
+        if !output::silent() {
+            eprintln!("Cannot open {first}");
+        }
+        return Err(error::CliError::silent(error::EXIT_NO_FILES));
+    }
     let mut options = rar_rs::RecoveryOptions::new();
     if let Some(token) = ctx.cancel() {
         options = options.with_cancel(token.clone());

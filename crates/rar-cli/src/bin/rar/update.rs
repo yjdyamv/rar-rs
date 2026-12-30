@@ -44,7 +44,8 @@ fn cmd_update_freshen(
     misc: &parse::MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
-    let archive_path = std::path::Path::new(&args.archive);
+    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let archive_path = std::path::Path::new(&resolved_archive);
     let password = &args.password.password;
     // `rar u set.rar …` names the set by its base while the volumes on disk
     // are `set.part1.rar` …; accept that spelling like the create path does.
@@ -146,7 +147,13 @@ fn cmd_update_freshen(
             archive_ops::OpenPurpose::CreateSource,
         )
         .map_err(|error| error.context("open"))?;
-    let archive = opened.reader;
+    let mut archive = opened.reader;
+    if archive
+        .is_locked()
+        .map_err(|error| CliError::from(error).context("open"))?
+    {
+        return Err(CliError::from(rar_rs::RarError::ArchiveLocked).context("update"));
+    }
     // Official refuses to rewrite an archive whose header checksum failed:
     // the damage report first, then the "use Repair" advisory (exit 3).
     archive_ops::refuse_damaged(&archive)?;
@@ -164,6 +171,11 @@ fn cmd_update_freshen(
             .as_secs();
         let source_mtime = u32::try_from(source_mtime).unwrap_or(u32::MAX);
         if let Some(entry) = archive.entries_named(&item.name).next() {
+            // `-o-` never replaces an existing member (new members are still
+            // added by `u`; `f` ignores them as usual).
+            if args.overwrite.as_deref() == Some("never") {
+                continue;
+            }
             // Legacy headers store local wall-clock time; the source's Unix
             // instant must be compared in that same civil space (RAR5 stores
             // an instant directly).

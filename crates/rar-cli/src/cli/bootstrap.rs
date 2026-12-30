@@ -36,7 +36,20 @@ where
     G: Fn(&str) -> String,
     H: FnOnce(Vec<String>) -> Vec<String>,
 {
-    let cli_args: Vec<String> = raw.iter().skip(1).flat_map(|a| normalize_arg(a)).collect();
+    // Keep switches literal after `--`: e.g. `a arc.rar -- -weird` must
+    // archive the file `-weird`, not normalize it as `-w<work-dir>`.
+    let mut cli_args = Vec::new();
+    let mut literal = false;
+    for arg in raw.iter().skip(1) {
+        if literal {
+            cli_args.push(arg.clone());
+        } else if arg == "--" {
+            literal = true;
+            cli_args.push(arg.clone());
+        } else {
+            cli_args.extend(normalize_arg(arg));
+        }
+    }
     let value_options = parse::value_options(surface);
     let command = parse::command_name(&cli_args, &value_options);
     let no_config = cli_args.iter().any(|a| a == "--no-config");

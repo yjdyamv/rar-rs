@@ -726,3 +726,257 @@ fn cli_print_streams_the_prefix_of_a_header_encrypted_member() {
         "stderr must name the member: {stderr}"
     );
 }
+
+/// `rn` accepts an archive with no complete old/new pair (or an odd trailing
+/// token) like WinRAR: the archive is still opened, a trailing unpaired name
+/// is ignored, and valid pairs still apply.
+#[test]
+fn cli_rename_ignores_trailing_unpaired_names() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
+    let archive = dir.path().join("rn.rar");
+    assert!(
+        run(
+            dir.path(),
+            &["a", "-idq", archive.to_str().unwrap(), "a.txt"]
+        )
+        .status
+        .success()
+    );
+
+    for args in [
+        vec!["rn", "-idq", archive.to_str().unwrap()],
+        vec!["rn", "-idq", archive.to_str().unwrap(), "a.txt"],
+    ] {
+        let out = run(dir.path(), &args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+
+    let out = run(
+        dir.path(),
+        &[
+            "rn",
+            "-idq",
+            archive.to_str().unwrap(),
+            "a.txt",
+            "renamed.txt",
+            "trailing",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+    let names: Vec<String> = rar
+        .entries()
+        .map(|entry| entry.name().to_string())
+        .collect();
+    assert_eq!(names, ["renamed.txt"]);
+}
+
+/// `ch -rr0` removes an existing recovery record and `-rr101` writes an
+/// above-100% record, matching official RAR5 behavior for both spellings;
+/// the record-removal path works for RAR4 too.
+#[test]
+fn cli_change_recovery_zero_removes_and_above_hundred_writes() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.bin"), vec![0x5au8; 5000]).unwrap();
+    for format in ["-ma5", "-ma4"] {
+        let archive = dir.path().join(format!("rec{}.rar", &format[3..]));
+        assert!(
+            run(
+                dir.path(),
+                &[
+                    "a",
+                    "-idq",
+                    "-m0",
+                    format,
+                    "-rr5%",
+                    archive.to_str().unwrap(),
+                    "a.bin",
+                ]
+            )
+            .status
+            .success()
+        );
+        let mut rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+        assert!(
+            rar.recovery_record().unwrap().is_some(),
+            "{format}: fixture must carry a record"
+        );
+
+        let out = run(
+            dir.path(),
+            &["ch", "-idq", "-rr0", archive.to_str().unwrap()],
+        );
+        assert_eq!(out.status.code(), Some(0), "{format}: ch -rr0: {out:?}");
+        let mut rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+        assert!(
+            rar.recovery_record().unwrap().is_none(),
+            "{format}: ch -rr0 must remove the record"
+        );
+        let tested = run(dir.path(), &["t", "-idq", archive.to_str().unwrap()]);
+        assert!(
+            tested.status.success(),
+            "{format}: t after removal: {tested:?}"
+        );
+
+        let out = run(
+            dir.path(),
+            &["ch", "-idq", "-rr101", archive.to_str().unwrap()],
+        );
+        assert_eq!(out.status.code(), Some(0), "{format}: ch -rr101: {out:?}");
+        let mut rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+        assert!(
+            rar.recovery_record().unwrap().is_some(),
+            "{format}: ch -rr101 must write a record"
+        );
+        let tested = run(dir.path(), &["t", "-idq", archive.to_str().unwrap()]);
+        assert!(
+            tested.status.success(),
+            "{format}: t after -rr101: {tested:?}"
+        );
+    }
+}
+
+/// Non-RAR files are a no-op (exit 0, `ERROR: Bad archive`) for the edit
+/// commands `ch`/`rn`/`k`/`rr`/`c`, while `d` reports exit 13 and leaves the
+/// file alone.
+#[test]
+fn cli_non_archive_edit_commands_match_winrar() {
+    let dir = make_temp_dir();
+    let original = b"not an archive\n";
+    for (index, args) in [
+        vec!["ch", "-idq", "bad.rar"],
+        vec!["rn", "-idq", "bad.rar", "a", "b"],
+        vec!["k", "-idq", "bad.rar"],
+        vec!["rr", "-idq", "bad.rar"],
+        vec!["c", "-idq", "bad.rar"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("bad{index}.rar");
+        let path = dir.path().join(&name);
+        std::fs::write(&path, original).unwrap();
+        let mut command: Vec<String> = args
+            .iter()
+            .map(|arg| {
+                if *arg == "bad.rar" {
+                    name.clone()
+                } else {
+                    (*arg).to_string()
+                }
+            })
+            .collect();
+        let out = std::process::Command::new(RAR_CLI)
+            .args(&command)
+            .current_dir(dir.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{command:?}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("Bad archive"),
+            "{command:?}: {out:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        command.clear();
+    }
+
+    let bad = dir.path().join("del-bad.rar");
+    std::fs::write(&bad, original).unwrap();
+    let out = run(dir.path(), &["d", "-idq", "del-bad.rar", "a"]);
+    assert_eq!(out.status.code(), Some(13), "{out:?}");
+    assert_eq!(std::fs::read(&bad).unwrap(), original);
+}
+
+/// `rr` accepts explicit `-rr0` (remove the record), strengths above 100,
+/// conflicting spellings (percent wins) and malformed trailing tokens
+/// (ignored, default 3%), all without failing like WinRAR.
+#[test]
+fn cli_rr_accepts_zero_high_strength_and_malformed_trailing() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"payload").unwrap();
+    let archive = dir.path().join("rr.rar");
+    assert!(
+        run(
+            dir.path(),
+            &["a", "-idq", "-m0", archive.to_str().unwrap(), "a.txt"]
+        )
+        .status
+        .success()
+    );
+
+    let record = |dir: &std::path::Path| {
+        let mut rar = rar_rs::ArchiveReader::open(archive.clone()).unwrap();
+        rar.recovery_record().unwrap().is_some()
+    };
+    let out = run(
+        dir.path(),
+        &["rr", "-idq", "-rr101", archive.to_str().unwrap()],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(record(dir.path()), "above-100 strength must write a record");
+
+    let out = run(
+        dir.path(),
+        &["rr", "-idq", "-rr0", archive.to_str().unwrap()],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(!record(dir.path()), "-rr0 must remove the record");
+
+    let out = run(
+        dir.path(),
+        &["rr", "-idq", archive.to_str().unwrap(), "abc"],
+    );
+    assert!(out.status.success(), "malformed trailing token: {out:?}");
+    assert!(
+        record(dir.path()),
+        "malformed trailing token falls back to 3%"
+    );
+
+    let out = run(
+        dir.path(),
+        &["rr", "-idq", "-rr5%", "-rr7", archive.to_str().unwrap()],
+    );
+    assert!(
+        out.status.success(),
+        "conflicting switch spellings: {out:?}"
+    );
+}
+
+/// Extensionless directory arguments resolve to `<dir>.rar` for edit
+/// commands when that archive exists (and `ch` still treats a directory with
+/// no such archive as an empty mask, per the existing policy).
+#[test]
+fn cli_edit_commands_resolve_extensionless_directory_to_rar() {
+    let dir = make_temp_dir();
+    std::fs::create_dir(dir.path().join("folder")).unwrap();
+    std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
+    std::fs::write(dir.path().join("b.txt"), b"b").unwrap();
+    let archive = dir.path().join("folder.rar");
+    assert!(
+        run(
+            dir.path(),
+            &["a", "-idq", archive.to_str().unwrap(), "a.txt", "b.txt",]
+        )
+        .status
+        .success()
+    );
+    let out = run(dir.path(), &["d", "-idq", "folder", "a.txt"]);
+    assert!(out.status.success(), "{out:?}");
+    let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+    let names: Vec<String> = rar
+        .entries()
+        .map(|entry| entry.name().to_string())
+        .collect();
+    assert_eq!(names, ["b.txt"]);
+
+    let out = run(dir.path(), &["k", "-idq", "folder"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        run(dir.path(), &["k", "-idq", archive.to_str().unwrap()])
+            .status
+            .code(),
+        Some(4)
+    );
+}

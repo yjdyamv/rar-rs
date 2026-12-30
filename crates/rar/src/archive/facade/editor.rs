@@ -427,8 +427,8 @@ impl EditPlan {
         self
     }
 
-    /// Queue an inline recovery-record rebuild at `percent` (like `rar rr`;
-    /// on RAR5 the strength is capped at 100).
+    /// Queue an inline recovery-record rebuild at `percent` (like `rar rr`),
+    /// or remove the record when `percent` is 0.
     #[must_use]
     pub fn set_recovery(mut self, percent: u8) -> Self {
         self.ops.push(EditOp::SetRecovery { percent });
@@ -655,15 +655,8 @@ impl ArchiveEditor {
                             "an edit plan can carry only one recovery-record change",
                         ));
                     }
-                    // 0% has no record to write, and the rewrite path has no
-                    // "drop the record" state (an absent change means "carry
-                    // the archive's own strength over"), so refuse instead of
-                    // silently rebuilding a record at the format's floor.
-                    if *percent == 0 {
-                        return Err(RarError::invalid_option(
-                            "a recovery record needs a percent of 1 or more",
-                        ));
-                    }
+                    // 0% asks for no record: the rewrite plan drops any
+                    // existing RR block and clears the main-header flag.
                     force_rr = Some(*percent);
                 }
                 EditOp::SetRecoverySectors { .. } => {
@@ -764,11 +757,7 @@ impl ArchiveEditor {
                             "an edit plan can carry only one recovery-record change",
                         ));
                     }
-                    if *percent == 0 {
-                        return Err(RarError::invalid_option(
-                            "a recovery record needs a percent of 1 or more",
-                        ));
-                    }
+                    // 0% removes the record (same semantics as RAR5).
                     force_rr = Some(*percent);
                 }
                 EditOp::SetRecoverySectors { count } => {
@@ -858,6 +847,17 @@ impl ArchiveEditor {
             plan = plan.rename(*id, new_name.clone());
         }
         Ok(self.apply(plan)?.renamed)
+    }
+
+    /// Whether the archive already carries the lock flag.
+    pub fn is_locked(&mut self) -> RarResult<bool> {
+        if self.archive.is_rar15_to40() {
+            return crate::archive::edit::rar4::archive_is_locked(&self.archive);
+        }
+        if self.archive.is_rar13() {
+            return Ok(false);
+        }
+        self.archive.main_header_is_locked()
     }
 
     /// Lock the archive (like `rar k`): sets the `LOCKED` flag in the main

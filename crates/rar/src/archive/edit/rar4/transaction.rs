@@ -414,11 +414,6 @@ pub(crate) fn edit_rar4(
     force_sectors: Option<u32>,
     member_comments: &[(usize, Option<Vec<u8>>)],
 ) -> RarResult<EditSummary> {
-    if force_sectors == Some(0) {
-        return Err(RarError::invalid_option(
-            "recovery sector count must be greater than zero",
-        ));
-    }
     let layout = {
         let mut src = File::open(&archive.path).map_err(RarError::Io)?;
         scan_layout_stream(
@@ -566,7 +561,9 @@ pub(crate) fn edit_rar4(
     // skipped by the block walk and replaced wholesale, while a RAR 2.5
     // PROTECT_HEAD record placed *after* ENDARC is dropped byte-wise from the
     // tail so ENDARC and anything past the record survive.
-    let forced = force_rr.is_some() || force_sectors.is_some();
+    let explicit_recovery = force_rr.is_some() || force_sectors.is_some();
+    let forced =
+        force_rr.is_some_and(|percent| percent > 0) || force_sectors.is_some_and(|count| count > 0);
     let (region_end, tail_from, keep_sectors, drop_tail_record) = match &layout.protect {
         Some(protect) if protect.block_offset >= layout.endarc_offset => (
             layout.endarc_offset,
@@ -582,7 +579,7 @@ pub(crate) fn edit_rar4(
         ),
         None => (layout.endarc_offset, layout.endarc_offset, None, None),
     };
-    let wants_record = forced || keep_sectors.is_some();
+    let wants_record = forced || (keep_sectors.is_some() && !explicit_recovery);
     let patched_main = if wants_record {
         patch_main_header(&layout.main_header, MHD_RECOVERY)?
     } else {
@@ -735,9 +732,9 @@ pub(crate) fn edit_rar4(
             // An explicit parity-sector count is used verbatim; the percent
             // form is sized over the rebuilt prefix, and a record that is
             // merely carried over keeps its original strength.
-            let rec_sectors = if let Some(count) = force_sectors {
+            let rec_sectors = if let Some(count) = force_sectors.filter(|count| *count > 0) {
                 count
-            } else if let Some(percent) = force_rr {
+            } else if let Some(percent) = force_rr.filter(|percent| *percent > 0) {
                 recovery_sector_count(prefix.len(), percent)
             } else {
                 keep_sectors.expect("wants_record implies a source")

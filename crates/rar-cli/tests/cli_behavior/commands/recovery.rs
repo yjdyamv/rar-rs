@@ -683,3 +683,52 @@ fn cli_repair_salvages_past_a_corrupt_header() {
         String::from_utf8_lossy(&test.stderr)
     );
 }
+
+/// `rar r` on a missing or non-archive input uses WinRAR's no-files outcome
+/// (exit 10) and writes nothing.
+#[test]
+fn cli_repair_missing_or_non_archive_exits_10() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("bad.rar"), b"not rar").unwrap();
+    for args in [
+        vec!["r", "-idq", "missing.rar"],
+        vec!["r", "-idq", "bad.rar"],
+    ] {
+        let out = std::process::Command::new(RAR_CLI)
+            .args(&args)
+            .current_dir(dir.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(10), "{args:?}: {out:?}");
+    }
+    assert!(!dir.path().join("fixed.bad.rar").exists());
+    assert!(!dir.path().join("rebuilt.bad.rar").exists());
+}
+
+/// `rar r` copies an encrypted member verbatim even without its password,
+/// keeping the archive decryptable when the password is later supplied.
+#[test]
+fn cli_repair_encrypted_archive_copies_member_without_password() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("secret.txt"), b"classified payload").unwrap();
+    let created = std::process::Command::new(RAR_CLI)
+        .args(["a", "-idq", "-m0", "-psecret", "enc.rar", "secret.txt"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let repaired = std::process::Command::new(RAR_CLI)
+        .args(["r", "-idq", "enc.rar"])
+        .current_dir(dir.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(repaired.status.code(), Some(0), "{repaired:?}");
+    let rebuilt = dir.path().join("rebuilt.enc.rar");
+    let mut rar =
+        rar_rs::ArchiveReader::open_with(&rebuilt, rar_rs::OpenOptions::new().password("secret"))
+            .unwrap();
+    let id = rar.unique_entry("secret.txt").unwrap();
+    assert_eq!(rar.read_entry(id).unwrap(), b"classified payload");
+}

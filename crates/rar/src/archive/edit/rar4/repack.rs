@@ -154,7 +154,7 @@ pub(crate) fn repack_solid_archive(
     // approximation of the original record's strength (the archive is a fresh
     // whole, so the record is rebuilt over it).
     let rr_percent: Option<u8> = if force_rr.is_some() {
-        force_rr
+        force_rr.filter(|percent| *percent > 0)
     } else {
         let hp_bytes = if hp {
             header_password(archive).map(str::as_bytes)
@@ -455,6 +455,7 @@ pub(crate) fn repack_multivolume_archive(
     // Recovery shape: an explicit request wins, otherwise each volume keeps a
     // record of the first volume's strength (WinRAR writes one per volume).
     let (rr_percent, rr_sectors) = match (force_rr, force_sectors) {
+        (Some(0), _) | (_, Some(0)) => (None, None),
         (Some(percent), _) => (Some(percent), None),
         (_, Some(count)) => (None, Some(count)),
         _ => {

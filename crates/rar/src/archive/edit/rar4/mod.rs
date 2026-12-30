@@ -53,7 +53,7 @@ mod tests;
 mod transaction;
 
 pub(crate) use comment::read_comment;
-pub(crate) use layout::lock_archive;
+pub(crate) use layout::{archive_is_locked, lock_archive};
 pub(crate) use repack::{repack_multivolume_archive, repack_solid_archive};
 pub(crate) use transaction::{append_prelude, apply_multivolume_edits, edit_rar4};
 

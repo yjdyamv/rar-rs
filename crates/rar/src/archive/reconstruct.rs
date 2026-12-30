@@ -289,18 +289,36 @@ fn rebuild_verbatim(
     // decode-and-store path below would reach.
     let mut report = ReconstructReport::default();
     let mut intact: Vec<String> = Vec::new();
+    let mut unverified_encrypted: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     // Damaged members are left out for the same reason as the decode-and-store
     // path: their headers are not trustworthy, and the block walk below cannot
     // match a corrupted name against the members that decoded.
     let members: Vec<_> = reader
         .entries()
         .filter(|entry| !entry.is_dir() && !entry.damaged())
-        .map(|entry| (entry.id(), entry.name().to_string(), entry.unpacked_size()))
+        .map(|entry| {
+            (
+                entry.id(),
+                entry.name().to_string(),
+                entry.unpacked_size(),
+                entry.is_encrypted(),
+            )
+        })
         .collect();
-    for (id, name, size) in members {
+    for (id, name, size, encrypted) in members {
         check_cancel(cancel)?;
         match reader.read_entry_with(id, read_options.clone()) {
             Ok(_) => {
+                intact.push(name.clone());
+                report.recovered.push(name);
+            }
+            // Without the password (or with a wrong one) an encrypted
+            // payload cannot be verified; WinRAR's `rar r` still copies its
+            // block verbatim so the rebuilt archive keeps the member for a
+            // later `x -p...`.
+            Err(RarError::Encrypted(_) | RarError::WrongPassword) if encrypted => {
+                unverified_encrypted.insert(name.clone());
                 intact.push(name.clone());
                 report.recovered.push(name);
             }
@@ -400,6 +418,14 @@ fn rebuild_verbatim(
     let verified = ArchiveReader::open_with(dst, open).and_then(|mut check| {
         for name in &report.recovered {
             let id = check.unique_entry(name)?;
+            if unverified_encrypted.contains(name)
+                && matches!(
+                    check.read_entry_with(id, read_options.clone()),
+                    Err(RarError::Encrypted(_) | RarError::WrongPassword)
+                )
+            {
+                continue;
+            }
             check.read_entry_with(id, read_options.clone())?;
         }
         Ok(())

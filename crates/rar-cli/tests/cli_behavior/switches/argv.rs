@@ -1762,3 +1762,188 @@ fn cli_malformed_switch_values_are_rejected_without_panicking() {
         );
     }
 }
+
+/// `--` before the archive keeps a source that begins with a known switch
+/// letter literal (`-weird` must not become `-w eird`).
+#[test]
+fn double_dash_before_archive_keeps_switch_like_source_literal() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("-weird"), b"w").unwrap();
+    let archive = dir.path().join("dash.rar");
+    let out = run(
+        &["a", "-idq", "--", archive.to_str().unwrap(), "-weird"],
+        dir.path(),
+    );
+    assert!(out.status.success(), "{out:?}");
+    let rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+    let names: Vec<String> = rar
+        .entries()
+        .map(|entry| entry.name().to_string())
+        .collect();
+    assert_eq!(names, ["-weird"]);
+}
+
+/// `-o-` on `a`/`u`/`m` skips existing archive members (still adding new
+/// ones), leaves skipped sources on disk, and exits 10 when nothing remains.
+#[test]
+fn overwrite_never_skips_existing_members_on_add_update_and_move() {
+    let dir = make_temp_dir();
+    for command in ["a", "u", "m"] {
+        let case = dir.path().join(format!("overwrite-{command}"));
+        std::fs::create_dir_all(&case).unwrap();
+        std::fs::write(case.join("a.txt"), b"old").unwrap();
+        let archive = case.join("arc.rar");
+        assert!(
+            run(&["a", "-idq", archive.to_str().unwrap(), "a.txt"], &case)
+                .status
+                .success()
+        );
+        std::fs::write(case.join("a.txt"), b"new").unwrap();
+        std::fs::write(case.join("c.txt"), b"c").unwrap();
+
+        let out = run(
+            &[
+                command,
+                "-idq",
+                "-o-",
+                archive.to_str().unwrap(),
+                "a.txt",
+                "c.txt",
+            ],
+            &case,
+        );
+        assert!(out.status.success(), "{command} mixed: {out:?}");
+        let mut rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+        let mut names: Vec<String> = rar
+            .entries()
+            .map(|entry| entry.name().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a.txt", "c.txt"], "{command}: names");
+        let id = rar.unique_entry("a.txt").unwrap();
+        let a = rar.read_entry(id).unwrap();
+        assert_eq!(a, b"old", "{command}: existing member must stay old");
+        assert!(
+            case.join("a.txt").is_file(),
+            "{command}: skipped source stays"
+        );
+        if command == "m" {
+            assert!(!case.join("c.txt").exists(), "m: the added source is moved");
+        } else {
+            assert!(
+                case.join("c.txt").is_file(),
+                "{command}: added source stays on disk"
+            );
+        }
+
+        // Only the already-archived member: nothing left to do, exit 10.
+        let out = run(
+            &[command, "-idq", "-o-", archive.to_str().unwrap(), "a.txt"],
+            &case,
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(10),
+            "{command} only existing: {out:?}"
+        );
+        let mut rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+        let id = rar.unique_entry("a.txt").unwrap();
+        assert_eq!(
+            rar.read_entry(id).unwrap(),
+            b"old",
+            "{command}: skipped source must still not replace the member"
+        );
+    }
+}
+
+/// Locking an already-locked archive is a CLI error (exit 4), even though
+/// the library lock call itself is idempotent.
+#[test]
+fn locking_an_already_locked_archive_exits_4() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
+    let archive = dir.path().join("locked.rar");
+    assert!(
+        run(
+            &["a", "-idq", archive.to_str().unwrap(), "a.txt"],
+            dir.path()
+        )
+        .status
+        .success()
+    );
+    let first = run(&["k", "-idq", archive.to_str().unwrap()], dir.path());
+    assert!(first.status.success(), "{first:?}");
+    let second = run(&["k", "-idq", archive.to_str().unwrap()], dir.path());
+    assert_eq!(second.status.code(), Some(4), "{second:?}");
+    let text = String::from_utf8_lossy(&second.stderr);
+    assert!(text.contains("Locked archive"), "{text}");
+}
+
+/// WinRAR 7.30 treats a non-archive with a `.rar` suffix as `Bad archive`
+/// (13), while other extensions / extensionless files are "not RAR archive"
+/// (exit 10).
+#[test]
+fn non_rar_extension_is_not_rar_archive_exit_10() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("bad.rar"), b"not rar").unwrap();
+    std::fs::write(dir.path().join("bad.txt"), b"not rar").unwrap();
+
+    for command in ["t", "x", "p"] {
+        let extra = if command == "p" {
+            vec!["f"]
+        } else {
+            Vec::new()
+        };
+        let mut args = vec![command, "-idq", "bad.rar"];
+        args.extend(extra);
+        let out = run(&args, dir.path());
+        assert_eq!(out.status.code(), Some(13), "{args:?}: {out:?}");
+
+        let mut args = vec![command, "-idq", "bad.txt"];
+        if command == "p" {
+            args.push("f");
+        }
+        let out = run(&args, dir.path());
+        assert_eq!(out.status.code(), Some(10), "{args:?}: {out:?}");
+    }
+
+    let verbose = run(&["t", "bad.txt"], dir.path());
+    assert_eq!(verbose.status.code(), Some(10), "{verbose:?}");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&verbose.stdout),
+        String::from_utf8_lossy(&verbose.stderr)
+    );
+    assert!(text.contains("bad.txt is not RAR archive"), "{text}");
+    assert!(text.contains("No files to extract"), "{text}");
+}
+
+/// A no-op `u`/`f`/`ch` on a locked archive still reports exit 4, like
+/// WinRAR, instead of silently succeeding because there were no changes.
+#[test]
+fn locked_archive_rejects_noop_update_freshen_and_change() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
+    let archive = dir.path().join("locked.rar");
+    assert!(
+        run(
+            &["a", "-idq", archive.to_str().unwrap(), "a.txt"],
+            dir.path()
+        )
+        .status
+        .success()
+    );
+    assert!(
+        run(&["k", "-idq", archive.to_str().unwrap()], dir.path())
+            .status
+            .success()
+    );
+    for args in [
+        vec!["u", "-idq", archive.to_str().unwrap(), "a.txt"],
+        vec!["f", "-idq", archive.to_str().unwrap(), "a.txt"],
+        vec!["ch", "-idq", archive.to_str().unwrap()],
+    ] {
+        let out = run(&args, dir.path());
+        assert_eq!(out.status.code(), Some(4), "{args:?}: {out:?}");
+    }
+}

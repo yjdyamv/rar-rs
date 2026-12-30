@@ -11,7 +11,14 @@ use rar_cli::info;
 
 /// Convert an archive to or from SFX (like `rar s` / `rar s-`).
 pub(crate) fn cmd_sfx_strip(args: &ArchiveArgs) -> CliResult<()> {
-    let archive_path = &args.archive;
+    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let archive_path = &resolved_archive;
+    if !Path::new(archive_path).exists() {
+        if !output::silent() {
+            eprintln!("Cannot open {archive_path}");
+        }
+        return Err(error::CliError::silent(error::EXIT_NO_FILES));
+    }
     let mut input = File::open(archive_path).map_err(|e| format!("read: {e}"))?;
     let file_len = input.metadata().map_err(|e| format!("read: {e}"))?.len();
     // `sfx_offset_of_reader` only returns an offset that begins a parseable
@@ -23,6 +30,11 @@ pub(crate) fn cmd_sfx_strip(args: &ArchiveArgs) -> CliResult<()> {
     let sfx_offset = rar_rs::detect::sfx_offset_of_reader(&mut input)
         .map_err(|e| format!("read: {e}"))?
         .ok_or_else(|| format!("{archive_path} is not an SFX archive"))?;
+    // A plain archive (payload at offset 0) has no module to remove: official
+    // `s-` reports it as not SFX and exits 0 without writing anything.
+    if sfx_offset == 0 {
+        return Ok(());
+    }
     let base = [".exe", ".EXE", ".sfx", ".SFX"]
         .into_iter()
         .find_map(|suffix| archive_path.strip_suffix(suffix))
@@ -38,13 +50,28 @@ pub(crate) fn cmd_sfx_strip(args: &ArchiveArgs) -> CliResult<()> {
 
 /// Convert an archive to SFX (like `rar s`).
 pub(crate) fn cmd_sfx(args: &SfxArgs, assume_yes: bool) -> CliResult<()> {
-    let archive_path = &args.archive;
+    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let archive_path = &resolved_archive;
+    if !Path::new(archive_path).exists() {
+        if !output::silent() {
+            eprintln!("Cannot open {archive_path}");
+        }
+        return Err(error::CliError::silent(error::EXIT_NO_FILES));
+    }
     let input = std::fs::read(archive_path).map_err(|e| format!("read: {e}"))?;
     if input.starts_with(rar_rs::detect::RAR13_SIGNATURE) {
         return Err(
             "SFX is not supported for RAR 1.3/1.4 archives (official tools only accept the DOS-era stub)"
                 .into(),
         );
+    }
+    // Official `s` on a non-RAR file reports Bad archive on stderr and exits 0
+    // without touching anything (checked before looking up the SFX module).
+    if rar_rs::detect::sfx_offset_of(&input).is_none() {
+        if !output::silent() {
+            eprintln!("ERROR: Bad archive {archive_path}");
+        }
+        return Ok(());
     }
     // `s` converts one standalone archive. A volume set needs `a -sfx`, which
     // puts the module on the first volume and keeps the `.partN.rar` chain;

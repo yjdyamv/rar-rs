@@ -577,3 +577,34 @@ fn cli_sfx_stub_overwrite_prompt() {
         (Some(0), b"OLD".to_vec())
     );
 }
+
+/// Missing SFX inputs exit 10; `s-` on a plain archive is a no-op (exit 0)
+/// and writes no bogus `.plain.rar` copy.
+#[test]
+fn cli_sfx_missing_input_and_plain_strip_are_noops() {
+    let dir = make_temp_dir();
+    for command in ["s", "s-"] {
+        let out = std::process::Command::new(RAR_CLI)
+            .args([command, "-idq", "missing.rar"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(10), "{command}: {out:?}");
+    }
+    std::fs::write(dir.path().join("a.txt"), b"x").unwrap();
+    assert!(
+        std::process::Command::new(RAR_CLI)
+            .args(["a", "-idq", "plain.rar", "a.txt"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = std::process::Command::new(RAR_CLI)
+        .args(["s-", "-idq", "plain.rar"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(!dir.path().join("plain.rar.plain.rar").exists());
+}

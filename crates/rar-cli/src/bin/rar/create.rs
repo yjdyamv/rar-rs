@@ -232,12 +232,9 @@ pub(crate) fn cmd_create(
         // records), so it maps onto the percent option.
         (None, Some(sectors)) if version.is_rar15_to40() => opts.recovery_sectors(sectors),
         (None, Some(sectors)) => {
-            let percent = u8::try_from(sectors)
-                .ok()
-                .filter(|percent| *percent <= 100)
-                .ok_or_else(|| {
-                    error::CliError::from(format!("invalid recovery percent: -rr{sectors}"))
-                })?;
+            let percent = u8::try_from(sectors).map_err(|_| {
+                error::CliError::from(format!("invalid recovery percent: -rr{sectors}"))
+            })?;
             opts.recovery_percent(percent)
         }
         // Both were given: the library rejects the combination.
@@ -372,8 +369,32 @@ pub(crate) fn cmd_create(
     // name masks and directory pruning below run.
     let attr_filter = crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?;
     crate::attrs::retain_collected(&mut collected, attr_filter, misc.archive_attr);
+    // `-o-` on an existing archive keeps the existing member untouched: new
+    // members are still appended, but a source whose name is already archived
+    // is skipped (WinRAR exits 10 when that leaves nothing to add).
+    let mut skipped_existing = false;
+    if existing && args.overwrite.as_deref() == Some("never") && !collected.is_empty() {
+        let opened = ctx.open(
+            std::path::Path::new(&archive_path),
+            password.as_deref(),
+            archive_ops::OpenPurpose::Read,
+        )?;
+        let archived: std::collections::HashSet<String> = opened
+            .reader
+            .entries()
+            .map(|entry| entry.name().to_string())
+            .collect();
+        let before = collected.len();
+        collected.retain(|item| !archived.contains(&item.name));
+        skipped_existing = collected.len() < before;
+    }
     if collected.is_empty() && missing_args.is_empty() && args.stdin_name.is_none() {
-        rar_cli::info!("No files to add");
+        if skipped_existing {
+            rar_cli::info!("Updating archive {archive_path}");
+            rar_cli::info!("\nWARNING: No files");
+        } else {
+            rar_cli::info!("No files to add");
+        }
         return Err(crate::error::CliError::silent(crate::error::EXIT_NO_FILES));
     }
     // -ms<list>: files matching one of the listed types (extensions or

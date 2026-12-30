@@ -31,8 +31,65 @@ pub(crate) fn open_editor_or(
     missing_code: i32,
     ctx: &CliContext,
 ) -> CliResult<rar_rs::ArchiveEditor> {
-    try_open_editor(path.as_ref(), password, ctx)
-        .map_err(|error| map_open_error(error, missing_code))
+    let path = path.as_ref();
+    match try_open_editor(path, password, ctx) {
+        Ok(editor) => Ok(editor),
+        Err(error) if report_missing_open(path, &error) => Err(CliError::silent(missing_code)),
+        Err(error) => Err(map_open_error(error, missing_code)),
+    }
+}
+
+/// Report WinRAR's missing-archive open error and tell the caller whether it
+/// was a NotFound. Official tools print `Cannot open <path>` even under
+/// `-idq`; only `-inul` suppresses it.
+fn report_missing_open(path: &std::path::Path, error: &rar_rs::RarError) -> bool {
+    let Some(io) = error
+        .io_error()
+        .filter(|io| io.kind() == std::io::ErrorKind::NotFound)
+    else {
+        return false;
+    };
+    if !crate::output::silent() {
+        eprintln!("Cannot open {}: {io}", path.display());
+    }
+    true
+}
+
+/// Whether an open error is the "not a RAR archive" format failure. The
+/// edit commands (except `d`) answer this with WinRAR's `ERROR: Bad archive`
+/// line and exit 0 instead of failing.
+pub(crate) fn is_not_rar_error(error: &rar_rs::RarError) -> bool {
+    error.to_string().contains("not a RAR archive")
+}
+
+/// Report WinRAR's bad-archive line for the no-op edit commands and return
+/// success (exit 0), matching `ch`/`rn`/`k`/`rr`/`c` on a non-RAR file.
+pub(crate) fn report_bad_archive_noop(path: &std::path::Path) -> CliResult<()> {
+    if !crate::output::silent() {
+        eprintln!("ERROR: Bad archive {}", path.display());
+    }
+    Ok(())
+}
+
+/// Like [`open_editor_or`], but a non-RAR archive reports `ERROR: Bad archive`
+/// and yields `None` (command exit 0) for the edit commands that treat it as
+/// a no-op.
+pub(crate) fn open_editor_or_optional(
+    path: impl AsRef<std::path::Path>,
+    password: Option<&str>,
+    missing_code: i32,
+    ctx: &CliContext,
+) -> CliResult<Option<rar_rs::ArchiveEditor>> {
+    let path = path.as_ref();
+    match try_open_editor(path, password, ctx) {
+        Ok(editor) => Ok(Some(editor)),
+        Err(error) if is_not_rar_error(&error) => {
+            report_bad_archive_noop(path)?;
+            Ok(None)
+        }
+        Err(error) if report_missing_open(path, &error) => Err(CliError::silent(missing_code)),
+        Err(error) => Err(map_open_error(error, missing_code)),
+    }
 }
 
 /// Map a raw open failure onto the CLI's exit codes: a missing archive exits
@@ -251,9 +308,10 @@ pub(crate) fn refresh_archive_metadata(
 pub(crate) fn editor_rename_plan(
     editor: &rar_rs::ArchiveEditor,
     pairs: &[(&str, &str)],
-) -> Result<rar_rs::EditPlan, rar_rs::RarError> {
+) -> Result<(rar_rs::EditPlan, Vec<(String, String)>), rar_rs::RarError> {
     let mut plan = rar_rs::EditPlan::new();
     let mut chosen: Vec<rar_rs::EntryId> = Vec::new();
+    let mut matched = Vec::new();
     for (old, new) in pairs {
         let old_norm = normalized_name(old);
         let Some(id) = editor
@@ -266,9 +324,10 @@ pub(crate) fn editor_rename_plan(
             continue;
         };
         chosen.push(id);
+        matched.push(((*old).to_string(), (*new).to_string()));
         plan = plan.rename(id, (*new).to_string());
     }
-    Ok(plan)
+    Ok((plan, matched))
 }
 
 /// Fold `\` to `/` and drop trailing separators: the spelling WinRAR accepts
@@ -460,16 +519,26 @@ pub(crate) fn cmd_delete(
     misc: &parse::MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
-    let archive_path = &args.archive;
+    let archive_path = crate::args::resolve_archive_path(&args.archive);
+    let archive_path = &archive_path;
     let logs = crate::log::specs_from(misc)?;
     let expanded = crate::listfile::expand(&args.names, misc.list_files.as_deref())?;
     let names: Vec<&str> = expanded.iter().map(|s| s.as_str()).collect();
-    let mut editor = open_editor_or(
+    let mut editor = match open_editor_or(
         archive_path,
         args.password.password.as_deref(),
         crate::error::EXIT_OPEN,
         ctx,
-    )?;
+    ) {
+        Ok(editor) => editor,
+        Err(error) if error.message().contains("not a RAR archive") => {
+            return Err(CliError::with_code(
+                format!("Bad archive {archive_path}"),
+                crate::error::EXIT_BAD_ARCHIVE,
+            ));
+        }
+        Err(error) => return Err(error),
+    };
     // No member list means "every member": the official `d` deletes all of
     // them and removes the archive once it is empty (measured on 6.23).
     let plan = if names.is_empty() {
@@ -499,38 +568,44 @@ pub(crate) fn cmd_delete(
 
 /// Rename archived members (like `rar rn`): pairs of old/new names.
 pub(crate) fn cmd_rename(args: &RenameArgs, ctx: &mut CliContext) -> CliResult<()> {
-    if !args.pairs.len().is_multiple_of(2) {
-        return Err("usage: rar rn <archive.rar> <old1> <new1> [<old2> <new2> ...]".into());
-    }
-    let archive_path = &args.archive;
+    let archive_path = crate::args::resolve_archive_path(&args.archive);
+    let archive_path = &archive_path;
     let pairs: Vec<(&str, &str)> = args
         .pairs
-        .chunks(2)
+        .chunks_exact(2)
         .map(|c| (c[0].as_str(), c[1].as_str()))
         .collect();
     // A `-hp` archive needs its password: the rename rewrites the encrypted
-    // FILE_HEAD.
-    let mut editor = open_editor_or(
+    // FILE_HEAD. WinRAR still opens the archive when no complete pair was
+    // given (missing archive -> exit 10), then simply does no processing.
+    let Some(mut editor) = open_editor_or_optional(
         archive_path,
         args.password.password.as_deref(),
         crate::error::EXIT_NO_FILES,
         ctx,
-    )?;
-    let plan = editor_rename_plan(&editor, &pairs)
-        .map_err(|e| crate::error::CliError::from(e).context("rename"))?;
-    // WinRAR treats a pair list that matches nothing as a no-op, not a
-    // failure: `rar rn arc.rar gone.txt new.txt` prints nothing and exits 0.
-    if plan.is_empty() {
-        info!("Renamed 0 file(s) in {archive_path}");
+    )?
+    else {
+        return Ok(());
+    };
+    if pairs.is_empty() {
         return Ok(());
     }
-    let truncated = editor.truncated_family();
-    let renamed = editor
-        .apply(plan)
-        .map_err(|e| crate::error::CliError::from(e).context("rename"))?
-        .renamed();
-    info!("Renamed {renamed} file(s) in {archive_path}");
-    warn_if_truncated(truncated, ctx)?;
+    info!("Processing archive {archive_path}");
+    let (plan, matched) = editor_rename_plan(&editor, &pairs)
+        .map_err(|e| crate::error::CliError::from(e).context("rename"))?;
+    for (old, new) in &matched {
+        info!("Renaming {old} to {new}");
+    }
+    // WinRAR treats a pair list that matches nothing as a no-op, not a
+    // failure: `rar rn arc.rar gone.txt new.txt` prints Done and exits 0.
+    if !plan.is_empty() {
+        let truncated = editor.truncated_family();
+        editor
+            .apply(plan)
+            .map_err(|e| crate::error::CliError::from(e).context("rename"))?;
+        warn_if_truncated(truncated, ctx)?;
+    }
+    info!("Done");
     Ok(())
 }
 
@@ -564,7 +639,8 @@ pub(crate) fn cmd_move(
             crate::error::EXIT_BAD_COMMAND,
         ));
     }
-    let archive_path = &args.archive;
+    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let archive_path = &resolved_archive;
     let password = &args.password.password;
     // `m`/`mf` with no file arguments imply `*.*` in the current directory.
     let source_specs = if args.files.is_empty() {
@@ -603,7 +679,34 @@ pub(crate) fn cmd_move(
     if present.is_empty() {
         return Err(CliError::silent(crate::error::EXIT_NO_FILES));
     }
-    let files = &present;
+    // `-o-` skips sources whose names are already in the existing archive,
+    // leaving those sources on disk (WinRAR exits 10 when none remain).
+    let active;
+    let files = if std::path::Path::new(archive_path).exists()
+        && args.overwrite.as_deref() == Some("never")
+    {
+        let opened = ctx.open(
+            std::path::Path::new(archive_path),
+            password.as_deref(),
+            crate::archive_ops::OpenPurpose::Read,
+        )?;
+        let archived: std::collections::HashSet<String> = opened
+            .reader
+            .entries()
+            .map(|entry| entry.name().to_string())
+            .collect();
+        active = present
+            .iter()
+            .filter(|file| !archived.contains(&arg_to_name(file)))
+            .cloned()
+            .collect::<Vec<_>>();
+        if active.is_empty() {
+            return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+        }
+        &active
+    } else {
+        &present
+    };
     let (dict_size_log, dict_size_bytes) = match args.dict_size.as_deref() {
         Some(s) => resolve_dict_switch(s, args.archive_format.as_deref())?,
         None => (None, None),
@@ -646,8 +749,17 @@ pub(crate) fn cmd_move(
         if let Some(size) = dictionary {
             append_opts = append_opts.dictionary_size(size);
         }
-        ctx.append_writer(archive_path, append_opts)
-            .map_err(|e| CliError::from(e).context("open"))?
+        ctx.append_writer(archive_path, append_opts).map_err(|e| {
+            let error = CliError::from(e);
+            if error.message().contains("not a RAR archive") {
+                CliError::with_code(
+                    format!("Bad archive {archive_path}"),
+                    crate::error::EXIT_BAD_ARCHIVE,
+                )
+            } else {
+                error.context("open")
+            }
+        })?
     } else {
         let ts = time::parse_ts_specs(&args.ts_specs)?;
         let mut writer_opts = rar_rs::WriterOptions::new()
@@ -788,13 +900,16 @@ pub(crate) fn cmd_change(
     use std::io::Read;
     use std::time::{Duration, UNIX_EPOCH};
 
-    let archive_path = std::path::Path::new(&args.archive);
-    if archive_path.is_dir() {
-        // Official `ch` treats a directory argument as an archive mask that
-        // matched nothing: banner, `Done`, exit 0 (no "cannot open" error).
+    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    if std::path::Path::new(&args.archive).is_dir()
+        && !std::path::Path::new(&resolved_archive).exists()
+    {
+        // A directory argument whose inferred `<dir>.rar` is absent is treated
+        // as an archive mask that matched nothing: banner, `Done`, exit 0.
         info!("Done");
         return Ok(());
     }
+    let archive_path = std::path::Path::new(&resolved_archive);
     let original_mtime = std::fs::metadata(archive_path)
         .and_then(|meta| meta.modified())
         .ok();
@@ -839,6 +954,11 @@ pub(crate) fn cmd_change(
         Err(error) if recovery_only && error.missing_volume_member().is_some() => {
             info!("Processing archive {}", args.archive);
             let percent = args.recovery_percent.unwrap_or(0);
+            // Zero means "remove the record"; the in-place single-volume
+            // surgery only inserts, so let the rebuild path handle removal.
+            if percent == 0 {
+                return Err(crate::archive_ops::cannot_modify_volume());
+            }
             let inserted = insert_volume_recovery_record(
                 archive_path,
                 percent,
@@ -852,10 +972,22 @@ pub(crate) fn cmd_change(
             return Ok(());
         }
         Err(error) => {
+            if is_not_rar_error(&error) {
+                return report_bad_archive_noop(archive_path);
+            }
+            if report_missing_open(archive_path, &error) {
+                return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+            }
             return Err(map_open_error(error, crate::error::EXIT_NO_FILES));
         }
     };
     info!("Processing archive {}", args.archive);
+    if editor
+        .is_locked()
+        .map_err(|e| CliError::from(e).context("ch"))?
+    {
+        return Err(CliError::from(rar_rs::RarError::ArchiveLocked).context("ch"));
+    }
     if misc.restores_archive_metadata() {
         // `-amr` restores the saved name/time and ignores every other
         // archive modification switch (Rar.txt, `-am[s,r]`).
@@ -946,6 +1078,7 @@ pub(crate) fn cmd_change(
     if kind.is_none()
         && misc.comment_file.is_none()
         && let Some(percent) = args.recovery_percent
+        && percent > 0
         && args.recovery_sectors.is_none()
     {
         // Header-encrypted archives (and anything the surgery cannot parse
@@ -999,12 +1132,12 @@ pub(crate) fn cmd_change(
     if let Some(sectors) = args.recovery_sectors {
         // Like `rr`: a bare `-rr<N>` is a parity-sector count for legacy
         // RAR4 records, while a percent-sized RAR5 record reads the same
-        // number as that percent.
+        // number as that percent. Zero removes the record; official RAR5
+        // also accepts strengths above 100 up to the byte stored in the RR
+        // service record.
         plan = if rar5 {
             let percent = u8::try_from(sectors)
-                .ok()
-                .filter(|value| *value <= 100)
-                .ok_or_else(|| format!("invalid recovery percent: -rr{sectors}"))?;
+                .map_err(|_| format!("invalid recovery percent: -rr{sectors}"))?;
             plan.set_recovery(percent)
         } else {
             plan.set_recovery_sectors(sectors)
