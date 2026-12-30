@@ -44,7 +44,7 @@ fn cmd_update_freshen(
     misc: &parse::MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
-    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let archive_path = std::path::Path::new(&resolved_archive);
     let password = &args.password.password;
     // `rar u set.rar …` names the set by its base while the volumes on disk

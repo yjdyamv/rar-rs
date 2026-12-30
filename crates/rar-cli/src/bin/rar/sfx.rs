@@ -11,13 +11,12 @@ use rar_cli::info;
 
 /// Convert an archive to or from SFX (like `rar s` / `rar s-`).
 pub(crate) fn cmd_sfx_strip(args: &ArchiveArgs) -> CliResult<()> {
-    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let archive_path = &resolved_archive;
     if !Path::new(archive_path).exists() {
-        if !output::silent() {
-            eprintln!("Cannot open {archive_path}");
-        }
-        return Err(error::CliError::silent(error::EXIT_NO_FILES));
+        return Err(crate::archive_ops::missing_archive_error(Path::new(
+            archive_path,
+        )));
     }
     let mut input = File::open(archive_path).map_err(|e| format!("read: {e}"))?;
     let file_len = input.metadata().map_err(|e| format!("read: {e}"))?.len();
@@ -50,13 +49,12 @@ pub(crate) fn cmd_sfx_strip(args: &ArchiveArgs) -> CliResult<()> {
 
 /// Convert an archive to SFX (like `rar s`).
 pub(crate) fn cmd_sfx(args: &SfxArgs, assume_yes: bool) -> CliResult<()> {
-    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let archive_path = &resolved_archive;
     if !Path::new(archive_path).exists() {
-        if !output::silent() {
-            eprintln!("Cannot open {archive_path}");
-        }
-        return Err(error::CliError::silent(error::EXIT_NO_FILES));
+        return Err(crate::archive_ops::missing_archive_error(Path::new(
+            archive_path,
+        )));
     }
     let input = std::fs::read(archive_path).map_err(|e| format!("read: {e}"))?;
     if input.starts_with(rar_rs::detect::RAR13_SIGNATURE) {

@@ -31,9 +31,64 @@ pub(crate) fn open_editor_or(
     missing_code: i32,
     ctx: &CliContext,
 ) -> CliResult<rar_rs::ArchiveEditor> {
+    open_editor_with(path, password, missing_code, BadArchivePolicy::Fail, ctx)
+        .map(|editor| editor.expect("Fail policy never returns None"))
+}
+
+/// Like [`open_editor_or`], but a non-RAR input maps to exit 13 (`Bad archive`)
+/// as `d` does.
+pub(crate) fn open_editor_bad_archive(
+    path: impl AsRef<std::path::Path>,
+    password: Option<&str>,
+    missing_code: i32,
+    ctx: &CliContext,
+) -> CliResult<rar_rs::ArchiveEditor> {
+    open_editor_with(
+        path,
+        password,
+        missing_code,
+        BadArchivePolicy::BadArchive,
+        ctx,
+    )
+    .map(|editor| editor.expect("BadArchive policy never returns None"))
+}
+
+/// Like [`open_editor_or`], but a non-RAR archive reports `ERROR: Bad archive`
+/// and yields `None` (command exit 0) for the edit commands that treat it as
+/// a no-op.
+pub(crate) fn open_editor_or_optional(
+    path: impl AsRef<std::path::Path>,
+    password: Option<&str>,
+    missing_code: i32,
+    ctx: &CliContext,
+) -> CliResult<Option<rar_rs::ArchiveEditor>> {
+    open_editor_with(path, password, missing_code, BadArchivePolicy::NoOp, ctx)
+}
+
+enum BadArchivePolicy {
+    Fail,
+    BadArchive,
+    NoOp,
+}
+
+fn open_editor_with(
+    path: impl AsRef<std::path::Path>,
+    password: Option<&str>,
+    missing_code: i32,
+    bad_archive: BadArchivePolicy,
+    ctx: &CliContext,
+) -> CliResult<Option<rar_rs::ArchiveEditor>> {
     let path = path.as_ref();
     match try_open_editor(path, password, ctx) {
-        Ok(editor) => Ok(editor),
+        Ok(editor) => Ok(Some(editor)),
+        Err(error) if error.is_not_rar_archive() => match bad_archive {
+            BadArchivePolicy::Fail => Err(map_open_error(error, missing_code)),
+            BadArchivePolicy::BadArchive => Err(CliError::bad_archive(path)),
+            BadArchivePolicy::NoOp => {
+                report_bad_archive_noop(path)?;
+                Ok(None)
+            }
+        },
         Err(error) if report_missing_open(path, &error) => Err(CliError::silent(missing_code)),
         Err(error) => Err(map_open_error(error, missing_code)),
     }
@@ -49,17 +104,8 @@ fn report_missing_open(path: &std::path::Path, error: &rar_rs::RarError) -> bool
     else {
         return false;
     };
-    if !crate::output::silent() {
-        eprintln!("Cannot open {}: {io}", path.display());
-    }
+    crate::archive_ops::report_cannot_open(path, Some(io));
     true
-}
-
-/// Whether an open error is the "not a RAR archive" format failure. The
-/// edit commands (except `d`) answer this with WinRAR's `ERROR: Bad archive`
-/// line and exit 0 instead of failing.
-pub(crate) fn is_not_rar_error(error: &rar_rs::RarError) -> bool {
-    error.to_string().contains("not a RAR archive")
 }
 
 /// Report WinRAR's bad-archive line for the no-op edit commands and return
@@ -69,27 +115,6 @@ pub(crate) fn report_bad_archive_noop(path: &std::path::Path) -> CliResult<()> {
         eprintln!("ERROR: Bad archive {}", path.display());
     }
     Ok(())
-}
-
-/// Like [`open_editor_or`], but a non-RAR archive reports `ERROR: Bad archive`
-/// and yields `None` (command exit 0) for the edit commands that treat it as
-/// a no-op.
-pub(crate) fn open_editor_or_optional(
-    path: impl AsRef<std::path::Path>,
-    password: Option<&str>,
-    missing_code: i32,
-    ctx: &CliContext,
-) -> CliResult<Option<rar_rs::ArchiveEditor>> {
-    let path = path.as_ref();
-    match try_open_editor(path, password, ctx) {
-        Ok(editor) => Ok(Some(editor)),
-        Err(error) if is_not_rar_error(&error) => {
-            report_bad_archive_noop(path)?;
-            Ok(None)
-        }
-        Err(error) if report_missing_open(path, &error) => Err(CliError::silent(missing_code)),
-        Err(error) => Err(map_open_error(error, missing_code)),
-    }
 }
 
 /// Map a raw open failure onto the CLI's exit codes: a missing archive exits
@@ -128,6 +153,24 @@ fn try_open_editor(
         options = options.with_cancel(token.clone());
     }
     rar_rs::ArchiveEditor::open_with(path, options)
+}
+
+/// Member names already present in an existing archive, for `-o-` skips.
+pub(crate) fn existing_member_names(
+    ctx: &mut CliContext,
+    archive_path: &std::path::Path,
+    password: Option<&str>,
+) -> CliResult<std::collections::HashSet<String>> {
+    let opened = ctx.open(
+        archive_path,
+        password,
+        crate::archive_ops::OpenPurpose::Read,
+    )?;
+    Ok(opened
+        .reader
+        .entries()
+        .map(|entry| entry.name().to_string())
+        .collect())
 }
 
 /// Insert an inline recovery record into one volume, choosing the family and
@@ -519,26 +562,17 @@ pub(crate) fn cmd_delete(
     misc: &parse::MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
-    let archive_path = crate::args::resolve_archive_path(&args.archive);
+    let archive_path = crate::archive_ops::resolve_archive_path(&args.archive);
     let archive_path = &archive_path;
     let logs = crate::log::specs_from(misc)?;
     let expanded = crate::listfile::expand(&args.names, misc.list_files.as_deref())?;
     let names: Vec<&str> = expanded.iter().map(|s| s.as_str()).collect();
-    let mut editor = match open_editor_or(
+    let mut editor = open_editor_bad_archive(
         archive_path,
         args.password.password.as_deref(),
         crate::error::EXIT_OPEN,
         ctx,
-    ) {
-        Ok(editor) => editor,
-        Err(error) if error.message().contains("not a RAR archive") => {
-            return Err(CliError::with_code(
-                format!("Bad archive {archive_path}"),
-                crate::error::EXIT_BAD_ARCHIVE,
-            ));
-        }
-        Err(error) => return Err(error),
-    };
+    )?;
     // No member list means "every member": the official `d` deletes all of
     // them and removes the archive once it is empty (measured on 6.23).
     let plan = if names.is_empty() {
@@ -568,7 +602,7 @@ pub(crate) fn cmd_delete(
 
 /// Rename archived members (like `rar rn`): pairs of old/new names.
 pub(crate) fn cmd_rename(args: &RenameArgs, ctx: &mut CliContext) -> CliResult<()> {
-    let archive_path = crate::args::resolve_archive_path(&args.archive);
+    let archive_path = crate::archive_ops::resolve_archive_path(&args.archive);
     let archive_path = &archive_path;
     let pairs: Vec<(&str, &str)> = args
         .pairs
@@ -639,7 +673,7 @@ pub(crate) fn cmd_move(
             crate::error::EXIT_BAD_COMMAND,
         ));
     }
-    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let archive_path = &resolved_archive;
     let password = &args.password.password;
     // `m`/`mf` with no file arguments imply `*.*` in the current directory.
@@ -685,16 +719,8 @@ pub(crate) fn cmd_move(
     let files = if std::path::Path::new(archive_path).exists()
         && args.overwrite.as_deref() == Some("never")
     {
-        let opened = ctx.open(
-            std::path::Path::new(archive_path),
-            password.as_deref(),
-            crate::archive_ops::OpenPurpose::Read,
-        )?;
-        let archived: std::collections::HashSet<String> = opened
-            .reader
-            .entries()
-            .map(|entry| entry.name().to_string())
-            .collect();
+        let archived =
+            existing_member_names(ctx, std::path::Path::new(archive_path), password.as_deref())?;
         active = present
             .iter()
             .filter(|file| !archived.contains(&arg_to_name(file)))
@@ -734,7 +760,7 @@ pub(crate) fn cmd_move(
     // archive; appending to an existing archive keeps its own mode.
     let solid_mode = match (
         misc.solid_reset.as_str(),
-        !args.no_solid && (args.solid || misc.solid_reset != "off"),
+        crate::args::solid_enabled(args.solid, args.no_solid, false, &misc.solid_reset),
     ) {
         (_, false) => rar_rs::SolidMode::Disabled,
         ("volume", _) => rar_rs::SolidMode::PerVolume,
@@ -749,17 +775,14 @@ pub(crate) fn cmd_move(
         if let Some(size) = dictionary {
             append_opts = append_opts.dictionary_size(size);
         }
-        ctx.append_writer(archive_path, append_opts).map_err(|e| {
-            let error = CliError::from(e);
-            if error.message().contains("not a RAR archive") {
-                CliError::with_code(
-                    format!("Bad archive {archive_path}"),
-                    crate::error::EXIT_BAD_ARCHIVE,
-                )
-            } else {
-                error.context("open")
-            }
-        })?
+        ctx.append_writer(archive_path, append_opts)
+            .map_err(|error| {
+                if error.is_not_rar_archive() {
+                    CliError::bad_archive(std::path::Path::new(archive_path))
+                } else {
+                    CliError::from(error).context("open")
+                }
+            })?
     } else {
         let ts = time::parse_ts_specs(&args.ts_specs)?;
         let mut writer_opts = rar_rs::WriterOptions::new()
@@ -889,6 +912,66 @@ fn remove_files_leaving_dirs(dir: &std::path::Path) {
     }
 }
 
+/// Open `ch`'s archive and handle the incomplete-volume and bad-archive
+/// paths. Returns `None` when the command already finished (gap-volume
+/// surgery, bad-archive no-op, or missing directory mask).
+fn open_change_editor(
+    args: &ChangeArgs,
+    misc: &parse::MiscSwitches,
+    archive_path: &std::path::Path,
+    recovery_only: bool,
+    comment_only: bool,
+    ctx: &CliContext,
+) -> CliResult<Option<rar_rs::ArchiveEditor>> {
+    match try_open_editor(archive_path, args.password.password.as_deref(), ctx) {
+        Ok(editor) => Ok(Some(editor)),
+        Err(error) if comment_only && error.missing_volume_member().is_some() => {
+            info!("Processing archive {}", args.archive);
+            let comment = crate::charset::comment_input(read_comment_switch(misc)?);
+            match args.password.password.as_deref() {
+                Some(password) => {
+                    rar_rs::set_volume_comment_with_password(archive_path, &comment, password)
+                }
+                None => rar_rs::set_volume_comment(archive_path, &comment),
+            }
+            .map_err(|error| match error {
+                rar_rs::RarError::Unsupported(_) => crate::archive_ops::cannot_modify_volume(),
+                other => CliError::from(other).context("ch"),
+            })?;
+            info!("Done");
+            Ok(None)
+        }
+        Err(error) if recovery_only && error.missing_volume_member().is_some() => {
+            info!("Processing archive {}", args.archive);
+            let percent = args.recovery_percent.unwrap_or(0);
+            // Zero means "remove the record"; the in-place single-volume
+            // surgery only inserts, so let the rebuild path handle removal.
+            if percent == 0 {
+                return Err(crate::archive_ops::cannot_modify_volume());
+            }
+            let inserted = insert_volume_recovery_record(
+                archive_path,
+                percent,
+                args.password.password.as_deref(),
+                crate::archive_ops::volume_is_rar5(archive_path),
+            );
+            match inserted {
+                Ok(()) => info!("Done"),
+                Err(_) => return Err(crate::archive_ops::cannot_modify_volume()),
+            };
+            Ok(None)
+        }
+        Err(error) if error.is_not_rar_archive() => {
+            report_bad_archive_noop(archive_path)?;
+            Ok(None)
+        }
+        Err(error) if report_missing_open(archive_path, &error) => {
+            Err(CliError::silent(crate::error::EXIT_NO_FILES))
+        }
+        Err(error) => Err(map_open_error(error, crate::error::EXIT_NO_FILES)),
+    }
+}
+
 /// Change archive parameters (like `rar ch`): member name case conversion
 /// with `-cl` / `-cu`.
 pub(crate) fn cmd_change(
@@ -900,7 +983,7 @@ pub(crate) fn cmd_change(
     use std::io::Read;
     use std::time::{Duration, UNIX_EPOCH};
 
-    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     if std::path::Path::new(&args.archive).is_dir()
         && !std::path::Path::new(&resolved_archive).exists()
     {
@@ -933,53 +1016,10 @@ pub(crate) fn cmd_change(
         && args.recovery_percent.is_none()
         && args.recovery_sectors.is_none()
         && !misc.restores_archive_metadata();
-    let mut editor = match try_open_editor(archive_path, args.password.password.as_deref(), ctx) {
-        Ok(editor) => editor,
-        Err(error) if comment_only && error.missing_volume_member().is_some() => {
-            info!("Processing archive {}", args.archive);
-            let comment = crate::charset::comment_input(read_comment_switch(misc)?);
-            match args.password.password.as_deref() {
-                Some(password) => {
-                    rar_rs::set_volume_comment_with_password(archive_path, &comment, password)
-                }
-                None => rar_rs::set_volume_comment(archive_path, &comment),
-            }
-            .map_err(|error| match error {
-                rar_rs::RarError::Unsupported(_) => crate::archive_ops::cannot_modify_volume(),
-                other => CliError::from(other).context("ch"),
-            })?;
-            info!("Done");
-            return Ok(());
-        }
-        Err(error) if recovery_only && error.missing_volume_member().is_some() => {
-            info!("Processing archive {}", args.archive);
-            let percent = args.recovery_percent.unwrap_or(0);
-            // Zero means "remove the record"; the in-place single-volume
-            // surgery only inserts, so let the rebuild path handle removal.
-            if percent == 0 {
-                return Err(crate::archive_ops::cannot_modify_volume());
-            }
-            let inserted = insert_volume_recovery_record(
-                archive_path,
-                percent,
-                args.password.password.as_deref(),
-                crate::archive_ops::volume_is_rar5(archive_path),
-            );
-            match inserted {
-                Ok(()) => info!("Done"),
-                Err(_) => return Err(crate::archive_ops::cannot_modify_volume()),
-            };
-            return Ok(());
-        }
-        Err(error) => {
-            if is_not_rar_error(&error) {
-                return report_bad_archive_noop(archive_path);
-            }
-            if report_missing_open(archive_path, &error) {
-                return Err(CliError::silent(crate::error::EXIT_NO_FILES));
-            }
-            return Err(map_open_error(error, crate::error::EXIT_NO_FILES));
-        }
+    let Some(mut editor) =
+        open_change_editor(args, misc, archive_path, recovery_only, comment_only, ctx)?
+    else {
+        return Ok(());
     };
     info!("Processing archive {}", args.archive);
     if editor

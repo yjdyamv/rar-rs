@@ -39,7 +39,7 @@ pub(crate) fn cmd_comment_set(
             .map_err(|e| format!("stdin: {e}"))?;
     }
     let comment = crate::charset::comment_input(comment);
-    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let Some(mut editor) = crate::edit::open_editor_or_optional(
         &resolved_archive,
         args.password.password.as_deref(),
@@ -111,7 +111,7 @@ pub(crate) fn cmd_file_comment_set(
 
 /// Write the archive comment to stdout or a file (like `rar cw`).
 pub(crate) fn cmd_comment_write(args: &CommentWriteArgs, ctx: &mut CliContext) -> CliResult<()> {
-    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let mut options = rar_rs::OpenOptions::new();
     if let Some(pw) = &args.password.password {
         options = options.password(pw);

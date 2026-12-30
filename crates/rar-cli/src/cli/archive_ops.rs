@@ -67,7 +67,8 @@ pub enum ReadOnlyFamily {
 /// ignores the attribute that `replace_file` respects.
 #[allow(dead_code)]
 pub fn read_only_guard(path: impl AsRef<Path>, family: ReadOnlyFamily) -> Option<CliResult<()>> {
-    let path = path.as_ref();
+    let resolved = resolve_archive_path_buf(path.as_ref());
+    let path = resolved.as_path();
     let metadata = std::fs::metadata(path).ok()?;
     if !path.is_file() || !metadata.permissions().readonly() {
         return None;
@@ -88,6 +89,46 @@ pub fn read_only_guard(path: impl AsRef<Path>, family: ReadOnlyFamily) -> Option
         ReadOnlyFamily::Open => Err(CliError::silent(crate::cli::error::EXIT_OPEN)),
         ReadOnlyFamily::Create => Err(CliError::silent(crate::cli::error::EXIT_CREATE)),
     })
+}
+
+/// Resolve an extensionless archive argument the way WinRAR does: when it is
+/// not an existing regular file (a directory or a missing name), address
+/// `<arg>.rar`; an existing extensionless file stays literal.
+pub fn resolve_archive_path(arg: &str) -> String {
+    resolve_archive_path_buf(Path::new(arg))
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn resolve_archive_path_buf(path: &Path) -> PathBuf {
+    if path.extension().is_none() && !path.is_file() {
+        let mut resolved = path.as_os_str().to_os_string();
+        resolved.push(".rar");
+        PathBuf::from(resolved)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// Print WinRAR's missing-archive open diagnostic, unless `-inul` mutes it.
+pub fn report_cannot_open(path: &Path, detail: Option<&std::io::Error>) {
+    if crate::cli::output::silent() {
+        return;
+    }
+    match detail {
+        Some(detail) => crate::cli::conout::println_stderr(format_args!(
+            "Cannot open {}: {detail}",
+            path.display()
+        )),
+        None => crate::cli::conout::println_stderr(format_args!("Cannot open {}", path.display())),
+    }
+}
+
+/// Build the standard missing-archive failure (exit 10) after printing the
+/// `Cannot open <path>` diagnostic.
+pub fn missing_archive_error(path: &Path) -> crate::cli::error::CliError {
+    report_cannot_open(path, None);
+    crate::cli::error::CliError::silent(crate::cli::error::EXIT_NO_FILES)
 }
 
 /// Refuse a write on a volume set, in official's words: `ch` and `rr` on a set
@@ -156,15 +197,9 @@ fn bad_archive_error(
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("rar"));
         if rar_extension {
-            return crate::cli::error::CliError::with_code(
-                format!("Bad archive {}", path.display()),
-                crate::cli::error::EXIT_BAD_ARCHIVE,
-            );
+            return crate::cli::error::CliError::bad_archive(path);
         }
-        return crate::cli::error::CliError::with_code(
-            format!("{} is not RAR archive", path.display()),
-            crate::cli::error::EXIT_NO_FILES,
-        );
+        return crate::cli::error::CliError::not_rar_archive(path);
     }
     error
 }
@@ -286,7 +321,7 @@ where
                 // already reported ("No files to extract") by the op; a
                 // member-mask no-match has a real message and prints here.
                 if !e.message().is_empty() && !crate::cli::output::silent() {
-                    if e.message().ends_with(" is not RAR archive") {
+                    if e.is_not_rar_archive() {
                         crate::info!("{}", e.message());
                         crate::info!("No files to extract");
                     } else {
@@ -353,14 +388,11 @@ where
     }
     for archive in &archives {
         if let Err(e) = op(archive) {
-            let bad = e.exit_code() == crate::cli::error::EXIT_BAD_ARCHIVE;
-            let not_rar = e.exit_code() == crate::cli::error::EXIT_NO_FILES
-                && e.message().ends_with(" is not RAR archive");
-            if bad || not_rar {
-                if !e.message().is_empty() && !crate::cli::output::silent() {
-                    if let Some(path) = e.message().strip_prefix("Bad archive ") {
+            if e.is_archive_failure() {
+                if !crate::cli::output::silent() {
+                    if let Some(path) = e.archive_failure_path() {
                         crate::info!("{path} is not RAR archive");
-                    } else {
+                    } else if !e.message().is_empty() {
                         crate::info!("{}", e.message());
                     }
                 }

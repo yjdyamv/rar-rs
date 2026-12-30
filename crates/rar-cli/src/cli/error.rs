@@ -48,6 +48,15 @@ pub enum FailureSite {
     OpenCreate,
 }
 
+/// Structured archive-open failure retained alongside the user-facing text so
+/// callers do not have to parse messages to tell "not RAR archive" from
+/// "Bad archive".
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ArchiveFailure {
+    NotRarArchive(String),
+    BadArchive(String),
+}
+
 /// A user-facing failure together with the process exit code it maps to.
 #[derive(Debug)]
 pub struct CliError {
@@ -58,6 +67,7 @@ pub struct CliError {
     /// Set when the command site must not reclassify the exit code (for
     /// example a `-z<file>` open error inside a create stays exit 6).
     fixed_code: bool,
+    archive_failure: Option<ArchiveFailure>,
 }
 
 pub type CliResult<T> = Result<T, CliError>;
@@ -71,6 +81,7 @@ impl CliError {
             missing_volume_member: None,
             disk_write_limit: None,
             fixed_code: false,
+            archive_failure: None,
         }
     }
 
@@ -82,6 +93,7 @@ impl CliError {
             missing_volume_member: None,
             disk_write_limit: None,
             fixed_code: false,
+            archive_failure: None,
         }
     }
 
@@ -94,7 +106,52 @@ impl CliError {
             missing_volume_member: None,
             disk_write_limit: None,
             fixed_code: true,
+            archive_failure: None,
         }
+    }
+
+    /// A non-RAR input: `"{path} is not RAR archive"`, exit 10, for read/test/
+    /// print commands whose suffix is not `.rar`.
+    pub fn not_rar_archive(path: &std::path::Path) -> Self {
+        let label = path.display().to_string();
+        Self {
+            message: format!("{label} is not RAR archive"),
+            exit_code: EXIT_NO_FILES,
+            missing_volume_member: None,
+            disk_write_limit: None,
+            fixed_code: false,
+            archive_failure: Some(ArchiveFailure::NotRarArchive(label)),
+        }
+    }
+
+    /// A corrupt archive input: `"Bad archive {path}"`, exit 13.
+    pub fn bad_archive(path: &std::path::Path) -> Self {
+        let label = path.display().to_string();
+        Self {
+            message: format!("Bad archive {label}"),
+            exit_code: EXIT_BAD_ARCHIVE,
+            missing_volume_member: None,
+            disk_write_limit: None,
+            fixed_code: false,
+            archive_failure: Some(ArchiveFailure::BadArchive(label)),
+        }
+    }
+
+    /// Whether this error is a classified archive-open failure.
+    pub fn is_archive_failure(&self) -> bool {
+        self.archive_failure.is_some()
+    }
+
+    /// Whether this error is the non-RAR `"is not RAR archive"` outcome.
+    pub fn is_not_rar_archive(&self) -> bool {
+        matches!(self.archive_failure, Some(ArchiveFailure::NotRarArchive(_)))
+    }
+
+    /// The path label carried by a classified archive failure.
+    pub fn archive_failure_path(&self) -> Option<&str> {
+        self.archive_failure.as_ref().map(|failure| match failure {
+            ArchiveFailure::NotRarArchive(path) | ArchiveFailure::BadArchive(path) => path.as_str(),
+        })
     }
 
     /// An exit-code-only outcome: the caller already reported the human
@@ -106,6 +163,7 @@ impl CliError {
             missing_volume_member: None,
             disk_write_limit: None,
             fixed_code: false,
+            archive_failure: None,
         }
     }
 
@@ -118,6 +176,7 @@ impl CliError {
             missing_volume_member: None,
             disk_write_limit: Some((limit, current)),
             fixed_code: false,
+            archive_failure: None,
         }
     }
 
@@ -247,6 +306,7 @@ impl CliError {
                 missing_volume_member: None,
                 disk_write_limit: None,
                 fixed_code: false,
+                archive_failure: None,
             },
         };
         if out.missing_volume_member.is_none() {
@@ -345,6 +405,24 @@ mod tests {
             10
         );
         assert_eq!(CliError::from(RarError::format("x")).exit_code(), 2);
+    }
+
+    #[test]
+    fn archive_failures_keep_a_typed_classification() {
+        let not_rar = CliError::not_rar_archive(std::path::Path::new("bad.txt"));
+        assert_eq!(not_rar.exit_code(), EXIT_NO_FILES);
+        assert!(not_rar.is_not_rar_archive());
+        assert!(not_rar.is_archive_failure());
+        assert_eq!(not_rar.archive_failure_path(), Some("bad.txt"));
+
+        let bad = CliError::bad_archive(std::path::Path::new("bad.rar"));
+        assert_eq!(bad.exit_code(), EXIT_BAD_ARCHIVE);
+        assert!(!bad.is_not_rar_archive());
+        assert!(bad.is_archive_failure());
+        assert_eq!(bad.archive_failure_path(), Some("bad.rar"));
+
+        let generic = CliError::with_code("Bad archive bad.rar", EXIT_BAD_ARCHIVE);
+        assert!(!generic.is_archive_failure());
     }
 
     #[test]

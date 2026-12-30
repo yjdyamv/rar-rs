@@ -182,7 +182,12 @@ pub(crate) fn cmd_create(
     // `-sd`/`-sv`/`-se` all enable solid creation.
     let solid_mode = match (
         misc.solid_reset.as_str(),
-        !args.no_solid && (args.solid || args.solid_params.is_some() || misc.solid_reset != "off"),
+        crate::args::solid_enabled(
+            args.solid,
+            args.no_solid,
+            args.solid_params.is_some(),
+            &misc.solid_reset,
+        ),
     ) {
         (_, false) => rar_rs::SolidMode::Disabled,
         // Stored members cannot form a solid chain, so a bare `-s`/`-sd -m0` is
@@ -374,16 +379,11 @@ pub(crate) fn cmd_create(
     // is skipped (WinRAR exits 10 when that leaves nothing to add).
     let mut skipped_existing = false;
     if existing && args.overwrite.as_deref() == Some("never") && !collected.is_empty() {
-        let opened = ctx.open(
+        let archived = crate::edit::existing_member_names(
+            ctx,
             std::path::Path::new(&archive_path),
             password.as_deref(),
-            archive_ops::OpenPurpose::Read,
         )?;
-        let archived: std::collections::HashSet<String> = opened
-            .reader
-            .entries()
-            .map(|entry| entry.name().to_string())
-            .collect();
         let before = collected.len();
         collected.retain(|item| !archived.contains(&item.name));
         skipped_existing = collected.len() < before;
@@ -610,9 +610,12 @@ pub(crate) fn cmd_create(
     // group by name (`sort_solid_by_extension`). Both are skipped for stored
     // archives (`-m0`), which WinRAR leaves in collection order, and for
     // `-ds`.
-    let sorted_solid = !args.no_solid
-        && (args.solid || args.solid_params.is_some() || misc.solid_reset != "off")
-        && !args.no_sort
+    let sorted_solid = crate::args::solid_enabled(
+        args.solid,
+        args.no_solid,
+        args.solid_params.is_some(),
+        &misc.solid_reset,
+    ) && !args.no_sort
         && args.level > 0;
     if sorted_solid {
         let masks = input::read_rarfiles_lst();

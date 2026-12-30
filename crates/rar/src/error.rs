@@ -441,6 +441,28 @@ impl RarError {
         }
     }
 
+    /// Whether this is the opener's "not a RAR archive" format failure,
+    /// looking through [`RarError::Context`] annotations.
+    #[must_use]
+    pub fn is_not_rar_archive(&self) -> bool {
+        match self {
+            Self::Format(message) => message.contains("not a RAR archive"),
+            Self::Context { source, .. } => source.is_not_rar_archive(),
+            _ => false,
+        }
+    }
+
+    /// Whether this is "no recovery volumes found", looking through
+    /// [`RarError::Context`] annotations.
+    #[must_use]
+    pub fn is_no_recovery_volumes(&self) -> bool {
+        match self {
+            Self::Format(message) => message.contains("no recovery volumes found"),
+            Self::Context { source, .. } => source.is_no_recovery_volumes(),
+            _ => false,
+        }
+    }
+
     /// The underlying [`io::Error`], looking through [`RarError::Context`]
     /// annotations.
     ///
@@ -511,6 +533,20 @@ mod tests {
             assert_eq!(expected.as_str(), text);
             assert_eq!(expected.to_string(), text);
         }
+    }
+
+    #[test]
+    fn archive_failure_predicates_look_through_context() {
+        let not_rar = RarError::context(
+            "open bad.rar",
+            RarError::format("not a RAR archive (signature not found)"),
+        );
+        assert!(not_rar.is_not_rar_archive());
+        assert!(!not_rar.is_no_recovery_volumes());
+
+        let no_rev = RarError::format("set.rar: no recovery volumes found");
+        assert!(no_rev.is_no_recovery_volumes());
+        assert!(!no_rev.is_not_rar_archive());
     }
 
     #[test]

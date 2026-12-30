@@ -10,7 +10,7 @@ use rar_cli::info;
 
 /// Lock the archive (like `rar k`).
 pub(crate) fn cmd_lock(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {
-    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let Some(mut editor) = crate::edit::open_editor_or_optional(
         &resolved_archive,
         args.password.password.as_deref(),
@@ -43,7 +43,7 @@ pub(crate) fn cmd_lock(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {
 /// 3% default but honor an explicit strength: the same forms as `a` (`-rr<N>`,
 /// `-rr<N>%`, bare `-rr`) plus a trailing percent, which is our own extension.
 pub(crate) fn cmd_rr(args: &RecoveryArgs, ctx: &CliContext) -> CliResult<()> {
-    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let path = std::path::Path::new(&resolved_archive);
     // Our trailing-strength extension: `20` or `20%`. WinRAR treats an
     // unrecognized trailing token as ignored, so a malformed one falls back
@@ -110,13 +110,10 @@ pub(crate) fn cmd_rr(args: &RecoveryArgs, ctx: &CliContext) -> CliResult<()> {
 /// matching WinRAR. Only the raw volume bytes are read, so encrypted
 /// sets need no password.
 pub(crate) fn cmd_recovery_volumes(args: &RecoveryVolumesArgs) -> CliResult<()> {
-    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let first = std::path::Path::new(&resolved_archive);
     if !first.exists() {
-        if !output::silent() {
-            eprintln!("Cannot open {}", first.display());
-        }
-        return Err(error::CliError::silent(error::EXIT_NO_FILES));
+        return Err(crate::archive_ops::missing_archive_error(first));
     }
     let volumes = rar_rs::discover_volumes(first);
     let nd = volumes.len();
@@ -166,13 +163,12 @@ fn repair_failure(error: rar_rs::RarError) -> error::CliError {
 /// that still decode, like WinRAR. Writes `fixed.<name>` when damage was
 /// repaired and `rebuilt.<name>` when there was no record to repair with.
 pub(crate) fn cmd_repair(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {
-    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let archive_path = &resolved_archive;
     if !std::path::Path::new(archive_path).exists() {
-        if !output::silent() {
-            eprintln!("Cannot open {archive_path}");
-        }
-        return Err(error::CliError::silent(error::EXIT_NO_FILES));
+        return Err(crate::archive_ops::missing_archive_error(
+            std::path::Path::new(archive_path),
+        ));
     }
     let name = std::path::Path::new(archive_path)
         .file_name()
@@ -218,7 +214,7 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> 
                 ctx,
             );
         }
-        Err(other) if other.to_string().contains("not a RAR archive") => {
+        Err(other) if other.is_not_rar_archive() => {
             if !output::silent() {
                 eprintln!("Unexpected end of archive");
                 eprintln!("Corrupt header is found");
@@ -361,13 +357,12 @@ fn reconstruct(
 
 /// Rebuild missing volumes from the `.rev` recovery volumes (like `rar rc`).
 pub(crate) fn cmd_rebuild_volumes(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {
-    let resolved_archive = crate::args::resolve_archive_path(&args.archive);
+    let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let first = &resolved_archive;
     if !std::path::Path::new(first).exists() {
-        if !output::silent() {
-            eprintln!("Cannot open {first}");
-        }
-        return Err(error::CliError::silent(error::EXIT_NO_FILES));
+        return Err(crate::archive_ops::missing_archive_error(
+            std::path::Path::new(first),
+        ));
     }
     let mut options = rar_rs::RecoveryOptions::new();
     if let Some(token) = ctx.cancel() {
@@ -376,7 +371,7 @@ pub(crate) fn cmd_rebuild_volumes(args: &ArchiveArgs, ctx: &CliContext) -> CliRe
     let rebuilt = match rar_rs::rebuild_missing_volumes_with(std::path::Path::new(first), options) {
         Ok(rebuilt) => rebuilt,
         // No `.rev` set next to the archive: WinRAR exits 0 without a message.
-        Err(error) if error.to_string().contains("no recovery volumes found") => return Ok(()),
+        Err(error) if error.is_no_recovery_volumes() => return Ok(()),
         Err(error) => return Err(CliError::from(error).context("rc")),
     };
     if rebuilt.is_empty() {

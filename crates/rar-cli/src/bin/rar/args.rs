@@ -812,16 +812,15 @@ fn parse_recovery_volumes(s: &str) -> Result<RecoveryVolumes, String> {
     Ok(RecoveryVolumes::Count(count))
 }
 
-/// Resolve an extensionless archive argument the way WinRAR does: when it is
-/// not an existing regular file (a directory or a missing name), address
-/// `<arg>.rar`; an existing extensionless file stays literal.
-pub(crate) fn resolve_archive_path(arg: &str) -> String {
-    let path = std::path::Path::new(arg);
-    if path.extension().is_none() && !path.is_file() {
-        format!("{arg}.rar")
-    } else {
-        arg.to_string()
-    }
+/// Whether the creation switches ask for solid mode (`-s`, `-s=<par>`,
+/// `-sd/-sv/-se`), with `-s-` always winning.
+pub(crate) fn solid_enabled(
+    solid: bool,
+    no_solid: bool,
+    solid_params: bool,
+    solid_reset: &str,
+) -> bool {
+    !no_solid && (solid || solid_params || solid_reset != "off")
 }
 
 pub(crate) fn parse_size(s: &str) -> Result<u64, String> {
