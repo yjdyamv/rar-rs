@@ -30,10 +30,11 @@ mod list;
 pub use extract::refused_link_exit;
 #[allow(unused_imports)]
 pub use extract::{
-    ExtractLimits, ExtractRequest, StdinArchive, VersionSelection, checksum_failure, extract,
-    extract_names_and_dest, missing_volume_after, missing_volume_after_set, missing_volume_exit,
-    print_members, recovery_volumes_of, report_member_failures, start_diagnostics,
-    test_failure_exit_code, verify_members, verify_options,
+    ExtractLimits, ExtractRequest, StdinArchive, VersionSelection, checksum_failure,
+    dictionary_cap, extract, extract_names_and_dest, missing_volume_after,
+    missing_volume_after_set, missing_volume_exit, print_members, recovery_volumes_of,
+    report_member_failures, start_diagnostics, test_failure_exit_code, verify_members,
+    verify_options,
 };
 use list::display_name;
 #[allow(unused_imports)]
@@ -458,7 +459,7 @@ mod tests {
     /// memory and stays.
     #[test]
     fn verify_options_drop_the_read_size_caps() {
-        let options = verify_options();
+        let options = verify_options(None);
         let rendered = format!("{options:?}");
         assert!(rendered.contains("max_unpacked_bytes: None"), "{rendered}");
         assert!(

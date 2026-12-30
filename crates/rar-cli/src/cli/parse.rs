@@ -139,6 +139,9 @@ pub enum SizeSyntax {
     /// WinRAR `-mdx` extraction dictionary cap: optional binary suffix; no
     /// suffix means GiB.
     ExtractionDict,
+    /// WinRAR `-md` used on an extraction/test command: optional binary
+    /// suffix; no suffix means MiB.
+    DictionaryMebi,
 }
 
 /// Parse a CLI size using the explicit unit grammar for its switch.
@@ -148,20 +151,29 @@ pub fn parse_size(spec: &str, syntax: SizeSyntax) -> Result<u64, String> {
         SizeSyntax::WinRarVolume => parse_winrar_volume(spec),
         SizeSyntax::WinRarLimit => parse_winrar_limit(spec),
         SizeSyntax::ExtractionDict => parse_extraction_dict(spec),
+        SizeSyntax::DictionaryMebi => parse_dictionary_mebi(spec),
     }
 }
 
-fn parse_extraction_dict(s: &str) -> Result<u64, String> {
+fn parse_dict_with_default_unit(s: &str, default_unit: u64) -> Result<u64, String> {
     let (num, mult) = match s.chars().last() {
         Some('k') | Some('K') => (&s[..s.len() - 1], 1024u64),
         Some('m') | Some('M') => (&s[..s.len() - 1], 1024 * 1024),
         Some('g') | Some('G') => (&s[..s.len() - 1], 1024 * 1024 * 1024),
-        _ => (s, 1024 * 1024 * 1024),
+        _ => (s, default_unit),
     };
     num.parse::<u64>()
         .map_err(|_| format!("invalid dictionary size: {s}"))?
         .checked_mul(mult)
         .ok_or_else(|| format!("dictionary size is too large: {s}"))
+}
+
+fn parse_extraction_dict(s: &str) -> Result<u64, String> {
+    parse_dict_with_default_unit(s, 1024 * 1024 * 1024)
+}
+
+fn parse_dictionary_mebi(s: &str) -> Result<u64, String> {
+    parse_dict_with_default_unit(s, 1024 * 1024)
 }
 
 /// Parse a thread count for `-mt` / `--threads`: any positive integer, with no
@@ -1340,6 +1352,16 @@ mod tests {
     fn mdx_size_parsing_checks_multiplication_overflow() {
         let parse = |s| parse_size(s, SizeSyntax::ExtractionDict);
         assert_eq!(parse("2k"), Ok(2 * 1024));
+        assert_eq!(parse("2"), Ok(2 * 1024 * 1024 * 1024));
+        assert!(parse("18446744073709551615g").is_err());
+    }
+
+    #[test]
+    fn md_extraction_size_defaults_to_mebibytes() {
+        let parse = |s| parse_size(s, SizeSyntax::DictionaryMebi);
+        assert_eq!(parse("5"), Ok(5 * 1024 * 1024));
+        assert_eq!(parse("5g"), Ok(5 * 1024 * 1024 * 1024));
+        assert_eq!(parse("4224m"), Ok(4224 * 1024 * 1024));
         assert!(parse("18446744073709551615g").is_err());
     }
 

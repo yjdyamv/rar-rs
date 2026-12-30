@@ -32,14 +32,12 @@ struct Cli {
     /// Send informational messages to stderr (like `-ierr`)
     #[arg(long, global = true)]
     err: bool,
-    /// Dictionary size (like `-md<size>`; accepted for CLI parity; the
-    /// decoder uses the dictionary declared by each member)
+    /// Dictionary size for extraction (like `-md<size>`; no unit means
+    /// MiB); raises the same cap as `-mdx`
     #[arg(long = "dict-size", value_name = "SIZE", global = true)]
-    #[allow(dead_code)]
     dict_size: Option<String>,
-    /// Extraction dictionary cap (like `-mdx<size>`)
+    /// Extraction dictionary cap (like `-mdx<size>`; no unit means GiB)
     #[arg(long = "dict-extract", value_name = "SIZE", global = true)]
-    #[allow(dead_code)]
     dict_extract: Option<String>,
     /// Advanced compression parameters (like `-mc<par>`; accepted for CLI
     /// parity, unused on extraction)
@@ -332,11 +330,8 @@ fn run_inner(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> 
     }
     let password = cli.password.password.as_deref();
     let ts = time::parse_ts_specs(&cli.ts_specs)?;
-    let max_dict_size = cli
-        .dict_extract
-        .as_deref()
-        .map(|s| parse::parse_size(s, parse::SizeSyntax::ExtractionDict))
-        .transpose()?;
+    let max_dict_size =
+        archive_ops::dictionary_cap(cli.dict_extract.as_deref(), cli.dict_size.as_deref())?;
     let motw = parse::mark_web(cli.misc.mark_web.as_deref())?;
     let extract_ctx = ExtractContext {
         password,
@@ -421,7 +416,7 @@ fn run_inner(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> 
         Command::Test(args) => archive_ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
             args.archive = archive.to_string();
-            cmd_test(&args, password, &cli.misc, ctx)
+            cmd_test(&args, password, max_dict_size, &cli.misc, ctx)
         }),
         Command::Print(args) => archive_ops::for_each_matched_archive(&args.archive, |archive| {
             let mut args = args.clone();
@@ -687,6 +682,7 @@ fn cmd_list(
 fn cmd_test(
     args: &ArchiveArgs,
     password: Option<&str>,
+    max_dict_size: Option<u64>,
     misc: &parse::MiscSwitches,
     ctx: &mut crate::runtime::CliContext,
 ) -> CliResult<()> {
@@ -710,6 +706,7 @@ fn cmd_test(
         &names,
         misc.skip_encrypted,
         crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?,
+        max_dict_size,
         ctx.cancel(),
     )?;
     info!();

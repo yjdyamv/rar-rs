@@ -629,16 +629,234 @@ fn cli_extract_accepts_mdx_dictionary_cap() {
         .unwrap();
     assert!(status.success());
 
-    let out_dir = dir.path().join("out");
-    std::fs::create_dir_all(&out_dir).unwrap();
+    for (switch, out_name) in [("-mdx8g", "out_mdx"), ("-md8g", "out_md")] {
+        let out_dir = dir.path().join(out_name);
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let status = std::process::Command::new(RAR_CLI)
+            .args(["x", switch, "-idq", "--dest"])
+            .arg(&out_dir)
+            .arg(&archive)
+            .status()
+            .unwrap();
+        assert!(status.success(), "rar x {switch} must be accepted");
+        assert_eq!(std::fs::read(out_dir.join("f.txt")).unwrap(), b"x");
+    }
+}
+
+/// Decode one RAR5 vint at `pos`, advancing past it.
+fn take_vint(data: &[u8], pos: &mut usize) -> u64 {
+    let mut value = 0u64;
+    let mut shift = 0;
+    loop {
+        let byte = data[*pos];
+        *pos += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return value;
+        }
+        shift += 7;
+    }
+}
+
+/// Encode a RAR5 vint.
+fn put_vint(mut value: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return out;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+/// Rewrite a small v50 STORE archive's file header into a v70 header that
+/// declares WinRAR's 5 GiB dictionary (the size a `-md6g` request is capped
+/// to), recomputing the header CRC. STORE decoding never allocates that
+/// window, so the test stays small while exercising the real cap path.
+fn promote_store_dictionary_to_5g(path: &std::path::Path) {
+    let mut archive = std::fs::read(path).unwrap();
+    let mut pos = 8; // signature
+    loop {
+        let block_start = pos;
+        pos += 4; // header CRC32
+        let body_size = take_vint(&archive, &mut pos) as usize;
+        let body_start = pos;
+        let body_end = body_start + body_size;
+        let body = &archive[body_start..body_end];
+        let mut p = 0;
+        let block_type = take_vint(body, &mut p);
+        let flags = take_vint(body, &mut p);
+        let mut data_size = 0u64;
+        if flags & 1 != 0 {
+            let _extra_size = take_vint(body, &mut p);
+        }
+        if flags & 2 != 0 {
+            data_size = take_vint(body, &mut p);
+        }
+        if block_type != 2 {
+            pos = body_end + data_size as usize;
+            continue;
+        }
+        let file_flags = take_vint(body, &mut p);
+        let _unpacked = take_vint(body, &mut p);
+        let _attrs = take_vint(body, &mut p);
+        if file_flags & 2 != 0 {
+            p += 4;
+        }
+        if file_flags & 4 != 0 {
+            p += 4;
+        }
+        let comp_info_start = p;
+        let _old_comp_info = take_vint(body, &mut p);
+        // v70: version 1, STORE method, base 4 GiB (index 15) + 8/32 = 5 GiB.
+        let new_comp_info = 1u64 | (15u64 << 10) | (8u64 << 15);
+        let mut new_body = body[..comp_info_start].to_vec();
+        new_body.extend(put_vint(new_comp_info));
+        new_body.extend_from_slice(&body[p..]);
+        let mut framed = put_vint(new_body.len() as u64);
+        framed.extend_from_slice(&new_body);
+        let crc = crc32fast::hash(&framed);
+        let mut block = crc.to_le_bytes().to_vec();
+        block.extend_from_slice(&framed);
+        archive.splice(block_start..body_end, block);
+        std::fs::write(path, archive).unwrap();
+        return;
+    }
+}
+
+/// A >4 GiB dictionary (from a WinRAR `-md6g` archive) is refused by default
+/// like official 7.30, with the size and exact switches in the message; both
+/// `-mdx5g` and `-md5g` raise the cap for `x` and `t` in `rar` and `unrar`.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn over_4gib_dictionary_reports_exact_switch_and_md_also_raises_cap() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"hello v70\n").unwrap();
+    let archive = dir.path().join("bigdict.rar");
     let status = std::process::Command::new(RAR_CLI)
-        .args(["x", "-mdx8g", "-idq", "--dest"])
-        .arg(&out_dir)
+        .args(["a", "-m0", "-idq"])
         .arg(&archive)
+        .arg("a.txt")
+        .current_dir(dir.path())
         .status()
         .unwrap();
-    assert!(status.success(), "rar x -mdx8g must be accepted");
-    assert_eq!(std::fs::read(out_dir.join("f.txt")).unwrap(), b"x");
+    assert!(status.success());
+    promote_store_dictionary_to_5g(&archive);
+
+    for binary in [RAR_CLI, UNRAR_CLI] {
+        let out = std::process::Command::new(binary)
+            .args(["x", "-o+", "--dest"])
+            .arg(dir.path().join("out_default"))
+            .arg(&archive)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{binary} must refuse >4 GiB");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            text.contains("dictionary size 5g")
+                && text.contains("4 GiB extraction cap")
+                && text.contains("use -mdx5g or -md5g to extract anyway"),
+            "{binary}: {text}"
+        );
+
+        let out = std::process::Command::new(binary)
+            .arg("t")
+            .arg(&archive)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{binary} t must refuse >4 GiB");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            text.contains("use -mdx5g or -md5g to extract anyway")
+                && !text.contains("checksum error"),
+            "{binary} t: {text}"
+        );
+
+        for (switch, name) in [("-mdx5g", "out_mdx"), ("-md5g", "out_md")] {
+            for command in ["x", "e"] {
+                let dest = dir.path().join(format!("{name}_{command}"));
+                std::fs::create_dir_all(&dest).unwrap();
+                let out = std::process::Command::new(binary)
+                    .args([command, switch, "-o+", "-idq", "--dest"])
+                    .arg(&dest)
+                    .arg(&archive)
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{binary} {command} {switch}: {}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"hello v70\n");
+            }
+
+            let out = std::process::Command::new(binary)
+                .args(["t", switch, "-idq"])
+                .arg(&archive)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{binary} t {switch}: {}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+
+            let out = std::process::Command::new(binary)
+                .args(["p", switch, "-idq"])
+                .arg(&archive)
+                .arg("a.txt")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{binary} p {switch}: {}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(out.stdout, b"hello v70\n");
+        }
+    }
+}
+
+/// Malformed `-md`/`-mdx` values answer like WinRAR 7.30: `Unknown option`
+/// and exit 7 on both binaries, not a generic parse failure.
+#[test]
+fn invalid_dictionary_cap_switches_match_winrar_unknown_option() {
+    let dir = make_temp_dir();
+    let archive = dir.path().join("unused.rar");
+    let cases = [
+        ("-mdx", "Unknown option: mdx"),
+        ("-md", "Unknown option: md"),
+        ("-mdxabc", "Unknown option: mdxabc"),
+        ("-mdx-1", "Unknown option: mdx-1"),
+        ("-mdx0g", "Unknown option: mdx0g"),
+        ("-mdabc", "Unknown option: mdabc"),
+    ];
+    for binary in [RAR_CLI, UNRAR_CLI] {
+        for (switch, expected) in cases {
+            let out = std::process::Command::new(binary)
+                .args(["x", switch])
+                .arg(&archive)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(7), "{binary} {switch}: {stderr}");
+            assert!(stderr.contains(expected), "{binary} {switch}: {stderr}");
+        }
+    }
 }
 
 /// Non-Unicode argv must produce a clean error, not a panic (`std::env::args`

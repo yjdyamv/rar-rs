@@ -176,6 +176,13 @@ pub(crate) struct ListArgs {
     #[arg(long = "ts", value_name = "SPEC", action = clap::ArgAction::Append)]
     #[allow(dead_code)]
     pub(crate) ts_specs: Vec<String>,
+    /// Extraction dictionary cap (like `-mdx<size>`; no unit means GiB)
+    #[arg(long = "dict-extract", value_name = "SIZE")]
+    pub(crate) dict_extract: Option<String>,
+    /// Dictionary size for extraction/test (like `-md<size>`; no unit means
+    /// MiB); raises the same cap as `-mdx`
+    #[arg(long = "dict-size", value_name = "SIZE")]
+    pub(crate) dict_size: Option<String>,
 }
 
 /// `rar ch` parameters: member name case conversion (-cl / -cu).
@@ -252,6 +259,10 @@ pub(crate) struct PrintArgs {
     /// Extraction dictionary cap (like `-mdx<size>`; no unit means GiB)
     #[arg(long = "dict-extract", value_name = "SIZE")]
     pub(crate) dict_extract: Option<String>,
+    /// Dictionary size for extraction (like `-md<size>`; no unit means MiB);
+    /// raises the same cap as `-mdx`
+    #[arg(long = "dict-size", value_name = "SIZE")]
+    pub(crate) dict_size: Option<String>,
     /// Reject any member whose declared uncompressed size exceeds SIZE when
     /// printing to stdout (e.g. `--max-unpacked 2g`). Unlimited by default
     /// (like WinRAR); pass a positive SIZE to opt in, or `0` for unlimited.
@@ -348,6 +359,10 @@ pub(crate) struct ExtractArgs {
     /// Extraction dictionary cap (like `-mdx<size>`; no unit means GiB)
     #[arg(long = "dict-extract", value_name = "SIZE")]
     pub(crate) dict_extract: Option<String>,
+    /// Dictionary size for extraction (like `-md<size>`; no unit means MiB);
+    /// raises the same cap as `-mdx`
+    #[arg(long = "dict-size", value_name = "SIZE")]
+    pub(crate) dict_size: Option<String>,
     /// Reject any member whose declared uncompressed size exceeds SIZE on
     /// extraction (e.g. `--max-unpacked 2g`). Unlimited by default (like
     /// WinRAR); pass a positive SIZE to opt in, or `0` for unlimited. Bounds

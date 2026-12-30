@@ -142,17 +142,11 @@ pub(crate) fn read_streams_with<R: crate::format::rar5::read::payload::ChunkRead
         // Enforce the extraction dictionary cap (`-mdx`) exactly like
         // `member_dict_window` does for members.
         let dict_bytes = (128u64 * 1024) << s.dict_size_log;
-        if let Some(cap) = max_dict_size
-            && dict_bytes > cap
-        {
-            return Err(RarError::limit_exceeded(
-                cap,
-                format!(
-                    "NTFS stream {:?} dictionary size {dict_bytes} bytes exceeds the extraction cap (use -mdx to raise it)",
-                    s.name
-                ),
-            ));
-        }
+        crate::format::rar5::read::enforce_dict_cap(
+            &format!("NTFS stream {:?}", s.name),
+            dict_bytes,
+            max_dict_size,
+        )?;
         // Same KDF-strength ceiling as a member's ENCR record: the stream's
         // own record carries a header-declared strength, and deriving keys at
         // 2^24 iterations would stall the extraction before any bytes are

@@ -14,7 +14,7 @@ pub(crate) fn cmd_print(
     misc: &parse::MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
-    let max_dict_size = dict_cap(args.dict_extract.as_deref())?;
+    let max_dict_size = dict_cap(args.dict_extract.as_deref(), args.dict_size.as_deref())?;
     let limits = archive_ops::ExtractLimits::from_cli(
         args.max_unpacked,
         args.max_total_unpacked,
@@ -43,10 +43,13 @@ pub(crate) fn cmd_print(
     ctx.finish_read()
 }
 
-/// `-mdx`: extraction dictionary cap; no unit means GiB (WinRAR).
-fn dict_cap(spec: Option<&str>) -> Result<Option<u64>, String> {
-    spec.map(|s| parse::parse_size(s, parse::SizeSyntax::ExtractionDict))
-        .transpose()
+/// `-mdx`/`-md`: extraction dictionary cap. `-mdx` defaults to GiB and
+/// `-md` to MiB, like WinRAR; when both are given the larger cap wins.
+pub(crate) fn dict_cap(
+    dict_extract: Option<&str>,
+    dict_size: Option<&str>,
+) -> CliResult<Option<u64>> {
+    archive_ops::dictionary_cap(dict_extract, dict_size)
 }
 
 /// `--max-unpacked` / `--max-total-unpacked` / `-limd` as library extract limits.
@@ -101,7 +104,7 @@ fn extract_archive(
     flat: bool,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
-    let max_dict_size = dict_cap(args.dict_extract.as_deref())?;
+    let max_dict_size = dict_cap(args.dict_extract.as_deref(), args.dict_size.as_deref())?;
     let limits = size_limits(args, misc)?;
     let ts = crate::time::parse_ts_specs(&args.ts_specs)?;
     let (names, dest) = resolve_target(args, misc)?;

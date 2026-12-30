@@ -312,6 +312,8 @@ pub(crate) fn cmd_test(
         rar_cli::info!("No files to extract");
         return Err(error::CliError::silent(error::EXIT_NO_FILES));
     }
+    let max_dict_size =
+        crate::extract::dict_cap(args.dict_extract.as_deref(), args.dict_size.as_deref())?;
     crate::progress::begin("Testing", &format!("Testing archive {}", args.archive));
     let guard = crate::progress::FinishGuard::new("All OK");
     let report = archive_ops::verify_members(
@@ -319,6 +321,7 @@ pub(crate) fn cmd_test(
         &names,
         misc.skip_encrypted,
         crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?,
+        max_dict_size,
         ctx.cancel(),
     )?;
     guard.disarm();

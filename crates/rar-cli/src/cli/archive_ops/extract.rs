@@ -43,9 +43,10 @@ pub fn verify_members(
     names: &[String],
     skip_encrypted: bool,
     attr_filter: crate::cli::attrs::AttrFilter,
+    max_dict_size: Option<u64>,
     cancel: Option<&CancelToken>,
 ) -> CliResult<rar_rs::VerificationReport> {
-    let mut options = verify_options();
+    let mut options = verify_options(max_dict_size);
     if let Some(token) = cancel {
         options = options.with_cancel(token);
     }
@@ -486,6 +487,10 @@ pub fn report_member_failures<'a>(
                 rar_rs::ErrorCode::WrongPassword | rar_rs::ErrorCode::Encrypted
             ) {
                 crate::cli::conout::print_stderr(format_args!("Incorrect password for {name}\r\n"));
+            } else if matches!(error.code(), rar_rs::ErrorCode::LimitExceeded) {
+                // A resource-cap refusal is not data corruption; print the
+                // actionable message instead of a misleading checksum error.
+                crate::cli::conout::print_stderr(format_args!("ERROR: {error}\r\n"));
             } else {
                 crate::cli::conout::print_stderr(format_args!("{name:<21}- checksum error\r\n"));
             }
@@ -516,12 +521,48 @@ pub fn test_failure_exit_code(rar: &ArchiveReader, report: &rar_rs::Verification
     }))
 }
 
+/// Parse `-mdx<size>` (no unit = GiB) and `-md<size>` (no unit = MiB) into the
+/// extraction dictionary cap. Malformed or zero values answer like WinRAR:
+/// `Unknown option: md...` with exit 7.
+pub fn dictionary_cap(
+    dict_extract: Option<&str>,
+    dict_size: Option<&str>,
+) -> CliResult<Option<u64>> {
+    let parse = |spec: &str, switch: &str, syntax: crate::cli::parse::SizeSyntax| {
+        let value = crate::cli::parse::parse_size(spec, syntax).map_err(|_| {
+            CliError::with_code(
+                format!("Unknown option: {switch}{spec}"),
+                crate::cli::error::EXIT_BAD_COMMAND,
+            )
+        })?;
+        if value == 0 {
+            return Err(CliError::with_code(
+                format!("Unknown option: {switch}{spec}"),
+                crate::cli::error::EXIT_BAD_COMMAND,
+            ));
+        }
+        Ok(value)
+    };
+    let extract = dict_extract
+        .map(|spec| parse(spec, "mdx", crate::cli::parse::SizeSyntax::ExtractionDict))
+        .transpose()?;
+    let size = dict_size
+        .map(|spec| parse(spec, "md", crate::cli::parse::SizeSyntax::DictionaryMebi))
+        .transpose()?;
+    Ok(match (extract, size) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    })
+}
+
 /// Verification streams every member to a sink, so the in-memory size caps
 /// guarding the materializing read API do not apply (official `Rar.exe t`
-/// tests members of any size). The dictionary cap stays: it bounds decoder
-/// memory.
-pub fn verify_options() -> ReadOptions {
-    ReadOptions::new().unlimited_unpacked_bytes()
+/// tests members of any size). The dictionary cap stays (default 4 GiB) and
+/// can be raised with `-mdx`/`-md`; it bounds decoder memory.
+pub fn verify_options(max_dict_size: Option<u64>) -> ReadOptions {
+    ReadOptions::new()
+        .unlimited_unpacked_bytes()
+        .max_dict_size(max_dict_size.or(Some(ReadOptions::DEFAULT_MAX_DICT_SIZE)))
 }
 
 /// Options for `p`/`x -so`: the same per-member and total size caps as disk
