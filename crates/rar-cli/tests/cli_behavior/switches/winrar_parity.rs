@@ -929,8 +929,11 @@ fn listfile_switch_forms_and_case_switch_order_match_winrar() {
     );
     assert!(text.contains("Cannot open nope.lst"), "{text}");
 
-    for (flags, expected) in [(["-cl", "-cu"], "AB.TXT"), (["-cu", "-cl"], "ab.txt")] {
-        let archive = dir.path().join(format!("case-{expected}.rar"));
+    for (archive_name, flags, expected) in [
+        ("case-upper.rar", ["-cl", "-cu"], "AB.TXT"),
+        ("case-lower.rar", ["-cu", "-cl"], "ab.txt"),
+    ] {
+        let archive = dir.path().join(archive_name);
         let mut args = vec!["a", "-idq"];
         args.extend(flags);
         args.extend([archive.to_str().unwrap(), "Ab.txt"]);
@@ -945,7 +948,19 @@ fn listfile_switch_forms_and_case_switch_order_match_winrar() {
         assert_eq!(names, [expected], "{flags:?}");
     }
 
-    let archive = dir.path().join("case-AB.TXT.rar");
+    let archive = dir.path().join("case-ch.rar");
+    let out = run_rar(
+        &[
+            "a",
+            "-idq",
+            "-cl",
+            "-cu",
+            archive.to_str().unwrap(),
+            "Ab.txt",
+        ],
+        dir.path(),
+    );
+    assert!(out.status.success(), "{out:?}");
     let out = run_rar(
         &["ch", "-idq", "-cl", "-cu", archive.to_str().unwrap()],
         dir.path(),
