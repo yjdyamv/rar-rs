@@ -147,10 +147,12 @@ fn our_rv_then_winrar_rc_rebuilds_byte_identical() {
         volumes.len()
     );
 
-    // Our `rv` command adds the .rev files (exact count 2).
+    // Our `rv` command adds the .rev files (exact count 2). Like WinRAR it
+    // addresses the existing first volume; the absent base name `ours.rar`
+    // is not a set path.
     let (ok, out) = run(Command::new(env!("CARGO_BIN_EXE_rar"))
         .args(["rv", "-idq"])
-        .arg(&set)
+        .arg(&volumes[0])
         .arg("2"));
     assert!(ok, "our rar rv failed:\n{out}");
     assert!(dir.path().join("ours.part1.rev").exists());
