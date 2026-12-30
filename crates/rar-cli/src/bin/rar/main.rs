@@ -132,8 +132,13 @@ fn main() {
         // A silent outcome (exit code only) was already reported on stdout.
         // `-inul` drops even the error message while keeping the exit code.
         if !e.message().is_empty() {
+            let line = if e.is_archive_failure() {
+                format!("ERROR: {e}")
+            } else {
+                format!("rar: {e}")
+            };
             if !output::silent() {
-                eprintln!("rar: {e}");
+                eprintln!("{line}");
             }
             if let Some(log) = &log_errors {
                 let _ = std::fs::OpenOptions::new()
@@ -142,7 +147,7 @@ fn main() {
                     .open(log)
                     .and_then(|mut f| {
                         use std::io::Write;
-                        f.write_all(format!("rar: {e}\n").as_bytes())
+                        f.write_all(format!("{line}\n").as_bytes())
                     });
             }
         }

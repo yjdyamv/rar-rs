@@ -105,6 +105,28 @@ pub(crate) fn cmd_rr(args: &RecoveryArgs, ctx: &CliContext) -> CliResult<()> {
     Ok(())
 }
 
+/// Whether `path` is a RAR archive (RAR 1.3/1.4 signature or a RAR4/RAR5
+/// main header, including an SFX stub). Used to distinguish a non-RAR input
+/// from a valid single-volume archive in the raw-byte recovery commands.
+fn is_rar_archive_file(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 8];
+    let Ok(read) = file.read(&mut head) else {
+        return false;
+    };
+    let rar13 = rar_rs::detect::RAR13_SIGNATURE;
+    if read >= rar13.len() && head.starts_with(rar13) {
+        return true;
+    }
+    let Ok(mut scan) = std::fs::File::open(path) else {
+        return false;
+    };
+    matches!(rar_rs::detect::sfx_offset_of_reader(&mut scan), Ok(Some(_)))
+}
+
 /// Create recovery volumes for an existing multi-volume set (like
 /// `rar rv[N]`): `N` is the number of `.rev` files, or `N%` the percent
 /// of data volumes (default 10%). The count is capped at 10x the data
@@ -116,6 +138,10 @@ pub(crate) fn cmd_recovery_volumes(args: &RecoveryVolumesArgs) -> CliResult<()> 
     let first = std::path::Path::new(&resolved_archive);
     if !first.exists() {
         return Err(crate::archive_ops::missing_archive_error(first));
+    }
+    if !is_rar_archive_file(first) {
+        crate::edit::report_bad_archive_noop(first)?;
+        return Ok(());
     }
     let volumes = rar_rs::discover_volumes(first);
     let nd = volumes.len();
@@ -365,6 +391,10 @@ pub(crate) fn cmd_rebuild_volumes(args: &ArchiveArgs, ctx: &CliContext) -> CliRe
         return Err(crate::archive_ops::missing_archive_error(
             std::path::Path::new(first),
         ));
+    }
+    if !is_rar_archive_file(std::path::Path::new(first)) {
+        crate::edit::report_bad_archive_noop(std::path::Path::new(first))?;
+        return Ok(());
     }
     let mut options = rar_rs::RecoveryOptions::new();
     if let Some(token) = ctx.cancel() {

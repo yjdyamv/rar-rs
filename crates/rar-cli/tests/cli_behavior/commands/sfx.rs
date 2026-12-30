@@ -132,21 +132,23 @@ fn cli_sfx_payload_past_legacy_scan_window_is_found() {
     );
 }
 
-/// `rar s-` on a file that is not an SFX archive must fail without writing a
-/// bogus `.rar` -- including when the file merely happens to contain the RAR
-/// signature (WinRAR reports "Bad archive" here and leaves no output).
+/// `rar s-` on a non-RAR file reports WinRAR's `Bad archive` no-op (exit 0)
+/// without writing a bogus `.rar`; a file that merely contains the RAR
+/// signature is rejected without slicing it.
 #[test]
 fn cli_sfx_strip_rejects_non_archive() {
     let dir = make_temp_dir();
 
     // (a) an executable with no RAR signature at all
     std::fs::write(dir.path().join("nosfx.exe"), b"MZ just a program").unwrap();
-    let status = std::process::Command::new(RAR_CLI)
+    let out = std::process::Command::new(RAR_CLI)
         .args(["s-", "nosfx.exe"])
         .current_dir(dir.path())
-        .status()
+        .output()
         .unwrap();
-    assert!(!status.success(), "s- must fail on a non-SFX executable");
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("ERROR: Bad archive nosfx.exe"), "{out:?}");
     assert!(
         !dir.path().join("nosfx.rar").exists(),
         "s- must not write a bogus .rar"
@@ -157,12 +159,19 @@ fn cli_sfx_strip_rejects_non_archive() {
     fake.extend_from_slice(b"Rar!\x1a\x07\x01\x00");
     fake.extend_from_slice(&[0x42u8; 64]);
     std::fs::write(dir.path().join("fake.exe"), &fake).unwrap();
-    let status = std::process::Command::new(RAR_CLI)
+    let out = std::process::Command::new(RAR_CLI)
         .args(["s-", "fake.exe"])
         .current_dir(dir.path())
-        .status()
+        .output()
         .unwrap();
-    assert!(!status.success(), "s- must reject an incidental signature");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("Unexpected end of archive")
+            && stderr.contains("Main archive header is corrupt")
+            && stderr.contains("ERROR: Bad archive fake.exe"),
+        "{out:?}"
+    );
     assert!(
         !dir.path().join("fake.rar").exists(),
         "s- must not slice at a stray signature"

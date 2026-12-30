@@ -9,6 +9,50 @@ use crate::error::{self, CliResult};
 use crate::output;
 use rar_cli::info;
 
+/// Which strong RAR signature prefix a malformed input carries.
+#[derive(Clone, Copy)]
+enum StraySignature {
+    Rar4,
+    Rar5,
+}
+
+/// Scan for a RAR4/RAR5 signature prefix that does not start a valid archive.
+/// `sfx_offset_of_reader` returns `None` both for a non-RAR file and for a
+/// file holding only a stray signature; this separates the two cases.
+fn stray_rar_signature(path: &Path) -> Option<StraySignature> {
+    use std::io::Read;
+    let Ok(mut file) = File::open(path) else {
+        return None;
+    };
+    const NEEDLE: &[u8] = b"Rar!\x1a\x07";
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut tail: Vec<u8> = Vec::new();
+    loop {
+        let Ok(read) = file.read(&mut buffer) else {
+            return None;
+        };
+        if read == 0 {
+            return None;
+        }
+        let mut scan = tail.clone();
+        scan.extend_from_slice(&buffer[..read]);
+        if scan.len() >= NEEDLE.len() {
+            for i in 0..=scan.len() - NEEDLE.len() {
+                if &scan[i..i + NEEDLE.len()] != NEEDLE {
+                    continue;
+                }
+                match scan.get(i + NEEDLE.len()) {
+                    Some(0) => return Some(StraySignature::Rar4),
+                    Some(1) => return Some(StraySignature::Rar5),
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+        }
+        tail = scan[scan.len().saturating_sub(NEEDLE.len())..].to_vec();
+    }
+}
+
 /// Convert an archive to or from SFX (like `rar s` / `rar s-`).
 pub(crate) fn cmd_sfx_strip(args: &ArchiveArgs) -> CliResult<()> {
     let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
@@ -26,9 +70,39 @@ pub(crate) fn cmd_sfx_strip(args: &ArchiveArgs) -> CliResult<()> {
     // instead of a bogus slice — WinRAR reports "Bad archive" and writes
     // nothing. That rule lives in `detect`; the CLI streams it instead of
     // re-implementing it.
-    let sfx_offset = rar_rs::detect::sfx_offset_of_reader(&mut input)
-        .map_err(|e| format!("read: {e}"))?
-        .ok_or_else(|| format!("{archive_path} is not an SFX archive"))?;
+    let sfx_offset =
+        match rar_rs::detect::sfx_offset_of_reader(&mut input).map_err(|e| format!("read: {e}"))? {
+            Some(offset) => offset,
+            None => {
+                match stray_rar_signature(Path::new(archive_path)) {
+                    // A non-RAR file with no archive signature is WinRAR's
+                    // `Bad archive` no-op (exit 0), not a failed conversion.
+                    None => {
+                        crate::edit::report_bad_archive_noop(Path::new(archive_path))?;
+                        return Ok(());
+                    }
+                    // A stray RAR5 signature makes official report a broken
+                    // archive header and exit 1; RAR4 uses the corrupt-header
+                    // wording and exit 3. Both leave no output behind.
+                    Some(StraySignature::Rar5) => {
+                        if !output::silent() {
+                            eprintln!("Unexpected end of archive");
+                            eprintln!("Main archive header is corrupt");
+                            eprintln!("ERROR: Bad archive {archive_path}");
+                        }
+                        return Err(error::CliError::silent(1));
+                    }
+                    Some(StraySignature::Rar4) => {
+                        if !output::silent() {
+                            eprintln!("Corrupt header is found");
+                            eprintln!("Main archive header is corrupt");
+                            eprintln!("ERROR: Bad archive {archive_path}");
+                        }
+                        return Err(error::CliError::silent(3));
+                    }
+                }
+            }
+        };
     // A plain archive (payload at offset 0) has no module to remove: official
     // `s-` reports it as not SFX and exits 0 without writing anything.
     if sfx_offset == 0 {

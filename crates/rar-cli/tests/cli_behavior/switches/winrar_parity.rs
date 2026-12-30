@@ -846,9 +846,10 @@ fn double_dash_allows_dash_prefixed_member_and_source() {
     );
 }
 
-/// WinRAR clamps tiny positive `-v` requests to its ~1 KiB minimum volume
-/// size: a small archive stays single, a larger one still splits instead of
-/// erroring on the tiny header budget.
+/// Tiny positive `-v` requests are clamped to 1000 bytes (exact match for
+/// RAR4/6.23; RAR5/7.30 reserves headers/tails from a 1000-byte budget, so its
+/// `-v1b` volumes are slightly smaller, roughly 921-923 bytes). Our simple
+/// 1000-byte cap still keeps a small archive single and splits a larger one.
 #[test]
 fn tiny_volume_size_is_clamped_to_the_minimum_like_winrar() {
     let dir = make_temp_dir();
@@ -892,6 +893,11 @@ fn tiny_volume_size_is_clamped_to_the_minimum_like_winrar() {
         volumes.len() > 1,
         "large member must still split: {volumes:?}"
     );
+    let lengths: Vec<u64> = volumes
+        .iter()
+        .map(|path| std::fs::metadata(path).unwrap().len())
+        .collect();
+    assert_eq!(&lengths[..3], &[1000, 1000, 1000], "{lengths:?}");
     let rar = rar_rs::ArchiveReader::open(&large).unwrap();
     assert_eq!(rar.entries().next().unwrap().name(), "large.bin");
 }
@@ -1131,6 +1137,55 @@ fn non_rar_extension_is_not_rar_archive_exit_10() {
     );
     assert!(text.contains("bad.txt is not RAR archive"), "{text}");
     assert!(text.contains("No files to extract"), "{text}");
+}
+
+/// Non-RAR inputs for the remaining commands: edit/create commands keep exit
+/// 13 with `Bad archive <name>`, raw-byte recovery / SFX strip commands are
+/// `Bad archive` no-ops (exit 0), `cw` is exit 13, and missing `cw` is exit 10.
+#[test]
+fn non_rar_other_command_exits_match_winrar_7_30() {
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("bad.rar"), b"not rar").unwrap();
+    std::fs::write(dir.path().join("x.txt"), b"x").unwrap();
+
+    let out = run_rar(&["a", "-idq", "bad.rar", "x.txt"], dir.path());
+    assert_eq!(out.status.code(), Some(13), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("ERROR: Bad archive bad.rar"), "{out:?}");
+    assert!(!stderr.contains(".tmp"), "staged path leaked: {out:?}");
+
+    for args in [
+        vec!["rc", "-idq", "bad.rar"],
+        vec!["rv", "-idq", "bad.rar"],
+        vec!["s-", "-idq", "bad.rar"],
+        vec!["s", "-idq", "bad.rar"],
+    ] {
+        let out = run_rar(&args, dir.path());
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("ERROR: Bad archive bad.rar"),
+            "{args:?}: {out:?}"
+        );
+    }
+
+    for args in [
+        vec!["cw", "-idq", "bad.rar"],
+        vec!["cf", "-idq", "bad.rar", "x.txt"],
+    ] {
+        let out = run_rar(&args, dir.path());
+        assert_eq!(out.status.code(), Some(13), "{args:?}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("ERROR: Bad archive bad.rar"),
+            "{args:?}: {out:?}"
+        );
+    }
+
+    let out = run_rar(&["cw", "-idq", "missing.rar"], dir.path());
+    assert_eq!(out.status.code(), Some(10), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Cannot open missing.rar"), "{out:?}");
 }
 
 /// A no-op `u`/`f`/`ch` on a locked archive still reports exit 4, like

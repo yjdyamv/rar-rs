@@ -861,7 +861,13 @@ pub(crate) fn cmd_create(
                         password.as_deref(),
                         archive_ops::OpenPurpose::CreateSource,
                     )
-                    .map_err(|e| e.context("replace"))?;
+                    .map_err(|e| {
+                        if e.is_archive_failure() {
+                            CliError::bad_archive(std::path::Path::new(archive_path))
+                        } else {
+                            e.context("replace")
+                        }
+                    })?;
                 let mut source = opened.reader;
                 // Appending to a damaged archive would rewrite members whose
                 // headers could not be verified: official prints the damage

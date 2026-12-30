@@ -1,7 +1,7 @@
 //! Archive and per-member comments.
 
 use crate::args::{CommentArgs, CommentWriteArgs, FileCommentArgs};
-use crate::edit::open_editor_or;
+use crate::edit::open_editor_bad_archive;
 use crate::error::CliError;
 use crate::error::CliResult;
 use crate::parse;
@@ -79,7 +79,7 @@ pub(crate) fn cmd_file_comment_set(
             .read_to_end(&mut comment)
             .map_err(|e| format!("stdin: {e}"))?;
     }
-    let mut editor = open_editor_or(
+    let mut editor = open_editor_bad_archive(
         &args.archive,
         args.password.password.as_deref(),
         crate::error::EXIT_NO_FILES,
@@ -134,6 +134,22 @@ pub(crate) fn cmd_comment_write(args: &CommentWriteArgs, ctx: &mut CliContext) -
             }
             rar_rs::ArchiveReader::open_salvage_with(&resolved_archive, salvage)
                 .map_err(|error| CliError::from_rar(error, crate::error::FailureSite::OpenRead))?
+        }
+        Err(error) if error.is_not_rar_archive() => {
+            return Err(CliError::bad_archive(std::path::Path::new(
+                &resolved_archive,
+            )));
+        }
+        Err(error)
+            if error
+                .io_error()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            crate::archive_ops::report_cannot_open(
+                std::path::Path::new(&resolved_archive),
+                error.io_error(),
+            );
+            return Err(CliError::silent(crate::error::EXIT_NO_FILES));
         }
         Err(error) => {
             return Err(CliError::from_rar(
