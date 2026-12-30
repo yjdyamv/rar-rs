@@ -41,7 +41,7 @@ CHANGELOG。
 ## 字节对齐（与官方逐字节/逐字段对拍）
 
 - **`rar a` 的通配符展开按官方逐 mask
-  对拍**（`crates/rar-cli/src/name_policy.rs` 的 `MaskWalk`；回归
+  对拍**（`crates/rar-cli/src/cli/name_policy.rs` 的 `MaskWalk`；回归
   `wildcard_expansion_matches_official_*`，141 个 mask × 开关组合与官方
   逐条对拍一致）。这些门控全是实测钉死的，**别按 "合理化" 直觉改**：尾斜杠 ≡
   追加一个 `*` 段（`d1/` 只存 `d1` 自己的文件， `d1/*/` ≡
@@ -502,7 +502,7 @@ CHANGELOG。
   不比中目录基本名），`a -ns*` 只写目录 `t/sub`（掩码无分隔符 →
   比基本名），`a -n*f1.txt` 写 `t/f1.txt`，`a -nt\sub` 连子树一起写，`a -nsub`
   什么都不写（无通配的掩码比完整存储路径，`sub` ≠ `t/sub`）。实现走
-  `crates/rar-cli/src/name_policy.rs` 的
+  `crates/rar-cli/src/cli/name_policy.rs` 的
   `file_kept`/`dir_entry_kept`/`dir_subtree_skipped`，三者统一调
   `crate::selector::name_matches`（旧实现直接调 `mask_match`，导致
   `-ns*`/`-n?ub` 一个都不中、`-n*` 丢掉所有目录条目、`-nsub\f3.txt` 误中）。21
@@ -654,7 +654,7 @@ CHANGELOG。
   `\`、首尾与重复分隔符去掉；`..` 保留（解压侧夹紧）。我们原先直接
   `format!("{prefix}/{name}")`，于是存出 `..\esc\\a.txt`、`C:\win\\a.txt` 这种
   只有本平台能寻址的名字（Linux 上解会造出带冒号的目录）。归一在
-  `crates/rar-cli/src/name_policy.rs::normalize_path_prefix`，契约
+  `crates/rar-cli/src/cli/name_policy.rs::normalize_path_prefix`，契约
   `archive_path_prefix_is_normalized_like_official`。
 - **Windows 保留/歧义成员名改成可用名字**，不是拒绝：`:` → `_`，组件最后一字节是
   `.`/空格 → `_`，组件整体等于保留设备名 → 前加 `_`，带扩展名的
@@ -1131,18 +1131,18 @@ CHANGELOG。
   [`ARCHITECTURE.md`](ARCHITECTURE.md)「设计不变量」（`archive` → `format` →
   `engine` → `codec`/`crypto`/`fs`/`model`/`options`，根级词汇是叶子，`recovery`
   在 `format` 之上）。这里只记规则：**下层不得反向命名上层**，逐行由
-  `tests/architecture_boundaries.rs` 与 `docs/dependency-matrix.txt`
+  `crates/rar/tests/architecture_boundaries.rs` 与 `docs/dependency-matrix.txt`
   钉住；发现边像违规是**评审事件**，不是更新快照。
 - **单次操作选项是局部计划，不是引擎状态**：读取/抽取的 `DecodeSpec` /
   `ExtractPlan` 由调用点显式传给 `format`，`ReadState` 不得新增
   `extract_options` 一类字段；`ExtractRun::finish_member` 是整档与按 id 两条
-  抽取路径唯一的结果决策点（`tests/architecture_boundaries.rs` 的
+  抽取路径唯一的结果决策点（`crates/rar/tests/architecture_boundaries.rs` 的
   `per_call_extract_options_stay_out_of_engine_state_and_format`）。
 - **取消与回调槽只在 `hooks/`**：其他模块不得另造 `Arc<AtomicBool>` 取消字段
   或 `Arc<Mutex<Option<Box<...>>>>` 回调别名，统一用 `CancelToken` 与
   `CallbackSlot`（`architecture_boundaries.rs` 钉住）。
 - **`rar_rs::internal` 只是工作区接缝**：导出必须用 `docs/internal-api.txt`
-  快照过目（`tests/internal_api.rs`），新导出要有具名仓内消费者，不进入公开 API
+  快照过目（`crates/rar/tests/internal_api.rs`），新导出要有具名仓内消费者，不进入公开 API
   或 semver 承诺。
 - **CLI 错误类别不得被字符串化吞掉**：transaction 闭包、`open_editor`、
   `apply_version_edits`、comment/recovery/move 路径用 `CliResult` +

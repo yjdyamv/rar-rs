@@ -1,6 +1,6 @@
 # Testing
 
-> Last verified: 2026-12-30 @ `9d2fdb7b`; every timing number here is a
+> Last verified: 2026-12-30 @ `7a79b322`; every timing number here is a
 > host-specific snapshot, not a contract.
 
 Suite layout, cost and the traps to know before changing it. For the CI side —
@@ -333,7 +333,7 @@ Linux ones `3` — so assertions about it are per-host. Our own RAR4 writer
 follows the running platform too (`platform::rar4_host_os`, with the raw
 `st_mode` in the attribute word on Unix), so against a native reference on the
 same host the `host_os`, the `attr` word and the file-header checksum covering
-them come out identical and `tests/format_parity.rs` compares those bytes like
+them come out identical and `crates/rar/tests/format_parity.rs` compares those bytes like
 any other. The allowance in `only_the_host_fields_may_follow_the_platform`
 engages only when the two sides really name different hosts (a DOS build under
 Wine on Linux) and then masks `host_os`, `attr` and that checksum, nothing more.
@@ -355,7 +355,7 @@ Which release serves which format (the _newest_ one that still supports it):
 32-bit encoded VM control word, a mutated `.rev` header, a truncated payload —
 are produced by byte-level mutations of generated output
 (`generate::patch_unp_ver`, `tests/rar13_read.rs`) or by unit tests next to the
-decoder. `tests/data/` holds the two raw payload corpora (no archives); both are
+decoder. `crates/rar/tests/data/` holds the two raw payload corpora (no archives); both are
 ours, and the provenance rows are in `THIRD_PARTY_LICENSES.md` under
 `## Test data`. The generated one (`dense-x86-prefix.bin`) is rebuilt by
 `scripts/dev/gen-x86-fixture.sh` from `scripts/fixtures/dense-x86-corpus.rs`
