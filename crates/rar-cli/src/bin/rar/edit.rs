@@ -130,7 +130,7 @@ fn map_open_error(error: rar_rs::RarError, missing_code: i32) -> CliError {
     }
     // A set with a missing part cannot be edited: the whole set is repacked,
     // so the gap is not damage to work around. `d` answers 6 (Program
-    // aborted) and `ch`/`cw`/`c`/`rn` 10, matching official 6.23/7.23.
+    // aborted) and `ch`/`cw`/`c`/`rn` 10, matching official 6.23/7.30.
     if error.missing_volume_member().is_some() {
         return crate::archive_ops::cannot_modify_volume();
     }
@@ -473,7 +473,7 @@ pub(crate) fn version_edits(
         // Stored members age from `;1` up; the unversioned member is the
         // newest of the old chain (it is the one being replaced). WinRAR
         // renumbers the surviving chain on every update, so the slot that
-        // holds the oldest data always carries `;1` (measured with 7.23:
+        // holds the oldest data always carries `;1` (measured with 7.30:
         // four updates under `-ver2` keep `;1`/`;2` and drop the oldest,
         // where adding one to each member's number would rotate them).
         members.sort_by_key(|(version, _, _)| if *version == 0 { u64::MAX } else { *version });
@@ -1010,7 +1010,7 @@ pub(crate) fn cmd_change(
         && !misc.restores_archive_metadata();
     // `ch -z` rewrites the comment the same way: the `CMT` block lives in one
     // volume, so a set with a missing part is still editable (official 6.23/
-    // 7.23 rewrite the given volume and exit 0). Combining it with `-rr` falls
+    // 7.30 rewrite the given volume and exit 0). Combining it with `-rr` falls
     // through to the whole-set rebuild, which owns the record rebuild.
     let comment_only = !args.lowercase
         && !args.uppercase

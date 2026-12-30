@@ -126,7 +126,6 @@ fn extract_archive(
         mark_web: parse::mark_web(misc.mark_web.as_deref())?,
         overwrite: args.overwrite.clone(),
         assume_yes,
-        explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
         auto_rename: args.auto_rename,
         freshen: misc.freshen,
         update: misc.update_files,
@@ -259,7 +258,7 @@ fn extract_archive(
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
             // Every selected member was left untouched: official `Rar.exe
-            // 6.23/7.23 x -o-` and `UnRAR.exe x -o-` both report "No files to
+            // 6.23/7.30 x -o-` and `UnRAR.exe x -o-` both report "No files to
             // extract" and exit 10, whether the skip came from `-o-` or from
             // `-f`/`-u` narrowing the set down to nothing.
             return Err(error::CliError::silent(error::EXIT_NO_FILES));

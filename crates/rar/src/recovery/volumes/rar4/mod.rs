@@ -4,7 +4,7 @@
 //! every byte offset, the bytes of all data volumes form one GF(2^8) RS
 //! codeword (see [`rs8`]), and each recovery volume stores one parity
 //! symbol per offset. Two on-disk layouts exist, both verified byte-for-byte
-//! against WinRAR 7.23 (`rv`/`rc`):
+//! against WinRAR 7.30 (`rv`/`rc`):
 //!
 //! - **trailer format** (RAR 4.20+, used when the volumes end in zero bytes,
 //!   as WinRAR's 20-byte `ENDARC` guarantees): the `.rev` length equals the

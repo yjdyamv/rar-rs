@@ -261,7 +261,7 @@ fn main() {
     if bootstrap::print_version_info(
         &args,
         &format!(
-            "UNRAR 7.23 CLI parity (unrar-rs {})",
+            "UNRAR 7.30 CLI parity (unrar-rs {})",
             env!("CARGO_PKG_VERSION")
         ),
     ) {
@@ -533,7 +533,6 @@ fn cmd_extract(
         cancel: cli.cancel().cloned(),
         mark_web: ctx.motw.clone(),
         overwrite: args.overwrite.clone(),
-        explicit_overwrite_never: args.overwrite.as_deref() == Some("never"),
         assume_yes: ctx.assume_yes,
         auto_rename: args.auto_rename,
         freshen: ctx.misc.freshen,
@@ -644,14 +643,11 @@ fn extract_one(
             parse::delete_archive_set(archive)?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
-            // Every member was skipped. `-o-` is a deliberate choice and
-            // stays a success (official `UnRAR.exe x -o-` exits 0); `-f`/`-u`
-            // narrowing the set down to nothing is "No files to extract"
-            // (10). The message is the whole report.
+            // Every member was skipped: official `UnRAR.exe x -o-` reports
+            // "No files to extract" and exits 10, whether the skip came from
+            // `-o-` or from `-f`/`-u` narrowing the set down to nothing.
             info!("No files to extract");
-            if !request.explicit_overwrite_never {
-                return Err(error::CliError::silent(error::EXIT_NO_FILES));
-            }
+            return Err(error::CliError::silent(error::EXIT_NO_FILES));
         }
         info!(
             "Extracted {} entries to {}",

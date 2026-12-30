@@ -284,10 +284,9 @@ fn cli_exclude_and_include_masks_fold_case() {
 
 /// `-n`/`-x` filtering every selected member away is "No files to extract"
 /// (exit 10), exactly like a command-line mask that matched nothing:
-/// official `x -nd1` exits 10 on 7.23 (UnRAR and Rar agree), and so does a
-/// mixed `x -nd1 '*.txt'` where the include mask filters the command-line
-/// masks down to nothing. An explicit `-o-` keeps the empty result a
-/// success (official `x -o- <nomatch>` exits 0).
+/// official `x -nd1` exits 10 (UnRAR and Rar agree), and so does a mixed
+/// `x -nd1 '*.txt'` where the include mask filters the command-line masks
+/// down to nothing. An explicit `-o-` does not turn that into a success.
 #[test]
 fn cli_include_mask_filtering_everything_exits_10() {
     let dir = make_temp_dir();
@@ -323,14 +322,14 @@ fn cli_include_mask_filtering_everything_exits_10() {
         .unwrap();
     assert_eq!(out.status.code(), Some(10));
 
-    // An explicit -o- keeps the empty result a success (official exits 0).
+    // An explicit -o- does not keep the empty result a success (official 10).
     let out = std::process::Command::new(UNRAR_CLI)
         .args(["x", "-idq", "-o-", "-nnomatch"])
         .arg(&archive)
         .current_dir(dir.path())
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out.status.code(), Some(10));
 
     // -n matching something still extracts, and the flat `e` command takes
     // the same exit path.

@@ -105,7 +105,7 @@ pub(crate) fn time_extra_cfg(
     // 4-byte mtime already holds a whole-second modification time, so WinRAR
     // writes no record for it and only adds one to carry what the header
     // cannot: a fractional second, or the creation/access times (measured
-    // against WinRAR 7.23).
+    // against WinRAR 7.30).
     let needs_record = crate::platform::file_time_is_windows()
         || record_ctime.is_some()
         || record_atime.is_some()
@@ -194,7 +194,7 @@ pub(crate) fn owner_extra_for(cx: &dyn WriteEngine, meta: &fs::Metadata) -> Opti
 /// FILETIME, unless `-ts1` asks for whole seconds) — and on Unix the header
 /// field is used only when there is no record, i.e. a whole-second
 /// modification time with no creation/access time (`has_time_record`; see
-/// `time_extra_cfg`). This mirrors WinRAR 7.23 byte-for-byte.
+/// `time_extra_cfg`). This mirrors WinRAR 7.30 byte-for-byte.
 pub(crate) fn rar5_time_fields(
     cx: &dyn WriteEngine,
     mtime: u32,

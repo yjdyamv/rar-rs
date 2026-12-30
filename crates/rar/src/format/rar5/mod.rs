@@ -114,7 +114,7 @@ pub const END_FLAG_NEXT_VOLUME: u64 = 0x0001;
 /// Longest member data run a volume may hold without earning a quick-open
 /// record. WinRAR's default (no `-qo` switch) writes the "QO" record only for
 /// volumes that carry a longer run; the main header keeps reserving the
-/// locator either way. Measured against 7.23 and 6.23: 4096 bytes writes no
+/// locator either way. Measured against 7.30 and 6.23: 4096 bytes writes no
 /// record, 4097 does.
 ///
 /// Both writers that decide this — `archive::create` for a new archive and

@@ -103,7 +103,7 @@ impl State {
             return;
         }
         self.banner_done = true;
-        let mut text = String::from("\r\nRAR 7.23 CLI parity (rar-rs ");
+        let mut text = String::from("\r\nRAR 7.30 CLI parity (rar-rs ");
         text.push_str(env!("CARGO_PKG_VERSION"));
         text.push_str(")   Copyright (c) 2025 librar contributors, 2026 yjdyamv\r\n\r\n");
         self.sink(text.as_bytes());
@@ -433,7 +433,7 @@ pub fn volume_abort_code() -> Option<i32> {
 /// `Create next volume? [Y]es, [N]o, [A]ll ` prompt.
 ///
 /// The official console reads an answer only when stdin is a console; a pipe
-/// keeps creating volumes (measured on 6.23 and 7.23), which is what
+/// keeps creating volumes (measured on 6.23 and 7.30), which is what
 /// `interactive()` already encodes. `n`/`q` cancel the set, `a` answers all
 /// remaining volumes at once, anything else (including an empty line) is a
 /// `y`.

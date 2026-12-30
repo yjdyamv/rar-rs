@@ -18,7 +18,7 @@ pub const LONG_RANGE_STEP: usize = 16;
 /// (tail + chunk, a few MiB) are found through a sampled hash table over
 /// the most recent input. Match distances are inherently bounded by the
 /// dictionary (the decoder window can only reach `dict_size` back —
-/// WinRAR 7.23 also refuses to compress a beyond-dictionary distant copy
+/// WinRAR 7.30 also refuses to compress a beyond-dictionary distant copy
 /// at default or `-md32m`, and only does so with a dictionary that covers
 /// the distance), so the retained history never needs to exceed
 /// `LONG_RANGE_MAX.min(dictionary)`. The 128 MiB cap additionally bounds

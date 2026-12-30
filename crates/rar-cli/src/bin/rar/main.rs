@@ -62,7 +62,7 @@ fn main() {
     // `rar -iver` prints the version and exits (no subcommand needed).
     if bootstrap::print_version_info(
         &args,
-        &format!("RAR 7.23 CLI parity (rar-rs {})", env!("CARGO_PKG_VERSION")),
+        &format!("RAR 7.30 CLI parity (rar-rs {})", env!("CARGO_PKG_VERSION")),
     ) {
         return;
     }

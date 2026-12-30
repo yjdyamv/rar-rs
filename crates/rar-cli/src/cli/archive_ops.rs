@@ -48,7 +48,7 @@ fn listing_quiet() -> bool {
     crate::cli::output::QUIET.load(Ordering::Relaxed)
 }
 
-/// How a command answers a write-protected archive (official 7.23, measured):
+/// How a command answers a write-protected archive (official 7.30, measured):
 /// `a`/`u` report `Cannot create <name>` and exit 9, `d` refuses to open it
 /// (`<name> is read-only`, `Cannot open <name>`, exit 6), and `ch`/`c`/`rr`
 /// print `<name> is read-only` and leave the file alone (exit 0).
@@ -163,7 +163,7 @@ fn bad_archive_error(
 ) -> crate::cli::error::CliError {
     // A member whose data needs a volume that is not there is not a bad
     // archive: official tools name the absent part, the member it breaks, and
-    // exit 6 (measured on 6.23 and 7.23 for RAR5 and RAR4, last part and
+    // exit 6 (measured on 6.23 and 7.30 for RAR5 and RAR4, last part and
     // middle part missing). The name comes from the same parser the library
     // uses to refuse such a set.
     if let Some(member) = error.missing_volume_member() {
@@ -233,7 +233,7 @@ fn inferred_archive_paths(path: &Path) -> Vec<PathBuf> {
 /// filename mask via the shared matcher; results are sorted, files only.
 /// A volume set whose first volume is also in the list is represented by
 /// that first volume alone — official `x set.part*.rar` extracts the set
-/// exactly once (measured against 7.23).
+/// exactly once (measured against 7.30).
 pub fn expand_archive_mask(archive: &str) -> Vec<String> {
     if !archive.contains('*') && !archive.contains('?') {
         return vec![archive.to_string()];
@@ -374,8 +374,8 @@ where
 /// mask: a bad archive in the mask is reported on stderr but never reaches
 /// the exit code — official `l a*.rar` with a corrupt archive among the
 /// matches lists the good ones and exits 0, and so does `l <corrupt>.rar`
-/// alone ("..x.rar is not RAR archive", measured against 7.23). A mask that
-/// matches nothing is an empty listing and also exits 0 (measured 6.23/7.23);
+/// alone ("..x.rar is not RAR archive", measured against 7.30). A mask that
+/// matches nothing is an empty listing and also exits 0 (measured 6.23/7.30);
 /// a *literal* missing archive keeps exit 10. Every other error keeps its
 /// code: a damaged member's listing is 3 (both pinned by the suite).
 pub fn for_each_matched_archive_lenient<F>(spec: &str, mut op: F) -> CliResult<()>
@@ -407,7 +407,7 @@ where
 /// A plain-overwrite run whose destination name was occupied by a directory:
 /// official Rar/UnRAR print `Cannot create <name>` per member, keep going
 /// with the rest, and end the run with the create-error code 9 (measured
-/// against 7.23).
+/// against 7.30).
 pub fn create_refused_exit(report: &ExtractionReport) -> CliResult<()> {
     for path in report.create_refused() {
         crate::info!("Cannot create {}", display_name(&path.to_string_lossy()));
@@ -421,7 +421,7 @@ pub fn create_refused_exit(report: &ExtractionReport) -> CliResult<()> {
 /// Members whose literal name the host rejected (invalid characters like
 /// `*`): official Rar/UnRAR print `Cannot create <name>`, correct every
 /// invalid character to `_`, extract under the corrected name, and end the
-/// run with the create-error code 9 (measured against 7.23). The member
+/// run with the create-error code 9 (measured against 7.30). The member
 /// itself was extracted.
 pub fn create_corrected_exit(report: &ExtractionReport) -> CliResult<()> {
     for name in report.create_corrected() {
@@ -466,7 +466,6 @@ mod tests {
             mark_web: None,
             overwrite: None,
             assume_yes: false,
-            explicit_overwrite_never: false,
             auto_rename: false,
             freshen: false,
             update: false,

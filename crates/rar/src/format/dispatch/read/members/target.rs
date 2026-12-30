@@ -37,7 +37,7 @@ pub(crate) enum Destination {
     /// be created (`-o+` / `-y` plain-overwrite mode). Official Rar/UnRAR
     /// print "Cannot create `<name>`" and keep going with the remaining
     /// members, ending the run with the create-error code (9) — measured
-    /// against 7.23.
+    /// against 7.30.
     CreateRefused(PathBuf),
 }
 
@@ -98,7 +98,7 @@ pub(crate) fn strip_prefix_shape(prefix: &str) -> String {
 const HOST_INVALID_NAME_CHARS: &[char] = &['*', '?', '"', '<', '>', '|'];
 
 /// The member name with every host-invalid character replaced by `_`
-/// (official 7.23's correction: `*.txt` → `_.txt`, `f?.rar` → `f_.rar`),
+/// (official 7.30's correction: `*.txt` → `_.txt`, `f?.rar` → `f_.rar`),
 /// or `None` when the name is acceptable as-is. Unix hosts accept every
 /// one of these characters, so this is a no-op there.
 #[cfg(not(windows))]
@@ -155,7 +155,7 @@ pub(crate) fn resolve_dest_path_with(
         member_name = format!("{member_name};{version}");
     }
     // `-ap<prefix>`: the prefix is removed from member names when extracting
-    // (measured against 7.23: `x -apsrc` stores `src\f1.txt` as `f1.txt`; a
+    // (measured against 7.30: `x -apsrc` stores `src\f1.txt` as `f1.txt`; a
     // member that does not carry the prefix keeps its full name, and one
     // named exactly the prefix contributes nothing — the destination root is
     // already there). Directory members collapse the same way, so an
@@ -177,7 +177,7 @@ pub(crate) fn resolve_dest_path_with(
     // Members whose name carries characters the host filesystem rejects
     // (`* ? " < > |` on Windows): official attempts the literal name (fails),
     // prints "Cannot create <name>", corrects every invalid character to `_`
-    // and extracts under the corrected name (measured against 7.23). The
+    // and extracts under the corrected name (measured against 7.30). The
     // substitution is a pure name transform applied before everything else,
     // so the corrected name flows through the same safe-path policy, the
     // overwrite modes and the collision handling as any other member. Unix

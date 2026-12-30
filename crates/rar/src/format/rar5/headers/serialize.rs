@@ -35,7 +35,7 @@ pub(crate) fn frame_block(body: &[u8]) -> Vec<u8> {
 /// `comp_info`) with a two-byte minimum, so a small value carries a redundant
 /// zero continuation byte (`11` renders as `8b 00`); larger values keep their
 /// natural width. The other header vints (`attributes`, `host_os`, the name
-/// length, the extra-area size) stay minimal. (Measured against WinRAR 7.23.)
+/// length, the extra-area size) stay minimal. (Measured against WinRAR 7.30.)
 pub(crate) fn vint_at_least(value: u64, min: usize) -> Vec<u8> {
     let mut out = vint::encode(value);
     while out.len() < min {
@@ -50,7 +50,7 @@ pub(crate) fn vint_at_least(value: u64, min: usize) -> Vec<u8> {
 /// The reserved field width WinRAR uses for an "STM" record's `data_size` and
 /// `unpacked_size`: it emits the stream header before the stream's packed size
 /// is known and reserves room for `unpacked_size << 12`, never fewer than two
-/// bytes, then patches the real values in. (Measured against WinRAR 7.23: a
+/// bytes, then patches the real values in. (Measured against WinRAR 7.30: a
 /// 4-byte stream reserves three bytes, 512 bytes four, 64 KiB five.) The
 /// same archive's file headers use [`member_size_field_width`], not this
 /// estimate.
@@ -64,7 +64,7 @@ fn stream_size_field_width(unpacked_size: u64) -> usize {
 /// Above ~7.5 KiB WinRAR stops writing the minimal width and reserves extra
 /// room, in single-volume archives as well as in every volume of a split member
 /// (it emits the header before the member's packed size is known). Measured against
-/// WinRAR 7.23: the table below holds for every split size tried (1 KiB ..
+/// WinRAR 7.30: the table below holds for every split size tried (1 KiB ..
 /// 64 MiB) and for unsplit members, and it follows the member's *unpacked* size
 /// rather than its packed size (an 8 MiB member packed to 4 MiB still reserves
 /// six bytes).
@@ -174,7 +174,7 @@ impl FileHeader {
         // Both size fields share one width, keyed on the member's TOTAL
         // unpacked size: every volume of a split member repeats that total in
         // `unpacked_size`, and `data_size` keeps the same width even though it
-        // only holds this volume's chunk (measured against 7.23: a 200 000-byte
+        // only holds this volume's chunk (measured against 7.30: a 200 000-byte
         // member split into 32 KiB volumes writes the 3 793-byte last chunk in
         // three bytes; a 1 MiB member reserves a fourth, unsplit or not).
         // A directory's zero size fields are one byte wide in WinRAR; file
@@ -565,7 +565,7 @@ pub(crate) fn build_service_block(
     let mut body = Vec::new();
     body.extend(vint::encode(BLOCK_TYPE_SERVICE_HEADER));
     // The extra area only exists when the service has a SUBDATA record to put
-    // in it: WinRAR 7.23's "QO" block carries none (flags `0x06`, no extra
+    // in it: WinRAR 7.30's "QO" block carries none (flags `0x06`, no extra
     // area), while "RR" carries the percent byte (flags `0x07`).
     let mut flags = BLOCK_FLAG_DATA_AREA | extra_flags;
     if !subdata.is_empty() {
@@ -709,7 +709,7 @@ mod tests {
     /// it from the Unix tools, and third-party writers use it.
     #[test]
     fn archive_metadata_strips_winrar_name_terminator() {
-        // WinRAR 7.23 stores the name with its C terminator counted in the
+        // WinRAR 7.30 stores the name with its C terminator counted in the
         // length (name_len 14 for "off.part1.rar").
         let mut record = Vec::new();
         record.extend(vint::encode((1 + 1 + 1 + 14) as u64));
@@ -882,7 +882,7 @@ mod tests {
         assert_eq!(ds_n, 3, "3 793 fits in two bytes; the total forces three");
 
         // The same member stored whole keeps the same width: the field follows
-        // the total, not the value it holds (measured against 7.23, a
+        // the total, not the value it holds (measured against 7.30, a
         // 200 000-byte member compressed to 63 bytes still writes `data_size`
         // in three bytes).
         let whole = FileHeader {

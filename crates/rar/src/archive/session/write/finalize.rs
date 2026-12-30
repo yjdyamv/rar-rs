@@ -156,7 +156,7 @@ impl RarArchive {
         let mut payload = 0u64;
         for (_, header) in &self.write_ctx().locator.quick_open_entries {
             // For an already-cached header WinRAR's per-entry reserve is a flat
-            // `header_len + 16` — measured against 7.23 across header sizes (the
+            // `header_len + 16` — measured against 7.30 across header sizes (the
             // old `entry_len_upper` under-reserved a few bytes, moving where
             // member data stops in a full volume).
             payload += 16 + header.len() as u64;
@@ -188,7 +188,7 @@ impl RarArchive {
 
     /// Note that `packed_run` bytes of member data are about to be written to
     /// the current volume, which is what the automatic quick-open rule keys
-    /// on. Measured against WinRAR 7.23: a 4096-byte run writes no record, a
+    /// on. Measured against WinRAR 7.30: a 4096-byte run writes no record, a
     /// 4097-byte run does, and the run is measured *packed* (a 100 KB member
     /// that compresses to 61 bytes earns nothing).
     pub(crate) fn mark_quick_open_data(&mut self, packed_run: u64) {
@@ -434,7 +434,7 @@ impl RarArchive {
             payload = sealed;
         }
 
-        // Service header: type 3, name "QO". WinRAR 7.23 writes no SUBDATA
+        // Service header: type 3, name "QO". WinRAR 7.30 writes no SUBDATA
         // record for it (its extra area is empty), so the payload is the data
         // area and nothing else.
         let hdr = crate::format::rar5::headers::build_service_block(

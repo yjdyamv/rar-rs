@@ -39,7 +39,7 @@ pub(crate) fn cmd_lock(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {
 ///
 /// WinRAR's `rr` ignores every requested strength — the `-rr` switch in any
 /// form, a trailing argument, even a stronger record already in the archive —
-/// and always writes its 3% default (measured on 6.23 and 7.23). We take the
+/// and always writes its 3% default (measured on 6.23 and 7.30). We take the
 /// 3% default but honor an explicit strength: the same forms as `a` (`-rr<N>`,
 /// `-rr<N>%`, bare `-rr`) plus a trailing percent, which is our own extension.
 pub(crate) fn cmd_rr(args: &RecoveryArgs, ctx: &CliContext) -> CliResult<()> {

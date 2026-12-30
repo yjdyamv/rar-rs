@@ -351,7 +351,7 @@ pub(crate) fn cmd_create(
         full_paths_drive: args.full_paths_drive,
         no_recurse: args.no_recurse,
         // `-r0` recurses exactly like `-r` for the `a` command (measured
-        // against 7.23: `-r0 *` and `-r0 d1/*` match at every depth).
+        // against 7.30: `-r0 *` and `-r0 d1/*` match at every depth).
         recurse: args.recurse || args.recurse_zero,
         case: case.map(|c| match c {
             crate::name_policy::CaseKind::Lower => crate::name_policy::CaseKind::Lower,
@@ -546,7 +546,7 @@ pub(crate) fn cmd_create(
     // WinRAR aborts with "WARNING: No files" (exit code 10) and leaves the
     // archive untouched when every candidate was filtered out; since the
     // writer opens lazily, nothing has been created at this point. The
-    // `Cannot open` warnings still reach `-ilog` (official 7.23 writes them).
+    // `Cannot open` warnings still reach `-ilog` (official 7.30 writes them).
     if collected.is_empty() && args.stdin_name.is_none() && redirects.is_empty() {
         log_missing_args(misc, &missing_args);
         info!("WARNING: No files");
@@ -789,7 +789,7 @@ pub(crate) fn cmd_create(
         use std::collections::HashSet;
         // Official tools ignore `-v` when modifying an existing archive: a
         // single file stays single and a set keeps its original volume size
-        // and numbering (measured on 6.23 and 7.23), so `-v` only applies to
+        // and numbering (measured on 6.23 and 7.30), so `-v` only applies to
         // creation here too.
         let requested_volume_size: Option<u64> = None;
         let incoming: HashSet<String> = collected
@@ -1325,7 +1325,7 @@ pub(crate) fn cmd_create(
     // A plain-path argument that named nothing still exits 10 after the
     // archive is written: official `a f1.txt nosuch` stores `f1.txt`, warns
     // `Cannot open nosuch` (also into `-ilog`) and exits 10 (measured
-    // against 7.23).
+    // against 7.30).
     if !missing_args.is_empty() {
         log_missing_args(misc, &missing_args);
         process::exit(10);
@@ -1334,7 +1334,7 @@ pub(crate) fn cmd_create(
 }
 
 /// Append one `Cannot open <name>` line per missing plain-path argument to
-/// the `-ilog` file (official 7.23 records them there; best-effort).
+/// the `-ilog` file (official 7.30 records them there; best-effort).
 fn log_missing_args(misc: &parse::MiscSwitches, missing_args: &[String]) {
     let Some(log) = &misc.log_errors else {
         return;

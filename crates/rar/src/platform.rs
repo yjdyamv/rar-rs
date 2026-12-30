@@ -25,7 +25,7 @@
 /// DOS attribute bits WinRAR stores in the RAR5 attribute field for a
 /// Windows-host member (the subset of `FILE_ATTRIBUTE_*` that survives the
 /// round trip; `FILE_ATTRIBUTE_NORMAL` is not stored). Measured against
-/// WinRAR 6.23/7.23: of the bits `attrib` can set, only
+/// WinRAR 6.23/7.30: of the bits `attrib` can set, only
 /// `NOT_CONTENT_INDEXED` joins read-only/hidden/system/archive — WinRAR drops
 /// offline, pinned, unpinned and no-scrub too, so those stay out on purpose.
 #[cfg(windows)]

@@ -29,10 +29,10 @@ pub const EXIT_MEMORY: i32 = 8;
 pub const EXIT_CREATE: i32 = 9;
 pub const EXIT_NO_FILES: i32 = 10;
 pub const EXIT_WRONG_PASSWORD: i32 = 11;
-/// A password is required but none was supplied (WinRAR 7.23 exits 12 here,
+/// A password is required but none was supplied (WinRAR 7.30 exits 12 here,
 /// distinct from the wrong-password code 11).
 pub const EXIT_PASSWORD_REQUIRED: i32 = 12;
-/// The file is not a RAR archive at all (official 7.23: "Bad archive", 13).
+/// The file is not a RAR archive at all (official 7.30: "Bad archive", 13).
 pub const EXIT_BAD_ARCHIVE: i32 = 13;
 pub const EXIT_DELETE: i32 = 14;
 pub const EXIT_TIMEOUT: i32 = 15;
@@ -336,7 +336,7 @@ pub fn exit_code_for(code: ErrorCode) -> i32 {
     match code {
         ErrorCode::WrongPassword => EXIT_WRONG_PASSWORD,
         // An encrypted archive opened with no `-p` (no interactive prompt to
-        // answer): WinRAR 7.23 exits 12, not 11.
+        // answer): WinRAR 7.30 exits 12, not 11.
         ErrorCode::Encrypted => EXIT_PASSWORD_REQUIRED,
         ErrorCode::CrcMismatch | ErrorCode::HashMismatch => EXIT_CRC,
         ErrorCode::ArchiveLocked => EXIT_LOCKED,
@@ -372,7 +372,7 @@ fn open_denied(error: &std::io::Error) -> bool {
 /// Parse a clap command line, matching WinRAR's exit codes: help and version
 /// print and exit 0, while any other command-line error (an unknown switch,
 /// a missing value) exits 7 (`EXIT_BAD_COMMAND`). Clap's own default for a
-/// parse error is 2; official 7.23 exits 7 for `-j` / `--verbose`.
+/// parse error is 2; official 7.30 exits 7 for `-j` / `--verbose`.
 pub fn parse_args<T: Parser>(args: impl IntoIterator<Item = String>) -> T {
     match T::try_parse_from(args) {
         Ok(parsed) => parsed,

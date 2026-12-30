@@ -779,9 +779,9 @@ fn cli_extract_overwrite_defaults_to_skip() {
         ("default", vec!["-idq"], "old", 10),
         ("-y", vec!["-y", "-idq"], "new", 0),
         ("-o+", vec!["-o+", "-idq"], "new", 0),
-        // `-o-` is deliberate, so an all-skipped run is a success: official
-        // UnRAR 6.23 exits 0 here.
-        ("-o-", vec!["-o-", "-idq"], "old", 0),
+        // `-o-` skipping every member is "No files to extract" (10), like
+        // official UnRAR 6.23/7.30.
+        ("-o-", vec!["-o-", "-idq"], "old", 10),
     ] {
         std::fs::write(&out_file, b"old").unwrap();
         let mut command = std::process::Command::new(UNRAR_CLI);
@@ -1559,10 +1559,9 @@ fn cli_bare_list_prints_split_member_on_every_volume() {
 }
 
 /// Exit-code parity for the two ways a run can write nothing: an explicit
-/// `-o-` (deliberate, so it stays a success) and `-f`/`-u` narrowing the set
-/// down to nothing (`No files to extract`, exit 10). Measured on 6.23:
-/// `Rar.exe 6.23/7.23 x -o-` and `UnRAR.exe x -o-` exit 10 once every
-/// selected member is skipped, and so do `x -f`/`x -u`.
+/// `-o-` and `-f`/`-u` narrowing the set down to nothing. Measured on 6.23
+/// and 7.30: `Rar.exe x -o-`, `UnRAR.exe x -o-` and `x -f`/`x -u` all report
+/// `No files to extract` (exit 10) once every selected member is skipped.
 #[test]
 fn cli_all_skipped_exit_codes_match_the_official_tools() {
     let dir = make_temp_dir();
@@ -1583,50 +1582,53 @@ fn cli_all_skipped_exit_codes_match_the_official_tools() {
     // `mode` is the timestamp shape copied into the destination before the
     // run: `older` leaves everything in place under -f/-u, `newer` makes the
     // destinations skip themselves.
-    for (mode, flags, expected) in [
-        ("older", vec!["-o-", "-idq"], 10),
-        ("older", vec!["-f", "-idq"], 0),
-        ("older", vec!["-u", "-idq"], 0),
-        ("newer", vec!["-o-", "-idq"], 10),
-        ("newer", vec!["-f", "-idq"], 10),
-        ("newer", vec!["-u", "-idq"], 10),
-    ] {
-        let out = dir
-            .path()
-            .join(format!("out-{mode}-{}", flags[0].trim_start_matches('-')));
-        std::fs::create_dir_all(out.join("src")).unwrap();
-        for name in ["a.txt", "b.txt"] {
-            std::fs::write(out.join("src").join(name), b"local\n").unwrap();
-        }
-        // `older` predates the archive members (so `-f`/`-u` replace them and
-        // something is written), `newer` postdates them (so every destination
-        // skips itself and nothing is written).
-        for name in ["a.txt", "b.txt"] {
-            let path = out.join("src").join(name);
-            if mode == "older" {
-                set_mtime_ago(&path, 86_400);
-            } else {
-                let soon = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-                let since = soon
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .expect("the host clock is after the epoch");
-                set_mtime(&path, since);
+    for (binary_index, binary) in [RAR_CLI, UNRAR_CLI].into_iter().enumerate() {
+        for (mode, flags, expected) in [
+            ("older", vec!["-o-", "-idq"], 10),
+            ("older", vec!["-f", "-idq"], 0),
+            ("older", vec!["-u", "-idq"], 0),
+            ("newer", vec!["-o-", "-idq"], 10),
+            ("newer", vec!["-f", "-idq"], 10),
+            ("newer", vec!["-u", "-idq"], 10),
+        ] {
+            let out = dir.path().join(format!(
+                "out-{binary_index}-{mode}-{}",
+                flags[0].trim_start_matches('-')
+            ));
+            std::fs::create_dir_all(out.join("src")).unwrap();
+            for name in ["a.txt", "b.txt"] {
+                std::fs::write(out.join("src").join(name), b"local\n").unwrap();
             }
+            // `older` predates the archive members (so `-f`/`-u` replace them
+            // and something is written), `newer` postdates them (so every
+            // destination skips itself and nothing is written).
+            for name in ["a.txt", "b.txt"] {
+                let path = out.join("src").join(name);
+                if mode == "older" {
+                    set_mtime_ago(&path, 86_400);
+                } else {
+                    let soon = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+                    let since = soon
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .expect("the host clock is after the epoch");
+                    set_mtime(&path, since);
+                }
+            }
+            let status = std::process::Command::new(binary)
+                .arg("x")
+                .args(&flags)
+                .arg(&archive)
+                .arg("--dest")
+                .arg(&out)
+                .current_dir(dir.path())
+                .status()
+                .unwrap();
+            assert_eq!(
+                status.code(),
+                Some(expected),
+                "{binary} {mode} {flags:?}: exit code parity with the official tools"
+            );
         }
-        let status = std::process::Command::new(RAR_CLI)
-            .arg("x")
-            .args(&flags)
-            .arg(&archive)
-            .arg("--dest")
-            .arg(&out)
-            .current_dir(dir.path())
-            .status()
-            .unwrap();
-        assert_eq!(
-            status.code(),
-            Some(expected),
-            "{mode} {flags:?}: exit code parity with the official tools"
-        );
     }
 }
 

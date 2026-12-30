@@ -268,7 +268,7 @@ fn e8_decode_in_place(data: &mut [u8], file_offset: u64, e8_only: bool) {
             // operands below `offset` at this point and WINRAR's inverse wraps
             // them the same way; a `cand >= 0` guard — one reading of
             // `FUN_140042ce8` — leaves those bytes untouched and breaks real
-            // archives (measured: official 7.23 `-m3` over 80 MiB of MRT.exe
+            // archives (measured: official 7.30 `-m3` over 80 MiB of MRT.exe
             // then failed the round trip with CRC 0x775C0113 vs 0xC449A434).
             let new_addr = if addr < 0x0100_0000 {
                 Some(addr.wrapping_sub(offset))
@@ -831,7 +831,7 @@ mod tests {
 
     #[test]
     fn unknown_filter_type_is_rejected_not_silently_skipped() {
-        // Types 4-7 are reserved and never produced by WinRAR 7.23 or any
+        // Types 4-7 are reserved and never produced by WinRAR 7.30 or any
         // other implementation; they must fail loudly, not return the raw
         // data (which would corrupt output without a clear error).
         let mut data = vec![0xAB; 64];

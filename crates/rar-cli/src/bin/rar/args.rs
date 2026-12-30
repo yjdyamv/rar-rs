@@ -598,7 +598,7 @@ pub(crate) struct CreateArgs {
     #[arg(long = "dict-size", value_name = "SIZE")]
     pub(crate) dict_size: Option<String>,
     /// Archive format version (like `-ma5`; `-ma7` forces RAR7/v70 — an
-    /// extension beyond WinRAR 7.23, which has no such switch)
+    /// extension beyond WinRAR 7.30, which has no such switch)
     #[arg(long = "archive-format", value_name = "VER", hide = true)]
     pub(crate) archive_format: Option<String>,
     /// Extraction dictionary cap (like `-mdx<size>`; accepted for CLI
@@ -765,7 +765,7 @@ pub(crate) struct CreateArgs {
     pub(crate) mc_params: Option<String>,
     /// Long-distance matching control (like `-mcl`; accepted). Long-range
     /// matching is always enabled for `-m2`…`-m5`, so this is a no-op that
-    /// matches WinRAR 7.23's own behaviour.
+    /// matches WinRAR 7.30's own behaviour.
     #[arg(long = "long-match", value_name = "PAR")]
     #[allow(dead_code)]
     pub(crate) long_match: Option<String>,
@@ -835,7 +835,7 @@ pub(crate) fn parse_size(s: &str) -> Result<u64, String> {
 /// WinRAR's accepted-but-inert `-ma5`); `-ma7` forces RAR7 (v70) members
 /// with the `-md` dictionary
 /// (default 32 MiB) declared in the header — an extension beyond
-/// WinRAR 7.23, which only writes v70 above 4 GiB. Any other version is
+/// WinRAR 7.30, which only writes v70 above 4 GiB. Any other version is
 /// rejected like WinRAR rejects unknown options.
 /// Returns `(version, dict_bytes)`, where `dict_bytes` is the declared
 /// v70 byte dictionary for `-ma7` (else the plain `-md` bytes, carried

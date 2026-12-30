@@ -148,7 +148,7 @@ pub(crate) fn locator_offset_width(estimate: u64) -> usize {
 ///
 /// Each field is present only for the record it belongs to: the QO flag and
 /// the QO offset field come from `quick_open`, the RR flag and field from
-/// `recovery`. Verified against WinRAR 7.23: `-qo-` alone writes a main header
+/// `recovery`. Verified against WinRAR 7.30: `-qo-` alone writes a main header
 /// with no locator record at all (flags `0x04`, header size 3), `-qo- -rr5%`
 /// writes the locator with the QO flag/field absent (body `02 c5 80 00`), and
 /// `-rr5%` writes both (body `03 80 80 00 c8 80 00`).
@@ -217,7 +217,7 @@ pub(crate) fn build_main_header(
 ) -> (Vec<u8>, Option<usize>, Option<usize>) {
     let (locator, qo_pos, rr_pos) = build_locator_body(quick_open, recovery, offset_width);
     let mut all_extra = extra.to_vec();
-    // WinRAR 7.23 writes no locator record at all when it has no quick-open
+    // WinRAR 7.30 writes no locator record at all when it has no quick-open
     // information and no recovery record (`-qo-` without `-rr`): the main
     // header shrinks to `type, flags(0x04), archive flags`. Without the
     // record there is nothing to patch, so both field offsets are `None`.
@@ -438,7 +438,7 @@ mod tests {
         assert_ne!(ah.flags & crate::format::rar5::ARCHIVE_FLAG_VOLUME_NUM, 0);
     }
 
-    /// Neither quick open nor a recovery record: WinRAR 7.23 writes no locator
+    /// Neither quick open nor a recovery record: WinRAR 7.30 writes no locator
     /// record at all, so the main header keeps just its archive flags and the
     /// header carries no extra area to patch.
     #[test]
@@ -453,7 +453,7 @@ mod tests {
     }
 
     /// The locator exists exactly when there is something to point at, like
-    /// WinRAR 7.23: its QO flag is set and the offset stays 0 until close time
+    /// WinRAR 7.30: its QO flag is set and the offset stays 0 until close time
     /// (the inert placeholder the reader treats as "no record yet").
     #[test]
     fn locator_is_present_with_a_zero_qo_placeholder() {

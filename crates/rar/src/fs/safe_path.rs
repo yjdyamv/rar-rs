@@ -43,7 +43,7 @@ pub(crate) fn sanitize_archive_path_corrected(
     let normalized = name.replace('\\', "/");
     // Clamp instead of refusing: dropping the leading separator and popping a
     // `..` (dropping it at the root) keeps every name inside the destination,
-    // and it is what WinRAR 7.23 does — it extracts `/abs/a.txt` to
+    // and it is what WinRAR 7.30 does — it extracts `/abs/a.txt` to
     // `abs/a.txt` and `../../a.txt` to `a.txt`. See `safe_path` tests.
     let mut out: Vec<String> = Vec::new();
     let mut corrected = false;

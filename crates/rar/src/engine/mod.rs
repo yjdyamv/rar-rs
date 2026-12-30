@@ -41,7 +41,7 @@ pub(crate) use traits::{
 };
 
 /// Maximum accepted RAR5 dictionary-size log (4 GiB, the RAR5 format
-/// ceiling; WinRAR 7.23 accepts the same range — larger, non-power-of-two
+/// ceiling; WinRAR 7.30 accepts the same range — larger, non-power-of-two
 /// dictionaries only exist in the RAR7 format, which is out of scope).
 /// Larger values are rejected at decode time to bound window allocations.
 pub(crate) const MAX_DICT_SIZE_LOG: u8 = 15;

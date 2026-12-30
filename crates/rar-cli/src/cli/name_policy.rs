@@ -5,7 +5,7 @@
 //! to [`rar_rs::ArchiveWriter::add_batch`]; this module lives with the CLI
 //! because the CLI is its only consumer.
 //!
-//! The wildcard expansion reproduces official 7.23 `Rar.exe a` argument
+//! The wildcard expansion reproduces official 7.30 `Rar.exe a` argument
 //! semantics, measured mask by mask (see the `wildcard_expansion` tests):
 //! masks walk the tree segment by segment, a trailing `/` behaves like an
 //! extra `*` segment, a wildcard segment may also match deeper levels
@@ -214,7 +214,7 @@ enum Mode {
 
 /// Split a mask argument into segments. A trailing separator behaves like an
 /// extra `*` segment (`d1/` ≡ `d1/*`, `d1/*/` ≡ `d1/*/*`, measured against
-/// 7.23); empty middle segments are dropped here (the no-wildcard path keeps
+/// 7.30); empty middle segments are dropped here (the no-wildcard path keeps
 /// them verbatim via [`arg_to_name`], matching official stored names).
 fn parse_segments(arg: &str) -> Vec<Seg> {
     let normalized = if cfg!(windows) {
@@ -281,7 +281,7 @@ fn component_match_inner(pattern: &str, name: &str) -> bool {
 
 /// Match a single-segment pattern against a whole relative path, allowing `*`
 /// to cross separators. Used by the `-r` deep pass (`d*` matching `d2\f3.txt`
-/// when the previous segment was a wildcard — measured against 7.23).
+/// when the previous segment was a wildcard — measured against 7.30).
 fn cross_match(pattern: &str, rel: &str) -> bool {
     fn eq(a: char, b: char) -> bool {
         if cfg!(windows) {
@@ -561,7 +561,7 @@ fn add_argument(ctx: &mut WalkCtx<'_>, arg: &str, base: Option<&Path>) -> Result
     if !path.exists() {
         // Official prints `Cannot open <name>` on stderr (and into `-ilog`)
         // and exits 10 even when other arguments added files (measured
-        // against 7.23).
+        // against 7.30).
         eprintln!("Cannot open {arg}");
         ctx.out.missing_args.push(arg.to_string());
         return Ok(());
@@ -624,7 +624,7 @@ fn add_argument(ctx: &mut WalkCtx<'_>, arg: &str, base: Option<&Path>) -> Result
     ctx.walk_directory(&path, &rel)
 }
 
-/// Expand a wildcard argument against the filesystem the way official 7.23
+/// Expand a wildcard argument against the filesystem the way official 7.30
 /// does (measured mask by mask; see the `wildcard_expansion` tests).
 fn add_wildcard_arg(
     ctx: &mut WalkCtx<'_>,
@@ -1154,7 +1154,7 @@ pub fn is_link_like(path: &Path) -> bool {
 /// WinRAR applies both to the member path as stored: a member is kept when it
 /// matches an include mask (or none were given) and matches no exclude mask.
 /// These switches were previously only consulted when collecting *input* files,
-/// so `x -x<mask>` extracted everything (verified against 7.23).
+/// so `x -x<mask>` extracted everything (verified against 7.30).
 pub fn member_matches(name: &str, include: &[String], exclude: &[String]) -> bool {
     let rel = arg_to_name(name);
     let included = include.is_empty() || include.iter().any(|mask| mask_match(mask, &rel));
@@ -1170,7 +1170,7 @@ pub use crate::cli::selector::mask_match;
 mod tests {
     use super::*;
 
-    /// The `/tmp/mtx` probe tree from the official 7.23 measurements:
+    /// The `/tmp/mtx` probe tree from the official 7.30 measurements:
     /// files and directories at every level, plus an empty directory.
     fn mtx_tree(dir: &Path) {
         for sub in ["d1/d2/d3", "d1/e1", "ee"] {

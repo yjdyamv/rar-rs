@@ -25,7 +25,7 @@ pub(crate) const DICT_BASE_FLOOR: u64 = 128 * 1024;
 /// while `-md2m/4m` cap at 1 MiB for a small member.
 pub(crate) const SOLID_DICT_FLOOR: u64 = 1 << 20;
 
-/// WinRAR 7.23 dictionary selection for a non-solid member: the requested
+/// WinRAR 7.30 dictionary selection for a non-solid member: the requested
 /// dictionary (`-md`, or the default 32 MiB at every compression level) is
 /// capped at twice the file size rounded down to a power of two, floored at
 /// `cap_floor`, and clamped to the RAR5 range (128 KiB .. 4 GiB, log 0..15).
@@ -44,7 +44,7 @@ fn dict_log_for(data_size: usize, requested: Option<u8>, _level: u8, cap_floor: 
     log
 }
 
-/// WinRAR 7.23 dictionary selection for one member, covering both RAR5
+/// WinRAR 7.30 dictionary selection for one member, covering both RAR5
 /// (v50) and RAR7 (v70) creation. Returns `(encoder_window_log,
 /// header_dict_bytes)`:
 ///

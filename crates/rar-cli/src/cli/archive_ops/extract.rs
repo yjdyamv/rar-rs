@@ -700,10 +700,6 @@ pub struct ExtractRequest {
     pub overwrite: Option<String>,
     /// `-y`: overwrite instead of skip when no explicit `-o` was given.
     pub assume_yes: bool,
-    /// An explicit `-o-` chose the overwrite policy. A run that writes
-    /// nothing because `-o-` skipped every member is a success; one narrowed
-    /// to nothing by `-f`/`-u` is the official "No files to extract" (10).
-    pub explicit_overwrite_never: bool,
     /// Rename an existing destination instead of overwriting (like `-or`).
     pub auto_rename: bool,
     /// Freshen (`-f`): replace only existing, older destinations.
@@ -959,11 +955,7 @@ fn extract_members(
         &request.include_masks[..],
         &request.exclude_masks[..],
     );
-    let (dest, version, explicit_overwrite_never) = (
-        &request.dest,
-        request.version,
-        request.explicit_overwrite_never,
-    );
+    let (dest, version) = (&request.dest, request.version);
     let wanted: Vec<EntryId> = if names.is_empty() {
         rar.entries()
             .filter(|entry| version_allowed(entry, version))
@@ -1007,7 +999,7 @@ fn extract_members(
 
     // `-ap<prefix>`: once the switch is present, official UnRAR and Rar match
     // NO command-line mask at all — `x -apsrc <anything>` prints "No files to
-    // extract" and exits 10 on 7.23, including the Rar.txt `DOCS\ENG\*.*`
+    // extract" and exits 10 on 7.30, including the Rar.txt `DOCS\ENG\*.*`
     // example. The `-n`/`-x` switch masks keep matching the unstripped names.
     if request.strip_path_prefix.is_some() && !names.is_empty() {
         crate::info!("No files to extract");
@@ -1016,7 +1008,7 @@ fn extract_members(
 
     // `-n` / `-x` and their `@list` forms filter the *selected* members by the
     // path as stored, which is what WinRAR does; before this every mask was
-    // ignored on extraction (verified against 7.23).
+    // ignored on extraction (verified against 7.30).
     let wanted: Vec<EntryId> =
         if include_masks.is_empty() && exclude_masks.is_empty() && request.attr_filter.is_empty() {
             wanted
@@ -1037,9 +1029,8 @@ fn extract_members(
             }
             // Filtering every selected member away is "No files to extract" (10),
             // exactly like a command-line mask that matched nothing (`x -nd1`
-            // measured against 7.23; UnRAR and Rar agree). An explicit `-o-`
-            // stays a success.
-            if kept.is_empty() && !explicit_overwrite_never {
+            // measured against 7.30; UnRAR and Rar agree), even with `-o-`.
+            if kept.is_empty() {
                 crate::info!("No files to extract");
                 return Err(CliError::silent(crate::cli::error::EXIT_NO_FILES));
             }
