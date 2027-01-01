@@ -418,16 +418,18 @@ CLI crate `crates/rar-cli` 产出 `rar`、`unrar` 与 `rar-sfx`：
 - `cli/input.rs` / `cli/listfile.rs` / `cli/charset.rs` / `cli/password.rs` /
   `cli/secret.rs` — 输入、`@listfile`、字符集、口令与密钥。
 - `cli/output.rs` / `cli/conout.rs` / `cli/progress.rs` — 输出、控制台与进度。
-- `cli/error.rs` / `cli/runtime.rs` / `cli/parse.rs` / `cli/name_policy.rs` /
-  `cli/selector.rs` / `cli/time.rs` / `cli/attrs.rs` / `cli/priority.rs` /
-  `cli/recycle.rs` —
-  退出码、运行上下文、开关/大小解析、路径与掩码、时间、属性、优先级与回收站。
+- `cli/parse.rs` 负责参数排序、默认值合并与命令识别；`cli/parse/{misc,sizes,switches}.rs` 分别负责共享选项、数值语法与开关归一化。
+- `cli/name_policy.rs` 定义文件收集接口，`cli/name_policy/{names,matching,traversal}.rs` 分别处理名称转换、掩码筛选与目录遍历。
+- `cli/cleanup.rs` 负责归档成功后清理源目录（`-df`）以及提取后删除归档集（`-da`），不在参数解析层操作文件。
+- `cli/error.rs` / `cli/runtime.rs` / `cli/selector.rs` / `cli/time.rs` / `cli/attrs.rs` / `cli/priority.rs` / `cli/recycle.rs` — 退出码、运行上下文、成员选择、时间、属性、优先级与回收站。
 - `cli/bootstrap.rs` — `rar`/`unrar` 共享启动管线：参数归一化、默认开关合并、
   口令解析、clap 解析、输出/字符集配置与中断处理安装；二进制差异通过钩子保留。
 - `bin/rar/` — 按角色拆分（`main` / `args` / `create` / `edit` / `update` /
   `list` / `extract` / `comment` / `recovery` / `sfx` / `filters` / `links` /
   `log` / `transaction`，`tests.rs` 放二进制侧单测）；`bin/unrar.rs` 是 `unrar`
   入口，`bin/rar_sfx.rs` 是自带的控制台 SFX 自解压存根。
+
+Node 绑定：`crates/rar-napi/src/tasks.rs` 保留任务导出、进度和取消等共享逻辑，`tasks/{read,write,edit,extract,recovery}.rs` 按操作组织异步任务。
 
 测试：`crates/rar/tests/`（`rar5_roundtrip`、`format_assertions`、`edit`、`official_interop`、`rar4_*`、`rar13_*`、`cancel_flag`、`quick_open_listing`
 等；官方 rar/unrar 由 `SA_OFFICIAL_RAR` / `SA_OFFICIAL_UNRAR` 门控，legacy

@@ -10,6 +10,7 @@ pub mod archive_ops;
 pub mod attrs;
 pub mod bootstrap;
 pub mod charset;
+pub mod cleanup;
 pub mod error;
 pub mod input;
 pub mod listfile;

@@ -21,8 +21,8 @@
 
 - [x] 10 重建原先逐个查找并删除 `Vec` 元素，最坏 O(n²)。按目录顺序一次遍历成员决策与块，名称不一致则放弃原块复制。
 - [x] 11 重建 Rustdoc 已区分 RAR5 原块复制、加密块未验证、头部容错与 STORE 备用路径。
-- [ ] 12 按职责拆分 `crates/rar-cli/src/cli/parse.rs` 的文件清理、`crates/rar-cli/src/cli/name_policy.rs` 的遍历与筛选、`crates/rar-napi/src/tasks.rs` 的不同任务。评估 `archive/session` 纯转发层，保留 Reader/Writer/Editor 边界。
-- [ ] 13 已补本轮组合回归，后续按场景拆分大型测试文件，并将失败不改文件、报告与重开结果一致等不变量扩展到分卷和跨平台场景。
+- [x] 12 CLI 清理操作移入 `cli/cleanup.rs`，参数语法、名称策略和 N-API 任务按职责拆分，见[架构地图](ARCHITECTURE.md)。保留 `archive/session/format_ops.rs`：它隔离角色门面与格式内部实现，受 `architecture_boundaries` 测试约束。
+- [ ] 13 已补本轮组合回归，`crates/rar-cli/tests/cli_behavior/parity_extended.rs` 已按行为拆为 13 个子模块。使用 `--exact` 时需包含子模块名。后续将失败不改文件、报告与重开结果一致等不变量扩展到分卷和跨平台场景。
 
 ## 定向验证入口
 

@@ -5,8 +5,8 @@ extern crate rar_cli;
 
 #[allow(unused_imports)]
 use rar_cli::cli::{
-    archive_ops, attrs, bootstrap, charset, conout, error, input, listfile, name_policy, output,
-    parse, password, priority, progress, recycle, runtime, secret, selector, time,
+    archive_ops, attrs, bootstrap, charset, cleanup, conout, error, input, listfile, name_policy,
+    output, parse, password, priority, progress, recycle, runtime, secret, selector, time,
 };
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -646,7 +646,7 @@ fn extract_one(
             crate::attrs::compress_extracted(report.written());
         }
         if args.delete_archive && args.stdin_name.is_none() {
-            parse::delete_archive_set(archive)?;
+            cleanup::delete_archive_set(archive)?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
             // Every member was skipped: official `UnRAR.exe x -o-` reports

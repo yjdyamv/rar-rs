@@ -5,8 +5,8 @@ extern crate rar_cli;
 
 #[allow(unused_imports)]
 use rar_cli::cli::{
-    archive_ops, attrs, bootstrap, charset, conout, error, input, listfile, name_policy, output,
-    parse, password, priority, progress, recycle, runtime, secret, selector, temp, time,
+    archive_ops, attrs, bootstrap, charset, cleanup, conout, error, input, listfile, name_policy,
+    output, parse, password, priority, progress, recycle, runtime, secret, selector, temp, time,
 };
 
 mod args;

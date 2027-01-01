@@ -257,7 +257,7 @@ fn extract_archive(
         }
         info!("{}", extract_summary(report.written_count(), &request.dest));
         if args.delete_archive && stdin_archive.is_none() {
-            parse::delete_archive_set(&args.archive)?;
+            crate::cleanup::delete_archive_set(&args.archive)?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
             // Every selected member was left untouched: official `Rar.exe

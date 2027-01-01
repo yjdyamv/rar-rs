@@ -41,7 +41,7 @@ CHANGELOG。
 ## 字节对齐（与官方逐字节/逐字段对拍）
 
 - **`rar a` 的通配符展开按官方逐 mask
-  对拍**（`crates/rar-cli/src/cli/name_policy.rs` 的 `MaskWalk`；回归
+  对拍**（`crates/rar-cli/src/cli/name_policy/traversal.rs` 的 `MaskWalk`；回归
   `wildcard_expansion_matches_official_*`，141 个 mask × 开关组合与官方
   逐条对拍一致）。这些门控全是实测钉死的，**别按 "合理化" 直觉改**：尾斜杠 ≡
   追加一个 `*` 段（`d1/` 只存 `d1` 自己的文件， `d1/*/` ≡
@@ -383,7 +383,7 @@ CHANGELOG。
   保持默认 false，脚本里一句 `rar x arc` 就会**静默覆盖**已存在的文件（实测退
   0、 内容被换掉），正好是"没让我覆盖却覆盖了"的坏事。`-idq` 仍按"静默即回答
   Yes" 覆盖，`-o+`/`-y` 照旧覆盖。契约
-  `crates/rar-cli/tests/cli_behavior/parity_extended.rs::extracting_without_a_console_skips_an_existing_file`。
+  `crates/rar-cli/tests/cli_behavior/parity_extended/extract.rs::extracting_without_a_console_skips_an_existing_file`。
 - **RAR4 成员注释（`cf`）是 `CMT` 子块，不是 `COMM_HEAD`**：`cf` 是我们的
   兼容扩展（官方 7.30 的 `rar` 已无此命令，实测 `rar cf` 退 7；旧 RAR4 工具与
   UnRAR 仍可读取该块）。member
@@ -502,8 +502,7 @@ CHANGELOG。
   不比中目录基本名），`a -ns*` 只写目录 `t/sub`（掩码无分隔符 →
   比基本名），`a -n*f1.txt` 写 `t/f1.txt`，`a -nt\sub` 连子树一起写，`a -nsub`
   什么都不写（无通配的掩码比完整存储路径，`sub` ≠ `t/sub`）。实现走
-  `crates/rar-cli/src/cli/name_policy.rs` 的
-  `file_kept`/`dir_entry_kept`/`dir_subtree_skipped`，三者统一调
+  `crates/rar-cli/src/cli/name_policy/matching.rs` 的 `file_kept`/`dir_entry_kept`/`dir_subtree_skipped`，三者统一调
   `crate::selector::name_matches`（旧实现直接调 `mask_match`，导致
   `-ns*`/`-n?ub` 一个都不中、`-n*` 丢掉所有目录条目、`-nsub\f3.txt` 误中）。21
   条掩码与官方逐条比对一致，契约 `cli_path_switches_and_filters`。
@@ -522,7 +521,7 @@ CHANGELOG。
   整个消失，而我们只删文件、把目录留在原地（旧注释还写着「directories are left
   in place, like WinRAR」，是错的）。官方对「目录里还剩被 `-x`
   排除的文件」会打印 `Cannot delete src\sub` 与 `Directory is not empty`
-  并**保持 exit 0**，这一点也照做：`crates/rar-cli/src/cli/parse.rs` 的
+  并**保持 exit 0**，这一点也照做：`crates/rar-cli/src/cli/cleanup.rs` 的
   `delete_empty_source_dirs` 按路径深度倒序 `remove_dir`，非空就静默跳过，`a` 与
   `u` 两条 `-df` 路径都接上了。契约
   `cli_delete_after_df_removes_empty_source_directories`。
@@ -642,7 +641,7 @@ CHANGELOG。
   的同一条替换。硬链接是反向差异：官方会**穿过硬
   链接**改到外部原件，我们按"替换"处理，外部原件不动——这条保留，因为我们更安全。
   契约
-  `crates/rar-cli/tests/cli_behavior/parity_extended.rs::extracting_through_a_directory_junction_replaces_the_link`。
+  `crates/rar-cli/tests/cli_behavior/parity_extended/filesystem.rs::extracting_through_a_directory_junction_replaces_the_link`。
 
 - **链接目标按文件系统的方式解析，不只做字面抵消**：目标里的 `..` 只能向上穿过已经存在的真目录；名字不存在、是普通文件或本身是链接时一律拒绝（后续成员还可能把它变成链接）。所以 `a -> ..` 之后 `a/../x` 会被拒绝，而不是按字面把 `a/..` 抵消。硬链接到 symlink 等于同一个 symlink 换个名字，目标要从新位置解析；file copy 则从源位置解析。目标里的链接已经存在时也照样跟随，这样输出目录里原有的外链不会被新成员借道。`safe_paths=false` / `-ola` 仍然完全关闭这项检查。契约 `crates/rar/tests/edit.rs::hard_link_to_a_symlink_is_checked_where_it_lands`、`crates/rar/tests/edit.rs::redirects_through_existing_links_are_checked_where_they_point`、`crates/rar/tests/edit.rs::file_copy_of_an_escaping_link_is_refused`。
 
@@ -654,7 +653,7 @@ CHANGELOG。
   `\`、首尾与重复分隔符去掉；`..` 保留（解压侧夹紧）。我们原先直接
   `format!("{prefix}/{name}")`，于是存出 `..\esc\\a.txt`、`C:\win\\a.txt` 这种
   只有本平台能寻址的名字（Linux 上解会造出带冒号的目录）。归一在
-  `crates/rar-cli/src/cli/name_policy.rs::normalize_path_prefix`，契约
+  `crates/rar-cli/src/cli/name_policy/names.rs::normalize_path_prefix`，契约
   `archive_path_prefix_is_normalized_like_official`。
 - **Windows 保留/歧义成员名改成可用名字**，不是拒绝：`:` → `_`，组件最后一字节是
   `.`/空格 → `_`，组件整体等于保留设备名 → 前加 `_`，带扩展名的
@@ -758,7 +757,7 @@ CHANGELOG。
   `error.missing_volume_member()`）判定，不能只看"最后一个在场卷之后没有文件"
   ——完整的卷集最后一段之后同样没有文件，早先按文件名推断的写法让每个完整卷集的
   `p part1` 都流出全部字节后退 6 并打一行不存在的卷（回归：
-  `crates/rar-cli/tests/cli_behavior/parity_extended.rs::printing_a_complete_volume_set_succeeds`）。
+  `crates/rar-cli/tests/cli_behavior/parity_extended/volumes.rs::printing_a_complete_volume_set_succeeds`）。
   头部加密（`-hp`）的成员是**一条**跨卷的 AES-CBC 密文流，缺卷时在场卷的字节数
   未必是 16 的倍数，而 `read_packed` 把整段收齐后一次 `decrypt_data`
   会因此直接拒绝
@@ -827,7 +826,7 @@ CHANGELOG。
   单独打开非末卷）。注意 RAR4 分片头在每卷重复整个成员的 pack 大小，所以越界检查
   必须跳过 `FHD_SPLIT_BEFORE`/`FHD_SPLIT_AFTER`
   的块，否则缺卷集会被误报。回归用例：
-  `crates/rar-cli/tests/cli_behavior/parity_extended.rs::listing_an_archive_that_ends_on_a_block_boundary_is_not_truncated`。
+  `crates/rar-cli/tests/cli_behavior/parity_extended/damaged_archives.rs::listing_an_archive_that_ends_on_a_block_boundary_is_not_truncated`。
   RAR5 的 QO 目录还会让这个错误被 `ensure_complete_catalog` 吞掉（它要让 `-qo`
   坏头 归档仍能列出），所以错误路径先把 `catalog_truncated` 写进
   `ReadState`，CLI 再报； `t` 只在该成员全部校验通过时才打这条通知（有 CRC
@@ -835,7 +834,7 @@ CHANGELOG。
   成员的压缩数据越过单卷文件末尾也会留下 `pending`，而那正是 官方报 1
   的情形；真正要排除的是分卷集（`volume_paths().len() > 1`）与自带诊断的 截断
   service 块。回归用例：
-  `crates/rar-cli/tests/cli_behavior/parity_extended.rs::listing_a_truncated_archive_warns_instead_of_reporting_success`。
+  `crates/rar-cli/tests/cli_behavior/parity_extended/damaged_archives.rs::listing_a_truncated_archive_warns_instead_of_reporting_success`。
   读写两边的口径不同：`d`/`rn` 把截断归档改写成合法文件后**仍退
   1**（官方同样先报 `Unexpected end of archive`
   再删，空归档照样抹掉），所以编辑路径在 `apply` 之前取
@@ -871,7 +870,7 @@ CHANGELOG。
   - `p` 另有一条：成员字节完好但 service 块被截断时，`p` 原先照样输出、退 0，
     官方退 1；现在 `cmd_print` 也调 `ops::report_truncated_service`，
     `finish_read` 给出 1。
-  回归用例同在 `crates/rar-cli/tests/cli_behavior/parity_extended.rs`：
+  回归用例同在 `crates/rar-cli/tests/cli_behavior/parity_extended/damaged_archives.rs`：
   `listing_a_truncated_archive_warns_instead_of_reporting_success`、
   `listing_a_truncated_solid_archive_warns`、
   `deleting_from_a_truncated_archive_warns_and_repairs_it`、
@@ -915,7 +914,7 @@ CHANGELOG。
   归档里同一个翻转常常先被 容错重扫接住、报成"归档被截断"退
   1——仍然非零，但不是官方的码；回归用例用 **小成员**（几 KB）才能走到 ENDARC
   那条路：
-  `crates/rar-cli/tests/cli_behavior/parity_extended.rs::listing_reports_a_corrupt_end_block`。
+  `crates/rar-cli/tests/cli_behavior/parity_extended/damaged_archives.rs::listing_reports_a_corrupt_end_block`。
   仍存的差异（都只是措辞，退出码一致）：RAR5 主头本身坏掉（body
   解析失败）时我们打 一行 `CRC mismatch in block header: …` 退
   3，官方会继续列出成员并打
@@ -936,7 +935,7 @@ CHANGELOG。
   `ch`/`c`/`rr` 打一行 `<名字> is read-only` 后 **退出 0 且不改动**。因此写命令
   在暂存之前统一过 `ops::read_only_guard`（`ReadOnlyFamily:: Create`/`Open`/`Warn`），
   `lock` 本身要设只读所以不过闸。回归用例在
-  `crates/rar-cli/tests/cli_behavior/parity_extended.rs`（`deleting_from_a_read_only_archive_leaves_it_untouched`
+  `crates/rar-cli/tests/cli_behavior/parity_extended/read_only.rs`（`deleting_from_a_read_only_archive_leaves_it_untouched`
   等三个）。
   跨平台核对：Linux 官方 7.30 走 Unix unlink/replace 语义，实测只读档 `d` 直接
   删除退 0、`c`/`rr`/`ch` 改写后退 0、`a` 退 9；Windows 语义下才会 `d`/`m`/`mf`/`rn`

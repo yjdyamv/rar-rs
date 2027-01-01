@@ -176,3 +176,19 @@ pub fn prompt_overwrite(
         }
     }
 }
+
+/// Print an informational message unless quiet mode is on (errors and
+/// requested output — listings, prints — always print). With `-ierr` the
+/// message goes to stderr.
+#[macro_export]
+macro_rules! info {
+    ($($arg:tt)*) => {
+        if !$crate::cli::output::QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+            if $crate::cli::output::ERR.load(std::sync::atomic::Ordering::Relaxed) {
+                eprintln!($($arg)*);
+            } else {
+                println!($($arg)*);
+            }
+        }
+    };
+}

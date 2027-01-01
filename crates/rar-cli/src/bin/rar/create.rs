@@ -1217,7 +1217,7 @@ pub(crate) fn cmd_create(
             eprintln!("rar: cannot delete {}: {error}", path.display());
             undeleted += 1;
         }
-        crate::parse::delete_empty_source_dirs(
+        crate::cleanup::delete_empty_source_dirs(
             collected
                 .iter()
                 .filter(|c| c.is_dir)
