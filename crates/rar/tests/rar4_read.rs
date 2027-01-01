@@ -90,7 +90,7 @@ fn genuine_rar155_beta_archive_decodes() {
         assert_eq!(Some(crc32(&data)), crc, "{name}: header CRC");
     }
 
-    for version in ["2-90", "7-23"] {
+    for version in ["2-90", generate::TOOL_RAR50] {
         generate::require_unrar_accepts(version, &path, "the 1995 archive");
     }
 }
@@ -561,7 +561,7 @@ fn rar4_rar154_members_decode() {
             ArchiveVersion::V15,
             "{label} version"
         );
-        if let Some(verdict) = corpus::official_accepts("7-23", &made) {
+        if let Some(verdict) = corpus::official_accepts(generate::TOOL_RAR50, &made) {
             verdict.unwrap_or_else(|e| panic!("{label}: {e}"));
         }
     }

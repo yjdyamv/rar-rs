@@ -1016,7 +1016,7 @@ fn official_ntfs_stream_fixtures_decode() {
     )];
 
     let Some(plain_arc) = crate::test_winrar::archive_with(
-        "7-23",
+        "7-30",
         &["-ma5", "-m3", "-os"],
         &["data.txt"],
         &["data.txt:meta"],
@@ -1024,7 +1024,7 @@ fn official_ntfs_stream_fixtures_decode() {
         return;
     };
     let Some(enc_arc) = crate::test_winrar::archive_with(
-        "7-23",
+        "7-30",
         &["-ma5", "-m3", "-os", "-ppw"],
         &["data.txt"],
         &["data.txt:meta"],
@@ -1037,10 +1037,10 @@ fn official_ntfs_stream_fixtures_decode() {
     let streams =
         crate::format::rar5::read::decode::read_member_streams(&mut plain, 0, &spec).unwrap();
     // `-os` asks the tool for an NTFS alternate data stream, which the
-    // filesystem has to provide: on wine or a plain Linux mount 7-23 writes an
+    // filesystem has to provide: on wine or a plain Linux mount 7.30 writes an
     // archive with no stream at all, so there is no fixture to assert on.
     if streams.is_empty() {
-        crate::test_winrar::skip_fixture("7-23", "-os wrote no :meta stream");
+        crate::test_winrar::skip_fixture("7-30", "-os wrote no :meta stream");
         return;
     }
     assert_eq!(streams, expected);

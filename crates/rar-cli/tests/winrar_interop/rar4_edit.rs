@@ -2,7 +2,7 @@ use std::process::Command;
 
 use rar_rs::ArchiveReader;
 
-use crate::support::{cached_tool, rar4_623_bin, run, temp_dir, unrar_bin};
+use crate::support::{rar4_623_bin, run, temp_dir, unrar_bin};
 
 /// Official 6.23 creates a RAR4 volume set (`.partN.rar` naming, which is
 /// not what our writer emits); our rename rewrites each volume in place and
@@ -132,7 +132,7 @@ fn we_edit_the_comment_of_a_winrar_rar4_volume_set() {
 
 /// Pre-RAR3 solid archives (official 6.23 `-ma1`/`-ma2 -s`) survive our
 /// solid repack edits: delete and append keep the member generation and
-/// UnRAR 7.23 validates the result.
+/// UnRAR 7.30 validates the result.
 #[test]
 fn legacy_solid_repack_interop_with_winrar_623() {
     let Some(rar623) = rar4_623_bin() else {
@@ -210,7 +210,7 @@ fn legacy_solid_repack_interop_with_winrar_623() {
 }
 
 /// `rar cf` must write the member comment in the official standalone
-/// `COMM_HEAD` layout: official UnRAR 6.23 and 7.23 both test and extract
+/// `COMM_HEAD` layout: official UnRAR 7.30 must test and extract
 /// the result cleanly, and our reader reads the comment back.
 #[test]
 fn member_comment_is_accepted_by_official_unrar() {
@@ -253,17 +253,13 @@ fn member_comment_is_accepted_by_official_unrar() {
 
     // Official UnRAR must both test and extract the archive; missing cached
     // tools just skip the official half (our read-back above already ran).
-    let exe = if cfg!(windows) { "UnRAR.exe" } else { "unrar" };
-    for version in ["6-23", "7-23"] {
-        let Some(unrar) = cached_tool(version, exe) else {
-            continue;
-        };
+    if let Some(unrar) = unrar_bin() {
         let mut test = Command::new(&unrar);
         test.args(["t", "-idq"]).arg(&archive);
         let (ok, out) = run(&mut test);
-        assert!(ok, "UnRAR {version} t failed:\n{out}");
+        assert!(ok, "UnRAR t failed:\n{out}");
 
-        let dest = dir.path().join(format!("out-{version}"));
+        let dest = dir.path().join("out");
         std::fs::create_dir_all(&dest).unwrap();
         let mut extract = Command::new(&unrar);
         extract
@@ -271,11 +267,11 @@ fn member_comment_is_accepted_by_official_unrar() {
             .arg(&archive)
             .arg(&dest);
         let (ok, out) = run(&mut extract);
-        assert!(ok, "UnRAR {version} x failed:\n{out}");
+        assert!(ok, "UnRAR x failed:\n{out}");
         assert_eq!(
             std::fs::read(dest.join("c.txt")).unwrap(),
             payload,
-            "UnRAR {version} extracted bytes"
+            "UnRAR extracted bytes"
         );
     }
 }

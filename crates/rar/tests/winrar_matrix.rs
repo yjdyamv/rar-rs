@@ -20,7 +20,7 @@ fn expected_version(dir: &str) -> ArchiveVersion {
         // 3.00–4.20 and 5.00 both default to the 2.9/3.x codec (unp 29).
         d if d.starts_with('3') || d == "4-00" || d == "4-11" || d == "4-20" => ArchiveVersion::V29,
         "5-00" => ArchiveVersion::V29,
-        // 5.50 and newer default to RAR5 (`-ma5`); 7.23 writes v70 dictionaries.
+        // 5.50 and newer default to RAR5 (`-ma5`); 7.x writes v70 dictionaries.
         _ => ArchiveVersion::V50,
     }
 }
@@ -52,6 +52,7 @@ fn fetch_script_lists_every_release_a_recipe_pins() {
         support::corpus::REV3_OLD,
         support::corpus::REV3_LATE,
         generate::TOOL_RAR29,
+        generate::TOOL_RAR50,
         generate::TOOL_V20_COMPRESSED,
     ] {
         assert!(
@@ -65,12 +66,17 @@ fn fetch_script_lists_every_release_a_recipe_pins() {
 #[test]
 fn every_cached_release_generates_an_archive_we_read() {
     let dirs = generate::cached_versions();
+    assert!(
+        !dirs.iter().any(|dir| dir == "7-23"),
+        "retired 7.23 in matrix"
+    );
     if dirs.is_empty() {
         assert!(
-            generate::tool("7-23").is_none(),
-            "cache root scanned as empty but 7-23 resolved"
+            generate::tool(generate::TOOL_RAR50).is_none(),
+            "cache root scanned as empty but {} resolved",
+            generate::TOOL_RAR50
         );
-        generate::archive("7-23", &[], &["tiny.txt"]);
+        generate::archive(generate::TOOL_RAR50, &[], &["tiny.txt"]);
         eprintln!(
             "SKIP: no tool cache at {}",
             generate::cache_root().display()
@@ -233,7 +239,7 @@ fn every_legacy_archive_version_has_a_recipe() {
         let (got, data) = read_back(&dir.path().join("out.rar"), name);
         assert_eq!(got, version);
         assert_eq!(data, generate::payload("text.txt"));
-        for reader in ["7-23", "2-90"] {
+        for reader in [generate::TOOL_RAR50, "2-90"] {
             if let Some(verdict) = generate::unrar_test(reader, &dir.path().join("out.rar")) {
                 verdict.unwrap_or_else(|e| {
                     panic!("{version:?} not readable by official {reader} UnRAR: {e}")
@@ -270,7 +276,7 @@ fn every_legacy_archive_version_has_a_recipe() {
     std::fs::write(&v26, generate::patch_unp_ver(&v20.read(), 26)).unwrap();
     assert_eq!(read_back(&v26, "text.txt").0, ArchiveVersion::V26);
 
-    // v29: the newest release that still writes format 29 — 7-23 dropped `-ma4`,
+    // v29: the newest release that still writes format 29 — 7.x dropped `-ma4`,
     // so this row is pinned to 6-23 and the coverage test above proves no newer
     // release can silently take over.
     let Some(v29) = generate::archive(
@@ -370,7 +376,7 @@ fn corpus_recipes_round_trip() {
             continue;
         }
         // Every recipe must produce something the reference decoder accepts;
-        // 7.23 reads all of them (RAR 1.5 through RAR5).
+        // 7.30 reads all of them (RAR 1.5 through RAR5).
         if let Some(verdict) = generate::unrar_test(generate::TOOL_RAR50, made.path()) {
             verdict.unwrap_or_else(|error| panic!("{name}: UnRAR rejected the archive: {error}"));
         }

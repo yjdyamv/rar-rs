@@ -4,18 +4,17 @@
 #   Stage 1: RAR 2.x windowed multi-block compressed streaming (>= 64 MiB)
 #   Stage 2: per-generation streamed member encryption (v15/v20/v29)
 #
-# Every archive is validated by the official rarlab unrar 7.23 Linux binary:
-# `t` (CRC) must succeed and `x` must reproduce the input byte-for-byte. This is
-# the Linux half of the matrix in PLAN.md; the Windows half uses WinRAR 7.23.
+# Every archive is validated by the official rarlab unrar 7.30 Linux binary:
+# `t` (CRC) must succeed and `x` must reproduce the input byte-for-byte.
 #
 # Usage: scripts/dev/wsl/stage12-linux.sh      (env: REPO, RARLAB, WORK, SIZE_MB)
 # Prereqs: build with `cargo build --release -p rar-cli` (the script does it)
-#          and `python3 scripts/dev/fetch_winrar.py 7-23` for the official unrar.
+#          and `python3 scripts/dev/fetch_winrar.py 7-30` for the official unrar.
 set -uo pipefail
 
 REPO=${REPO:-$HOME/rar-rs}
 RARLAB=${RARLAB:-$REPO/.cache/winrar}
-UNRAR=${UNRAR:-$RARLAB/7-23/unrar}
+UNRAR=${UNRAR:-$RARLAB/7-30/unrar}
 RAR=${RAR:-$REPO/target/release/rar}
 WORK=${WORK:-$HOME/stage12}
 SIZE_MB=${SIZE_MB:-66}
@@ -30,7 +29,7 @@ fi
 echo "=== build release CLI ==="
 cargo build --release -p rar-cli --locked 2>&1 | tail -2
 [ -x "$RAR" ] || { echo "missing $RAR" >&2; exit 1; }
-[ -x "$UNRAR" ] || { echo "missing $UNRAR -- run python3 scripts/dev/fetch_winrar.py 7-23" >&2; exit 1; }
+[ -x "$UNRAR" ] || { echo "missing $UNRAR -- run python3 scripts/dev/fetch_winrar.py 7-30" >&2; exit 1; }
 "$UNRAR" | head -1
 
 rm -rf "$WORK"; mkdir -p "$WORK"; cd "$WORK" || exit 1

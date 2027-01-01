@@ -72,7 +72,6 @@ TABLE: dict[str, tuple[str, str | None]] = {
     "5-50": ("winrar-x64-550.exe", "rarlinux-x64-5.5.0.tar.gz"),
     "5-91": ("winrar-x64-591.exe", "rarlinux-x64-5.9.1.tar.gz"),
     "6-23": ("winrar-x64-623.exe", "rarlinux-x64-623.tar.gz"),
-    "7-23": ("winrar-x64-723.exe", "rarlinux-x64-723.tar.gz"),
     "7-30": ("winrar-x64-730.exe", "rarlinux-x64-730.tar.gz"),
 }
 
@@ -80,16 +79,15 @@ TABLE: dict[str, tuple[str, str | None]] = {
 # still compresses format 20), 3-00 (legacy `.r00` + `<base>4_3_N.rev` naming),
 # 3-93 (the `<base><N>.rev` recovery-volume naming, and the only one of the two
 # legacy naming shapes rarlab ships for Linux), 4-20 (last `cf` command, modern
-# `.rev` naming), 6-23 (last release that can write `-ma4`), 7-23 (pinned by
-# the generated-corpus recipes), 7-30 (pinned by the `-si` encrypted
-# multi-volume stdin interop test).
+# `.rev` naming), 6-23 (last release that can write `-ma4`), and 7-30
+# (current producer, interop validator and generated RAR5 corpus).
 #
 # A release the corpus asks for but this list omits is invisible to a
 # development cache that happens to hold it and a hard failure under
 # `SA_REQUIRE_WINRAR=1` (see `rar4_rev3`'s 3-93 recipe), so keep the two in
 # sync when a recipe starts pinning a new release.
 DEFAULT_VERSIONS = os.environ.get(
-    "SA_WINRAR_VERSIONS", "2-90 3-00 3-93 4-20 6-23 7-23 7-30"
+    "SA_WINRAR_VERSIONS", "2-90 3-00 3-93 4-20 6-23 7-30"
 ).split()
 
 WINDOWS = os.name == "nt"

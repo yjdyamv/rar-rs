@@ -51,6 +51,17 @@ fn official_tool(var: &str) -> Option<std::path::PathBuf> {
     }
 }
 
+/// RAR 7.x reads RAR4 but cannot produce or edit it. Only these operations
+/// use the legacy writer; validation still goes through SA_OFFICIAL_UNRAR.
+fn rar4_writer() -> Option<std::path::PathBuf> {
+    if std::env::var_os("SA_OFFICIAL_RAR4").is_some() {
+        official_tool("SA_OFFICIAL_RAR4")
+    } else {
+        // Preserve the single-writer setup for local callers using RAR 6.23.
+        official_tool("SA_OFFICIAL_RAR")
+    }
+}
+
 /// Official UNRAR (e.g. the rarlab Linux tarball's `unrar`) validates
 /// archives produced by rar-rs with every new feature combination.
 /// The official UnRAR console tools still decode RAR 1.5/2.x members (their
@@ -163,6 +174,12 @@ fn official_unrar_validates_streamed_legacy_large_members() {
         content.extend_from_slice(block);
     }
     std::fs::write(&src, &content).unwrap();
+    // Exercise V15's DOS directory bit alias even under a restrictive umask.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o664)).unwrap();
+    }
 
     for (tag, password) in [("plain", None), ("encrypted", Some("streampw"))] {
         let path = dir.path().join(format!("big15-{tag}.rar"));
@@ -1659,12 +1676,12 @@ fn official_unrar_validates_rar4_renames() {
     let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
         return skip_official();
     };
-    let Some(rar_bin) = official_tool("SA_OFFICIAL_RAR") else {
+    let Some(rar_bin) = rar4_writer() else {
         return skip_official();
     };
     let dir = make_temp_dir();
 
-    // Our writer -> our rename -> 6.23 UnRAR t.
+    // Our writer -> our rename -> current UnRAR t.
     let ours = dir.path().join("rn4.rar");
     let f1 = dir.path().join("alpha.txt");
     let f2 = dir.path().join("beta.bin");
@@ -1819,7 +1836,7 @@ fn official_unrar_validates_rar4_add_bytes() {
 /// which every codepage agrees on.
 #[test]
 fn official_tools_validate_rar4_comments() {
-    let Some(rar_bin) = official_tool("SA_OFFICIAL_RAR") else {
+    let Some(rar_bin) = rar4_writer() else {
         return skip_official();
     };
     let dir = make_temp_dir();
@@ -1904,7 +1921,7 @@ fn official_unrar_validates_rar4_deletes() {
     let Some(unrar) = official_tool("SA_OFFICIAL_UNRAR") else {
         return skip_official();
     };
-    let Some(rar_bin) = official_tool("SA_OFFICIAL_RAR") else {
+    let Some(rar_bin) = rar4_writer() else {
         return skip_official();
     };
     let dir = make_temp_dir();

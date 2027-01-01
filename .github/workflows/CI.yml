@@ -399,9 +399,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      SA_OFFICIAL_RAR: ${{ github.workspace }}/.cache/winrar/6-23/rar
-      SA_OFFICIAL_UNRAR: ${{ github.workspace }}/.cache/winrar/7-23/unrar
-      SA_OFFICIAL_SFX: ${{ github.workspace }}/.cache/winrar/6-23/default.sfx
+      SA_OFFICIAL_RAR: ${{ github.workspace }}/.cache/winrar/7-30/rar
+      SA_OFFICIAL_RAR4: ${{ github.workspace }}/.cache/winrar/6-23/rar
+      SA_OFFICIAL_UNRAR: ${{ github.workspace }}/.cache/winrar/7-30/unrar
+      SA_OFFICIAL_SFX: ${{ github.workspace }}/.cache/winrar/7-30/default.sfx
       SA_REQUIRE_OFFICIAL: "1"
     steps:
       - uses: actions/checkout@v7
@@ -811,7 +812,7 @@ jobs:
       # `index.test.mjs` validates the batch archive with official UnRAR when
       # this is set; the fetched cache makes that assertion real instead of
       # self-skipped.
-      SA_OFFICIAL_UNRAR: ${{ github.workspace }}/.cache/winrar/7-23/unrar
+      SA_OFFICIAL_UNRAR: ${{ github.workspace }}/.cache/winrar/7-30/unrar
     steps:
       - uses: actions/checkout@v7
       - name: Setup node
@@ -883,7 +884,7 @@ jobs:
     timeout-minutes: 30
     if: github.event_name != 'schedule'
     env:
-      SA_OFFICIAL_UNRAR: ${{ github.workspace }}/.cache/winrar/7-23/UnRAR.exe
+      SA_OFFICIAL_UNRAR: ${{ github.workspace }}/.cache/winrar/7-30/UnRAR.exe
     steps:
       - uses: actions/checkout@v7
       - name: Setup node
@@ -1129,14 +1130,15 @@ jobs:
         run: python scripts/dev/fetch_winrar.py --check
       - name: Cargo test (official rar/unrar interop)
         # The same `SA_OFFICIAL_*` env the Linux `test-interop` sets, pointed at
-        # the Windows builds (6-23 writes RAR4, 7-23 reads). `SA_REQUIRE_OFFICIAL=1`
+        # the Windows builds (7-30, with 6-23 only for RAR4 writes). `SA_REQUIRE_OFFICIAL=1`
         # turns a missing binary into a failure instead of a silent skip. Select
         # all three official-gated targets, not only `official_interop`: `edit`
         # and `rar4_edge_cases` otherwise self-skip in `test-windows`.
         env:
-          SA_OFFICIAL_RAR: ${{ github.workspace }}/.cache/winrar/6-23/Rar.exe
-          SA_OFFICIAL_UNRAR: ${{ github.workspace }}/.cache/winrar/7-23/UnRAR.exe
-          SA_OFFICIAL_SFX: ${{ github.workspace }}/.cache/winrar/6-23/Default.SFX
+          SA_OFFICIAL_RAR: ${{ github.workspace }}/.cache/winrar/7-30/Rar.exe
+          SA_OFFICIAL_RAR4: ${{ github.workspace }}/.cache/winrar/6-23/Rar.exe
+          SA_OFFICIAL_UNRAR: ${{ github.workspace }}/.cache/winrar/7-30/UnRAR.exe
+          SA_OFFICIAL_SFX: ${{ github.workspace }}/.cache/winrar/7-30/Default.SFX
           SA_REQUIRE_OFFICIAL: "1"
         run: cargo test -p rar-rs --locked --no-fail-fast --test official_interop --test edit --test rar4_edge_cases
       - name: Cargo test (WinRAR interop, rar-cli)

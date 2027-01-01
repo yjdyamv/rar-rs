@@ -175,8 +175,8 @@ sudo bash scripts/dev/wsl/setup-apt.sh     # mirror + build-essential (root)
 bash scripts/dev/wsl/setup-rust.sh         # toolchain, cargo/crates mirrors
 bash scripts/dev/wsl/setup-node.sh         # Node 24 + npm mirror
 git clone /mnt/c/path/to/rar-rs ~/rar-rs   # ext4 target/ beats building there
-python3 scripts/dev/fetch_winrar.py        # official tools the suites need (incl. 6.23 / 7.23 / 7.30)
 cd ~/rar-rs
+python3 scripts/dev/fetch_winrar.py        # official tools the suites need (incl. 6.23 / 7.30)
 bash scripts/dev/wsl/ci-linux.sh           # the Linux gate: checks + tests + interop + bindings
 bash scripts/dev/wsl/stage12-linux.sh      # legacy streaming vs official unrar
 ```
@@ -216,33 +216,31 @@ manifests pointing at `static.rust-lang.org` (so they honour
 ## Official tools and the interop suites
 
 **Cache layout.** Interop runs on Windows without installing WinRAR:
-`.cache/winrar/` (gitignored) holds console tools by version (`5-91/`, `6-23/`,
-`7-23/`, `7-30/`). **CLI behavior and exit-code parity are measured against
-WinRAR 7.30.** The split is not arbitrary — **7.30's `Rar.exe` no longer
-creates `-ma4`**, so the RAR4 write/repair tests still pin **6.23**, while the
-existing RAR5 corpus/interop fixtures still pin **7.23** as a fixture reference,
-not as the current parity target (`scripts/dev/wsl/ci-linux.sh` uses
-`SA_OFFICIAL_RAR=rar623` + `SA_OFFICIAL_UNRAR=rar723`). `7-30/` is pinned by the
-`-si` encrypted multi-volume stdin interop test
-(`winrar_730_encrypted_multivolume_stdin_interop`), the 7.30 CLI parity suites
-and the Windows `winrar_interop` run (legacy RAR4 writer validation pins 6-23,
-and RAR5 corpus fixtures still pin 7-23); fetch the cache with
-`scripts/dev/fetch_winrar.py`, or rely on WinRAR's default install path.
+`scripts/dev/fetch_winrar.py` puts the tools in `.cache/winrar/<version>/`.
+CI and `scripts/dev/wsl/ci-linux.sh` use **7.30** for RAR5 fixtures, archive
+validation (including legacy formats) and SFX. CLI behavior and exit-code
+parity are also measured against **7.30**. Because 7.30 no longer writes
+`-ma4`, only creation and editing of RAR4 archives use **6.23** in interop.
 
-- `SA_WINRAR_DIR` — whole tool directory, for `rar-cli`'s `winrar_interop`.
-- `SA_OFFICIAL_RAR` / `SA_OFFICIAL_UNRAR` — explicit executables, for `rar-rs`'s
-  `official_interop`.
+- `SA_WINRAR_DIR` — the `7-30` directory for `rar-cli`'s `winrar_interop`.
+- `SA_OFFICIAL_RAR`, `SA_OFFICIAL_UNRAR`, `SA_OFFICIAL_SFX` — paths to
+  `7-30/rar`, `7-30/unrar` and `7-30/default.sfx` for `rar-rs` on Linux.
+- `SA_OFFICIAL_RAR4` — `6-23/rar` for the legacy writer, not the reader.
 
 Run from the repository root. On Windows pass **Windows** paths (in Git Bash:
 `cygpath -w "$PWD/.cache/winrar"`):
 
 ```sh
-SA_WINRAR_DIR='C:\path\to\rar-rs\.cache\winrar\6-23' \
+SA_WINRAR_DIR='C:\path\to\rar-rs\.cache\winrar\7-30' \
+SA_REQUIRE_WINRAR=1 \
   cargo test -p rar-cli --test winrar_interop
 
-SA_OFFICIAL_RAR='C:\path\to\rar-rs\.cache\winrar\6-23\Rar.exe' \
-SA_OFFICIAL_UNRAR='C:\path\to\rar-rs\.cache\winrar\7-23\UnRAR.exe' \
-  cargo test -p rar-rs --test official_interop
+SA_OFFICIAL_RAR='C:\path\to\rar-rs\.cache\winrar\7-30\Rar.exe' \
+SA_OFFICIAL_UNRAR='C:\path\to\rar-rs\.cache\winrar\7-30\UnRAR.exe' \
+SA_OFFICIAL_SFX='C:\path\to\rar-rs\.cache\winrar\7-30\Default.SFX' \
+SA_OFFICIAL_RAR4='C:\path\to\rar-rs\.cache\winrar\6-23\Rar.exe' \
+SA_REQUIRE_OFFICIAL=1 \
+  cargo test -p rar-rs --test official_interop --test edit --test rar4_edge_cases
 ```
 
 **Linux local interop trap (must do after CLI changes):** `rar-cli`'s
@@ -289,7 +287,7 @@ optional, and never a reference**:
   container, so this is the only shipped evidence for that layout.
   `crates/rar/tests/rar4_read.rs::genuine_rar155_beta_archive_decodes` decodes
   its comment and both members and re-checks them with the official `UnRAR.exe`
-  2.90 and 7.23; the test skips when the file is absent.
+  2.90 and 7.30; the test skips when the file is absent.
 - Older 2.x installers (`winrar200.exe`, `winrar206.exe`) are no longer served
   by rarlab (404 under `https://www.rarlab.com/rar/`); the copies used while
   developing the legacy comment support came from a third-party mirror. They are
@@ -317,8 +315,8 @@ generated corpus.
 
 **Fetcher.** `scripts/dev/fetch_winrar.py` (Python 3, standard library only)
 fills the cache from rarlab and is the one place that maps a release to its
-installer. Its default list includes `7-30` as the CLI parity / `-si` interop
-reference (and `7-23` for the existing RAR5 corpus fixtures):
+installer. Its default list includes `7-30` for CLI parity, interop and the
+generated RAR5 corpus, plus older writers for legacy formats:
 
 ```sh
 python3 scripts/dev/fetch_winrar.py           # the releases the suites need
@@ -363,8 +361,8 @@ Which release serves which format (the _newest_ one that still supports it):
 | --------------------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------- |
 | RAR 2.0 compressed (`-m0`-only v20 otherwise) | `2-90`                   | the 2.x line is the only one that still compresses v20                                                          |
 | RAR 2.0 via `-ma4 -m0`                        | `6-23`                   | `-m0` writes `unp_ver 20` on every release up to 6.23                                                           |
-| RAR 3.x (`unp_ver 29`)                        | `6-23`                   | newest release that still writes `-ma4`; 7.23/7.30 removed it                                                    |
-| RAR 5                                         | `7-23`                   | existing RAR5 corpus fixture reference (`official_interop` / generated corpus)                                  |
+| RAR 3.x (`unp_ver 29`)                        | `6-23`                   | newest release that still writes `-ma4`; 7.30 cannot write it                                                    |
+| RAR 5                                         | `7-30`                   | same writer for `official_interop` and the generated RAR5 corpus                                                |
 | CLI parity / RAR5 `-si` encrypted multi-volume stdin | `7-30`            | current behavior reference; 7.30 fixed `-si` volume checksums, pinned by `winrar_730_encrypted_multivolume_stdin_interop` (both directions) |
 | `.rev` sets (`rv3`)                           | `4-20` / `3-93` / `3-00` | RAR5 dropped `rv3`; one writer per naming shape — 4.20 `.partN.rev`, 3.93 `<base>N.rev`, 3.00 `<base>4_3_N.rev` |
 | per-file comments (`cf`)                      | `4-20`                   | `cf` was removed in 5.00                                                                                        |
@@ -381,8 +379,8 @@ ours, and the provenance rows are in `THIRD_PARTY_LICENSES.md` under
 when its shape needs to change.
 
 **Consequence for CI:** every job that needs the tools runs
-`scripts/dev/fetch_winrar.py` first — `test`, `test-interop`, `test-napi` and
-`test-interop-windows` on Linux, plus `test-windows`, `test-interop-windows` and
+`scripts/dev/fetch_winrar.py` first — `test`, `test-interop` and `test-napi` on
+Linux, plus `test-windows`, `test-interop-windows` and
 `test-napi-windows` on Windows every push. The interop jobs set
 `SA_REQUIRE_OFFICIAL` / `SA_REQUIRE_WINRAR`, so a missing tool fails instead of
 self-skipping; `test-windows` runs the generated corpus under `--all-features`
@@ -390,7 +388,7 @@ every push and keeps a release-shaped scalar (`default = []`) corpus step with
 `SA_REQUIRE_WINRAR=1` on tags/dispatches (a missing tool or failed generation
 fails the job), while `test` (Ubuntu) runs the corpus targets against the Linux
 builds without that flag because 2.90/3.00 have no Linux release.
-`scripts/dev/wsl/ci-linux.sh` still fetches the tools for the local Linux gate.
+Fetch the tools before running `scripts/dev/wsl/ci-linux.sh` locally.
 
 ## Why test targets are optimized
 

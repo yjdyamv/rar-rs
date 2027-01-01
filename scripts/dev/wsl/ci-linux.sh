@@ -11,7 +11,7 @@
 #                         gate (cargo deny: advisories/licenses/sources), the
 #                         full workspace test suite (stale `rarfiles.lst`
 #                         removed first, failing test names echoed), rustdoc
-#       14  interop       official rar 6.23 + unrar 7.23 suites, driven with
+#       14  interop       official 7.30 + 6.23 for RAR4 writes/edits, with
 #                         SA_REQUIRE_OFFICIAL=1 so a missing tool fails loudly
 #  15-19  bindings      npm ci, native addon build + test, wasm addon build,
 #                         WASI loader patch + WASI-forced test
@@ -22,7 +22,7 @@
 #
 # Usage: scripts/dev/wsl/ci-linux.sh [FROM] [TO]      (defaults: 1 19)
 # Prereqs: scripts/dev/wsl/setup-{apt,rust,node}.sh, a repo clone (REPO=~ by
-#          default at ~/rar-rs), `python3 scripts/dev/fetch_winrar.py 6-23 7-23`
+#          default at ~/rar-rs), `python3 scripts/dev/fetch_winrar.py 6-23 7-30`
 #          for step 14, and
 #          cargo-deny (`cargo install cargo-deny --locked`) for step 12.
 #          Mirror rationale: docs/testing.md, "Running the Linux half under
@@ -49,14 +49,6 @@ if ! command -v cargo >/dev/null 2>&1 && [ -f "$HOME/.cargo/env" ]; then
 fi
 export PATH="${NODE_BIN:-$HOME/.local/node/bin}:$PATH"
 
-# The interop suites and the binding's official-unrar check read these; with
-# them set the JS suite runs 59/59 instead of skipping one test.
-if [ -x "$RARLAB/7-23/unrar" ]; then
-  export SA_OFFICIAL_UNRAR=${SA_OFFICIAL_UNRAR:-$RARLAB/7-23/unrar}
-  export SA_OFFICIAL_RAR=${SA_OFFICIAL_RAR:-$RARLAB/6-23/rar}
-  export SA_OFFICIAL_SFX=${SA_OFFICIAL_SFX:-$RARLAB/6-23/default.sfx}
-fi
-
 step() { printf '\n========== %s ==========\n' "$*"; }
 run() {
   if "$@"; then return 0; fi
@@ -64,6 +56,15 @@ run() {
   exit 1
 }
 want() { [ "$1" -ge "$FROM" ] && [ "$1" -le "$TO" ]; }
+
+# The interop suites and the binding's official-unrar check read these.
+# Step 14 checks all four paths even when unrar is missing.
+if want 14 || [ -x "${SA_OFFICIAL_UNRAR:-$RARLAB/7-30/unrar}" ]; then
+  export SA_OFFICIAL_UNRAR=${SA_OFFICIAL_UNRAR:-$RARLAB/7-30/unrar}
+  export SA_OFFICIAL_RAR=${SA_OFFICIAL_RAR:-$RARLAB/7-30/rar}
+  export SA_OFFICIAL_SFX=${SA_OFFICIAL_SFX:-$RARLAB/7-30/default.sfx}
+  export SA_OFFICIAL_RAR4=${SA_OFFICIAL_RAR4:-$RARLAB/6-23/rar}
+fi
 
 if want 1; then
   step "1/20 cargo fmt (workspace)"
@@ -171,10 +172,10 @@ if want 13; then
 fi
 
 if want 14; then
-  step "14/20 official rar/unrar interop (rar 6.23 + unrar 7.23)"
-  for tool in "$RARLAB/6-23/rar" "$RARLAB/7-23/unrar" "$RARLAB/6-23/default.sfx"; do
+  step "14/20 official rar/unrar interop (7.30 + 6.23 for RAR4 writes/edits)"
+  for tool in "$SA_OFFICIAL_RAR" "$SA_OFFICIAL_UNRAR" "$SA_OFFICIAL_SFX" "$SA_OFFICIAL_RAR4"; do
     if [ ! -x "$tool" ]; then
-      echo "!!! missing $tool -- run python3 scripts/dev/fetch_winrar.py 6-23 7-23" >&2
+      echo "!!! missing $tool -- run python3 scripts/dev/fetch_winrar.py 6-23 7-30" >&2
       exit 1
     fi
   done

@@ -11,7 +11,7 @@
 //!
 //! | family | release | reason |
 //! |---|---|---|
-//! | RAR 3.x/4.x format (`unp_ver 29`) | 6-23 `-ma4` | newest release with `-ma4`; 7-23 dropped it |
+//! | RAR 3.x/4.x format (`unp_ver 29`) | 6-23 `-ma4` | newest release with `-ma4`; 7.x dropped it |
 //! | RAR 2.0 format (`unp_ver 20`) | 2-90 | the only line that *compresses* v20; 6-23 can only store it |
 //! | per-file comments (`cf`) | ≤ 4-20 | the command was removed in 5-00, see [`per_file_comments`] |
 //! | RAR 1.5 (`unp_ver 15`) | our writer | no cached release ever wrote it |
