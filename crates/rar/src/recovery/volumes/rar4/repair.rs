@@ -55,6 +55,19 @@ pub(super) fn rebuild_missing_volumes_chunked(
     if revs.is_empty() {
         return Err(RarError::format("no recovery volumes found"));
     }
+    // A direct recovery-volume request must not silently switch to an
+    // unrelated or stale group that merely shares the same base.
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rev"))
+        && !revs
+            .iter()
+            .any(|source| source.path.file_name() == path.file_name())
+    {
+        return Err(RarError::format(
+            "requested recovery volume is not part of the selected set",
+        ));
+    }
     let shard_len = revs.iter().map(|source| source.len).max().unwrap_or(0);
     if shard_len == 0 {
         return Err(RarError::format("empty recovery volume"));
@@ -412,25 +425,4 @@ pub(super) fn endarc_end(file: &mut fs::File) -> RarResult<Option<u64>> {
         }
         return Ok(Some(end));
     }
-}
-
-/// First free `*.bad` sibling for a damaged volume (`x.r00` → `x.r00.bad`).
-pub(super) fn unique_bad_path(path: &Path) -> PathBuf {
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| format!("{ext}.bad"))
-        .unwrap_or_else(|| "bad".to_string());
-    let mut candidate = path.with_extension(extension);
-    let mut counter = 2usize;
-    while candidate.exists() {
-        let extension = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| format!("{ext}.bad{counter}"))
-            .unwrap_or_else(|| format!("bad{counter}"));
-        candidate = path.with_extension(extension);
-        counter += 1;
-    }
-    candidate
 }

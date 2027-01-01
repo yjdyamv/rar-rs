@@ -9,7 +9,7 @@ use crate::error::{RarError, RarResult};
 
 use super::layout::recovery_name_layout;
 use super::map_coder;
-use super::repair::{CHUNK, endarc_end, unique_bad_path};
+use super::repair::{CHUNK, endarc_end};
 use super::rs8::{MAX_CODEWORD, Rsc8};
 use super::trailer::{Format, Meta, TRAILER_LEN};
 
@@ -207,9 +207,7 @@ pub(super) fn commit_rebuilt_volumes(
             }
         }
         let final_path = data_paths[index].clone();
-        if damaged.contains(&index) && final_path.exists() {
-            set.park(&final_path, unique_bad_path(&final_path));
-        }
+        super::super::prepare_rebuilt_volume(&mut set, &final_path, damaged.contains(&index))?;
         rebuilt.push(final_path);
     }
     set.commit()?;

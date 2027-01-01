@@ -15,10 +15,6 @@ use std::path::{Path, PathBuf};
 /// REV5 file signature, distinct from the RAR archive marker.
 pub const REV5_SIGNATURE: &[u8] = b"Rar!\x1aRev";
 
-/// Fixed REV5 header length before the per-volume table: signature, stored
-/// header CRC, header-size field, version, counts, rev number, payload CRC.
-const REV5_FIXED_HEADER_LEN: u64 = 8 + 4 + 4 + 1 + 2 + 2 + 2 + 4;
-
 /// Fixed header-body fields (version, data count, recovery count, rev
 /// number, payload CRC) preceding the 12-byte-per-volume table.
 const REV5_BODY_FIXED_LEN: u64 = 11;
@@ -160,6 +156,7 @@ fn verify_rev5_header(data: &[u8], path: &Path) -> RarResult<()> {
 struct Rev5Header {
     data_count: usize,
     rec_count: usize,
+    rec_index: usize,
     payload_crc: u32,
     /// Offset of the first payload byte.
     header_end: u64,
@@ -236,6 +233,14 @@ fn read_rev5_header(file: &mut fs::File, path: &Path, len: u64) -> RarResult<Rev
     }
     let data_count = usize::from(u16::from_le_bytes(body[1..3].try_into().unwrap()));
     let rec_count = usize::from(u16::from_le_bytes(body[3..5].try_into().unwrap()));
+    if data_count == 0 || rec_count == 0 || rec_count > 65535 - data_count {
+        return Err(RarError::format("implausible recovery volume parameters"));
+    }
+    let number = usize::from(u16::from_le_bytes(body[5..7].try_into().unwrap()));
+    let rec_index = number
+        .checked_sub(data_count)
+        .filter(|&i| i < rec_count)
+        .ok_or_else(|| RarError::format("out-of-range recovery volume number"))?;
     let payload_crc = u32::from_le_bytes(body[7..11].try_into().unwrap());
     let table_len = data_count.saturating_mul(12);
     let Some(table) = body.get(11..11 + table_len) else {
@@ -250,6 +255,7 @@ fn read_rev5_header(file: &mut fs::File, path: &Path, len: u64) -> RarResult<Rev
     Ok(Rev5Header {
         data_count,
         rec_count,
+        rec_index,
         payload_crc,
         header_end,
         volume_sizes,
@@ -257,31 +263,105 @@ fn read_rev5_header(file: &mut fs::File, path: &Path, len: u64) -> RarResult<Rev
     })
 }
 
-/// Feed exactly `len` bytes of `file` (from its current position) into
-/// `hasher`, reading through a bounded buffer.
-fn hash_exact(
+/// CRC32 of exactly `len` bytes from the current position.
+fn crc32_exact(
     file: &mut fs::File,
     len: u64,
-    hasher: &mut crc32fast::Hasher,
     buf: &mut [u8],
-) -> io::Result<()> {
+    check_cancel: &impl Fn() -> RarResult<()>,
+) -> RarResult<u32> {
+    let mut hasher = crc32fast::Hasher::new();
     let mut remaining = len;
     while remaining > 0 {
+        check_cancel()?;
         let want = remaining.min(buf.len() as u64) as usize;
         file.read_exact(&mut buf[..want])?;
         hasher.update(&buf[..want]);
         remaining -= want as u64;
     }
-    Ok(())
+    Ok(hasher.finalize())
 }
 
-/// CRC32 of the first `len` bytes of `path`, streamed in bounded chunks.
-fn crc32_file(path: &Path, len: u64) -> RarResult<u32> {
+/// Enumerate the actual recovery parts, not a contiguous prefix. Keep the
+/// entry's padding so similarly named sets cannot supply each other's parity.
+fn recovery_parts(entry: &Path, base: &str, width: usize) -> RarResult<Vec<(usize, PathBuf)>> {
+    let prefix = format!("{base}.part");
+    let mut parts = Vec::new();
+    for item in fs::read_dir(crate::fs::atomic::parent_dir(entry))? {
+        let item = item?;
+        let path = item.path();
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rev"))
+        {
+            continue;
+        }
+        let Some(digits) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_prefix(&prefix))
+        else {
+            continue;
+        };
+        let Ok(part) = digits.parse::<u16>() else {
+            continue;
+        };
+        if part != 0 && digits == format!("{part:0width$}") {
+            parts.push((usize::from(part) - 1, path));
+        }
+    }
+    let direct = entry
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rev"));
+    parts.sort_by_key(|(index, path)| (direct && path.file_name() != entry.file_name(), *index));
+    if parts.is_empty() || (direct && parts[0].1.file_name() != entry.file_name()) {
+        return Err(RarError::format(format!(
+            "{}: no recovery volumes found",
+            entry.display()
+        )));
+    }
+    Ok(parts)
+}
+
+struct RevStream {
+    index: usize,
+    file: fs::File,
+    header_end: u64,
+}
+
+fn open_recovery_part(
+    index: usize,
+    path: &Path,
+    buf: &mut [u8],
+    check_cancel: &impl Fn() -> RarResult<()>,
+) -> RarResult<(Rev5Header, RevStream)> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(RarError::format("not a regular recovery volume"));
+    }
     let mut file = fs::File::open(path)?;
-    let mut hasher = crc32fast::Hasher::new();
-    let mut buf = vec![0u8; CHUNK as usize];
-    hash_exact(&mut file, len, &mut hasher, &mut buf)?;
-    Ok(hasher.finalize())
+    let len = file.metadata()?.len();
+    let header = read_rev5_header(&mut file, path, len)?;
+    if index != header.rec_index {
+        return Err(RarError::format(
+            "recovery volume number does not match its name",
+        ));
+    }
+    let payload_len = len - header.header_end;
+    let max_len = header.volume_sizes.iter().copied().max().unwrap_or(0);
+    if max_len.checked_next_multiple_of(2) != Some(payload_len) {
+        return Err(RarError::format(
+            "recovery volume payload size does not match the volume set",
+        ));
+    }
+    if crc32_exact(&mut file, payload_len, buf, check_cancel)? != header.payload_crc {
+        return Err(RarError::format("recovery volume payload CRC mismatch"));
+    }
+    let stream = RevStream {
+        index: header.rec_index,
+        file,
+        header_end: header.header_end,
+    };
+    Ok((header, stream))
 }
 
 /// [`crate::recovery::rebuild_missing_volumes`] with a cancellation flag and progress
@@ -316,127 +396,99 @@ fn rebuild_missing_volumes_chunked(
 
     ensure_rar5_volume_set(first_volume)?;
 
-    let check_cancel = |cancel: Option<&std::sync::atomic::AtomicBool>| -> RarResult<()> {
+    let check_cancel = || -> RarResult<()> {
         if cancel.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
             return Err(RarError::Cancelled);
         }
         Ok(())
     };
 
+    check_cancel()?;
     let base = crate::fs::volume::volume_base_of(first_volume);
-    let parent = first_volume
-        .parent()
-        .unwrap_or(Path::new("."))
-        .to_path_buf();
+    let parent = first_volume.parent().unwrap_or(Path::new("."));
+    let width = crate::fs::volume::volume_part_width(first_volume);
+    let mut parts = recovery_parts(first_volume, &base, width)?.into_iter();
+    let (index, path) = parts.next().unwrap();
+    let mut buf = vec![0u8; chunk as usize];
+    let (header, first) = open_recovery_part(index, &path, &mut buf, &check_cancel)?;
+    let Rev5Header {
+        data_count,
+        rec_count,
+        volume_sizes,
+        volume_crcs,
+        ..
+    } = header;
+    // The checked payload length above guarantees rounding cannot overflow.
+    let padded_max = volume_sizes
+        .iter()
+        .copied()
+        .max()
+        .unwrap()
+        .next_multiple_of(2);
+    let mut set = crate::fs::atomic::StagedSet::new(parent, &base)?;
 
-    // Parse the first `.rev` file for the set parameters. WinRAR (and
-    // `build_recovery_volumes_for_set`) pad the part number to the digit
-    // count of the volume count (part01.rev .. part15.rev), so derive the
-    // width from the entry path itself: a set of >= 10000 volumes uses
-    // 5-digit part numbers, which a fixed 1..=4 probe would miss. The
-    // 1..=4 probe stays as a fallback for renamed or oddly-padded entries
-    // and cannot mask the derived width, which is tried first.
-    let derived_width = crate::fs::volume::volume_part_width(first_volume).max(1);
-    let mut widths = vec![derived_width];
-    widths.extend((1..=4).filter(|&w| w != derived_width));
-    let found = widths.into_iter().find_map(|width| {
-        let probe = parent.join(format!("{base}.part{:0width$}.rev", 1, width = width));
-        probe.exists().then_some((probe, width))
-    });
-    let Some((rev1, width)) = found else {
-        return Err(RarError::format(format!(
-            "{}: no recovery volumes found",
-            first_volume.display()
-        )));
-    };
-    let mut rev1_file = fs::File::open(&rev1)?;
-    let rev1_len = rev1_file.metadata()?.len();
-    if rev1_len < REV5_FIXED_HEADER_LEN {
-        return Err(RarError::format(format!(
-            "{}: not a RAR5 recovery volume",
-            rev1.display()
-        )));
-    }
-    let header = read_rev5_header(&mut rev1_file, &rev1, rev1_len)?;
-    let data_count = header.data_count;
-    let rec_count = header.rec_count;
-    if data_count == 0 || rec_count == 0 || rec_count > 65535 - data_count {
-        return Err(RarError::format("implausible recovery volume parameters"));
-    }
-    let volume_sizes = header.volume_sizes;
-    let volume_crcs = header.volume_crcs;
-    let max_len = *volume_sizes.iter().max().unwrap_or(&0);
-    let padded_max = if max_len % 2 == 0 {
-        max_len
-    } else {
-        max_len + 1
-    };
-    let first_payload_len = rev1_len - header.header_end;
-    {
-        // The stored payload CRC covers the whole payload, so it is
-        // streamed through a bounded buffer instead of materializing the
-        // (potentially multi-GB) first recovery volume.
-        let mut hasher = crc32fast::Hasher::new();
-        let mut buf = vec![0u8; chunk as usize];
-        rev1_file.seek(SeekFrom::Start(header.header_end))?;
-        hash_exact(&mut rev1_file, first_payload_len, &mut hasher, &mut buf)?;
-        if hasher.finalize() != header.payload_crc {
-            return Err(RarError::format("recovery volume payload CRC mismatch"));
-        }
-    }
-    if first_payload_len != padded_max {
-        return Err(RarError::format(format!(
-            "recovery volume payload size {} does not match the volume set ({padded_max})",
-            first_payload_len
-        )));
-    }
-
-    // Identify the surviving and missing data volumes.
-    let mut survivors: Vec<Option<PathBuf>> = Vec::with_capacity(data_count);
-    let mut missing: Vec<usize> = Vec::new();
+    // An existing part is a survivor only if both its length and its
+    // whole-volume checksum match. Read errors are not erasures.
+    let mut survivors = Vec::with_capacity(data_count);
+    let mut missing = Vec::new();
+    let mut targets = Vec::new();
     for i in 0..data_count {
-        let vol = parent.join(format!("{base}.part{:0width$}.rar", i + 1, width = width));
-        if vol.exists() {
-            survivors.push(Some(vol));
-        } else {
-            survivors.push(None);
-            missing.push(i);
-        }
+        check_cancel()?;
+        let vol = parent.join(format!("{base}.part{:0width$}.rar", i + 1));
+        let damaged = match vol.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.into()),
+            Ok(meta) => {
+                if !meta.is_file() {
+                    return Err(RarError::format(format!(
+                        "{}: not a regular volume",
+                        vol.display()
+                    )));
+                }
+                if meta.len() == volume_sizes[i]
+                    && crc32_exact(
+                        &mut fs::File::open(&vol)?,
+                        meta.len(),
+                        &mut buf,
+                        &check_cancel,
+                    )? == volume_crcs[i]
+                {
+                    survivors.push(Some(vol));
+                    continue;
+                }
+                true
+            }
+        };
+        survivors.push(None);
+        missing.push(i);
+        targets.push((vol, damaged));
     }
     if missing.is_empty() {
         return Ok(Vec::new());
     }
-    if missing.len() > rec_count {
+
+    // Only the selected rows are needed. Preserve their actual indices
+    // in the Cauchy matrix even when earlier recovery volumes are absent.
+    let mut rev_streams = vec![first];
+    for (index, path) in parts.take(missing.len() - 1) {
+        let (header, stream) = open_recovery_part(index, &path, &mut buf, &check_cancel)?;
+        if header.rec_count != rec_count
+            || header.volume_sizes != volume_sizes
+            || header.volume_crcs != volume_crcs
+            || rev_streams.iter().any(|rev| rev.index == index)
+        {
+            return Err(RarError::format("inconsistent recovery volume set"));
+        }
+        rev_streams.push(stream);
+    }
+    if missing.len() > rev_streams.len() {
         return Err(RarError::format(format!(
-            "{} volume(s) missing but only {rec_count} recovery volume(s) available",
-            missing.len()
+            "{} volume(s) missing or damaged but only {} recovery volume(s) available",
+            missing.len(),
+            rev_streams.len()
         )));
     }
 
-    // Open every `.rev` and parse its header through bounded reads; the
-    // payloads stay on disk and are seeked per stripe.
-    struct RevStream {
-        file: fs::File,
-        header_end: u64,
-        payload_len: u64,
-    }
-    let mut rev_streams: Vec<RevStream> = Vec::with_capacity(rec_count);
-    for k in 0..rec_count {
-        let rev_path = parent.join(format!("{base}.part{:0width$}.rev", k + 1, width = width));
-        let mut file = fs::File::open(&rev_path)?;
-        let len = file.metadata()?.len();
-        let header = read_rev5_header(&mut file, &rev_path, len)?;
-        rev_streams.push(RevStream {
-            file,
-            header_end: header.header_end,
-            payload_len: len - header.header_end,
-        });
-    }
-
-    // Reconstructed volumes stream to temporary siblings, so neither a
-    // rebuilt volume nor a `.rev` payload is ever held in memory. The set
-    // installs them as one transaction and sweeps the temps on any failure.
-    let mut set = crate::recovery::parity::ParitySet::new(&parent, &base)?;
     struct RebuiltOutput {
         index: usize,
         tmp: PathBuf,
@@ -444,13 +496,9 @@ fn rebuild_missing_volumes_chunked(
         written: u64,
     }
     let mut outputs: Vec<RebuiltOutput> = Vec::with_capacity(missing.len());
-    for &index in &missing {
-        let final_path = parent.join(format!(
-            "{base}.part{:0width$}.rar",
-            index + 1,
-            width = width
-        ));
-        let (tmp, file) = set.stage(&final_path)?;
+    for (&index, (final_path, _)) in missing.iter().zip(&targets) {
+        let (tmp, file) = crate::fs::atomic::create_temp(final_path)?;
+        set.track(tmp.clone(), final_path);
         outputs.push(RebuiltOutput {
             index,
             tmp,
@@ -462,7 +510,7 @@ fn rebuild_missing_volumes_chunked(
     let mut offset = 0u64;
     let result = (|| -> RarResult<()> {
         while offset < padded_max {
-            check_cancel(cancel)?;
+            check_cancel()?;
             if let Some(p) = progress.as_deref_mut() {
                 p(offset, padded_max);
             }
@@ -485,23 +533,16 @@ fn rebuild_missing_volumes_chunked(
                 data_shards.push(Some(buf));
             }
             let data_refs: Vec<Option<&[u8]>> = data_shards.iter().map(|s| s.as_deref()).collect();
-            let mut rev_bufs: Vec<Vec<u8>> = Vec::with_capacity(rec_count);
-            for (k, rev) in rev_streams.iter_mut().enumerate() {
-                if offset + want as u64 > rev.payload_len {
-                    return Err(RarError::format(format!(
-                        "recovery volume {} is shorter than the volume set it protects",
-                        k + 1
-                    )));
-                }
+            let mut rev_bufs = Vec::with_capacity(rev_streams.len());
+            for rev in &mut rev_streams {
                 let mut buf = vec![0u8; want];
                 rev.file.seek(SeekFrom::Start(rev.header_end + offset))?;
                 rev.file.read_exact(&mut buf)?;
-                rev_bufs.push(buf);
+                rev_bufs.push((rev.index, buf));
             }
             let recovery_shards: Vec<(usize, &[u8])> = rev_bufs
                 .iter()
-                .enumerate()
-                .map(|(k, buf)| (k, buf.as_slice()))
+                .map(|(index, buf)| (*index, buf.as_slice()))
                 .collect();
             let all = reconstruct_data_shards(&data_refs, &recovery_shards)
                 .map_err(|e| RarError::format(format!("recovery volume reconstruction: {e}")))?;
@@ -534,8 +575,8 @@ fn rebuild_missing_volumes_chunked(
         // The closure owns the write handle (it must close before install);
         // the temp path is read back for its CRC check.
         let tmp_for_check = tmp;
-        let step = (move || -> RarResult<()> {
-            check_cancel(cancel)?;
+        let step = (|| -> RarResult<()> {
+            check_cancel()?;
             if written < padded_max {
                 return Err(RarError::format(format!(
                     "reconstructed volume {} is shorter than expected",
@@ -545,7 +586,12 @@ fn rebuild_missing_volumes_chunked(
             file.set_len(size)?;
             file.sync_all()?;
             drop(file);
-            let actual_crc = crc32_file(&tmp_for_check, size)?;
+            let actual_crc = crc32_exact(
+                &mut fs::File::open(&tmp_for_check)?,
+                size,
+                &mut buf,
+                &check_cancel,
+            )?;
             if actual_crc != expected_crc {
                 return Err(RarError::crc(
                     expected_crc,
@@ -562,7 +608,14 @@ fn rebuild_missing_volumes_chunked(
     // Install the validated set as one transaction: either every rebuilt
     // volume lands or none does, so a failure cannot leave a half-rebuilt
     // set behind.
-    set.commit()
+    let mut rebuilt = Vec::with_capacity(targets.len());
+    for (path, damaged) in targets {
+        super::prepare_rebuilt_volume(&mut set, &path, damaged)?;
+        rebuilt.push(path);
+    }
+    check_cancel()?;
+    set.commit()?;
+    Ok(rebuilt)
 }
 
 /// Build `.rev` recovery volumes for an existing multi-volume set,
@@ -1070,6 +1123,80 @@ mod tests {
         let rebuilt = rebuild_missing_volumes_chunked(&volumes[0], None, None, 64).unwrap();
         assert_eq!(rebuilt, vec![volumes[1].clone()]);
         assert_eq!(fs::read(&volumes[1]).unwrap(), original);
+    }
+
+    #[test]
+    fn damaged_parts_are_parked_only_after_sparse_reconstruction_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = write_fake_volumes(dir.path(), &[1501, 901, 1100]);
+        let revs = build_recovery_volumes_for_set_chunked(&volumes, 3, 64).unwrap();
+        let original = fs::read(&volumes[1]).unwrap();
+        let last = fs::read(&volumes[2]).unwrap();
+        let mut damaged = original.clone();
+        damaged[700] ^= 1;
+        fs::write(&volumes[1], &damaged).unwrap();
+        fs::write(&volumes[2], b"short").unwrap();
+        let bad = volumes[1].with_added_extension("bad");
+        fs::write(&bad, b"older backup").unwrap();
+        fs::remove_file(&revs[0]).unwrap();
+        let parity = fs::read(&revs[2]).unwrap();
+        fs::remove_file(&revs[2]).unwrap();
+        assert!(rebuild_missing_volumes_chunked(&volumes[0], None, None, 64).is_err());
+        assert_eq!(fs::read(&volumes[1]).unwrap(), damaged);
+        assert_eq!(fs::read(&volumes[2]).unwrap(), b"short");
+        assert!(!volumes[1].with_added_extension("bad2").exists());
+
+        fs::write(&revs[2], parity).unwrap();
+        let rebuilt = rebuild_missing_volumes_chunked(&volumes[0], None, None, 64).unwrap();
+        assert_eq!(rebuilt, volumes[1..]);
+        assert_eq!(fs::read(&volumes[1]).unwrap(), original);
+        assert_eq!(fs::read(&volumes[2]).unwrap(), last);
+        assert_eq!(fs::read(bad).unwrap(), b"older backup");
+        assert_eq!(
+            fs::read(volumes[1].with_added_extension("bad2")).unwrap(),
+            damaged
+        );
+        assert_eq!(
+            fs::read(volumes[2].with_added_extension("bad")).unwrap(),
+            b"short"
+        );
+    }
+
+    #[test]
+    fn rebuild_does_not_replace_a_new_arrival_at_a_missing_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = write_fake_volumes(dir.path(), &[1500, 900]);
+        build_recovery_volumes_for_set_chunked(&volumes, 1, 64).unwrap();
+        fs::remove_file(&volumes[1]).unwrap();
+        let mut progress = |done, total| {
+            if done == total {
+                fs::write(&volumes[1], b"new file").unwrap();
+            }
+        };
+        assert!(
+            rebuild_missing_volumes_chunked(&volumes[0], None, Some(&mut progress), 64).is_err()
+        );
+        assert_eq!(fs::read(&volumes[1]).unwrap(), b"new file");
+        assert!(temp_leftovers(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn rebuild_rejects_mixed_parity_before_parking_damaged_volumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = write_fake_volumes(dir.path(), &[1500, 900, 1100]);
+        let revs = build_recovery_volumes_for_set_chunked(&volumes, 2, 64).unwrap();
+        let first_row = fs::read(&revs[0]).unwrap();
+        // Both individual parity files are valid, but row 2 now describes
+        // a different set with the same lengths and counts.
+        fs::write(&volumes[1], vec![3; 900]).unwrap();
+        build_recovery_volumes_for_set_chunked(&volumes, 2, 64).unwrap();
+        fs::write(&revs[0], first_row).unwrap();
+        fs::remove_file(&volumes[2]).unwrap();
+        let err = rebuild_missing_volumes_chunked(&volumes[0], None, None, 64).unwrap_err();
+        assert!(matches!(err, RarError::Format(message) if message.contains("inconsistent")));
+        assert_eq!(fs::read(&volumes[1]).unwrap(), vec![3; 900]);
+        assert!(!volumes[1].with_added_extension("bad").exists());
+        assert!(!volumes[2].exists());
     }
 
     #[test]
