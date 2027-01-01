@@ -3,7 +3,7 @@
 use std::fs::File;
 
 use super::*;
-use crate::archive::{Mode, RarArchive};
+use crate::archive::RarArchive;
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::read::open::{MainHeader, read_main_header};
 use crate::format::rar5::{ARCHIVE_FLAG_LOCKED, ARCHIVE_FLAG_VOLUME_NUM};
@@ -44,7 +44,7 @@ impl RarArchive {
         &mut self,
         edit: ResolvedEdit,
     ) -> RarResult<(EditAction, EditSummary)> {
-        if self.mode != Mode::Read {
+        if !self.is_reader() {
             return Err(RarError::format(
                 "edit requires an archive opened for reading",
             ));

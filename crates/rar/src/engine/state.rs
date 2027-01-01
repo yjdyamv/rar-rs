@@ -532,13 +532,6 @@ pub(crate) struct StreamRecord {
     pub params: Option<crypto::EncryptionParams>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Mode {
-    Read,
-    Write,
-    Append,
-}
-
 /// Staged write target: new archive data is written to temporary sibling
 /// files first and moved over the final paths on successful close.
 pub(crate) enum PendingCommit {

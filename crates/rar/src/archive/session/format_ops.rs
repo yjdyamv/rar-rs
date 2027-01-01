@@ -114,6 +114,7 @@ impl RarArchive {
         &mut self,
         add: impl FnOnce(&mut Self) -> RarResult<()>,
     ) -> RarResult<()> {
+        self.require_active_writer()?;
         let slot = self.progress_member;
         let result = add(self);
         if self.progress.is_some() {
@@ -163,6 +164,7 @@ impl RarArchive {
 
     /// Add a whole batch of entries, preserving archive order.
     pub(crate) fn add_batch(&mut self, entries: &[BatchEntry<'_>]) -> RarResult<()> {
+        self.require_active_writer()?;
         let result = crate::format::dispatch::write::add_batch(self, entries);
         // The batch loop leaves the counter on the last member; the next
         // single add (a redirect, `-si`) owns the slot after the batch.

@@ -1717,8 +1717,7 @@ fn abort_clears_recovery_state_and_disarms_later_close() {
         .unwrap();
         archive.add_bytes("a.txt", b"x", 0).unwrap();
         archive.abort();
-        // Drop still runs close(); with the recovery trigger cleared it must
-        // commit nothing and must not rebuild the inline recovery record.
+        // Abort disarms Drop; even an explicit close must be a no-op.
         assert!(archive.recovery_percent.is_none());
         assert!(archive.close().is_ok());
     }
@@ -1744,7 +1743,7 @@ fn abort_clears_recovery_state_and_disarms_later_close() {
         assert!(archive.recovery_volumes_count.is_none());
         assert!(archive.recovery_volumes_percent.is_none());
         assert!(archive.recovery_percent.is_none());
-        // Drop's close() must not regenerate .rev files over a volume set
+        // Explicit close must not regenerate .rev files over a volume set
         // that was never committed.
         assert!(archive.close().is_ok());
     }
@@ -1753,6 +1752,31 @@ fn abort_clears_recovery_state_and_disarms_later_close() {
         "aborted transaction left files: {:?}",
         all_files(dir.path())
     );
+}
+
+#[test]
+fn terminal_writers_neither_accept_members_nor_become_readers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("roles.rar");
+    let mut writer = RarArchive::create_with_options(&path, Default::default()).unwrap();
+    writer.add_bytes("member", b"kept", 0).unwrap();
+    writer.close().unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let mut reader = RarArchive::open(&path).unwrap();
+    assert!(reader.is_reader());
+    assert!(reader.add_bytes("invalid", b"", 0).is_err());
+    let mut aborted = RarArchive::create_with_options(&path, Default::default()).unwrap();
+    aborted.abort();
+    for archive in [&mut writer, &mut aborted] {
+        assert!(!archive.is_reader());
+        assert!(archive.add_bytes("invalid", b"", 0).is_err());
+        assert!(archive.add_batch(&[]).is_err());
+        assert!(archive.set_compression_threads(Some(1)).is_err());
+        assert!(archive.lock().is_err());
+    }
+    assert!(writer.close().is_err());
+    aborted.close().unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), before);
 }
 
 #[test]

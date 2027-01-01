@@ -19,7 +19,7 @@ use super::layout::{
 use crate::codec::lzss_huff;
 use crate::engine::MemberPlan;
 use crate::engine::WriteEngine;
-use crate::engine::{EntryMetadata, Mode, STREAM_COMPRESS_THRESHOLD};
+use crate::engine::{EntryMetadata, STREAM_COMPRESS_THRESHOLD};
 use crate::error::{RarError, RarResult};
 use crate::format::dispatch::entry_view::{REDIR_HARDLINK, REDIR_WINDOWS_JUNCTION};
 use crate::format::dispatch::write::archive_name_from_path;
@@ -502,11 +502,6 @@ pub(crate) fn add_redirect_with_time(
     if cx.family().is_rar13() {
         return Err(RarError::unsupported(
             "redirect members are not supported for RAR 1.3/1.4 archives",
-        ));
-    }
-    if cx.mode() != Mode::Write && cx.mode() != Mode::Append {
-        return Err(RarError::format(
-            "add_redirect requires an archive being written",
         ));
     }
     crate::format::dispatch::write::reset_solid_chain(cx);

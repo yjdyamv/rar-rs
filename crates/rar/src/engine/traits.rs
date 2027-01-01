@@ -36,7 +36,7 @@ use crate::detect::ArchiveFamily;
 use crate::error::RarResult;
 use crate::hooks::{CancelToken, ProgressHandle};
 
-use super::{ArchiveStream, EntryMetadata, Mode, ReadState, WriteState};
+use super::{ArchiveStream, EntryMetadata, ReadState, WriteState};
 
 /// Disjoint borrows of the engine's state.
 ///
@@ -103,8 +103,6 @@ pub(crate) trait WriteStateOps {
     fn write_ctx(&self) -> &WriteState;
     /// Mutable write-side state. Panics if not opened for writing.
     fn write_ctx_mut(&mut self) -> &mut WriteState;
-    /// The archive is open for reading, writing or appending.
-    fn mode(&self) -> Mode;
 }
 
 /// The member catalog: the ordered entry list and its identity token.

@@ -98,7 +98,8 @@ Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选�
 - `archive/session/services.rs` — 供 `WriteEngine` trait
   实现转发的**固有行为**方法（`write_block_header`、`on_disk_header_len`、`handle_archive_encrypt_header`、`start_next_volume[_rar13]`、`reset_catalog_token`、`check_cancel`、`report_rewrite_progress`、`effective_threads`、`is_rar15_to40`/`is_rar13`/`is_rar13_to40`/`is_rar50_plus`
   等）；`archive/session/engine_impl.rs` 是它的 trait 侧接口，两者都只是接缝。
-- `archive/session/write.rs` — 写生命周期（创建/append/finalize）。
+- `archive/session/lifecycle.rs` — `Session` 区分读取、创建和追加。只有创建和追加持有 `WritePhase`；只有 `Active` 允许新增成员和在 `Drop` 时自动收尾。首次写尾部记录前进入 `Attempted`，失败后也不能重试；`Aborted` 禁止提交。结束写入不会把会话变成读取器。编辑器借用暂存写上下文时仍是读取会话。
+- `archive/session/write.rs` — 执行各格式收尾，关闭流后提交暂存输出。
 - `archive/session/format_ops.rs` — **方法形接缝**：角色门面与 crate
   内测试仍按方法调用，这里逐条转发到 `format` 的自由函数。
 - `archive/edit/rar5/` — `transaction` 根据原目录检查成员操作冲突，区分整包删除、单卷重写与分卷重建。`plan` 生成单卷块操作，`execute` 执行重写，`multivolume` 处理分卷。来源、注释和恢复记录变更属于本次编辑，不是编辑器的长期配置。
@@ -188,7 +189,7 @@ Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选�
     …）仍取整个 `WriteEngine`，所以 `Parts` 借用在调用服务前结束。
 - `engine/state.rs` — `ReadState`/`WriteState` 及其
   `solid`/`rar4`/`compression`/`meta`/`locator`/`output` 组，加
-  `Mode`/`PendingCommit`/`StreamRecord`。
+  `PendingCommit`/`StreamRecord`。会话角色与收尾状态归 `archive/session` 管理，不暴露给格式层。
 - `engine/entry.rs` / `plan.rs` / `discovery.rs` — 成员条目（公开名
   `EntryMetadata`，引擎内部别名 `ArchiveEntry`）/ `BatchEntry`、`MemberPlan`（+
   `parallel` 下的 `PreparedEntry`）与分卷发现。

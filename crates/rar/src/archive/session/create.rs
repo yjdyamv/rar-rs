@@ -113,9 +113,8 @@ impl RarArchive {
 
         let archive = RarArchive {
             path,
-            mode: Mode::Write,
+            session: Session::Create(WritePhase::Active(Self::close)),
             edit_commit: Default::default(),
-            finalize_started: false,
             entries: crate::engine::Catalog::new(),
             sfx_offset: 0,
             family: if is_rar13 {
@@ -137,7 +136,6 @@ impl RarArchive {
             recovery_volumes_percent: opts.recovery_volumes.percent(),
             recovery_volumes_count: opts.recovery_volumes.count(),
             cancel: None,
-            drop_finalize: Some(Self::close),
             volume_paths: Vec::new(),
             progress: None,
             progress_member: 0,

@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use crate::crypto;
 use crate::detect::ArchiveFamily;
 use crate::engine::{
-    ArchiveStream, CatalogOps, EngineCore, EntryMetadata, HeaderReadOps, HeaderWriteOps, Mode,
-    Parts, ProgressCancelOps, ReadState, ReadStateOps, StreamOps, VolumeReadOps, VolumeWriteOps,
+    ArchiveStream, CatalogOps, EngineCore, EntryMetadata, HeaderReadOps, HeaderWriteOps, Parts,
+    ProgressCancelOps, ReadState, ReadStateOps, StreamOps, VolumeReadOps, VolumeWriteOps,
     WriteServices, WriteState, WriteStateOps,
 };
 use crate::error::RarResult;
@@ -61,10 +61,6 @@ impl WriteStateOps for RarArchive {
 
     fn write_ctx_mut(&mut self) -> &mut WriteState {
         self.write.as_mut().expect("write context not available")
-    }
-
-    fn mode(&self) -> Mode {
-        self.mode
     }
 }
 

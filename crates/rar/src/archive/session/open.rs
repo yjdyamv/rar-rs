@@ -6,7 +6,7 @@ impl RarArchive {
     /// Open an existing RAR archive for reading.
     pub fn open(path: impl AsRef<Path>) -> RarResult<Self> {
         let path = path.as_ref();
-        let mut archive = Self::new_for_mode(path.to_path_buf(), Mode::Read, None);
+        let mut archive = Self::new_session(path.to_path_buf(), Session::Read, None);
         crate::format::dispatch::read::open::open_read(&mut archive)
             .map_err(|error| with_io_path("open", path, error))?;
         Ok(archive)
@@ -15,9 +15,9 @@ impl RarArchive {
     /// Open an existing RAR archive with a password for encrypted content.
     pub fn open_with_password(path: impl AsRef<Path>, password: &str) -> RarResult<Self> {
         let path = path.as_ref();
-        let mut archive = Self::new_for_mode(
+        let mut archive = Self::new_session(
             path.to_path_buf(),
-            Mode::Read,
+            Session::Read,
             Some(Password::from(password)),
         );
         crate::format::dispatch::read::open::open_read(&mut archive)
@@ -42,8 +42,11 @@ impl RarArchive {
         cancel: Option<crate::options::CancelToken>,
     ) -> RarResult<Self> {
         let path = path.as_ref();
-        let mut archive =
-            Self::new_for_mode(path.to_path_buf(), Mode::Read, password.map(Password::from));
+        let mut archive = Self::new_session(
+            path.to_path_buf(),
+            Session::Read,
+            password.map(Password::from),
+        );
         archive.cancel = cancel;
         archive.read_ctx_mut().read_limits.max_kdf_strength = max_kdf_strength;
         let opened = match strategy {
@@ -79,8 +82,11 @@ impl RarArchive {
         cancel: Option<crate::options::CancelToken>,
     ) -> RarResult<Self> {
         let path = path.as_ref();
-        let mut archive =
-            Self::new_for_mode(path.to_path_buf(), Mode::Read, password.map(Password::from));
+        let mut archive = Self::new_session(
+            path.to_path_buf(),
+            Session::Read,
+            password.map(Password::from),
+        );
         archive.cancel = cancel;
         archive.read_ctx_mut().read_limits.max_kdf_strength = max_kdf_strength;
         crate::format::dispatch::read::open::open_read_salvage(&mut archive)
@@ -129,7 +135,7 @@ impl RarArchive {
         dict_size_log: Option<u8>,
         dict_size_bytes: Option<u64>,
     ) -> RarResult<()> {
-        if self.mode == Mode::Read {
+        if !self.accepts_writes() {
             return Err(RarError::invalid_state(
                 "dictionary can only be set while writing or appending",
             ));
@@ -188,12 +194,11 @@ impl RarArchive {
                 "volume size must be greater than zero",
             ));
         }
-        let mut archive = Self::new_for_mode(
+        let mut archive = Self::new_session(
             path.as_ref().to_path_buf(),
-            Mode::Append,
+            Session::Append(WritePhase::Active(Self::close)),
             settings.password.clone(),
         );
-        archive.drop_finalize = Some(Self::close);
         {
             let write = archive
                 .write

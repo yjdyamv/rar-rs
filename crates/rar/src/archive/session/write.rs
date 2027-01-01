@@ -8,7 +8,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use super::{
-    Mode, PendingCommit, RarArchive, volume_base_of, volume_path, volume_path_padded,
+    PendingCommit, RarArchive, WritePhase, volume_base_of, volume_path, volume_path_padded,
     volume_path_rar4,
 };
 use crate::crypto;
@@ -155,16 +155,8 @@ impl RarArchive {
     /// Finalize the archive (writes end-of-archive block in write mode).
     pub(crate) fn close(&mut self) -> RarResult<()> {
         self.check_cancel()?;
-        // Finalization runs exactly once. A failure can leave the stream
-        // positioned mid-header and may already have written service
-        // records; re-running it (a second `close`, or `Drop`'s automatic
-        // retry) would append a second quick-open/recovery record or patch
-        // the wrong offset. The flag is set before the first trailing write,
-        // so neither path can re-enter it.
-        if self.finalize_started {
-            return Err(RarError::invalid_state(
-                "archive finalization was already attempted",
-            ));
+        if matches!(self.session.phase(), Some(WritePhase::Aborted)) {
+            return Ok(());
         }
         self.finish_writing()?;
         self.stream = None;
@@ -183,21 +175,17 @@ impl RarArchive {
     /// end-of-archive block. The stream is left open so a caller can take
     /// it back afterwards (in-memory sink seam).
     pub(crate) fn finish_writing(&mut self) -> RarResult<()> {
-        if self.finalize_started {
-            return Err(RarError::invalid_state(
-                "archive finalization was already attempted",
-            ));
+        if !self.session.begin_finalize()? {
+            return Ok(());
         }
-        self.finalize_started = true;
         if self.is_rar13() {
             return self.finish_writing_rar13();
         }
         if self.is_rar15_to40() {
             return self.finish_writing_rar4();
         }
-        if self.stream.is_some() && (self.mode == Mode::Write || self.mode == Mode::Append) {
+        if self.stream.is_some() {
             self.finish_volume(false)?;
-            self.mode = Mode::Read; // prevent double-write
         }
         Ok(())
     }

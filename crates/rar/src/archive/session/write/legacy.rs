@@ -51,9 +51,8 @@ impl RarArchive {
     }
 
     pub(crate) fn finish_writing_rar13(&mut self) -> RarResult<()> {
-        if self.stream.is_some() && (self.mode == Mode::Write || self.mode == Mode::Append) {
+        if self.stream.is_some() {
             self.emit_rar13_main_header()?;
-            self.mode = Mode::Read; // prevent double-write
         }
         Ok(())
     }
@@ -189,9 +188,7 @@ impl RarArchive {
                 old_numbering,
                 volume_size_override: self.write_ctx().append_volume_size,
             };
-            rar4::repack_multivolume_archive(self, plan)?;
-            self.mode = Mode::Read;
-            return Ok(());
+            return rar4::repack_multivolume_archive(self, plan);
         }
         if self.write.as_ref().is_some_and(|w| w.rar4.solid_append) {
             // Deferred solid append: close repacks the whole archive
@@ -202,11 +199,9 @@ impl RarArchive {
             let additions = std::mem::take(&mut self.write_ctx_mut().rar4.solid_append_entries);
             self.write_ctx_mut().rar4.solid_append = false;
             let plan = RepackPlan::append(self.entries.len(), additions, None);
-            rar4::repack_solid_archive(self, plan)?;
-            self.mode = Mode::Read;
-            return Ok(());
+            return rar4::repack_solid_archive(self, plan);
         }
-        if self.stream.is_some() && (self.mode == Mode::Write || self.mode == Mode::Append) {
+        if self.stream.is_some() {
             // Demote a `-v` set that turned out to hold a single volume to the
             // plain archive *before* the recovery record is computed, so the
             // record protects the demoted header (matching WinRAR).
@@ -217,7 +212,6 @@ impl RarArchive {
             // that carried a record rebuilds it over the whole new prefix at
             // its original parity strength.
             self.finish_volume_rar4(false)?;
-            self.mode = Mode::Read;
         }
         Ok(())
     }

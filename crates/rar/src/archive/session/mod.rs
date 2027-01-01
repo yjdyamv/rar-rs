@@ -49,13 +49,7 @@ fn with_io_path(label: &str, path: &Path, error: RarError) -> RarError {
 pub struct RarArchive {
     pub(crate) path: PathBuf,
     pub(crate) edit_commit: EditCommitState,
-    pub(crate) mode: Mode,
-    /// Set before the first trailing write of `RarArchive::finish_writing`.
-    /// Once finalization has been attempted, a failed/partial result must
-    /// never be finalized again (a retry could append a second quick-open /
-    /// recovery record or patch the wrong offset): `RarArchive::close` and
-    /// [`Drop`] both refuse to re-enter it.
-    pub(crate) finalize_started: bool,
+    session: Session,
     pub(crate) entries: crate::engine::Catalog,
     /// The archive stream: a file, or any caller-provided seekable
     /// read/write sink (in-memory `Cursor` in tests, stdin/stdout for
@@ -117,10 +111,6 @@ pub struct RarArchive {
     /// create/extract/repair operations abort at their next check point
     /// with [`crate::RarError::Cancelled`]. `None` = never cancelled.
     pub(crate) cancel: Option<crate::hooks::CancelToken>,
-    /// Drop-time finalizer for write/append sessions. Stored as a function
-    /// pointer (and only set by write constructors) so a read-only binary does
-    /// not statically reference the writer finalization graph.
-    pub(crate) drop_finalize: Option<fn(&mut RarArchive) -> RarResult<()>>,
     /// Read-side state (solid decode, extract options, NTFS streams).
     /// Present when the archive is opened for reading or appending.
     /// Boxed: it inlines the decoder's Huffman tables (~19 KiB), and a
@@ -133,10 +123,12 @@ pub struct RarArchive {
     pub(crate) write: Option<WriteState>,
 }
 
+use lifecycle::{Session, WritePhase};
 pub(crate) mod create;
 pub(crate) mod engine_impl;
 pub(crate) mod format_ops;
 pub(crate) mod info;
+mod lifecycle;
 pub(crate) mod open;
 pub(crate) mod services;
 pub(crate) mod state;
@@ -174,9 +166,7 @@ impl Drop for RarArchive {
         // retry would corrupt the archive. The caller already saw the error.
         // Only write/append constructors install the finalizer, so a
         // read-only binary never statically references the writer graph.
-        if let Some(close) = self.drop_finalize.take()
-            && !self.finalize_started
-        {
+        if let Some(WritePhase::Active(close)) = self.session.phase() {
             let _ = close(self);
         }
         // `close` may have failed (or never been reached); remove any

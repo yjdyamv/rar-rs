@@ -6,20 +6,19 @@ impl RarArchive {
     /// Build a default `RarArchive` shell for a given mode and password.
     /// Every field is at its zero/default; the caller must call the
     /// appropriate open/prepare method afterward.
-    pub(crate) fn new_for_mode(path: PathBuf, mode: Mode, password: Option<Password>) -> Self {
-        let (read, write) = match mode {
-            Mode::Read => (Some(Box::new(ReadState::default())), None),
-            Mode::Write => (None, Some(WriteState::default())),
-            Mode::Append => (
+    pub(super) fn new_session(path: PathBuf, session: Session, password: Option<Password>) -> Self {
+        let (read, write) = match session {
+            Session::Read => (Some(Box::default()), None),
+            Session::Create(_) => (None, Some(WriteState::default())),
+            Session::Append(_) => (
                 Some(Box::new(ReadState::default())),
                 Some(WriteState::default()),
             ),
         };
         RarArchive {
             path,
-            mode,
+            session,
             edit_commit: Default::default(),
-            finalize_started: false,
             entries: crate::engine::Catalog::new(),
             sfx_offset: 0,
             family: crate::detect::ArchiveFamily::Rar5Plus,
@@ -41,7 +40,6 @@ impl RarArchive {
             progress_member: 0,
             volume_start: None,
             cancel: None,
-            drop_finalize: None,
             read,
             write,
         }
@@ -62,7 +60,7 @@ impl RarArchive {
     /// settings each run on their own pool and never interfere. Requires the
     /// `parallel` feature; without it compression stays sequential.
     pub fn set_compression_threads(&mut self, threads: Option<usize>) -> RarResult<()> {
-        if self.mode == Mode::Read {
+        if !self.accepts_writes() {
             return Err(RarError::invalid_state(
                 "compression threads can only be set while writing or appending",
             ));
@@ -158,19 +156,9 @@ impl RarArchive {
     /// Abort an in-progress staged write and disarm the legacy auto-commit
     /// behavior in [`Drop`]. Typed writer transactions use this seam for
     /// explicit abort-on-drop and poison-on-error semantics.
-    ///
-    /// [`Drop`] still runs [`Self::close`], so abort must also clear the
-    /// recovery triggers: `close` regenerates `.rev` recovery volumes after
-    /// the data volumes are committed, and an aborted transaction must never
-    /// reach that step again (its volume set may not exist at all, or may
-    /// have been only partially committed before an error).
     pub(crate) fn abort(&mut self) {
+        self.session.abort();
         self.stream = None;
-        self.mode = Mode::Read;
-        // This is an explicit abort of the operation, not a finalization
-        // attempt: a later close may finalize (and, after an abort's cleanup,
-        // find nothing to commit).
-        self.finalize_started = false;
         self.recovery_volumes_percent = None;
         self.recovery_volumes_count = None;
         self.recovery_percent = None;
@@ -212,7 +200,7 @@ impl RarArchive {
     /// header with a stale CRC. The in-place stream is not touched: the read
     /// side opens it lazily per operation.
     pub(crate) fn lock(&mut self) -> RarResult<()> {
-        if self.mode != Mode::Read {
+        if !self.is_reader() {
             return Err(RarError::format(
                 "lock requires an archive opened for reading",
             ));
