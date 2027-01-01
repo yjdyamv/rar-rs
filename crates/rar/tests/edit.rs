@@ -861,6 +861,154 @@ fn add_recovery_record_to_existing_archive() {
     }
 }
 
+fn check_multivolume_edit_retry(abort: impl FnOnce(&mut ArchiveEditor, rar_rs::EditPlan)) {
+    let dir = make_temp_dir();
+    let base = dir.path().join("txn.rar");
+    let payload: Vec<u8> = (0..48_000).map(|i| (i % 251) as u8).collect();
+    let mut writer = ArchiveWriter::create_with(
+        &base,
+        rar_rs::WriterOptions::new()
+            .volume_size(30_000)
+            .recovery_volume_count(1),
+    )
+    .unwrap();
+    let stored =
+        rar_rs::EntryWriteOptions::new().compression_level(rar_rs::CompressionLevel::STORE);
+    writer
+        .add_bytes_with("split.bin", &payload, stored)
+        .unwrap();
+    writer
+        .add_bytes_with("drop.bin", &[7; 32_000], stored)
+        .unwrap();
+    writer
+        .add_bytes_with("drop.txt", b"delete", stored)
+        .unwrap();
+    writer.add_bytes_with("keep.txt", b"keep", stored).unwrap();
+    writer.finish().unwrap();
+
+    let volumes = rar_rs::discover_volumes(&base);
+    assert!(volumes.len() > 1);
+    assert!(dir.path().join("txn.part1.rev").exists());
+    // Include parity and any stray staged files, not just discoverable parts.
+    let snapshot = || {
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|file| {
+                let file = file.unwrap();
+                (file.file_name(), std::fs::read(file.path()).unwrap())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = snapshot();
+    let mut editor = ArchiveEditor::open(&volumes[0]).unwrap();
+    let catalog = |editor: &ArchiveEditor| {
+        editor
+            .entries()
+            .map(|entry| (entry.id(), entry.name().to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let original = catalog(&editor);
+    let split = editor.unique_entry("split.bin").unwrap();
+    let keep = editor.unique_entry("keep.txt").unwrap();
+    let plan = rar_rs::EditPlan::new()
+        .rename(split, "renamed.bin")
+        .delete(editor.unique_entry("drop.bin").unwrap())
+        .delete(editor.unique_entry("drop.txt").unwrap());
+    abort(&mut editor, plan.clone());
+    assert!(snapshot() == before, "aborted edit changed the volume set");
+    assert_eq!(editor.path(), volumes[0]);
+    assert_eq!(
+        catalog(&editor),
+        original,
+        "aborted edit changed the catalog"
+    );
+
+    // Retry with the original IDs. Only a committed edit invalidates them,
+    // including the ID of the untouched member.
+    let report = editor.apply(plan.set_comment(b"committed")).unwrap();
+    assert_eq!(
+        (report.deleted(), report.renamed(), report.count()),
+        (2, 1, 3)
+    );
+    assert!(matches!(
+        editor.entry(keep),
+        Err(rar_rs::RarError::StaleEntryId)
+    ));
+    let names: Vec<_> = editor.entries().map(|e| e.name().to_owned()).collect();
+    assert_eq!(names, ["renamed.bin", "keep.txt"]);
+    drop(editor);
+
+    let after = rar_rs::discover_volumes(&base);
+    assert!(after.len() > 1 && after.len() < volumes.len());
+    let mut reader = ArchiveReader::open(&after[0]).unwrap();
+    assert_eq!(
+        reader
+            .entries()
+            .map(|e| e.name().to_owned())
+            .collect::<Vec<_>>(),
+        names
+    );
+    assert_eq!(
+        reader.comment().unwrap().as_deref(),
+        Some(b"committed".as_slice())
+    );
+    for (name, expected) in [("renamed.bin", payload.as_slice()), ("keep.txt", b"keep")] {
+        let id = reader.unique_entry(name).unwrap();
+        assert_eq!(reader.read_entry(id).unwrap(), expected);
+    }
+}
+
+#[test]
+fn rar5_multivolume_edit_retries_after_staged_comment_failure() {
+    check_multivolume_edit_retry(|editor, plan| {
+        // The comment must fit in the first volume alongside its headers.
+        let err = editor
+            .apply(plan.set_comment(vec![b'x'; 30_000]))
+            .unwrap_err();
+        assert!(matches!(err, rar_rs::RarError::Unsupported(_)));
+    });
+}
+
+#[test]
+fn rar5_multivolume_edit_honors_cancellation_at_final_progress() {
+    check_multivolume_edit_retry(|editor, plan| {
+        let cancel = rar_rs::CancelToken::new();
+        let options = rar_rs::EditOptions::new()
+            .with_cancel(cancel.clone())
+            .with_progress(move |done, total| {
+                if total > 0 && done == total {
+                    cancel.cancel();
+                }
+            });
+        assert!(matches!(
+            editor.apply_with(plan, options),
+            Err(rar_rs::RarError::Cancelled)
+        ));
+    });
+}
+
+#[test]
+fn rar5_multivolume_edit_retries_after_mid_rewrite_cancellation() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    check_multivolume_edit_retry(|editor, plan| {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let options = rar_rs::EditOptions::new()
+            .with_cancel(cancel.clone())
+            .with_progress(move |done, total| {
+                if done > 0 && done < total {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            });
+        let err = editor.apply_with(plan, options).unwrap_err();
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(matches!(err, rar_rs::RarError::Cancelled));
+        // Leave the per-call token armed: it must not affect the retry.
+    });
+}
+
 #[test]
 fn delete_multivolume_rebuilds_recovery_volumes() {
     let dir = make_temp_dir();

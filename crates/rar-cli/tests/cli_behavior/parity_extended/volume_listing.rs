@@ -315,7 +315,7 @@ fn listing_a_volume_after_a_hole_lists_that_volumes_members() {
             let data: Vec<u8> = (0..15_000u32)
                 .map(|i| (i.wrapping_mul(37).wrapping_add(name.len() as u32)) as u8)
                 .collect();
-            std::fs::write(dir.path().join(name), data).unwrap();
+            super::write_fixture_file(dir.path().join(name), &data);
         }
         let archive = dir.path().join("set.rar");
         let mut command = std::process::Command::new(RAR_CLI);

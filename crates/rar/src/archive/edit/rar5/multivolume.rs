@@ -155,22 +155,11 @@ impl RarArchive {
     /// volume's inline recovery record is rebuilt over the volume it ends,
     /// from `self.recovery_percent` (see `carry_multivolume_recovery`), and
     /// `.rev` recovery volumes are regenerated.
-    pub(crate) fn rewrite_multivolume(
+    pub(super) fn rewrite_multivolume(
         &mut self,
-        deleted: &[bool],
-        chains: &[(usize, usize)],
-        rename_map: Option<&std::collections::HashMap<usize, String>>,
+        members: &super::MemberEdits,
         comment: Option<&[u8]>,
     ) -> RarResult<()> {
-        // Read the archive comment before the stream is redirected to the
-        // staged set; it is re-emitted verbatim after the rebuilt main
-        // header so a delete does not silently drop it. An explicit comment
-        // (including an empty one, which removes it) wins over the current
-        // one.
-        let comment = match comment {
-            Some(bytes) => Some(bytes.to_vec()),
-            None => self.get_comment()?,
-        };
         let orig_volumes = self.volume_paths.clone();
         let mut vol_sizes = Vec::with_capacity(orig_volumes.len());
         for vol in &orig_volumes {
@@ -194,20 +183,16 @@ impl RarArchive {
         // only after every volume succeeded (a failure never destroys the
         // original set).
         let tmp_base = temp_name(&base, 0, VOLUME_TAIL);
-        let tmp_base_path = parent.join(&tmp_base);
         let saved_path = self.path.clone();
 
         let result = self.write_staged_volume_set(
-            deleted,
-            chains,
-            rename_map,
-            &comment,
+            members,
+            comment,
             &orig_volumes,
             volume_size,
             &base,
             &parent,
             &tmp_base,
-            &tmp_base_path,
             &saved_path,
             false,
         );
@@ -266,21 +251,20 @@ impl RarArchive {
         let parent = parent_dir(&self.path);
         crate::fs::atomic::recover_interrupted_commit(&parent, &base)?;
         let tmp_base = temp_name(&base, 0, VOLUME_TAIL);
-        let tmp_base_path = parent.join(&tmp_base);
         let saved_path = self.path.clone();
-        let deleted = vec![false; self.entries.len()];
+        let members = super::MemberEdits {
+            deleted: vec![false; self.entries.len()],
+            ..Default::default()
+        };
 
         let result = self.write_staged_volume_set(
-            &deleted,
-            &[],
-            None,
-            &comment,
+            &members,
+            comment.as_deref(),
             &orig_volumes,
             volume_size,
             &base,
             &parent,
             &tmp_base,
-            &tmp_base_path,
             &saved_path,
             true,
         );
@@ -313,16 +297,13 @@ impl RarArchive {
     #[allow(clippy::too_many_arguments)] // mirrors the rewrite state machine
     fn write_staged_volume_set(
         &mut self,
-        deleted: &[bool],
-        chains: &[(usize, usize)],
-        rename_map: Option<&std::collections::HashMap<usize, String>>,
-        comment: &Option<Vec<u8>>,
+        members: &super::MemberEdits,
+        comment: Option<&[u8]>,
         orig_volumes: &[PathBuf],
         volume_size: u64,
         base: &str,
         parent: &Path,
         tmp_base: &str,
-        tmp_base_path: &Path,
         saved_path: &Path,
         defer_close: bool,
     ) -> RarResult<()> {
@@ -330,7 +311,12 @@ impl RarArchive {
         // streamed payload spill (`.{base}.rar.tmp`, next to the final
         // archive); volume naming itself comes from the staged `pending`
         // set, so the staged base never has to reach the spill path.
-        let _ = tmp_base_path;
+        let super::MemberEdits {
+            deleted,
+            chains,
+            renames,
+            ..
+        } = members;
         self.path = parent.join(format!("{base}.rar"));
         self.write_ctx_mut().output.volume_size = Some(volume_size);
         self.volume_paths = vec![volume_path(parent, base, 1)];
@@ -425,8 +411,8 @@ impl RarArchive {
                 }
                 continue;
             }
-            let entry_name = rename_map
-                .and_then(|m| m.get(&idx))
+            let entry_name = renames
+                .get(&idx)
                 .cloned()
                 .unwrap_or_else(|| entry.header.name.clone());
             if entry.is_dir() {
@@ -596,6 +582,7 @@ impl RarArchive {
                 &keep,
                 &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
             );
+            self.check_cancel()?;
             crate::fs::atomic::commit_files(parent, base, &install, &retire)?;
             self.volume_paths = final_volumes;
             // Canonical padding can differ from the original name (an

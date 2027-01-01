@@ -1,7 +1,7 @@
 //! Recovery records and recovery volumes.
 
 use super::sfx_ext;
-use crate::support::{RAR_CLI, make_temp_dir, set_mtime, sfx_stub};
+use crate::support::{RAR_CLI, make_temp_dir, set_mtime};
 
 #[test]
 fn rar4_recovery_volumes_match_winrar_and_stay_editable() {
@@ -251,7 +251,7 @@ fn ch_rr_on_an_sfx_set_keeps_the_stub_and_the_data() {
             ])
             // The debug ELF is tens of MiB, so use the same small release
             // stub the other SFX tests do.
-            .env("RAR_SFX_STUB", sfx_stub())
+            .env("RAR_SFX_STUB", super::copy_sfx_stub(dir.path()))
             .status()
             .unwrap()
             .success()

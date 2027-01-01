@@ -23,6 +23,7 @@ use super::entries::{Entries, Entry, EntryId, EntryMatches};
 use super::info::ArchiveInfo;
 use super::open_options::{OpenOptions, ScanStrategy};
 use crate::archive::RarArchive;
+use crate::archive::edit::rar5::{OriginChange, Replacement, ResolvedEdit};
 use crate::error::{RarError, RarResult};
 use crate::hooks::{CallbackSlot, ProgressFn, ProgressHandle};
 use crate::options::CancelToken;
@@ -580,7 +581,7 @@ impl ArchiveEditor {
                     slot.with(|callback| callback(done, total));
                 }))));
         }
-        let result = self.apply_inner(&plan);
+        let result = self.apply_inner(plan);
         self.archive.progress = previous_progress;
         self.archive.progress_member = previous_progress_member;
         if let Some(previous) = previous_cancel {
@@ -589,9 +590,9 @@ impl ArchiveEditor {
         result
     }
 
-    fn apply_inner(&mut self, plan: &EditPlan) -> RarResult<EditReport> {
+    fn apply_inner(&mut self, plan: EditPlan) -> RarResult<EditReport> {
         if self.archive.is_rar15_to40() {
-            return self.apply_rar4(plan);
+            return self.apply_rar4(&plan);
         }
         if self.archive.is_rar13() {
             // RAR 1.3/1.4 has no editor: the fixed-width headers are not
@@ -600,26 +601,27 @@ impl ArchiveEditor {
                 "editing RAR 1.3/1.4 archives is not supported",
             ));
         }
-        // Resolve every operation against the current catalog before any
-        // rewrite starts; a stale ID fails the whole plan up front.
-        let mut deletes = Vec::with_capacity(plan.ops.len());
-        let mut renames = Vec::with_capacity(plan.ops.len());
-        let mut versions = Vec::with_capacity(plan.ops.len());
-        let mut comment: Option<Vec<u8>> = None;
-        let mut force_rr: Option<u8> = None;
-        let mut archive_origin: Option<(bool, Option<SystemTime>)> = None;
-        let mut replacements: std::collections::HashMap<
-            usize,
-            crate::archive::edit::rar5::Replacement,
-        > = std::collections::HashMap::new();
-        for op in &plan.ops {
+        let edit = self.resolve_rar5(plan)?;
+        let summary = self.archive.edit_plan(edit)?;
+        self.archive.reset_catalog_token()?;
+        Ok(EditReport {
+            deleted: summary.deleted,
+            renamed: summary.renamed,
+        })
+    }
+
+    /// Resolve every ID before I/O. Renames stay ordered for directory
+    /// expansion; repeated versions and replacements keep the last value.
+    fn resolve_rar5(&self, plan: EditPlan) -> RarResult<ResolvedEdit> {
+        let mut edit = ResolvedEdit::default();
+        for op in plan.ops {
             match op {
-                EditOp::Delete { id } => deletes.push(self.resolve_id(*id)?),
+                EditOp::Delete { id } => edit.deletes.push(self.resolve_id(id)?),
                 EditOp::Rename { id, new_name } => {
-                    renames.push((self.resolve_id(*id)?, new_name.clone()))
+                    edit.renames.push((self.resolve_id(id)?, new_name))
                 }
                 EditOp::SetFileVersion { id, version } => {
-                    versions.push((self.resolve_id(*id)?, *version))
+                    edit.versions.insert(self.resolve_id(id)?, version);
                 }
                 EditOp::Replace {
                     id,
@@ -627,23 +629,22 @@ impl ArchiveEditor {
                     mtime,
                     mtime_ns,
                 } => {
-                    let idx = self.resolve_id(*id)?;
-                    replacements.insert(
+                    let idx = self.resolve_id(id)?;
+                    edit.replacements.insert(
                         idx,
-                        crate::archive::edit::rar5::Replacement {
-                            data: data.clone(),
-                            mtime: *mtime,
-                            mtime_ns: *mtime_ns,
+                        Replacement {
+                            data,
+                            mtime,
+                            mtime_ns,
                         },
                     );
                 }
                 EditOp::SetComment { comment: bytes } => {
-                    if comment.is_some() {
+                    if edit.archive.comment.replace(bytes).is_some() {
                         return Err(RarError::invalid_option(
                             "an edit plan can carry only one comment change",
                         ));
                     }
-                    comment = Some(bytes.clone());
                 }
                 EditOp::SetMemberComment { .. } => {
                     return Err(RarError::unsupported(
@@ -651,14 +652,11 @@ impl ArchiveEditor {
                     ));
                 }
                 EditOp::SetRecovery { percent } => {
-                    if force_rr.is_some() {
+                    if edit.archive.force_rr.replace(percent).is_some() {
                         return Err(RarError::invalid_option(
                             "an edit plan can carry only one recovery-record change",
                         ));
                     }
-                    // 0% asks for no record: the rewrite plan drops any
-                    // existing RR block and clears the main-header flag.
-                    force_rr = Some(*percent);
                 }
                 EditOp::SetRecoverySectors { .. } => {
                     // Parity sectors are the legacy RAR4 record's native unit;
@@ -669,29 +667,20 @@ impl ArchiveEditor {
                     ));
                 }
                 EditOp::SetArchiveOrigin { enabled, time } => {
-                    if archive_origin.is_some() {
+                    if edit.archive.origin.is_some() {
                         return Err(RarError::invalid_option(
                             "an edit plan can carry only one archive-origin change",
                         ));
                     }
-                    archive_origin = Some((*enabled, *time));
+                    edit.archive.origin = Some(if enabled {
+                        OriginChange::Save(time)
+                    } else {
+                        OriginChange::Remove
+                    });
                 }
             }
         }
-        let summary = self.archive.edit_plan(
-            &deletes,
-            &renames,
-            &versions,
-            &replacements,
-            force_rr,
-            comment.as_deref(),
-            archive_origin,
-        )?;
-        self.archive.reset_catalog_token()?;
-        Ok(EditReport {
-            deleted: summary.deleted,
-            renamed: summary.renamed,
-        })
+        Ok(edit)
     }
 
     /// Apply an [`EditPlan`] to a RAR 1.5–4.x archive (ADR 0005).

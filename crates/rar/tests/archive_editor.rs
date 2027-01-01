@@ -759,6 +759,143 @@ fn combined_edit_plan_applies_all_ops_in_one_rewrite() {
 }
 
 #[test]
+fn combined_plan_normalizes_repeated_member_operations() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("normalized.rar");
+    build_fixture(&path, dir.path());
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let mut duplicates = editor.entries_named("same.txt");
+    let first = duplicates.next().unwrap().id();
+    let second = duplicates.next().unwrap().id();
+    let other = editor.unique_entry("other.txt").unwrap();
+    let report = editor
+        .apply(
+            EditPlan::new()
+                .delete(first)
+                .delete(first)
+                .replace_raw(second, b"old", 1, 0)
+                .replace_raw(second, b"new", 1_700_000_000, 0)
+                .rename(other, "intermediate.txt")
+                .rename(other, "final.txt")
+                .set_file_version(other, 2)
+                .set_file_version(other, 3)
+                .set_comment(b"normalized"),
+        )
+        .unwrap();
+    assert_eq!((report.deleted(), report.renamed()), (1, 2));
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    let kept = reader.unique_entry("same.txt").unwrap();
+    assert_eq!(reader.read_entry(kept).unwrap(), b"new");
+    assert_eq!(reader.entry(kept).unwrap().raw_mtime(), 1_700_000_000);
+    let renamed = reader.unique_entry("final.txt").unwrap();
+    assert_eq!(reader.entry(renamed).unwrap().file_version(), Some(3));
+    assert_eq!(comment_of(&path).unwrap(), b"normalized");
+}
+
+#[test]
+fn combined_plan_rejects_duplicate_archive_changes_and_erase_conflicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rejected.rar");
+    build_fixture(&path, dir.path());
+    let before = std::fs::read(&path).unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let id = editor.unique_entry("other.txt").unwrap();
+    let erase = editor
+        .entries()
+        .fold(EditPlan::new(), |plan, entry| plan.delete(entry.id()));
+    for plan in [
+        EditPlan::new().set_comment(b"").set_comment(b"new"),
+        EditPlan::new().set_recovery(0).set_recovery(3),
+        EditPlan::new()
+            .set_archive_origin(false)
+            .set_archive_origin(true),
+        erase.clone().set_comment(b""),
+        erase.clone().set_recovery(0),
+        erase.set_archive_origin(false),
+    ] {
+        assert!(matches!(
+            editor.apply(plan),
+            Err(RarError::InvalidOption(_))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(editor.entry(id).unwrap().name(), "other.txt");
+    }
+}
+
+#[test]
+fn cancelled_replacement_keeps_the_original_catalog_for_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cancelled.rar");
+    build_fixture(&path, dir.path());
+    let before = std::fs::read(&path).unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let ids = editor.entries().map(|entry| entry.id()).collect::<Vec<_>>();
+    let cancel = CancelToken::new();
+    // Progress runs after the per-op cancellation check. The first replace
+    // has emitted a staged entry when the second operation notices cancel.
+    let options = EditOptions::new()
+        .with_cancel(cancel.clone())
+        .with_progress(move |_, _| cancel.cancel());
+    let plan = EditPlan::new()
+        .replace_raw(ids[0], b"changed", 1_700_000_000, 0)
+        .set_archive_origin(true);
+    assert!(matches!(
+        editor.apply_with(plan, options),
+        Err(RarError::Cancelled)
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(
+        editor.entries().map(|entry| entry.id()).collect::<Vec<_>>(),
+        ids
+    );
+    editor
+        .apply(EditPlan::new().rename(ids[0], "first.txt"))
+        .unwrap();
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    let first = reader.unique_entry("first.txt").unwrap();
+    assert_eq!(reader.read_entry(first).unwrap(), b"first");
+    assert!(reader.archive_origin().unwrap().is_none());
+}
+
+#[test]
+fn multivolume_origin_policy_is_local_to_one_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("origin.rar");
+    let first = rar5_set(
+        &base,
+        WriterOptions::new().volume_size(48 * 1024),
+        &[("data.bin", rar5_noise(7, 150 * 1024))],
+    );
+    let pinned = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let mut editor = ArchiveEditor::open(&first).unwrap();
+    let id = editor.unique_entry("data.bin").unwrap();
+    editor
+        .apply_with(
+            EditPlan::new().rename(id, "renamed.bin"),
+            EditOptions::new().archive_origin_with_time(true, pinned),
+        )
+        .unwrap();
+    let volumes = rar_rs::discover_volumes(&base);
+    assert!(volumes.len() > 1);
+    for (index, path) in volumes.iter().enumerate() {
+        let mut reader = ArchiveReader::open(path).unwrap();
+        let origin = reader.archive_origin().unwrap().unwrap();
+        let expected = if index == 0 {
+            "origin.rar".to_string()
+        } else {
+            format!("origin.part{}.rar", index + 1)
+        };
+        assert_eq!(origin.name, expected);
+        assert_eq!(origin.time, pinned);
+    }
+    editor.apply(EditPlan::new().set_comment(b"next")).unwrap();
+    for path in rar_rs::discover_volumes(&base) {
+        let mut reader = ArchiveReader::open(path).unwrap();
+        assert!(reader.archive_origin().unwrap().is_none());
+    }
+}
+
+#[test]
 fn version_marking_is_not_counted_as_rename() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("version.rar");

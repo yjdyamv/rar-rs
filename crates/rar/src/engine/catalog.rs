@@ -134,6 +134,13 @@ impl Catalog {
         self.entries.clear();
     }
 
+    /// Discard entries appended by a staged writer without invalidating the
+    /// original reader's IDs. The writer never edits the catalog prefix.
+    pub(crate) fn discard_emitted_since(&mut self, original_len: usize) {
+        debug_assert!(self.entries.len() >= original_len);
+        self.entries.truncate(original_len);
+    }
+
     /// Append one emitted member during writing.
     pub(crate) fn push(&mut self, entry: EntryMetadata) {
         self.entries.push(entry);

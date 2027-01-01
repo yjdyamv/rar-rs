@@ -19,39 +19,32 @@ impl RarArchive {
     /// every kept block, recompression ops for the affected solid chains,
     /// and the dropped QO/RR service records (the RR percentage is parsed
     /// so the record can be rebuilt).
-    #[allow(clippy::too_many_arguments)] // mirrors the rewrite state machine
-    pub(crate) fn plan_rewrite(
-        &mut self,
+    pub(super) fn plan_rewrite(
+        &self,
         reader: &mut File,
-        deleted: &[bool],
-        chains: &[(usize, usize)],
-        force_rr: Option<u8>,
-        rename_map: Option<&std::collections::HashMap<usize, String>>,
-        version_map: Option<&std::collections::HashMap<usize, u64>>,
-        replacements: &std::collections::HashMap<usize, Replacement>,
-        comment: Option<&[u8]>,
+        main: crate::format::rar5::read::open::MainHeader,
+        members: MemberEdits,
+        changes: ArchiveChanges,
     ) -> RarResult<RewritePlan> {
-        let file_len = reader.metadata().map_err(RarError::Io)?.len();
-
-        // Leading blocks: optional archive encryption header (plaintext),
-        // then the main archive header (rebuilt so the locator stays
-        // consistent with the rewritten archive). The opener re-emits the
-        // encryption header verbatim for the rewrite.
-        let main = crate::format::rar5::read::open::read_main_header(self, reader)?;
-        let encrypt_header = main.encrypt_header;
-        let main_meta = main.meta;
-        let ah = main.parsed;
-
-        // Decide quick-open capture and recovery rebuild from the main
-        // header (write_main_header re-derives them from the same data).
-        let (had_qo, _had_rr, _) = split_main_extra(&ah.extra_data)?;
+        let MemberEdits {
+            deleted,
+            chains,
+            renames,
+            versions,
+            mut replacements,
+        } = members;
+        let ArchiveChanges {
+            comment,
+            force_rr,
+            origin,
+        } = changes;
+        let file_len = reader.metadata()?.len();
+        let (had_qo, _, extra) = split_main_extra(&main.parsed.extra_data)?;
         let capture_qo = had_qo && !self.header_encryption;
+        let extra = self.rewrite_main_extra(&extra, origin);
 
         let mut ops = Vec::new();
         let mut entry_idx = 0usize;
-        let mut chain_active = false;
-        let mut chain_start = usize::MAX;
-        let mut chain_end = usize::MAX;
         // Cursor into the sorted, disjoint affected-chain ranges: advance it
         // as each chain closes.
         let mut chain_cursor = 0usize;
@@ -87,73 +80,52 @@ impl RarArchive {
                 BLOCK_TYPE_FILE_HEADER => {
                     let idx = entry_idx;
                     entry_idx += 1;
-                    if !chain_active
-                        && let Some(&(s, e)) = chains.get(chain_cursor)
-                        && s == idx
-                    {
-                        chain_active = true;
-                        chain_start = s;
-                        chain_end = e;
-                    }
-                    if chain_active && idx <= chain_end {
-                        let entry = &self.entries[idx];
-                        if let Some(replacement) = replacements.get(&idx) {
-                            // Replace INSIDE a solid chain: the executor
-                            // decodes the old bytes (advancing the shared
-                            // decoder window, so the chain's later members
-                            // still decode) then recompresses the new ones.
-                            ops.push(RewriteOp::Replace {
-                                idx,
-                                data: replacement.data.clone(),
-                                mtime: replacement.mtime,
-                                mtime_ns: replacement.mtime_ns,
-                            });
-                        } else if entry.is_dir() || entry.header.comp_method == COMP_METHOD_STORE {
-                            // Directories and STORE members never
-                            // participate in the LZ window, but their copied
-                            // headers still belong in the rebuilt quick-open
-                            // record.
-                            if !deleted[idx] {
-                                ops.push(RewriteOp::CopyBlock {
-                                    rebuild_header: false,
-                                    qo_header: capture_qo.then(|| meta.header_bytes.clone()),
-                                    header_bytes: meta.header_bytes,
-                                    src_data: meta.data_offset,
-                                    len: meta.raw.data_size,
-                                });
-                            }
-                        } else {
-                            ops.push(RewriteOp::Recompress {
-                                idx,
-                                is_deleted: deleted[idx],
-                                chain_head: idx == chain_start,
-                            });
-                        }
-                        if idx == chain_end {
-                            chain_active = false;
+                    let removed = *deleted.get(idx).ok_or(RarError::StaleEntryId)?;
+                    prev_file_deleted = removed;
+                    let chain = chains
+                        .get(chain_cursor)
+                        .copied()
+                        .filter(|&(start, _)| idx >= start);
+                    let replacement = replacements.remove(&idx);
+                    if let Some((start, end)) = chain {
+                        if idx == end {
                             chain_cursor += 1;
                         }
-                        prev_file_deleted = deleted[idx];
-                    } else if let Some(replacement) = replacements.get(&idx) {
-                        // A non-chain in-place replacement keeps the member at
-                        // its own slot.
-                        ops.push(RewriteOp::Replace {
-                            idx,
-                            data: replacement.data.clone(),
-                            mtime: replacement.mtime,
-                            mtime_ns: replacement.mtime_ns,
-                        });
-                        prev_file_deleted = false;
-                    } else if deleted[idx] {
-                        prev_file_deleted = true;
-                    } else {
+                        let entry = &self.entries[idx];
+                        // Directories and STORE payloads do not advance the
+                        // LZ window. Keep them on the ordinary copy path.
+                        if replacement.is_some()
+                            || (!entry.is_dir() && entry.header.comp_method != COMP_METHOD_STORE)
+                        {
+                            let action = match replacement {
+                                Some(value) => ChainAction::Replace(value),
+                                None if removed => ChainAction::Delete,
+                                None => ChainAction::Keep,
+                            };
+                            ops.push(RewriteOp::Recompress {
+                                idx,
+                                chain_head: idx == start,
+                                action,
+                            });
+                            continue;
+                        }
+                    } else if let Some(replacement) = replacement {
+                        if crate::format::rar5::read::solid::is_solid_chain_member(self, idx) {
+                            return Err(RarError::unsupported(
+                                "cannot replace a member of a solid chain in place",
+                            ));
+                        }
+                        ops.push(RewriteOp::Replace { idx, replacement });
+                        continue;
+                    }
+                    if !removed {
                         // A rename re-serializes the header in plaintext (it
                         // must be re-encrypted for `-hp`); every other kept
                         // member copies its original on-disk header bytes.
                         // Marking an old file version (`-ver`) rebuilds the
                         // header too, with a fresh VERSION extra record.
-                        let renamed = rename_map.and_then(|m| m.get(&idx));
-                        let version = version_map.and_then(|m| m.get(&idx));
+                        let renamed = renames.get(&idx);
+                        let version = versions.get(&idx);
                         let (header_bytes, rebuild_header) = if renamed.is_some()
                             || version.is_some()
                         {
@@ -186,7 +158,6 @@ impl RarArchive {
                             src_data: meta.data_offset,
                             len: meta.raw.data_size,
                         });
-                        prev_file_deleted = false;
                     }
                 }
                 BLOCK_TYPE_SERVICE_HEADER => {
@@ -224,10 +195,12 @@ impl RarArchive {
 
         Ok(RewritePlan {
             ops,
-            encrypt_header,
-            main_meta,
+            encrypt_header: main.encrypt_header,
+            flags: main.parsed.flags,
+            extra,
+            quick_open: capture_qo,
             rr_percent: rr_percent.filter(|p| *p > 0),
-            comment: comment.map(|c| c.to_vec()),
+            comment,
         })
     }
 }

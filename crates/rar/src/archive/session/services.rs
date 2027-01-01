@@ -6,7 +6,7 @@
 //! `write_block_header`, `start_next_volume`, `start_next_volume_rar13`,
 //! `effective_threads`, `reset_catalog_token`), and the engine's own code
 //! calls a handful more (`is_rar15_to40`/`is_rar13`/`is_rar13_to40`,
-//! `check_cancel`, `ensure_write_ctx`, `report_rewrite_progress`). Those live here, next to each
+//! `check_cancel`, `report_rewrite_progress`). Those live here, next to each
 //! other, instead of being scattered between `mod.rs` (struct, lifecycle,
 //! constructors) and `create.rs` (write finalization).
 //!
@@ -19,7 +19,6 @@ use std::io::Write;
 
 use crate::crypto;
 use crate::crypto::ENCR_IV_SIZE;
-use crate::engine::WriteState;
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::read_write_create;
 use crate::fs::volume::{volume_path, volume_path_rar4};
@@ -229,14 +228,6 @@ impl RarArchive {
     /// IDs minted from the previous catalog are rejected as stale.
     pub(crate) fn reset_catalog_token(&mut self) -> RarResult<()> {
         self.entries.rotate_token()
-    }
-
-    /// Ensure the write-side state exists. Read-mode mutation operations
-    /// (`delete`, `rename`, `set_comment`, `add_recovery_record`) rewrite
-    /// the archive and so need a write context even though the archive was
-    /// opened for reading.
-    pub(crate) fn ensure_write_ctx(&mut self) {
-        self.write.get_or_insert_with(WriteState::default);
     }
 
     /// Report rewrite progress `(processed_input_bytes, total_bytes)` for an

@@ -80,20 +80,15 @@ Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选�
 - `archive/session/write.rs` — 写生命周期（创建/append/finalize）。
 - `archive/session/format_ops.rs` — **方法形接缝**：角色门面与 crate
   内测试仍按方法调用，这里逐条转发到 `format` 的自由函数。
-- `archive/edit/rar5/` — 手术式 delete /
-  rename（字节级重写；`apply`/`plan`/`execute`/`multivolume`/`solid`/`header`
-  角色模块）。
+- `archive/edit/rar5/` — `transaction` 根据原目录检查成员操作冲突，区分整包删除、单卷重写与分卷重建。`plan` 生成单卷块操作，`execute` 执行重写，`multivolume` 处理分卷。来源、注释和恢复记录变更属于本次编辑，不是编辑器的长期配置。
 - `archive/edit/rar4/` — RAR4 编辑（rename / delete / comment / RR / lock /
   append / solid repack，含
   `-hp`；`layout`/`headers`/`comment`/`transaction`/`repack` 角色模块）。
 - `archive/edit/rename.rs` — RAR4/RAR5 编辑共用的 rename-map
   构建：目录重命名展开到全部后代、名字规范化（尾斜杠约定），陈旧索引报
   `StaleEntryId`。
-- `archive/reconstruct.rs` — 无恢复记录时 `rar r` 的成员级重建：逐个成员解码 +
-  校验，resync 越过损坏的明文头，产出 `rebuilt.<name>`；入口
-  `reconstruct_archive` / `reconstruct_archive_with`，报告
-  `ReconstructReport`。放在 `archive` 层（非 `recovery`）因为重建编排
-  reader/writer 角色，而 `recovery` 不得依赖它。
+- `archive/reconstruct.rs` — 无恢复记录时 `rar r` 的成员级重建。`reconstruct_archive` / `reconstruct_archive_with` 在 `archive` 层编排读写，返回 `ReconstructReport`，不让底层 `recovery` 反向依赖归档引擎。两种策略共用按目录顺序的成员快照、解码、取消和进度逻辑。
+- `archive/reconstruct/verbatim.rs` — 针对未加密头的单卷 RAR5，先核对块布局，再复制保留的块，重开临时文件验证后才提交。只有原块复制可以保留无密码时无法验证的加密成员。布局或验证不兼容时回退到解码后 STORE；取消、写入或提交失败直接返回。
 
 #### 共享基础与底层模块
 

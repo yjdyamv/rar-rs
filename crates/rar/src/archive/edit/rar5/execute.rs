@@ -125,7 +125,7 @@ impl RarArchive {
     /// header, rebuilt main header, then every op in order, and finally
     /// the quick-open record, the main header locator patch, the recovery
     /// record and the end block.
-    pub(crate) fn execute_rewrite(
+    pub(super) fn execute_rewrite(
         &mut self,
         plan: &RewritePlan,
         src_path: &Path,
@@ -144,8 +144,7 @@ impl RarArchive {
         if let Some(ref enc) = plan.encrypt_header {
             out.write_all(enc)?;
         }
-        let (main_start, qo_field_pos, rr_field_pos, main_hdr) =
-            self.write_main_header(&plan.main_meta, plan.rr_percent)?;
+        let (main_start, qo_field_pos, rr_field_pos, main_hdr) = self.write_main_header(plan)?;
         if let Some(ref comment) = plan.comment
             && !comment.is_empty()
         {
@@ -174,8 +173,12 @@ impl RarArchive {
             .iter()
             .map(|op| match op {
                 RewriteOp::CopyBlock { len, .. } => *len,
+                RewriteOp::Replace { replacement, .. }
+                | RewriteOp::Recompress {
+                    action: ChainAction::Replace(replacement),
+                    ..
+                } => replacement.data.len() as u64,
                 RewriteOp::Recompress { idx, .. } => self.entries[*idx].header.unpacked_size,
-                RewriteOp::Replace { data, .. } => data.len() as u64,
             })
             .sum();
         let mut processed = 0u64;
@@ -240,7 +243,7 @@ impl RarArchive {
                 }
                 RewriteOp::Recompress {
                     idx,
-                    is_deleted,
+                    action,
                     chain_head,
                 } => {
                     // A chain head starts a fresh shared window; reusing the
@@ -260,52 +263,25 @@ impl RarArchive {
                     let mut source = crate::format::rar5::read::payload::SingleFileReader {
                         reader: &mut reader,
                     };
-                    if *is_deleted {
-                        // Advance the shared window without emitting.
-                        let _ = state.decode_member(self, &mut source, *idx)?;
-                    } else {
-                        let name = self.entries[*idx].header.name.clone();
-                        state.recompress_member(self, &mut source, *idx, &name)?;
-                    }
-                    processed += self.entries[*idx].header.unpacked_size;
-                }
-                RewriteOp::Replace {
-                    idx,
-                    data,
-                    mtime,
-                    mtime_ns,
-                } => {
-                    if self.member_replaceable_at(*idx) {
-                        // A standalone (non-solid) member recompresses in a
-                        // fresh window.
-                        self.emit_replacement(*idx, data, *mtime, *mtime_ns)?;
-                    } else {
-                        // A solid-chain member: reuse the shared chain state
-                        // started by the preceding recompresses, or start it
-                        // here when this member is the chain head.
-                        if chain.is_none() {
-                            chain = Some(super::solid_repack::SolidChainState::start(
-                                crate::format::rar5::read::decode::member_dict_window(
-                                    self,
-                                    *idx,
-                                    &crate::options::DecodeSpec::default(),
-                                )?,
-                            )?);
+                    match action {
+                        ChainAction::Delete => {
+                            let _ = state.decode_member(self, &mut source, *idx)?;
+                            processed += self.entries[*idx].header.unpacked_size;
                         }
-                        let state = chain.as_mut().unwrap();
-                        let mut source = crate::format::rar5::read::payload::SingleFileReader {
-                            reader: &mut reader,
-                        };
-                        state.replace_solid_member(
-                            self,
-                            &mut source,
-                            *idx,
-                            data,
-                            *mtime,
-                            *mtime_ns,
-                        )?;
+                        ChainAction::Keep => {
+                            let name = self.entries[*idx].header.name.clone();
+                            state.recompress_member(self, &mut source, *idx, &name)?;
+                            processed += self.entries[*idx].header.unpacked_size;
+                        }
+                        ChainAction::Replace(replacement) => {
+                            state.replace_solid_member(self, &mut source, *idx, replacement)?;
+                            processed += replacement.data.len() as u64;
+                        }
                     }
-                    processed += data.len() as u64;
+                }
+                RewriteOp::Replace { idx, replacement } => {
+                    self.emit_standalone_replacement(*idx, replacement)?;
+                    processed += replacement.data.len() as u64;
                 }
             }
         }

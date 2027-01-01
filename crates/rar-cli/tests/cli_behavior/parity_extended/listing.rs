@@ -9,8 +9,10 @@ fn list_tables_follow_the_official_shape() {
     let dir = make_temp_dir();
     let src = dir.path().join("src");
     std::fs::create_dir_all(&src).unwrap();
-    std::fs::write(dir.path().join("a.txt"), b"hello").unwrap();
-    std::fs::write(src.join("c.txt"), b"nested").unwrap();
+    #[cfg(unix)]
+    super::set_fixture_mode(&src, 0o755);
+    super::write_fixture_file(dir.path().join("a.txt"), b"hello");
+    super::write_fixture_file(src.join("c.txt"), b"nested");
 
     let archive = dir.path().join("shape.rar");
     let status = std::process::Command::new(RAR_CLI)

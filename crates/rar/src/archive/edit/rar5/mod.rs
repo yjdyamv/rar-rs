@@ -5,7 +5,8 @@
 //!
 //! Role split:
 //! - [`multivolume`] — multi-volume rewrite and `.rev` regeneration,
-//! - [`apply`] — edit entry points (plan, comment, lock check),
+//! - [`transaction`] — catalog validation and transaction selection,
+//! - [`apply`] — staged commit, comment access and lock check,
 //! - [`plan`] — the rewrite plan walker,
 //! - [`execute`] — plan execution and the copy pipeline,
 //! - [`solid_repack`] — the shared solid-chain packed read / decode / recompress,
@@ -19,8 +20,44 @@ mod plan;
 mod solid_repack;
 #[cfg(test)]
 mod tests;
+mod transaction;
 
-use crate::format::rar5::headers::BlockMeta;
+use std::collections::HashMap;
+use std::time::SystemTime;
+
+/// Catalog IDs have been resolved, but combinations have not been checked.
+#[derive(Default)]
+pub(crate) struct ResolvedEdit {
+    pub deletes: Vec<usize>,
+    pub renames: Vec<(usize, String)>,
+    pub versions: HashMap<usize, u64>,
+    pub replacements: HashMap<usize, Replacement>,
+    pub archive: ArchiveChanges,
+}
+
+#[derive(Default)]
+pub(crate) struct ArchiveChanges {
+    /// Empty bytes remove the comment; absence preserves it.
+    pub comment: Option<Vec<u8>>,
+    /// Zero removes the record; absence carries its existing strength.
+    pub force_rr: Option<u8>,
+    pub origin: Option<OriginChange>,
+}
+
+pub(crate) enum OriginChange {
+    Remove,
+    Save(Option<SystemTime>),
+}
+
+/// Member operations after conflict checks and directory expansion.
+#[derive(Default)]
+struct MemberEdits {
+    deleted: Vec<bool>,
+    chains: Vec<(usize, usize)>,
+    renames: HashMap<usize, String>,
+    versions: HashMap<usize, u64>,
+    replacements: HashMap<usize, Replacement>,
+}
 
 /// One step of a surgical archive rewrite.
 enum RewriteOp {
@@ -39,25 +76,24 @@ enum RewriteOp {
         rebuild_header: bool,
         qo_header: Option<Vec<u8>>,
     },
-    /// Decode (and recompress when kept) one member of the affected solid
-    /// chain. `chain_head` marks the first member of a chain range: the
-    /// executor starts a fresh shared encoder/decoder state there, so a
-    /// member of a later chain never references an earlier chain's window.
+    /// Every affected chain member advances the original decoder window,
+    /// including deleted members and replacements at a chain head.
     Recompress {
         idx: usize,
-        is_deleted: bool,
         chain_head: bool,
+        action: ChainAction,
     },
-    /// Replace member `idx`'s content in place: recompress `data` at the
-    /// member's own slot with a fresh (non-solid) encoder, rebuilding the
-    /// header from the original entry with the new size, CRC and mtime.
-    /// Only valid for a member that is not part of a solid chain.
+    /// Standalone replacement with a fresh encoder.
     Replace {
         idx: usize,
-        data: Vec<u8>,
-        mtime: u32,
-        mtime_ns: u64,
+        replacement: Replacement,
     },
+}
+
+enum ChainAction {
+    Keep,
+    Delete,
+    Replace(Replacement),
 }
 
 /// New content for one in-place member replacement (see
@@ -70,13 +106,15 @@ pub(crate) struct Replacement {
 }
 
 /// The result of planning a rewrite: the blocks to emit, in order.
-pub(crate) struct RewritePlan {
+struct RewritePlan {
     ops: Vec<RewriteOp>,
     /// Verbatim bytes of the archive encryption header (if any), written
     /// before the rebuilt main header.
     encrypt_header: Option<Vec<u8>>,
-    /// Parsed main header block (plaintext).
-    main_meta: BlockMeta,
+    /// Main header fields after stripping the old locator and origin.
+    flags: u64,
+    extra: Vec<u8>,
+    quick_open: bool,
     /// Recovery percentage from the dropped RR record; the record is
     /// rebuilt over the rewritten archive.
     rr_percent: Option<u8>,

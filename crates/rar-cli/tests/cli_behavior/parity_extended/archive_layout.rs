@@ -67,7 +67,7 @@ fn cli_sfx_reserializes_embedded_archive() {
     std::fs::write(dir.path().join("big.bin"), &big).unwrap();
     std::fs::write(dir.path().join("small.txt"), b"tiny").unwrap();
     let module = dir.path().join("module.sfx");
-    std::fs::write(&module, b"DUMMY-SFX-STUB-BYTES").unwrap();
+    super::write_fixture_file(&module, b"DUMMY-SFX-STUB-BYTES");
 
     let archive = dir.path().join("base.rar");
     let status = std::process::Command::new(RAR_CLI)
@@ -279,16 +279,16 @@ fn cli_solid_flag_only_for_compressed_members() {
     );
 }
 
-/// `a -sfx` prepends the default SFX module at create time (skipped when
-/// no module is installed).
+/// `a -sfx` prepends the default SFX module at create time.
 #[test]
 fn cli_create_sfx_prepends_module() {
     let dir = make_temp_dir();
     std::fs::write(dir.path().join("f.txt"), b"s").unwrap();
+    let module = super::copy_sfx_stub(dir.path());
     let exe = dir.path().join(format!("out.{}", sfx_ext()));
     let output = std::process::Command::new(RAR_CLI)
         .args(["a", "-sfx", "-idq"])
-        .env("RAR_SFX_STUB", sfx_stub())
+        .env("RAR_SFX_STUB", &module)
         .arg(&exe)
         .arg("f.txt")
         .current_dir(dir.path())
@@ -353,10 +353,11 @@ fn cli_create_sfx_names_first_volume_exe() {
         })
         .collect();
     std::fs::write(dir.path().join("payload.bin"), &payload).unwrap();
+    let module = super::copy_sfx_stub(dir.path());
 
     let output = std::process::Command::new(RAR_CLI)
         .args(["a", "-sfx", "-v16k", "-idq"])
-        .env("RAR_SFX_STUB", sfx_stub())
+        .env("RAR_SFX_STUB", &module)
         .arg("set.rar")
         .arg("payload.bin")
         .current_dir(dir.path())
@@ -388,7 +389,7 @@ fn cli_create_sfx_names_first_volume_exe() {
     // A single-volume SFX archive is `{base}.<ext>` (no `.part1`).
     let output = std::process::Command::new(RAR_CLI)
         .args(["a", "-sfx", "-idq"])
-        .env("RAR_SFX_STUB", sfx_stub())
+        .env("RAR_SFX_STUB", &module)
         .arg("solo.rar")
         .arg("payload.bin")
         .current_dir(dir.path())

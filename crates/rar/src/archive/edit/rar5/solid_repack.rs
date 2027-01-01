@@ -7,6 +7,7 @@
 //! supplies its reader adapter (a single archive file or a lazy set of
 //! volume files).
 
+use super::Replacement;
 use crate::archive::{DecryptedPayload, RarArchive};
 use crate::codec::lzss_huff::{self as compression, DecoderState, EncoderState};
 use crate::engine::MemberPlan;
@@ -105,44 +106,47 @@ impl SolidChainState {
         name: &str,
     ) -> RarResult<()> {
         let data = self.decode_member(archive, reader, idx)?;
-        self.emit_encoded(archive, idx, name, &data, 0, 0, false)
+        self.emit_encoded(archive, idx, name, &data, None)
     }
 
-    /// Replace member `idx` (a chain member) with new `data`: advance the
-    /// shared DECODER window with the member's ORIGINAL bytes (so the chain's
-    /// later members still decode against the window they were packed with),
-    /// then encode the NEW bytes into the shared ENCODER window and emit the
-    /// rebuilt header at the member's own slot.
-    pub(crate) fn replace_solid_member<R: ChunkReader + ?Sized>(
+    /// Advance the original decoder before encoding the new content, so
+    /// successors can still refer back to the replaced member's old bytes.
+    pub(super) fn replace_solid_member<R: ChunkReader + ?Sized>(
         &mut self,
         archive: &mut RarArchive,
         reader: &mut R,
         idx: usize,
-        data: &[u8],
-        mtime: u32,
-        mtime_ns: u64,
+        replacement: &Replacement,
     ) -> RarResult<()> {
-        // Decode the old member to advance `dec`; its plaintext is discarded.
-        let _old = self.decode_member(archive, reader, idx)?;
-        let name = archive.entries[idx].header.name.clone();
-        self.emit_encoded(archive, idx, &name, data, mtime, mtime_ns, true)
+        self.decode_member(archive, reader, idx)?;
+        self.emit_replacement(archive, idx, replacement)
     }
 
-    /// Compress `data` into the shared encoder window and emit the rebuilt
-    /// member header at `idx`. `rebuild_time` drops the member's old
-    /// FILE_TIME record and stamps `mtime`/`mtime_ns` afresh (a content
-    /// replace); otherwise the member's own time records are kept unchanged
-    /// (a plain recompression, whose `hdr.mtime` is reused).
-    #[allow(clippy::too_many_arguments)]
+    fn emit_replacement(
+        &mut self,
+        archive: &mut RarArchive,
+        idx: usize,
+        replacement: &Replacement,
+    ) -> RarResult<()> {
+        let name = archive.entries[idx].header.name.clone();
+        self.emit_encoded(
+            archive,
+            idx,
+            &name,
+            &replacement.data,
+            Some((replacement.mtime, replacement.mtime_ns)),
+        )
+    }
+
+    /// Recompression preserves the original FILE_TIME records; a replacement
+    /// supplies a new modification time and discards the previous records.
     fn emit_encoded(
         &mut self,
         archive: &mut RarArchive,
         idx: usize,
         name: &str,
         data: &[u8],
-        mtime: u32,
-        mtime_ns: u64,
-        rebuild_time: bool,
+        new_time: Option<(u32, u64)>,
     ) -> RarResult<()> {
         // Cloned so the header borrow does not outlive the encoding below.
         let hdr = archive.entries[idx].header.clone();
@@ -201,7 +205,7 @@ impl SolidChainState {
         // encryption session invalidates the old ENCR), and a content replace
         // also drops the stale FILE_TIME record.
         let mut drop_records = vec![EXTRA_FILE_ENCRYPTION, EXTRA_FILE_HASH];
-        if rebuild_time {
+        if new_time.is_some() {
             drop_records.push(EXTRA_FILE_TIME);
         }
         let kept = retain_extra_records(&hdr.extra_data, &drop_records);
@@ -209,7 +213,7 @@ impl SolidChainState {
         // On Windows (and for sub-second times) the time travels in a
         // FILE_TIME record, not the 4-byte Unix field, so the reader would
         // otherwise see mtime 0; rebuild the record from the new mtime.
-        if rebuild_time
+        if let Some((mtime, mtime_ns)) = new_time
             && (crate::format::rar5::write::emit::time_uses_windows_record() || mtime_ns != 0)
         {
             extra_data.extend_from_slice(
@@ -233,7 +237,7 @@ impl SolidChainState {
                 dict_size_bytes,
                 extra_data,
                 attrs: hdr.attributes,
-                mtime: if rebuild_time { mtime } else { hdr.mtime },
+                mtime: new_time.map_or(hdr.mtime, |(mtime, _)| mtime),
                 solid: self.enc_active,
                 stored_hash,
             },
@@ -270,35 +274,19 @@ impl RarArchive {
         )
     }
 
-    /// Replace member `idx`'s content in place: recompress `data` standalone
-    /// (a fresh non-solid window) and emit the rebuilt header at the member's
-    /// own slot. `mtime`/`mtime_ns` stamp the new header; the member's other
-    /// metadata records (OWNER, ...) are carried over.
-    pub(crate) fn emit_replacement(
+    /// The planner has verified this member needs no shared window.
+    pub(super) fn emit_standalone_replacement(
         &mut self,
         idx: usize,
-        data: &[u8],
-        mtime: u32,
-        mtime_ns: u64,
+        replacement: &Replacement,
     ) -> RarResult<()> {
-        if crate::format::rar5::read::solid::is_solid_chain_member(self, idx) {
-            return Err(crate::error::RarError::unsupported(
-                "cannot replace a member of a solid chain in place",
-            ));
-        }
-        let hdr = self.entries[idx].header.clone();
-        if hdr.is_directory {
-            return Err(crate::error::RarError::unsupported(
-                "cannot replace a directory member in place",
-            ));
-        }
         let window = crate::format::rar5::read::decode::member_dict_window(
             self,
             idx,
             &crate::options::DecodeSpec::default(),
         )?;
         let mut state = SolidChainState::start(window)?;
-        state.emit_encoded(self, idx, &hdr.name, data, mtime, mtime_ns, true)
+        state.emit_replacement(self, idx, replacement)
     }
 }
 

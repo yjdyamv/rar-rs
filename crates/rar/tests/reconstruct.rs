@@ -70,6 +70,55 @@ fn reconstruct_duplicate_names_keeps_order_and_monotonic_progress() {
 }
 
 #[test]
+fn reconstruct_keeps_locked_blocks_without_a_password() {
+    let dir = make_temp_dir();
+    let src = dir.path().join("locked.rar");
+    let dst = dir.path().join("copy.rar");
+    let mut writer =
+        ArchiveWriter::create_with(&src, rar_rs::WriterOptions::new().password("pw")).unwrap();
+    writer
+        .add_bytes_with("locked", b"private", store())
+        .unwrap();
+    writer.finish().unwrap();
+
+    let report = rar_rs::reconstruct_archive(&src, &dst).unwrap();
+    assert_eq!(names(report.recovered()), ["locked"]);
+    let mut reader = ArchiveReader::open_with_password(&dst, "pw").unwrap();
+    let id = reader.unique_entry("locked").unwrap();
+    assert!(reader.entry(id).unwrap().is_encrypted());
+    assert_eq!(reader.read_entry(id).unwrap(), b"private");
+}
+
+#[test]
+fn reconstruct_drops_only_the_damaged_duplicate() {
+    let dir = make_temp_dir();
+    let src = dir.path().join("duplicates.rar");
+    let dst = dir.path().join("copy.rar");
+    let mut writer = ArchiveWriter::create(&src).unwrap();
+    writer
+        .add_bytes_with("a", b"first payload", store())
+        .unwrap();
+    writer
+        .add_bytes_with("a", b"second payload", store())
+        .unwrap();
+    writer.finish().unwrap();
+    let mut bytes = std::fs::read(&src).unwrap();
+    let pos = bytes
+        .windows(b"first payload".len())
+        .position(|w| w == b"first payload")
+        .unwrap();
+    bytes[pos] ^= 1;
+    std::fs::write(&src, bytes).unwrap();
+
+    let report = rar_rs::reconstruct_archive(&src, &dst).unwrap();
+    assert_eq!(names(report.dropped()), ["a"]);
+    assert_eq!(names(report.recovered()), ["a"]);
+    let mut reader = ArchiveReader::open(&dst).unwrap();
+    let id = reader.unique_entry("a").unwrap();
+    assert_eq!(reader.read_entry(id).unwrap(), b"second payload");
+}
+
+#[test]
 fn reconstruct_reads_password_protected_archives() {
     let dir = make_temp_dir();
     let src = dir.path().join("secret.rar");

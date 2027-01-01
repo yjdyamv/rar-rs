@@ -152,7 +152,7 @@ fn inline_tokens_and_stdin_masks() {
     assert!(!listing.contains("big.bin"), "{listing:?}");
 
     // `s<module>`: the module name is part of the command token.
-    std::fs::write(dir.path().join("stub.sfx"), b"MZSTUB").unwrap();
+    super::write_fixture_file(dir.path().join("stub.sfx"), b"MZSTUB");
     let out = run(&["sstub.sfx", "p0.rar"]);
     assert!(out.status.success(), "{out:?}");
     let sfx = dir
