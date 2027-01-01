@@ -5,6 +5,9 @@ use crate::format::rar4::MHD_SOLID;
 use crate::recovery::legacy_rr::scan_protect;
 
 use std::fs;
+use std::io::{self, Cursor, Read, Seek, Write};
+
+use crate::archive::edit::outcome::EditCommitState;
 
 fn build_solid(path: &std::path::Path, payloads: &[(&str, &[u8])]) {
     let mut a = crate::archive::RarArchive::create_with_options(
@@ -528,4 +531,138 @@ fn solid_repack_preserves_member_attributes() {
             .unwrap(),
         p2
     );
+}
+
+// Inject a failure after staging begins, when a repack reads the first payload.
+struct OnFirstRead {
+    action: Option<Box<dyn FnOnce()>>,
+    data: Cursor<Vec<u8>>,
+}
+
+impl Read for OnFirstRead {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(action) = self.action.take() {
+            action();
+        }
+        self.data.read(buf)
+    }
+}
+
+impl Seek for OnFirstRead {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.data.seek(pos)
+    }
+}
+
+impl Write for OnFirstRead {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        unreachable!()
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn solid_repack_failed_install_cleans_staged_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("solid.rar");
+    build_solid(&path, &[("keep", &make_text(100)), ("drop", b"data")]);
+    let mut archive = RarArchive::open(&path).unwrap();
+    let before = fs::read(&path).unwrap();
+    let dest = path.clone();
+    archive.stream = Some(Box::new(OnFirstRead {
+        action: Some(Box::new(move || {
+            fs::rename(&dest, dest.with_extension("original")).unwrap();
+            fs::create_dir(dest).unwrap();
+        })),
+        data: Cursor::new(before.clone()),
+    }));
+    assert!(matches!(
+        delete_second(&mut archive),
+        Err(crate::RarError::Io(_))
+    ));
+    assert_eq!(archive.edit_commit, EditCommitState::Uncertain);
+    assert!(path.is_dir());
+    assert_eq!(fs::read(path.with_extension("original")).unwrap(), before);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+fn delete_second(archive: &mut RarArchive) -> crate::RarResult<()> {
+    super::super::edit_plan(
+        archive,
+        super::super::ResolvedEdit {
+            deletes: vec![1],
+            ..Default::default()
+        },
+        crate::archive::edit::EditMode::Apply,
+    )
+    .map(drop)
+}
+
+fn solid_store_paths(dir: &std::path::Path, volume_size: Option<u64>) -> Vec<std::path::PathBuf> {
+    let base = dir.join("solid.rar");
+    let mut writer = RarArchive::create_with_options(
+        &base,
+        crate::options::CreateOptions {
+            compression: crate::version::ArchiveVersion::V29,
+            solid: crate::options::compression::SolidMode::Continuous,
+            volume_size,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    writer.add_bytes("keep", &[42; 48_000], 0).unwrap();
+    writer.add_bytes("drop", &make_text(100), 3).unwrap();
+    writer.close().unwrap();
+    let paths = crate::discover_volumes(&base);
+    assert_eq!(paths.len() > 1, volume_size.is_some());
+    paths
+}
+
+#[test]
+fn multivolume_repack_unwind_removes_staging_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = solid_store_paths(dir.path(), Some(32 * 1024));
+    let mut archive = RarArchive::open(&paths[0]).unwrap();
+    archive.stream = Some(Box::new(OnFirstRead {
+        action: Some(Box::new(|| panic!("injected read panic"))),
+        data: Cursor::new(Vec::new()),
+    }));
+    let panic =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| delete_second(&mut archive)))
+            .expect_err("the source reader must be reached");
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"injected read panic"));
+    assert_eq!(archive.edit_commit, EditCommitState::NotStarted);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), paths.len());
+}
+
+fn assert_corrupt_solid_repack_rejected(volume_size: Option<u64>) {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = solid_store_paths(dir.path(), volume_size);
+    // A damaged STORE payload still decodes to the expected length.
+    let offset = RarArchive::open(&paths[0]).unwrap().entries[0].chunks[0].data_offset;
+    let mut first = fs::read(&paths[0]).unwrap();
+    first[offset as usize] ^= 1;
+    fs::write(&paths[0], first).unwrap();
+    let before: Vec<_> = paths.iter().map(|p| fs::read(p).unwrap()).collect();
+    let mut archive = RarArchive::open(&paths[0]).unwrap();
+    assert!(archive.archive_solid);
+    let error = delete_second(&mut archive).unwrap_err();
+    assert!(matches!(error, crate::RarError::Crc { .. }), "{error:?}");
+    assert_eq!(archive.edit_commit, EditCommitState::NotStarted);
+    for (path, bytes) in paths.iter().zip(before) {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), paths.len());
+}
+
+#[test]
+fn solid_repack_rejects_corrupt_survivor() {
+    assert_corrupt_solid_repack_rejected(None);
+}
+
+#[test]
+fn multivolume_solid_repack_rejects_corrupt_survivor() {
+    assert_corrupt_solid_repack_rejected(Some(32 * 1024));
 }

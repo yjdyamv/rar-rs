@@ -5,7 +5,10 @@ use super::*;
 use std::fs::File;
 use std::path::Path;
 
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use crate::fs::atomic::copy_prefix;
+#[cfg(feature = "parallel")]
+use std::io::{self, Read};
+use std::io::{Seek, SeekFrom, Write};
 
 use crate::archive::RarArchive;
 use crate::detect::RAR5_SIGNATURE;
@@ -27,7 +30,7 @@ struct CopyJob {
 /// chains, with the CPU-bound recompression).
 #[cfg(feature = "parallel")]
 struct CopyPipeline {
-    rx: std::sync::mpsc::Receiver<Result<Vec<u8>, RarError>>,
+    rx: std::sync::mpsc::Receiver<RarResult<Vec<u8>>>,
     // Drop the receiver first to unblock a producer waiting on a full queue.
     _worker: CopyWorker,
 }
@@ -49,11 +52,21 @@ impl CopyPipeline {
     const CHUNK: usize = 4 * 1024 * 1024;
     const QUEUE: usize = 4;
 
+    fn spawn(
+        produce: impl FnOnce(std::sync::mpsc::SyncSender<RarResult<Vec<u8>>>) + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel(Self::QUEUE);
+        let handle = std::thread::spawn(move || produce(tx));
+        Self {
+            rx,
+            _worker: CopyWorker(Some(handle)),
+        }
+    }
+
     fn start(src_path: &Path, jobs: &[CopyJob]) -> Self {
         let src_path = src_path.to_path_buf();
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Vec<u8>, RarError>>(Self::QUEUE);
         let jobs = jobs.to_vec();
-        let handle = std::thread::spawn(move || {
+        Self::spawn(move |tx| {
             let mut f = match File::open(src_path) {
                 Ok(f) => f,
                 Err(e) => {
@@ -80,11 +93,7 @@ impl CopyPipeline {
                     left -= want as u64;
                 }
             }
-        });
-        CopyPipeline {
-            rx,
-            _worker: CopyWorker(Some(handle)),
-        }
+        })
     }
 
     /// Next prefetched buffer, in job order.
@@ -143,8 +152,11 @@ impl RarArchive {
             // Preserve the embedded SFX stub of the original archive.
             let mut stub = File::open(src_path)?;
             stub.seek(SeekFrom::Start(0))?;
-            let mut limited = stub.take(self.sfx_offset + RAR5_SIGNATURE.len() as u64);
-            io::copy(&mut limited, out)?;
+            copy_prefix(
+                &mut stub,
+                out,
+                self.sfx_offset + RAR5_SIGNATURE.len() as u64,
+            )?;
         } else {
             out.write_all(RAR5_SIGNATURE)?;
         }
@@ -246,8 +258,7 @@ impl RarArchive {
                     let left = *len;
                     if left > 0 {
                         reader.seek(SeekFrom::Start(*src_data))?;
-                        let mut limited = (&mut reader).take(left);
-                        io::copy(&mut limited, self.stream.as_mut().unwrap())?;
+                        copy_prefix(&mut reader, self.stream.as_mut().unwrap(), left)?;
                     }
                 }
                 RewriteOp::Recompress {
@@ -328,5 +339,42 @@ impl RarArchive {
         }
         self.write_end_block()?;
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "parallel"))]
+mod tests {
+    use super::CopyPipeline;
+    use std::sync::mpsc::{TrySendError, channel};
+    use std::time::Duration;
+
+    #[test]
+    fn copy_pipeline_drop_unblocks_and_joins_a_full_queue_producer() {
+        let (full, ready) = channel();
+        let (exited, exit) = channel();
+        let pipeline = CopyPipeline::spawn(move |tx| {
+            for _ in 0..CopyPipeline::QUEUE {
+                tx.try_send(Ok(vec![1])).unwrap();
+            }
+            let Err(TrySendError::Full(pending)) = tx.try_send(Ok(vec![2])) else {
+                panic!("expected a full copy queue");
+            };
+            full.send(()).unwrap();
+            // Nothing drains the queue. Only disconnecting it can release send.
+            assert!(tx.send(pending).is_err());
+            exited.send(()).unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        // A regression in field drop order must fail the test, not hang it.
+        let (finished, dropped) = channel();
+        std::thread::spawn(move || {
+            drop(pipeline);
+            finished.send(exit.try_recv()).unwrap();
+        });
+        dropped
+            .recv_timeout(Duration::from_secs(10))
+            .expect("drop waited on a blocked producer")
+            .expect("drop returned before the producer exited");
     }
 }

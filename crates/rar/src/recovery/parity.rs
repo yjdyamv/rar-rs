@@ -1,10 +1,4 @@
-//! Parity-file sets installed as one journaled commit.
-//!
-//! The recovery builders (REV5 `.rev`, legacy GF(2^8) `.rev`, rebuilt data
-//! volumes) fill a set of files that must all land or none: each is staged as
-//! a temporary sibling, and the set owns the "refuse a non-file final",
-//! "install as one commit", "sweep the temps on failure" and "return the
-//! final paths" rules once.
+//! Standalone parity installation and parity staging for an archive transaction.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -12,47 +6,64 @@ use std::path::{Path, PathBuf};
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::{StagedSet, create_temp};
 
-/// A set of parity files staged as temporary siblings and installed as one
-/// journaled commit.
-///
-/// The lifecycle is [`StagedSet`]'s: opening the set recovers an interrupted
-/// commit of the same parent/base, and a dropped, uncommitted set removes
-/// its staged files. This value adds the recovery policy on top:
-/// [`Self::stage`] mints the temp sibling and keeps its handle, and
-/// [`Self::commit`] refuses a non-file at any final path and returns the
-/// final paths in order.
-pub(crate) struct ParitySet {
-    staged: StagedSet,
-    finals: Vec<PathBuf>,
+/// Standalone builders replace a public set atomically. An archive transaction
+/// instead needs exclusively created temporary files to install alongside data.
+#[derive(Clone, Copy)]
+pub(crate) enum ParityTarget {
+    Install,
+    Stage,
 }
 
+/// Public destinations never enter the cleanup list for temporary files.
+pub(crate) enum ParitySet {
+    Install {
+        staged: StagedSet,
+        finals: Vec<PathBuf>,
+    },
+    Stage(TemporaryParity),
+}
+
+#[derive(Default)]
+pub(crate) struct TemporaryParity(Vec<PathBuf>);
+
 impl ParitySet {
-    /// Open a set for `parent`/`base`, recovering an interrupted commit of
-    /// the same base first (idempotent).
-    pub(crate) fn new(parent: &Path, base: &str) -> RarResult<Self> {
-        Ok(Self {
-            staged: StagedSet::new(parent, base)?,
-            finals: Vec::new(),
+    pub(crate) fn new(parent: &Path, base: &str, target: ParityTarget) -> RarResult<Self> {
+        Ok(match target {
+            ParityTarget::Install => Self::Install {
+                staged: StagedSet::new(parent, base)?,
+                finals: Vec::new(),
+            },
+            ParityTarget::Stage => Self::Stage(TemporaryParity::default()),
         })
     }
 
-    /// Create the staged sibling for `final_path` and return its path and
-    /// write handle. The set removes it unless [`Self::commit`] succeeds;
-    /// builders must close the handle before committing.
+    /// Builders must close the returned handle before committing.
     pub(crate) fn stage(&mut self, final_path: &Path) -> RarResult<(PathBuf, File)> {
-        let (staged, file) = create_temp(final_path)?;
-        self.finals.push(final_path.to_path_buf());
-        self.staged.track(staged.clone(), final_path);
-        Ok((staged, file))
+        match self {
+            Self::Install { staged, finals } => {
+                let (path, file) = create_temp(final_path)?;
+                staged.track(path.clone(), final_path);
+                finals.push(final_path.to_owned());
+                Ok((path, file))
+            }
+            Self::Stage(owned) => {
+                let file = crate::fs::atomic::read_write_create(final_path)?;
+                owned.0.push(final_path.to_owned());
+                Ok((final_path.to_owned(), file))
+            }
+        }
     }
 
-    /// Install every staged file as one journaled commit and return the
-    /// final paths. A directory (or other non-file) at a final path is a
+    /// Transfer temporary files to the outer transaction, or install the
+    /// standalone set. A directory (or other non-file) at a final path is a
     /// conflict: `commit_files` would park and replace it, then strand the
     /// parked entry because only files are dropped on success.
-    pub(crate) fn commit(mut self) -> RarResult<Vec<PathBuf>> {
-        if let Some(conflict) = self
-            .finals
+    pub(crate) fn commit(self) -> RarResult<Vec<PathBuf>> {
+        let (set, finals) = match self {
+            Self::Stage(mut owned) => return Ok(std::mem::take(&mut owned.0)),
+            Self::Install { staged, finals } => (staged, finals),
+        };
+        if let Some(conflict) = finals
             .iter()
             .find(|final_path| final_path.exists() && !final_path.is_file())
         {
@@ -64,8 +75,16 @@ impl ParitySet {
                 ),
             )));
         }
-        self.staged.commit()?;
-        Ok(std::mem::take(&mut self.finals))
+        set.commit()?;
+        Ok(finals)
+    }
+}
+
+impl Drop for TemporaryParity {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -80,7 +99,7 @@ mod tests {
         let second = dir.path().join("set.part2.rev");
         std::fs::write(&first, b"old-1").unwrap();
 
-        let mut set = ParitySet::new(dir.path(), "set").unwrap();
+        let mut set = ParitySet::new(dir.path(), "set", ParityTarget::Install).unwrap();
         let (_tmp, mut file) = set.stage(&first).unwrap();
         std::io::Write::write_all(&mut file, b"new-1").unwrap();
         drop(file);
@@ -108,7 +127,7 @@ mod tests {
         let final_path = dir.path().join("set.part1.rev");
         std::fs::create_dir(&final_path).unwrap();
 
-        let mut set = ParitySet::new(dir.path(), "set").unwrap();
+        let mut set = ParitySet::new(dir.path(), "set", ParityTarget::Install).unwrap();
         let (tmp, file) = set.stage(&final_path).unwrap();
         drop(file);
 
@@ -128,7 +147,7 @@ mod tests {
         std::fs::write(&first, b"old-1").unwrap();
         std::fs::write(&second, b"old-2").unwrap();
 
-        let mut set = ParitySet::new(dir.path(), "set").unwrap();
+        let mut set = ParitySet::new(dir.path(), "set", ParityTarget::Install).unwrap();
         let (first_tmp, mut file) = set.stage(&first).unwrap();
         std::io::Write::write_all(&mut file, b"new-1").unwrap();
         drop(file);

@@ -104,6 +104,7 @@ struct VolumeRewritePlan<'a> {
 struct StagedVolumeRewrite<'a, 'plan> {
     archive: &'a mut RarArchive,
     plan: VolumeRewritePlan<'plan>,
+    recovery: Vec<PathBuf>,
     completed: bool,
 }
 
@@ -114,11 +115,11 @@ impl Drop for StagedVolumeRewrite<'_, '_> {
         }
         // Never let close install a partial append. Release the write handle
         // before sweeping all staged data and recovery volumes.
-        self.archive.stream = None;
-        let output = &mut self.archive.write_ctx_mut().output;
-        output.pending = None;
-        output.volume_size = None;
-        self.plan.remove_staged_volume_set();
+        self.archive.discard_pending();
+        self.archive.write_ctx_mut().output.volume_size = None;
+        for path in &self.recovery {
+            let _ = fs::remove_file(path);
+        }
         self.archive.path = std::mem::take(&mut self.plan.original_path);
         self.archive.volume_paths = std::mem::take(&mut self.plan.original_volumes);
     }
@@ -169,31 +170,6 @@ impl<'a> VolumeRewritePlan<'a> {
             base,
             tmp_base,
         })
-    }
-
-    fn staged_part_number(&self, name: &std::ffi::OsStr, suffix: &str) -> Option<usize> {
-        name.to_str()?
-            .strip_prefix(&self.tmp_base)?
-            .strip_prefix(".part")?
-            .strip_suffix(suffix)?
-            .parse()
-            .ok()
-    }
-
-    /// Include partial recovery files whose paths the builder never returned,
-    /// but not unrelated siblings that merely share the temporary prefix.
-    fn remove_staged_volume_set(&self) {
-        let Ok(entries) = fs::read_dir(&self.parent) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if self.staged_part_number(&name, ".rar").is_some()
-                || self.staged_part_number(&name, ".rev").is_some()
-            {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
     }
 
     /// Existing `.rev` protection as (recovery volumes, data volumes).
@@ -310,14 +286,21 @@ impl RarArchive {
         let mut staged = StagedVolumeRewrite {
             archive: self,
             plan,
+            recovery: Vec::new(),
             completed: false,
         };
-        staged.archive.write_staged_volume_set(&staged.plan)?;
+        staged
+            .archive
+            .write_staged_volume_set(&staged.plan, &mut staged.recovery)?;
         staged.completed = true;
         Ok(())
     }
 
-    fn write_staged_volume_set(&mut self, plan: &VolumeRewritePlan<'_>) -> RarResult<()> {
+    fn write_staged_volume_set(
+        &mut self,
+        plan: &VolumeRewritePlan<'_>,
+        recovery: &mut Vec<PathBuf>,
+    ) -> RarResult<()> {
         // Write the new volume set. `self.path` is only used to place the
         // streamed payload spill (`.{base}.rar.tmp`, next to the final
         // archive); volume naming itself comes from the staged `pending`
@@ -489,7 +472,7 @@ impl RarArchive {
             self.report_rewrite_progress(processed, total_bytes);
         }
         match plan.mode {
-            VolumeRewriteMode::Edit => self.commit_staged_volume_set(plan),
+            VolumeRewriteMode::Edit => self.commit_staged_volume_set(plan, recovery),
             VolumeRewriteMode::DeferredAppend => {
                 // Keep the last volume open and pending armed for `close`.
                 // A failed parity probe must still abort the staged set.
@@ -501,7 +484,11 @@ impl RarArchive {
         }
     }
 
-    fn commit_staged_volume_set(&mut self, plan: &VolumeRewritePlan<'_>) -> RarResult<()> {
+    fn commit_staged_volume_set(
+        &mut self,
+        plan: &VolumeRewritePlan<'_>,
+        recovery: &mut Vec<PathBuf>,
+    ) -> RarResult<()> {
         let parent = &plan.parent;
         let base = plan.base.as_str();
         // The last volume finishes like every other one: its per-volume
@@ -516,98 +503,70 @@ impl RarArchive {
         // replaced or retired file first, so a failure or a process kill
         // mid-swap leaves either the complete new set or the untouched old
         // one — never a mix.
-        let mut staged_paths: Vec<PathBuf> = Vec::new();
-        let result = (|| -> RarResult<()> {
-            // The staged set — not the original volume count — is
-            // authoritative: a rewrite whose members grew (longer names,
-            // additional volumes) can produce more volumes than the archive
-            // had, and every one of them must be installed.
-            let mut staged: Vec<(usize, PathBuf)> = Vec::new();
-            for entry in fs::read_dir(parent)? {
-                let entry = entry?;
-                let Some(n) = plan.staged_part_number(&entry.file_name(), ".rar") else {
-                    continue;
-                };
-                let path = entry.path();
-                if !fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false) {
-                    let _ = fs::remove_file(&path);
-                    continue;
-                }
-                staged_paths.push(path.clone());
-                staged.push((n, path));
+        // The writer registers parts only after exclusive creation. Neither
+        // the old set nor lookalike directory entries belong to this count.
+        let count = self.volume_paths.len();
+        if count > 65535 {
+            return Err(RarError::format(format!(
+                "volume set of {count} parts exceeds the RAR5 limit of 65535"
+            )));
+        }
+        let width = count.to_string().len();
+        let mut install = Vec::with_capacity(count);
+        let mut final_volumes = Vec::with_capacity(count);
+        for n in 1..=count {
+            let tmp = volume_path(parent, &plan.tmp_base, n);
+            if fs::metadata(&tmp)?.len() == 0 {
+                return Err(RarError::format(format!("empty staged volume {n}")));
             }
-            staged.sort_by_key(|(n, _)| *n);
-            if staged.len() > 65535 {
-                return Err(RarError::format(format!(
-                    "volume set of {} parts exceeds the RAR5 limit of 65535",
-                    staged.len()
-                )));
-            }
-            // WinRAR zero-pads the part number to the digit count of the
-            // volume count (part01..part15); the installed set and the
-            // regenerated `.rev` files share that canonical naming.
-            let width = staged.len().to_string().len().max(1);
-            let mut install: Vec<(PathBuf, PathBuf)> = Vec::new();
-            let mut final_volumes: Vec<PathBuf> = Vec::new();
-            for (n, tmp) in &staged {
-                let final_path = volume_path_padded(parent, base, *n, width);
-                install.push((tmp.clone(), final_path.clone()));
-                final_volumes.push(final_path);
-            }
+            let final_path = volume_path_padded(parent, base, n, width);
+            install.push((tmp, final_path.clone()));
+            final_volumes.push(final_path);
+        }
 
-            // Regenerate the `.rev` set from the staged volumes so the
-            // recovery files commit together with the data volumes instead
-            // of after them (a failure used to leave the data set committed
-            // with stale or missing recovery files). WinRAR names `.rev`
-            // files with the volume set's own padding (`part01.rev` for a
-            // padded set), so probe the whole family like
-            // `rev50::rebuild_missing_volumes` does.
-            if let Some((rec_count, _data_count)) = plan.existing_recovery_volume_params()? {
-                let staged_data: Vec<PathBuf> =
-                    install.iter().map(|(staged, _)| staged.clone()).collect();
-                let rec_count = (rec_count as usize).min(staged_data.len());
-                let written = crate::recovery::volumes::rar5::build_recovery_volumes_for_set(
-                    &staged_data,
-                    rec_count,
-                )?;
-                for (k, staged_rev) in written.into_iter().enumerate() {
-                    staged_paths.push(staged_rev.clone());
-                    let final_rev =
-                        parent.join(format!("{base}.part{:0width$}.rev", k + 1, width = width));
-                    install.push((staged_rev, final_rev));
-                }
-            }
-
-            let keep: Vec<PathBuf> = install.iter().map(|(_, f)| f.clone()).collect();
-            let retire = crate::fs::volume::stale_volume_paths(
-                parent,
-                base,
-                false,
-                &keep,
-                &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
-            );
-            self.check_cancel()?;
-            self.edit_commit
-                .install(|| crate::fs::atomic::commit_files(parent, base, &install, &retire))?;
-            self.volume_paths = final_volumes;
-            // Canonical padding can differ from the original name (an
-            // unpadded set that grew past nine volumes); reopen from the
-            // installed first volume so the catalog reload rediscovers the
-            // new set from `self.path`.
-            if let Some(first) = self.volume_paths.first() {
-                self.path = first.clone();
-            }
-            Ok(())
-        })();
-        // `commit_files` installed the staged files (or restored them to
-        // their staged names on rollback), so the drop guard must not touch
-        // them again.
-        self.write_ctx_mut().output.pending = None;
-        if result.is_err() {
-            for path in &staged_paths {
-                let _ = fs::remove_file(path);
+        // Regenerate the `.rev` set from the staged volumes so the
+        // recovery files commit together with the data volumes instead
+        // of after them (a failure used to leave the data set committed
+        // with stale or missing recovery files). WinRAR names `.rev`
+        // files with the volume set's own padding (`part01.rev` for a
+        // padded set), so probe the whole family like
+        // `rev50::rebuild_missing_volumes` does.
+        if let Some((rec_count, _data_count)) = plan.existing_recovery_volume_params()? {
+            let staged_data: Vec<PathBuf> =
+                install.iter().map(|(staged, _)| staged.clone()).collect();
+            let rec_count = (rec_count as usize).min(staged_data.len());
+            *recovery = crate::recovery::volumes::rar5::stage_recovery_volumes_for_set(
+                &staged_data,
+                rec_count,
+            )?;
+            for (k, staged_rev) in recovery.iter().enumerate() {
+                let final_rev =
+                    parent.join(format!("{base}.part{:0width$}.rev", k + 1, width = width));
+                install.push((staged_rev.clone(), final_rev));
             }
         }
-        result
+
+        let keep: Vec<PathBuf> = install.iter().map(|(_, f)| f.clone()).collect();
+        let retire = crate::fs::volume::stale_volume_paths(
+            parent,
+            base,
+            false,
+            &keep,
+            &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
+        );
+        self.check_cancel()?;
+        self.edit_commit
+            .install(|| crate::fs::atomic::commit_files(parent, base, &install, &retire))?;
+        self.write_ctx_mut().output.pending = None;
+        recovery.clear();
+        self.volume_paths = final_volumes;
+        // Canonical padding can differ from the original name (an
+        // unpadded set that grew past nine volumes); reopen from the
+        // installed first volume so the catalog reload rediscovers the
+        // new set from `self.path`.
+        if let Some(first) = self.volume_paths.first() {
+            self.path = first.clone();
+        }
+        Ok(())
     }
 }

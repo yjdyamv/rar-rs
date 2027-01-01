@@ -99,6 +99,8 @@ Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选�
   实现转发的**固有行为**方法（`write_block_header`、`on_disk_header_len`、`handle_archive_encrypt_header`、`start_next_volume[_rar13]`、`reset_catalog_token`、`check_cancel`、`report_rewrite_progress`、`effective_threads`、`is_rar15_to40`/`is_rar13`/`is_rar13_to40`/`is_rar50_plus`
   等）；`archive/session/engine_impl.rs` 是它的 trait 侧接口，两者都只是接缝。
 - `archive/session/lifecycle.rs` — 会话角色直接持有上下文：读取器持有读状态和编辑专用的临时写槽，创建器只持有写状态，追加器同时持有读写状态。读状态必须装箱以限制 Windows 栈占用。格式层的 `Parts` 只能借用读状态，不能替换其所有者。编辑时不授予新增成员或自动收尾权限。
+- `archive/session/services.rs` — `claim_next_volume` 独占创建成功后才登记下一卷。暂存期间 `volume_paths.len()` 表示已取得的连续卷数，不是尝试写入的卷号。RAR5 分卷编辑从该范围构造安装清单，追加把同一清单交给写会话；清理临时文件不扫描目录。最终归档仍需另外识别应退役的旧卷。
+- `recovery/parity.rs` — `ParityTarget::Install` 为独立恢复卷生成保留整组替换语义；`Stage` 独占创建外层事务所需的临时文件，生成失败仅删除已经取得的路径，成功时移交给写入或编辑守卫。
 - `archive/session/write/finalize.rs` — `PendingInstall` 在安装成功前让会话保留数据文件的 `pending`，并接管恢复卷生成器返回的确切路径。错误或 panic 展开时立即清理，不扫描同前缀的 `.rev`；安装成功后解除清理责任，再更新会话中的最终卷路径。
 - `archive/facade/operation.rs` — 读取和编辑门面通过 `OperationScope` 临时覆盖会话取消令牌，退出时恢复原值。读取和校验共用 `with_read_operation`，每次操作只构造一份 `DecodeSpec`。校验在解码前按所选成员累计预算，显式重复 ID 重复计费。提取通过 `with_extract_operation` 保留完整的提取策略。编辑进度按次隔离，读取进度随解码选项传递，写入器回调覆盖整个写入会话。
 - `archive/session/lifecycle.rs` — `Session` 区分读取、创建和追加。只有创建和追加持有 `WritePhase`；只有 `Active` 允许新增成员和在 `Drop` 时自动收尾。首次写尾部记录前进入 `Attempted`，失败后也不能重试；`Aborted` 禁止提交。结束写入不会把会话变成读取器。编辑器借用暂存写上下文时仍是读取会话。
@@ -416,6 +418,10 @@ RAR4/RAR5），内存里只持有恢复数据（不是整个归档），因此�
 还原。更短的覆盖还会 retire 旧集的残留分卷与旧 `.rev`。提交写 journal +
 committed 标记，进程在 rename 序列中途被 kill
 时，下次写打开会回滚未完成的提交或收尾已完成的提交（`atomic::recover_interrupted_commit`；**只在写路径触发**，读打开不动盘）。
+
+**安装结果决定能否重试。** `apply_detailed` 返回 `NotStarted` 错误时可修复原因后复用原 ID。若返回 `Uncertain` 或 `Committed`，编辑器清空目录并拒绝进一步验证、编辑和锁定；先检查磁盘，再重新打开仍存在的归档。RAR4 重排后的恢复卷生成可能晚于数据卷安装，因此这类错误不能解释为未写入。
+
+**重写必须消费计划中的完整数据。** RAR4 Solid 重压经校验入口读取保留成员，不能只恢复字典后就把解码结果写回。RAR5 串行复制和并行预读都拒绝短读；有界预读队列在等待工作线程前先释放接收端。
 
 **提交前失败不发布半成品。** RAR5 编辑由 `EditContext` 卸载临时写入器并撤销临时目录项。单卷的 `StagedStream` 先关闭句柄再允许暂存文件析构；分卷的 `StagedVolumeRewrite` 在失败时解除 `pending`、清除临时卷并恢复原路径。普通进度回调的 panic 仍由回调层隔离；重写内部发生展开时也执行上述清理。提交后目录刷新失败不代表磁盘已回滚。
 

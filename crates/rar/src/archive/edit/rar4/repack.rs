@@ -18,7 +18,8 @@ use crate::archive::RarArchive;
 use crate::archive::edit::EditMode;
 use crate::engine::SolidAppendEntry;
 use crate::error::{RarError, RarResult};
-use crate::fs::atomic::{create_temp, install_durable};
+use crate::format::dispatch::read::lookup::read_entry_at;
+use crate::fs::atomic::StagedFile;
 use crate::options::RecoveryRecordChoice;
 use crate::recovery::legacy_rr::scan_protect_file;
 
@@ -213,15 +214,15 @@ pub(crate) fn repack_solid_archive(archive: &mut RarArchive, plan: RepackPlan) -
         }
     };
 
-    let kept = plan.kept_members(archive);
-    let (tmp_path, _) = create_temp(&archive.path)?;
-    let repack = (|| -> RarResult<()> {
+    let (output, _) = StagedFile::create(&archive.path)?;
+    {
+        let kept = plan.kept_members(archive);
         // Decode every member in chain order (deleted ones included — their
         // compressed data references the shared window) and re-encode the
         // kept members into a fresh solid archive.
         {
             let mut writer = crate::archive::RarArchive::create_with_options(
-                &tmp_path,
+                output.path(),
                 crate::options::CreateOptions {
                     compression: target_version,
                     solid: crate::options::compression::SolidMode::Continuous,
@@ -242,7 +243,8 @@ pub(crate) fn repack_solid_archive(archive: &mut RarArchive, plan: RepackPlan) -
                 let data = if archive.entries[kept_member.index].is_dir() {
                     Vec::new()
                 } else {
-                    crate::format::rar4::read::rar4_decode_solid_through(
+                    // The chain decoder alone does not check the survivor's CRC.
+                    read_entry_at(
                         archive,
                         kept_member.index,
                         &crate::options::DecodeSpec::default(),
@@ -292,8 +294,8 @@ pub(crate) fn repack_solid_archive(archive: &mut RarArchive, plan: RepackPlan) -
         // staged rewrite is only needed when a record has to be built.
         if let Some(recovery) = recovery {
             let mut staged = match password.as_deref() {
-                Some(pw) => RarArchive::open_with_password(&tmp_path, pw),
-                None => RarArchive::open(&tmp_path),
+                Some(pw) => RarArchive::open_with_password(output.path(), pw),
+                None => RarArchive::open(output.path()),
             }
             .map_err(|e| RarError::format(format!("repack: reopen staged archive: {e:?}")))?;
             edit_plan(
@@ -305,22 +307,9 @@ pub(crate) fn repack_solid_archive(archive: &mut RarArchive, plan: RepackPlan) -
                 EditMode::Apply,
             )?;
         }
-        Ok(())
-    })();
-
-    match repack {
-        Ok(()) => {
-            archive
-                .edit_commit
-                .install(|| install_durable(&tmp_path, &archive.path))?;
-            crate::format::dispatch::read::open::open_read(archive)?;
-            Ok(())
-        }
-        Err(error) => {
-            let _ = fs::remove_file(&tmp_path);
-            Err(error)
-        }
     }
+    archive.edit_commit.install(|| output.commit())?;
+    crate::format::dispatch::read::open::open_read(archive)
 }
 
 /// Output generation for a whole-set repack: the newest compressed codec
@@ -353,6 +342,15 @@ fn set_repack_version(archive: &RarArchive) -> RarResult<crate::version::Archive
         }
     }
     Ok(target.unwrap_or(LegacyCodec::Rar29).writable_version())
+}
+
+/// Own the private directory, including any volumes left by a partial repack.
+struct RepackDir(std::path::PathBuf);
+
+impl Drop for RepackDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Delete members from a multi-volume RAR4 set (and optionally rename the
@@ -440,9 +438,9 @@ pub(crate) fn repack_multivolume_archive(
     };
 
     let kept = members.kept_members(archive);
-    let staging = crate::fs::atomic::create_dir_temp(&parent, &base).map_err(RarError::Io)?;
-    let staged_path = staging.join(format!("{base}.rar"));
-    let result = (|| -> RarResult<()> {
+    let staging = RepackDir(crate::fs::atomic::create_dir_temp(&parent, &base)?);
+    {
+        let staged_path = staging.0.join(format!("{base}.rar"));
         {
             let mut writer = crate::archive::RarArchive::create_with_options(
                 &staged_path,
@@ -471,14 +469,8 @@ pub(crate) fn repack_multivolume_archive(
                 archive.check_cancel()?;
                 let data = if archive.entries[member.index].is_dir() {
                     Vec::new()
-                } else if solid {
-                    crate::format::rar4::read::rar4_decode_solid_through(
-                        archive,
-                        member.index,
-                        &crate::options::DecodeSpec::default(),
-                    )?
                 } else {
-                    crate::format::dispatch::read::lookup::read_entry_at(
+                    read_entry_at(
                         archive,
                         member.index,
                         &crate::options::DecodeSpec::default(),
@@ -539,11 +531,7 @@ pub(crate) fn repack_multivolume_archive(
                 if staged.entries[index].is_dir() {
                     continue;
                 }
-                crate::format::dispatch::read::lookup::read_entry_at(
-                    &mut staged,
-                    index,
-                    &crate::options::DecodeSpec::default(),
-                )?;
+                read_entry_at(&mut staged, index, &crate::options::DecodeSpec::default())?;
             }
         }
 
@@ -621,9 +609,6 @@ pub(crate) fn repack_multivolume_archive(
         }
         archive.path = finals[0].clone();
         archive.volume_paths = finals;
-        crate::format::dispatch::read::open::open_read(archive)?;
-        Ok(())
-    })();
-    let _ = fs::remove_dir_all(&staging);
-    result
+    }
+    crate::format::dispatch::read::open::open_read(archive)
 }

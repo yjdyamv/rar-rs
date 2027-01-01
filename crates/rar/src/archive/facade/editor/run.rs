@@ -48,16 +48,20 @@ impl ArchiveEditor {
         request: EditRequest<'_>,
         options: &EditOptions,
     ) -> RarResult<EditReport> {
+        self.ensure_usable()?;
         let (mode, mut plan) = request.into_plan();
         plan.merge_origin(options)?;
         let applied_ops = plan.len();
         self.with_edit_operation(options, |editor| {
             editor.archive.check_cancel()?;
+            let token = editor.archive.catalog_token();
             let summary = match editor.resolve_plan(plan, options)? {
                 ResolvedPlan::Legacy(edit) => rar4::edit_plan(&mut editor.archive, edit, mode)?,
                 ResolvedPlan::Modern(edit) => rar5::edit_plan(&mut editor.archive, edit, mode)?,
             };
-            if mode == EditMode::Apply {
+            // A full rescan already rotated the token. Erasure and other
+            // paths without a rescan still need to retire the old IDs.
+            if mode == EditMode::Apply && editor.archive.catalog_token() == token {
                 editor.archive.reset_catalog_token()?;
             }
             Ok(EditReport {

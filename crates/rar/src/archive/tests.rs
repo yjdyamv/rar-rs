@@ -1588,6 +1588,59 @@ fn failed_volume_install_removes_only_owned_recovery_paths() {
 }
 
 #[test]
+fn staged_recovery_collision_does_not_replace_an_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ar = RarArchive::create_with_options(
+        dir.path().join("set.rar"),
+        crate::options::CreateOptions {
+            volume_size: Some(32768),
+            recovery_volumes: crate::options::RecoveryVolumesChoice::Count(2),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    ar.add_bytes("data", &vec![1; 80000], 0).unwrap();
+    let (parent, tmp_base, _) = ar.staged_volume_set().unwrap();
+    let collision = parent.join(format!("{tmp_base}.part2.rev"));
+    std::fs::write(&collision, b"not ours").unwrap();
+    let result = ar.close();
+    assert_eq!(std::fs::read(collision).unwrap(), b"not ours");
+    assert!(
+        matches!(result, Err(RarError::Io(ref e)) if e.kind() == std::io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn failed_volume_claim_preserves_the_existing_file() {
+    use crate::version::ArchiveVersion::{V14, V29, V50};
+    for (compression, old_numbering) in [(V14, false), (V29, true), (V29, false), (V50, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ar = RarArchive::create_with_options(
+            dir.path().join("set.rar"),
+            crate::options::CreateOptions {
+                compression,
+                old_numbering,
+                volume_size: Some(32768),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (parent, tmp_base, _) = ar.staged_volume_set().unwrap();
+        let collision = ar.rar4_staged_volume_path(&parent, &tmp_base, 2);
+        std::fs::write(&collision, b"not ours").unwrap();
+        let error = ar.add_bytes("data", &vec![1; 80000], 0).unwrap_err();
+        assert!(
+            matches!(error, RarError::Io(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+            "{error}"
+        );
+        ar.abort();
+        assert_eq!(std::fs::read(collision).unwrap(), b"not ours");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn abort_removes_old_numbered_rar4_volumes() {
     let dir = tempfile::tempdir().unwrap();
     let mut ar = RarArchive::create_with_options(

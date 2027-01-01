@@ -22,15 +22,42 @@ pub(crate) fn build_recovery_volumes_for_set(
     volume_paths: &[PathBuf],
     rec_count: usize,
 ) -> RarResult<Vec<PathBuf>> {
-    build_recovery_volumes_for_set_chunked(volume_paths, rec_count, CHUNK)
+    build_parity(
+        volume_paths,
+        rec_count,
+        crate::recovery::parity::ParityTarget::Install,
+    )
 }
 
+pub(crate) fn build_parity(
+    volume_paths: &[PathBuf],
+    rec_count: usize,
+    target: crate::recovery::parity::ParityTarget,
+) -> RarResult<Vec<PathBuf>> {
+    build_parity_chunked(volume_paths, rec_count, CHUNK, target)
+}
+
+#[cfg(test)]
 /// [`build_recovery_volumes_for_set`] with an explicit stripe size (tests
 /// lower it to exercise multi-stripe runs on small volume sets).
 pub(super) fn build_recovery_volumes_for_set_chunked(
     volume_paths: &[PathBuf],
     rec_count: usize,
     chunk: usize,
+) -> RarResult<Vec<PathBuf>> {
+    build_parity_chunked(
+        volume_paths,
+        rec_count,
+        chunk,
+        crate::recovery::parity::ParityTarget::Install,
+    )
+}
+
+fn build_parity_chunked(
+    volume_paths: &[PathBuf],
+    rec_count: usize,
+    chunk: usize,
+    target: crate::recovery::parity::ParityTarget,
 ) -> RarResult<Vec<PathBuf>> {
     let nd = volume_paths.len();
     if nd < 2 {
@@ -70,7 +97,7 @@ pub(super) fn build_recovery_volumes_for_set_chunked(
     // by stripe; the trailer (when the layout has one) is appended after
     // the last stripe. The set installs them as one transaction, so a
     // failure leaves existing `.rev` files untouched and no temps behind.
-    let mut set = crate::recovery::parity::ParitySet::new(&parent, &layout.base)?;
+    let mut set = crate::recovery::parity::ParitySet::new(&parent, &layout.base, target)?;
     struct RevOutput {
         file: fs::File,
         meta: Meta,

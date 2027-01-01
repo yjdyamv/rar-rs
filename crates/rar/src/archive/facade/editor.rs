@@ -123,6 +123,7 @@ impl Eq for EditOptions {}
 /// successful [`Self::apply`] or [`Self::apply_with`].
 pub struct ArchiveEditor {
     archive: RarArchive,
+    requires_reopen: bool,
 }
 
 impl std::fmt::Debug for ArchiveEditor {
@@ -164,7 +165,10 @@ impl ArchiveEditor {
             max_kdf_strength.unwrap_or(crate::MAX_KDF_STRENGTH),
             cancel,
         )?;
-        Ok(Self { archive })
+        Ok(Self {
+            archive,
+            requires_reopen: false,
+        })
     }
 
     /// Open an archive for editing with a password (needed for header-
@@ -226,6 +230,7 @@ impl ArchiveEditor {
     /// return [`RarError::AmbiguousMember`] with the number of matches.
     /// Use [`Self::entries_named`] to pick a duplicate by ID.
     pub fn unique_entry(&self, name: &str) -> RarResult<EntryId> {
+        self.ensure_usable()?;
         self.entries_named(name).unique()
     }
 
@@ -248,6 +253,7 @@ impl ArchiveEditor {
 
     /// Original archive name and creation time saved by `-ams`.
     pub fn archive_origin(&mut self) -> RarResult<Option<super::ArchiveOrigin>> {
+        self.ensure_usable()?;
         self.archive.archive_origin()
     }
 }
@@ -553,8 +559,10 @@ impl ArchiveEditor {
     }
 
     /// Apply once and retain the primary archive's installation state on error.
-    /// After an uncertain or committed failure discard this editor and its IDs;
-    /// inspect the archive before reopening. Never blindly replay the plan.
+    /// After an uncertain or committed failure the catalog is empty, old IDs
+    /// are stale, and validation and further edits return [`RarError::InvalidState`].
+    /// Discard this editor; inspect the files and reopen before deciding what
+    /// to do next. Never blindly replay the plan.
     pub fn apply_detailed(
         &mut self,
         plan: EditPlan,
@@ -562,9 +570,16 @@ impl ArchiveEditor {
     ) -> Result<EditReport, EditFailure> {
         self.archive.edit_commit = EditCommitState::NotStarted;
         self.run_edit(EditRequest::Apply(plan), &options)
-            .map_err(|error| EditFailure {
-                state: self.archive.edit_commit,
-                error,
+            .map_err(|error| {
+                let state = self.archive.edit_commit;
+                if state != EditCommitState::NotStarted {
+                    // Neither the old catalog nor a partial rescan is safe to
+                    // publish. Invalidation must work even if ID allocation failed.
+                    self.requires_reopen = true;
+                    self.archive.entries = Default::default();
+                    self.archive.stream = None;
+                }
+                EditFailure { state, error }
             })
     }
 
@@ -608,6 +623,7 @@ impl ArchiveEditor {
 
     /// Whether the archive already carries the lock flag.
     pub fn is_locked(&mut self) -> RarResult<bool> {
+        self.ensure_usable()?;
         self.archive.is_locked()
     }
 
@@ -616,6 +632,7 @@ impl ArchiveEditor {
     /// volume sets return [`RarError::Unsupported`]. Locked archives reject
     /// edits with [`RarError::ArchiveLocked`].
     pub fn lock(&mut self) -> RarResult<()> {
+        self.ensure_usable()?;
         if self.archive.is_rar15_to40() {
             // RAR4 lock: patch the fixed-width main header (ADR 0005 stage A).
             return crate::archive::edit::rar4::lock_archive(&self.archive);
@@ -626,6 +643,15 @@ impl ArchiveEditor {
             ));
         }
         self.archive.lock()
+    }
+
+    fn ensure_usable(&self) -> RarResult<()> {
+        if self.requires_reopen {
+            return Err(RarError::invalid_state(
+                "a previous edit may have changed the archive; inspect and reopen it",
+            ));
+        }
+        Ok(())
     }
 
     fn resolve_id(&self, id: EntryId) -> RarResult<usize> {

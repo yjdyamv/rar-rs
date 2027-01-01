@@ -16,6 +16,7 @@
 //! `create.rs`.
 
 use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use crate::crypto;
 use crate::crypto::ENCR_IV_SIZE;
@@ -140,9 +141,7 @@ impl RarArchive {
         // final name on close.
         let tmp_vol = volume_path(&parent, &tmp_base, self.write_ctx().output.current_volume);
         let final_vol = volume_path(&parent, &final_base, self.write_ctx().output.current_volume);
-        self.volume_paths.push(final_vol);
-        let f = read_write_create(&tmp_vol)?;
-        self.stream = Some(Box::new(f));
+        self.claim_next_volume(&tmp_vol, final_vol)?;
         self.write_signature()?;
         // Header-encrypted multi-volume sets repeat the plaintext encryption
         // header on every volume (WinRAR convention); the archive params are
@@ -175,9 +174,7 @@ impl RarArchive {
         let tmp_vol = volume_path(&parent, &tmp_base, self.write_ctx().output.current_volume);
         let final_vol =
             volume_path_rar4(&parent, &final_base, self.write_ctx().output.current_volume);
-        self.volume_paths.push(final_vol);
-        let f = read_write_create(&tmp_vol)?;
-        self.stream = Some(Box::new(f));
+        self.claim_next_volume(&tmp_vol, final_vol)?;
         let header = crate::format::rar13::write::build_main_header(
             self.write_ctx().solid.mode,
             None,
@@ -186,6 +183,19 @@ impl RarArchive {
         let stream = self.stream.as_mut().unwrap();
         stream.write_all(&header)?;
         self.write_ctx_mut().output.bytes_written = header.len() as u64;
+        Ok(())
+    }
+
+    /// The length of volume_paths is the number of claimed parts, not the
+    /// attempted volume number. Never register a create_new collision for cleanup.
+    pub(super) fn claim_next_volume(
+        &mut self,
+        staged: &Path,
+        final_path: PathBuf,
+    ) -> RarResult<()> {
+        let file = read_write_create(staged)?;
+        self.volume_paths.push(final_path);
+        self.stream = Some(Box::new(file));
         Ok(())
     }
 

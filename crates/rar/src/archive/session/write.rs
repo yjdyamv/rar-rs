@@ -21,7 +21,7 @@ use crate::format::rar5::{
 };
 use crate::fs::atomic::{
     commit_files, create_staged_volume, create_temp, install_durable, parent_dir,
-    read_write_create, recover_interrupted_commit,
+    recover_interrupted_commit,
 };
 use crate::vint;
 
@@ -283,7 +283,7 @@ impl RarArchive {
         let staged: Vec<PathBuf> = (1..=nd)
             .map(|n| self.rar4_staged_volume_path(parent, tmp_base, n))
             .collect();
-        crate::recovery::volumes::rar5::build_recovery_volumes_for_set(&staged, rec_count)
+        crate::recovery::volumes::rar5::stage_recovery_volumes_for_set(&staged, rec_count)
     }
 
     // ── Signature ──────────────────────────────────────────────────────────

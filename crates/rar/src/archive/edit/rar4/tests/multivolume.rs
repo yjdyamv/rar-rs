@@ -821,3 +821,26 @@ fn multivolume_rr_change_rescales_recovery_volumes() {
         "the .rev set must keep covering every data volume"
     );
 }
+
+#[test]
+fn later_volume_stage_creation_failure_cleans_earlier_rewrites() {
+    let dir = tempfile::tempdir().unwrap();
+    let volumes = build_set(dir.path());
+    let before = snapshot(&volumes);
+    let mut archive = RarArchive::open(&volumes[0]).unwrap();
+    // Fail create_temp itself on the second volume, not the subsequent read.
+    archive.volume_paths[1] = dir.path().join("missing/part2.rar");
+    let result = super::super::apply_multivolume_edits(
+        &mut archive,
+        &Default::default(),
+        Some(b"new comment"),
+    );
+    assert!(
+        matches!(result, Err(crate::RarError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound)
+    );
+    assert_eq!(snapshot(&volumes), before);
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        volumes.len()
+    );
+}

@@ -36,7 +36,7 @@ use crate::format::rar4::{
     COMM_HEAD, ENDARC_HEAD, EnvelopePolicy, FILE_HEAD, MAIN_HEAD, MHD_LOCK, MHD_NEWNUMBERING,
     MHD_PASSWORD, MHD_RECOVERY, MHD_SOLID, MHD_VOLUME, NEWSUB_HEAD, read_block,
 };
-use crate::fs::atomic::{commit_files, create_temp, install_durable};
+use crate::fs::atomic::{StagedFile, StagedSet, commit_files, create_temp, parent_dir};
 use crate::fs::volume::{stale_volume_paths, volume_base_of};
 use crate::recovery::legacy_rr::{build_legacy_recovery_block, recovery_sector_count};
 
@@ -66,19 +66,22 @@ pub(crate) fn apply_multivolume_edits(
         );
     }
     let password = header_password(archive);
-    let first_path = first_volume(archive).to_path_buf();
+    let first_path = first_volume(archive);
     let mut matched: HashSet<String> = HashSet::new();
-    let mut install: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for volume in archive.volume_paths.clone() {
+    let parent = parent_dir(&archive.path);
+    let base = volume_base_of(&archive.path);
+    let mut staged = StagedSet::new(&parent, &base)?;
+    for volume in &archive.volume_paths {
         let is_first = volume == first_path;
-        let (tmp, mut out) = create_temp(&volume).map_err(RarError::Io)?;
-        let staged = (|| -> RarResult<()> {
-            let mut src = File::open(&volume).map_err(RarError::Io)?;
+        let (tmp, mut out) = create_temp(volume)?;
+        staged.track(tmp.clone(), volume);
+        {
+            let mut src = File::open(volume).map_err(RarError::Io)?;
             // The first volume may carry an SFX stub; every later volume
             // starts at its own signature. `archive.sfx_offset` belongs to
             // the opened file, so it is only trusted for the opened first
             // volume.
-            let sig = if is_first && volume == archive.path {
+            let sig = if is_first && volume == &archive.path {
                 archive.sfx_offset as usize
             } else {
                 locate_signature(&mut src)?
@@ -170,24 +173,9 @@ pub(crate) fn apply_multivolume_edits(
                 pos = view.end();
                 src.seek(SeekFrom::Start(pos)).map_err(RarError::Io)?;
             }
-            out.sync_all().map_err(RarError::Io)?;
-            Ok(())
-        })();
-        if let Err(error) = staged {
-            let _ = fs::remove_file(&tmp);
-            for (tmp, _) in &install {
-                let _ = fs::remove_file(tmp);
-            }
-            return Err(error);
         }
-        install.push((tmp, volume));
+        out.sync_all()?;
     }
-    let parent = archive
-        .path
-        .parent()
-        .unwrap_or(Path::new("."))
-        .to_path_buf();
-    let base = volume_base_of(&archive.path);
     // A legacy `.rev` is parity over the volume bytes, so a rebuilt header
     // (rename) invalidates it: collect the set's parity files before the
     // volumes are replaced and rebuild them from the new ones below. The data
@@ -199,22 +187,10 @@ pub(crate) fn apply_multivolume_edits(
         &archive.volume_paths,
         &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
     );
-    if let Err(error) = archive
-        .edit_commit
-        .install(|| commit_files(&parent, &base, &install, &[]))
-    {
-        for (tmp, _) in &install {
-            let _ = fs::remove_file(tmp);
-        }
-        return Err(error);
-    }
+    archive.edit_commit.install(|| staged.commit())?;
     if !existing_revs.is_empty() {
-        let volumes: Vec<PathBuf> = install
-            .iter()
-            .map(|(_, final_path)| final_path.clone())
-            .collect();
         match crate::recovery::volumes::rar4::build_recovery_volumes_for_set(
-            &volumes,
+            &archive.volume_paths,
             existing_revs.len(),
         ) {
             Ok(written) => {
@@ -618,10 +594,9 @@ pub(crate) fn edit_plan(
     // The rewrite streams the original archive into a sibling staging file
     // block by block: member payloads are copied through a bounded buffer,
     // never materialized.
-    let src_path = archive.path.clone();
-    let (tmp_path, mut out) = create_temp(&src_path).map_err(RarError::Io)?;
-    let rewrite = (|| -> RarResult<()> {
-        let mut src = File::open(&src_path).map_err(RarError::Io)?;
+    let (staged, mut out) = StagedFile::create(&archive.path)?;
+    {
+        let mut src = File::open(&archive.path).map_err(RarError::Io)?;
         // The SFX stub (when any) is copied verbatim.
         copy_range(&mut src, &mut out, 0, layout.main_offset as u64)?;
         out.write_all(&patched_main).map_err(RarError::Io)?;
@@ -752,7 +727,7 @@ pub(crate) fn edit_plan(
             }
             let mut prefix = vec![0u8; prefix_len];
             {
-                let mut reader = File::open(&tmp_path).map_err(RarError::Io)?;
+                let mut reader = File::open(staged.path()).map_err(RarError::Io)?;
                 reader.seek(SeekFrom::Start(layout.sfx_offset as u64))?;
                 reader.read_exact(&mut prefix).map_err(RarError::Io)?;
             }
@@ -807,11 +782,6 @@ pub(crate) fn edit_plan(
             }
         }
         out.sync_all().map_err(RarError::Io)?;
-        Ok(())
-    })();
-    if let Err(error) = rewrite {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(error);
     }
     // Release the staging handle before validating and installing: Windows
     // refuses to move a file another handle still has open.
@@ -820,21 +790,11 @@ pub(crate) fn edit_plan(
     // the same CRC-checked block scan the reader uses, so a structurally
     // broken output (misaligned blocks, a stale header CRC) can never
     // replace the original. A failed check leaves the original untouched.
-    let staged = match hp {
-        Some(password) => RarArchive::open_with_password(&tmp_path, password).map(drop),
-        None => RarArchive::open(&tmp_path).map(drop),
-    };
-    if let Err(error) = staged {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(error);
-    }
-    if let Err(error) = archive
-        .edit_commit
-        .install(|| install_durable(&tmp_path, &archive.path))
-    {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(error);
-    }
+    match hp {
+        Some(password) => RarArchive::open_with_password(staged.path(), password),
+        None => RarArchive::open(staged.path()),
+    }?;
+    archive.edit_commit.install(|| staged.commit())?;
     // Re-scan the rewritten archive so the in-memory catalog matches the
     // file and every rebuilt header CRC is validated against the new bytes.
     crate::format::dispatch::read::open::open_read(archive)?;

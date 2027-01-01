@@ -2029,14 +2029,70 @@ fn validate_then_apply_tracks_installation_and_rechecks_ids() {
     assert_eq!(stale.error().code(), stale.into_error().code());
 
     let current = std::fs::read(&path).unwrap();
-    let erase = EditPlan::new().delete(editor.unique_entry("second").unwrap());
+    let second = editor.unique_entry("second").unwrap();
+    let erase = EditPlan::new().delete(second);
     editor.validate(&erase).unwrap();
     std::fs::create_dir(dir.path().join(".phase.commit.done")).unwrap();
     let failed = editor
         .apply_detailed(erase, EditOptions::new())
         .unwrap_err();
     assert_eq!(failed.state(), EditCommitState::Uncertain);
+    assert_editor_requires_reopen(&mut editor, second, "second");
     assert_eq!(std::fs::read(&path).unwrap(), current);
+}
+
+#[test]
+fn rar5_failed_post_commit_rescan_retires_the_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("refresh.part1.rar");
+    let mut writer = ArchiveWriter::create(&path).unwrap();
+    writer.add_bytes("old", b"content").unwrap();
+    writer.finish().unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let id = editor.unique_entry("old").unwrap();
+
+    // The single-file rewrite uses the open-time volume list. Only its
+    // post-install scan discovers this invalid second volume.
+    let extra = dir.path().join("refresh.part2.rar");
+    std::fs::write(&extra, b"not a volume").unwrap();
+    let failure = editor
+        .apply_detailed(EditPlan::new().rename(id, "new"), EditOptions::new())
+        .unwrap_err();
+    assert_eq!(failure.state(), rar_rs::EditCommitState::Committed);
+    assert!(matches!(failure.error(), RarError::Format(_)));
+    std::fs::remove_file(extra).unwrap();
+    assert_editor_requires_reopen(&mut editor, id, "old");
+    assert_eq!(names(&path), ["new"]);
+}
+
+fn assert_editor_requires_reopen(editor: &mut ArchiveEditor, id: rar_rs::EntryId, name: &str) {
+    assert!(editor.entries().next().is_none());
+    assert!(editor.entries_named(name).next().is_none());
+    assert!(matches!(editor.entry(id), Err(RarError::StaleEntryId)));
+    assert!(matches!(
+        editor.member_is_replaceable(id),
+        Err(RarError::StaleEntryId)
+    ));
+    assert!(matches!(
+        editor.unique_entry(name),
+        Err(RarError::InvalidState(_))
+    ));
+
+    // Even an archive-only plan must not run against an invalid catalog.
+    let plan = EditPlan::new().set_comment(b"must not be written");
+    assert!(matches!(
+        editor.validate(&plan),
+        Err(RarError::InvalidState(_))
+    ));
+    let retry = editor.apply_detailed(plan, EditOptions::new()).unwrap_err();
+    assert_eq!(retry.state(), rar_rs::EditCommitState::NotStarted);
+    assert!(matches!(retry.error(), RarError::InvalidState(_)));
+    assert!(matches!(editor.is_locked(), Err(RarError::InvalidState(_))));
+    assert!(matches!(editor.lock(), Err(RarError::InvalidState(_))));
+    assert!(matches!(
+        editor.archive_origin(),
+        Err(RarError::InvalidState(_))
+    ));
 }
 
 #[test]
@@ -2299,6 +2355,10 @@ fn rar4_validate_multivolume_header_repack_and_erase_leave_all_parts_intact() {
         .apply_detailed(EditPlan::new().rename(a, "c"), EditOptions::new())
         .unwrap_err();
     assert_eq!(failure.state(), rar_rs::EditCommitState::Committed);
+    let installed = snapshot();
+    assert_editor_requires_reopen(&mut editor, a, "a");
+    assert!(matches!(editor.entry(b), Err(RarError::StaleEntryId)));
+    assert_eq!(snapshot(), installed);
     let reopened = ArchiveEditor::open(&volumes[0]).unwrap();
     assert!(reopened.unique_entry("c").is_ok());
 }

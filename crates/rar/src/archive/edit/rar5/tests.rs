@@ -295,6 +295,47 @@ fn chain_range_walks_across_a_non_solid_directory() {
 /// rewrite re-emits the CMT block and keeps the archive-level solid flag on
 /// every volume's main header.
 #[test]
+fn multivolume_edit_does_not_adopt_unregistered_parts() {
+    use crate::{ArchiveEditor, EditOptions, EditPlan, discover_volumes};
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("edit.rar");
+    let mut writer = RarArchive::create_with_options(
+        &base,
+        crate::options::CreateOptions {
+            volume_size: Some(32768),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    writer.add_bytes("data", &vec![1; 80000], 0).unwrap();
+    writer.close().unwrap();
+    let mut editor = ArchiveEditor::open(&discover_volumes(&base)[0]).unwrap();
+    let parent = dir.path().to_owned();
+    let sibling = std::sync::Arc::new(std::sync::OnceLock::new());
+    let planted = sibling.clone();
+    let options = EditOptions::new().with_progress(move |_, _| {
+        for entry in std::fs::read_dir(&parent).unwrap().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.')
+                && let Some(prefix) = name.strip_suffix(".part1.rar")
+            {
+                planted.get_or_init(|| {
+                    let path = parent.join(format!("{prefix}.part99.rar"));
+                    std::fs::write(&path, b"not ours").unwrap();
+                    path
+                });
+            }
+        }
+    });
+    editor
+        .apply_with(EditPlan::new().set_comment(b"changed".to_vec()), options)
+        .unwrap();
+    assert_eq!(std::fs::read(sibling.get().unwrap()).unwrap(), b"not ours");
+    assert!(!dir.path().join("edit.part99.rar").exists());
+}
+
+#[test]
 fn multivolume_comment_change_rewrites_the_set() {
     use crate::archive::{ArchiveEditor, ArchiveWriter, discover_volumes};
     use crate::{CompressionLevel, EditPlan, EntryWriteOptions, WriterOptions};

@@ -509,9 +509,7 @@ impl RarArchive {
         let index = self.write_ctx().output.current_volume;
         let tmp_vol = self.rar4_staged_volume_path(&parent, &tmp_base, index);
         let final_vol = self.rar4_final_volume_path(&parent, &final_base, index, 1);
-        self.volume_paths.push(final_vol);
-        let f = read_write_create(&tmp_vol)?;
-        self.stream = Some(Box::new(f));
+        self.claim_next_volume(&tmp_vol, final_vol)?;
         self.write_rar4_signature()?;
         self.write_rar4_main_header()?;
         self.write_ctx_mut().output.bytes_written =

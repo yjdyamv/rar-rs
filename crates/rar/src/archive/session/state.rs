@@ -159,7 +159,7 @@ impl RarArchive {
         }
     }
 
-    pub(super) fn discard_pending(&mut self) {
+    pub(in crate::archive) fn discard_pending(&mut self) {
         // Release open handles before unlinking staged output on Windows.
         self.stream = None;
         let Some(pending) = self
@@ -181,8 +181,7 @@ impl RarArchive {
                     let path = self.rar4_staged_volume_path(&parent, &tmp_base, n);
                     let _ = std::fs::remove_file(path);
                 }
-                // Recovery files are owned separately by PendingInstall, only
-                // after the builder has returned their exact paths.
+                // The installing scope owns any recovery paths separately.
             }
         }
     }

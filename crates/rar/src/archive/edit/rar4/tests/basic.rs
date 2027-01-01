@@ -782,3 +782,26 @@ fn unix_regular_file_with_attr_bit_0x10_is_not_a_directory() {
         payload
     );
 }
+
+#[test]
+fn oversized_rename_discards_partial_rewrite_and_allows_retry() {
+    use crate::archive::facade::editor::{ArchiveEditor, EditPlan};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rename.rar");
+    let bytes = archive_bytes(&[
+        file_block("a.bin", b"first"),
+        file_block("b.bin", b"second"),
+    ]);
+    std::fs::write(&path, &bytes).unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let id = editor.unique_entry("b.bin").unwrap();
+    let result = editor.apply(EditPlan::new().rename(id, "x".repeat(u16::MAX as usize)));
+    assert!(
+        matches!(result, Err(crate::RarError::Format(message)) if message.contains("header is too large"))
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    editor.apply(EditPlan::new().rename(id, "c.bin")).unwrap();
+    editor.unique_entry("c.bin").unwrap();
+}

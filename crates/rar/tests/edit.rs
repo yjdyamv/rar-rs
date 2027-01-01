@@ -892,6 +892,105 @@ fn rar5_edit_isolates_panicking_progress_callback() {
         .unwrap();
 }
 
+#[test]
+fn rar5_inline_copy_retries_after_cancellation_and_read_failure() {
+    check_copy_retry(64 * 1024 + 17);
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn rar5_copy_pipeline_retries_after_cancellation_and_read_failure() {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::Duration;
+
+    // Bound the wait even if an aborted rewrite joins a blocked producer.
+    let (finished, done) = channel();
+    let worker = std::thread::spawn(move || {
+        check_copy_retry(8 * 1024 * 1024 + 17);
+        finished.send(()).unwrap();
+    });
+    assert_ne!(
+        done.recv_timeout(Duration::from_secs(60)),
+        Err(RecvTimeoutError::Timeout),
+        "parallel rewrite failed to shut down"
+    );
+    worker.join().unwrap();
+}
+
+fn check_copy_retry(len: usize) {
+    use rar_rs::{CancelToken, EditOptions, EditPlan, RarError};
+
+    let dir = make_temp_dir();
+    let path = dir.path().join("pipeline.rar");
+    let mut writer = ArchiveWriter::create(&path).unwrap();
+    let stored =
+        rar_rs::EntryWriteOptions::new().compression_level(rar_rs::CompressionLevel::STORE);
+    // Six copy ops; the parallel case exceeds 32 MiB. Two tiny members let
+    // cancellation stop the consumer while more than a queue of work remains.
+    writer.add_bytes_with("first", b"a", stored).unwrap();
+    writer.add_bytes_with("second", b"b", stored).unwrap();
+    let members = [("a.bin", 1), ("b.bin", 2), ("c.bin", 3), ("d.bin", 4)];
+    for (name, byte) in members {
+        writer
+            .add_bytes_with(name, &vec![byte; len], stored)
+            .unwrap();
+    }
+    writer.finish().unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let first = editor.unique_entry("first").unwrap();
+    let plan = EditPlan::new().rename(first, "renamed");
+    let cancel = CancelToken::new();
+    let options = EditOptions::new()
+        .with_cancel(cancel.clone())
+        .with_progress(move |done, _| {
+            if done == 1 {
+                cancel.cancel();
+            }
+        });
+    assert!(matches!(
+        editor.apply_with(plan.clone(), options),
+        Err(RarError::Cancelled)
+    ));
+    assert!(std::fs::read(&path).unwrap() == original);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_eq!(editor.unique_entry("first").unwrap(), first);
+
+    // Truncate only after planning. With one byte consumed, four queued
+    // chunks plus one in flight cannot yet have reached the last member.
+    let cut = original.len() - len / 2;
+    let source = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let options = EditOptions::new().with_progress(move |done, _| {
+        if done == 1 {
+            source.set_len(cut as u64).unwrap();
+        }
+    });
+    let err = editor.apply_with(plan.clone(), options).unwrap_err();
+    assert!(
+        matches!(err, RarError::Io(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof),
+        "{err:?}"
+    );
+    assert!(std::fs::read(&path).unwrap() == original[..cut]);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_eq!(editor.unique_entry("first").unwrap(), first);
+
+    // Repair the injected source fault, not the editor or the original IDs.
+    std::fs::write(&path, original).unwrap();
+    editor.apply(plan).unwrap();
+    drop(editor);
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    for (name, expected) in [("renamed", b"a"), ("second", b"b")] {
+        let id = reader.unique_entry(name).unwrap();
+        assert_eq!(reader.read_entry(id).unwrap(), expected);
+    }
+    for (name, byte) in members {
+        let id = reader.unique_entry(name).unwrap();
+        let data = reader.read_entry(id).unwrap();
+        assert_eq!(data.len(), len);
+        assert!(data.iter().all(|&b| b == byte));
+    }
+}
+
 fn check_multivolume_edit_retry(abort: impl FnOnce(&mut ArchiveEditor, rar_rs::EditPlan)) {
     let dir = make_temp_dir();
     let base = dir.path().join("txn.rar");

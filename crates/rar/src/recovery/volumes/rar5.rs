@@ -777,15 +777,47 @@ pub fn build_recovery_volumes_for_set(
     volume_paths: &[PathBuf],
     rec_count: usize,
 ) -> RarResult<Vec<PathBuf>> {
-    build_recovery_volumes_for_set_chunked(volume_paths, rec_count, CHUNK)
+    build_parity(
+        volume_paths,
+        rec_count,
+        CHUNK,
+        crate::recovery::parity::ParityTarget::Install,
+    )
 }
 
+pub(crate) fn stage_recovery_volumes_for_set(
+    volume_paths: &[PathBuf],
+    rec_count: usize,
+) -> RarResult<Vec<PathBuf>> {
+    build_parity(
+        volume_paths,
+        rec_count,
+        CHUNK,
+        crate::recovery::parity::ParityTarget::Stage,
+    )
+}
+
+#[cfg(test)]
 /// [`build_recovery_volumes_for_set`] with an explicit stripe size (tests
 /// lower it to exercise multi-stripe runs on small volume sets).
 fn build_recovery_volumes_for_set_chunked(
     volume_paths: &[PathBuf],
     rec_count: usize,
     chunk: u64,
+) -> RarResult<Vec<PathBuf>> {
+    build_parity(
+        volume_paths,
+        rec_count,
+        chunk,
+        crate::recovery::parity::ParityTarget::Install,
+    )
+}
+
+fn build_parity(
+    volume_paths: &[PathBuf],
+    rec_count: usize,
+    chunk: u64,
+    target: crate::recovery::parity::ParityTarget,
 ) -> RarResult<Vec<PathBuf>> {
     let nd = volume_paths.len();
     if nd == 0 {
@@ -797,10 +829,7 @@ fn build_recovery_volumes_for_set_chunked(
     }
     // Legacy RAR 1.5–4.x sets use their own recovery-volume codec.
     if crate::recovery::volumes::rar4::is_legacy_rev_set(&volume_paths[0])? {
-        return crate::recovery::volumes::rar4::build_recovery_volumes_for_set(
-            volume_paths,
-            rec_count,
-        );
+        return crate::recovery::volumes::rar4::build_parity(volume_paths, rec_count, target);
     }
     ensure_rar5_volume_set(&volume_paths[0])?;
     if nd > 65535 {
@@ -847,7 +876,7 @@ fn build_recovery_volumes_for_set_chunked(
     // and the payload CRC are known. The whole set installs as one
     // transaction (see ParitySet), so a failure leaves existing `.rev`
     // files untouched and no temps behind.
-    let mut set = crate::recovery::parity::ParitySet::new(parent, &base)?;
+    let mut set = crate::recovery::parity::ParitySet::new(parent, &base, target)?;
     struct RevOutput {
         file: fs::File,
         /// Header body with placeholder CRCs (finalized in place later).

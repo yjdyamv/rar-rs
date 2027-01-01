@@ -37,7 +37,7 @@ mod name;
 mod repair;
 mod trailer;
 
-pub(crate) use build::build_recovery_volumes_for_set;
+pub(crate) use build::{build_parity, build_recovery_volumes_for_set};
 pub use name::recovery_volumes_of;
 pub(crate) use name::rev_name_belongs_to_set;
 pub(crate) use name::{canonical_recovery_names, is_legacy_rev_set};
