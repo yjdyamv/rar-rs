@@ -1356,24 +1356,12 @@ fn temp_leftovers(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-fn staging_size(dir: &Path) -> u64 {
-    let staged = temp_leftovers(dir)
-        .into_iter()
-        .find(|name| std::path::Path::new(name).extension() == Some("tmp".as_ref()))
-        .expect("a staged archive file");
-    std::fs::metadata(dir.join(staged)).unwrap().len()
-}
-
-/// A failed finalization marks the archive as already finalized, so a second
-/// `close()` (which `Drop` used to run unconditionally) cannot re-enter
-/// `finish_writing` and append a second quick-open record over the already
-/// patched header.
+/// An install failure discards the finalized bytes immediately. Even after
+/// the destination becomes writable, neither close nor Drop may retry.
 #[test]
 fn failed_finalize_is_not_retried_by_a_second_close() {
     let dir = tempfile::tempdir().unwrap();
-    // A directory at the target path: `finish_writing` succeeds, the commit
-    // rename fails. The staging file is left in place, so the second close
-    // has something to corrupt if it re-entered finalization.
+    // Allow QO and end records to be written, then block installation.
     let target = dir.path().join("t.rar");
     std::fs::create_dir(&target).unwrap();
     let mut archive = RarArchive::create_with_options(
@@ -1386,20 +1374,15 @@ fn failed_finalize_is_not_retried_by_a_second_close() {
     .unwrap();
     archive.add_bytes("a.txt", b"data", 0).unwrap();
 
+    assert_eq!(temp_leftovers(dir.path()).len(), 1);
     assert!(archive.close().is_err());
-    let after_failure = staging_size(dir.path());
-    // The retry must be a no-op: no QO record / end block appended after the
-    // first failed attempt.
-    assert!(archive.close().is_err());
-    assert_eq!(
-        staging_size(dir.path()),
-        after_failure,
-        "a second close re-entered finalization and wrote trailing records"
-    );
-    // The failed operation must not have touched the target (still the
-    // directory planted above) and `Drop` cleans the staging up.
+    assert!(temp_leftovers(dir.path()).is_empty());
+    std::fs::remove_dir(&target).unwrap();
+
+    assert!(matches!(archive.close(), Err(RarError::InvalidState(_))));
+    assert!(!target.exists());
     drop(archive);
-    assert!(target.is_dir());
+    assert!(!target.exists());
     assert!(temp_leftovers(dir.path()).is_empty());
 }
 

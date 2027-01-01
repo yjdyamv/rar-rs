@@ -57,11 +57,18 @@ mod volume_case_discovery {
                     let mut reader = ArchiveReader::open(path).unwrap();
                     assert_eq!(reader.entries().count(), 1);
                     assert_eq!(reader.confirmed_volume_paths(), std::slice::from_ref(path));
-                    assert!(
-                        reader
-                            .volume_ownership_report()
-                            .unconfirmed_data_paths()
-                            .is_empty()
+                    // The first archive reports the discovered but unused
+                    // suffix. Opening that suffix explicitly starts its own
+                    // catalog and grants no rights over the prefix.
+                    let ignored = if path == &first {
+                        std::slice::from_ref(&next)
+                    } else {
+                        &[]
+                    };
+                    assert_eq!(
+                        reader.volume_ownership_report().unconfirmed_data_paths(),
+                        ignored,
+                        "{version:?}: {path:?}"
                     );
                     let id = reader.unique_entry(name).unwrap();
                     assert_eq!(reader.read_entry(id).unwrap(), name.as_bytes());

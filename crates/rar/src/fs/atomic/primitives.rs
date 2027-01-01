@@ -190,12 +190,15 @@ pub(crate) fn create_staged_volume(
 /// crashed run) already owns is skipped, never reused.
 pub(crate) fn create_dir_temp(dir: &Path, base: &str) -> io::Result<PathBuf> {
     let mut attempt = 0;
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
-    }
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
     loop {
         let path = dir.join(temp_name(base, attempt, VOLUME_TAIL));
         match builder.create(&path) {
