@@ -215,7 +215,7 @@ fn verify_parallel(
 /// IDs from another catalog — or for members the rebuilt catalog no longer
 /// contains — fail as [`RarError::StaleEntryId`].
 pub struct ArchiveReader {
-    archive: RarArchive,
+    pub(in crate::archive) archive: RarArchive,
 }
 
 impl std::fmt::Debug for ArchiveReader {

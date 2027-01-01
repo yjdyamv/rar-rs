@@ -21,6 +21,21 @@ pub(crate) fn read_comment_file(file: &str) -> CliResult<Vec<u8>> {
     Ok(data)
 }
 
+/// Read and transcode a requested comment once, before opening a writer.
+pub(crate) fn read_comment(file: &str) -> CliResult<Vec<u8>> {
+    let data = if file.is_empty() {
+        use std::io::Read;
+        let mut data = Vec::new();
+        std::io::stdin()
+            .read_to_end(&mut data)
+            .map_err(|e| CliError::from(e).context("stdin"))?;
+        data
+    } else {
+        read_comment_file(file)?
+    };
+    Ok(crate::charset::comment_input(data))
+}
+
 /// Set the archive comment (like `rar c`), from stdin or `-z<file>`;
 /// empty input removes the comment.
 pub(crate) fn cmd_comment_set(
@@ -28,17 +43,7 @@ pub(crate) fn cmd_comment_set(
     misc: &parse::MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
-    use std::io::Read;
-    let mut comment = Vec::new();
-    // A bare `-z` (empty value) reads stdin, like WinRAR.
-    if let Some(file) = misc.comment_file.as_deref().filter(|file| !file.is_empty()) {
-        comment = read_comment_file(file)?;
-    } else {
-        std::io::stdin()
-            .read_to_end(&mut comment)
-            .map_err(|e| format!("stdin: {e}"))?;
-    }
-    let comment = crate::charset::comment_input(comment);
+    let comment = read_comment(misc.comment_file.as_deref().unwrap_or_default())?;
     let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let Some(mut editor) = crate::edit::open_editor_or_optional(
         &resolved_archive,

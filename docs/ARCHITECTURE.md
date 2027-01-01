@@ -466,6 +466,15 @@ CLI crate `crates/rar-cli` 产出 `rar`、`unrar` 与 `rar-sfx`：
   `log` / `transaction`，`tests.rs` 放二进制侧单测）；`bin/unrar.rs` 是 `unrar`
   入口，`bin/rar_sfx.rs` 是自带的控制台 SFX 自解压存根。
 
+### `rar a/m/mf/u/f` 的共享写入计划
+
+1. **选择输入。** `bin/rar/create.rs` 处理添加、移动、覆盖和 `-as` 保留集；`update.rs` 按同名序号逐项比较时间，旧文件即使跳过也消耗对应槽位。`transaction.rs` 的 `Target::inspect` 通过 `archive/volume_set.rs` 在同一把安装锁下取得目录与可替换卷快照。锁不跨越源文件读取和压缩。无变更与仅列出重复文件不复制归档。
+2. **准备写入。** `bin/rar/write.rs` 的 `WritePlan` 统一驱动五个命令。`write/members.rs` 负责链接转换、排序、批量写入和清理名单；`write/policy.rs` 根据原容器和命令选项决定追加或重建的参数；`write/sources.rs` 记录待删除源的状态并按需恢复访问时间。`slots.rs` 在暂存目录中重新解析成员 ID，不在两个目录间传递 ID。
+3. **生成并校验。** `Target::publish` 在同一文件系统的私有目录内沿用归档叶名。`Batch` 完成成员编辑、写入、注释、来源、锁定、`-t` 和归档时间设置。注释可能使整套卷重新编号，必须从编辑器取回最终数据卷表；`-ams` 首卷名不匹配时通过编辑器重写并同步更新恢复卷。
+4. **发布后清理。** `StagedVolumeSet::commit_written` 对照私有目录检查清单，拒绝漏卷、重卷与意外文件。安装锁下再次检查原卷快照及替换权限，再以同一份事务日志安装数据卷和恢复卷。只有成功返回的 `Published` 才能驱动结果日志和源清理。日志失败不撤销归档，也不继续删除源。源文件状态检查是尽力检测，不会锁住外部写入者；清理多个源并非一个原子操作。
+
+### 绑定与测试
+
 Node 绑定：`crates/rar-napi/src/tasks.rs` 保留任务导出、进度和取消等共享逻辑，`tasks/{read,write,edit,extract,recovery}.rs` 按操作组织异步任务。
 
 测试：`crates/rar/tests/`（`rar5_roundtrip`、`format_assertions`、`edit`、`official_interop`、`rar4_*`、`rar13_*`、`cancel_flag`、`quick_open_listing`

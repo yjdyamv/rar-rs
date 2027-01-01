@@ -1,52 +1,21 @@
-//! `rar a` — create or append with the full switch surface.
+//! `rar a/m/mf` — resolve the output name and select the input set. The
+//! shared write plan owns editing, publication and source cleanup.
 
-use crate::archive_ops;
-use crate::args::RecoveryVolumes;
-use crate::args::archive_version;
-use crate::args::resolve_dict_switch;
 use crate::args::{CreateArgs, collect_inputs, store_type_matches};
-use crate::edit::open_editor;
-use crate::error;
-use crate::error::CliError;
-use crate::error::CliResult;
-use crate::filters::TimeBound;
-use crate::filters::TimeKind;
-use crate::filters::bound_matches;
-use crate::filters::parse_date_filter;
-use crate::filters::parse_period_filter;
-use crate::input;
-use crate::list::apply_rarfiles_order;
-use crate::parse;
+use crate::error::{CliError, CliResult, EXIT_NO_FILES};
+use crate::filters::{TimeBound, TimeKind, bound_matches, parse_date_filter, parse_period_filter};
+use crate::name_policy::{CaseKind, Collected, NamePolicy};
+use crate::parse::MiscSwitches;
 use crate::runtime::CliContext;
-use crate::time;
+use crate::transaction::Target;
+use crate::write::{Policy, Selection, WritePlan};
 use rar_cli::info;
 use std::collections::HashSet;
-use std::process;
-fn with_cli_writer_progress(
-    mut options: rar_rs::WriterOptions,
-    pause_volumes: bool,
-) -> rar_rs::WriterOptions {
-    options = options.with_member_progress(crate::progress::member_progress);
-    if pause_volumes {
-        options = options.with_volume_start(crate::progress::pause_before_volume);
-    }
-    options
-}
-
-fn with_cli_append_progress(
-    mut options: rar_rs::AppendOptions,
-    pause_volumes: bool,
-) -> rar_rs::AppendOptions {
-    options = options.with_member_progress(crate::progress::member_progress);
-    if pause_volumes {
-        options = options.with_volume_start(crate::progress::pause_before_volume);
-    }
-    options
-}
+use std::path::Path;
 
 pub(crate) fn cmd_create(
     args: &CreateArgs,
-    misc: &parse::MiscSwitches,
+    misc: &MiscSwitches,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
     add_members(args, misc, AddMode::Add, ctx)
@@ -61,7 +30,7 @@ pub(crate) enum AddMode {
 
 pub(crate) fn add_members(
     args: &CreateArgs,
-    misc: &parse::MiscSwitches,
+    misc: &MiscSwitches,
     mode: AddMode,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
@@ -73,338 +42,36 @@ pub(crate) fn add_members(
     if args.wipe {
         return Err("-dw/--wipe is not supported; no source files were deleted".into());
     }
-    crate::recycle::require_windows_recycle_bin(args.recycle_bin)?;
-    // Official tools print the banner before they start scanning inputs, so
-    // "Cannot open <file>" follows it even when every argument is missing.
     crate::progress::banner();
-    let mut password = args.password.password.clone();
-    // `-p-` normalizes to an empty value and explicitly disables password
-    // use. Bare `-p` was rejected before clap parsing.
-    if password.as_deref() == Some("") {
-        password = None;
-    }
-    let mut recovery_volumes_percent = None;
-    let mut recovery_volume_count = None;
-    if let Some(rv) = args.recovery_volumes {
-        match rv {
-            RecoveryVolumes::Count(n) => recovery_volume_count = Some(n),
-            RecoveryVolumes::Percent(p) => recovery_volumes_percent = Some(p),
-        }
-    }
-    let case = match (args.lowercase, args.uppercase) {
-        (false, false) => None,
-        (true, false) => Some(crate::name_policy::CaseKind::Lower),
-        (false, true) => Some(crate::name_policy::CaseKind::Upper),
-        (true, true) => None,
-    };
-    let header_encrypt = args.header_encrypt.is_some();
-    if let Some(pw) = &args.header_encrypt
-        && !pw.is_empty()
-    {
-        password = Some(rar_rs::Password::from(pw.as_str()));
-    }
-    let ts = time::parse_ts_specs(&args.ts_specs)?;
-
-    let mut archive_path = args.archive.clone();
-    // -ag: generate the archive name from the current date (default format
-    // YYYYMMDDHHMMSS, like WinRAR): `*` in the name is replaced, otherwise
-    // the stamp is inserted before the extension.
-    if let Some(fmt) = &args.auto_name {
-        // WinRAR stamps the archive name with the current *local* time.
-        let (y, mo, d, hour, minute, second) = rar_rs::internal::time::local_civil_now();
-        let stamp = time::format_auto_name(fmt, y, mo, d, hour, minute, second);
-        archive_path = if archive_path.contains('*') {
-            archive_path.replace('*', &stamp)
-        } else {
-            // Only the file name's extension matters: a dot in a parent
-            // directory (`out.dir/archive`) is not an extension separator.
-            let name_start = archive_path
-                .rfind(std::path::is_separator)
-                .map_or(0, |index| index + 1);
-            match archive_path[name_start..].rfind('.') {
-                Some(dot) => {
-                    archive_path.insert_str(name_start + dot, &stamp);
-                    archive_path
-                }
-                None => {
-                    archive_path.push_str(&stamp);
-                    archive_path
-                }
-            }
-        };
-    }
-    // WinRAR appends `.rar` when the archive name carries no extension.
-    if !moving && std::path::Path::new(&archive_path).extension().is_none() {
-        archive_path.push_str(".rar");
-    }
-    let archive_path = &archive_path;
-    // Move rejects explicit listfiles. An implicit input named `@...` is
-    // a source, not permission to read and delete paths listed inside it.
-    let mut files = if moving {
+    let policy = Policy::parse(args, misc)?;
+    let archive = archive_name(args, moving);
+    let path = Path::new(&archive);
+    // An implicit `@...` input for a move is not permission to read and
+    // delete paths listed in that file. `-si` supplies its own member.
+    let files = if args.files.is_empty() && args.stdin_name.is_none() {
+        vec!["*.*".to_string()]
+    } else if moving {
         args.files.clone()
     } else {
         crate::listfile::expand(&args.files, misc.list_files.as_deref())?
     };
-    // WinRAR implies `*.*` when neither files nor listfiles are given
-    // (`-si` supplies its own member instead).
-    if args.files.is_empty() && args.stdin_name.is_none() {
-        files = vec!["*.*".to_string()];
-    }
-    let files = &files;
-
-    let (dict_size_log, dict_size_bytes) = match args.dict_size.as_deref() {
-        Some(s) => resolve_dict_switch(s, args.archive_format.as_deref())?,
-        None => (None, None),
-    };
-    let (version, v70_dict_bytes) = archive_version(
-        args.archive_format.as_deref(),
-        dict_size_log,
-        dict_size_bytes,
-    )?;
-    // A `-ma4` `-md<size>` sets the fixed-width RAR4 window (FHD bits 5–7)
-    // instead of the RAR5 dictionary log the modern container uses.
-    let rar4_dict_bits =
-        crate::args::rar4_dict_bits(args.archive_format.as_deref(), args.dict_size.as_deref())?;
-    // A modern SFX module in front of a DOS-era archive makes it unreadable
-    // to WinRAR/UnRAR: the official tools locate RAR 1.3/1.4 only through
-    // the legacy DOS stub, never by scanning for the `RE~^` signature.
-    if args.sfx_module.is_some() && version.is_rar13() {
-        return Err(
-            "-sfx is not supported for RAR 1.3/1.4 archives (official tools only accept the DOS-era stub)"
-                .into(),
-        );
-    }
-    // `-k`/`--lock` on header-encrypted (`-hp`) RAR5 archives is supported:
-    // the lock patch stages the archive with a freshly encrypted main header,
-    // so unlike an in-place fixed-size patch it can grow. RAR 1.3/1.4 rejects
-    // `-hp`; the RAR4 editor supports `-hp` comments. `-z`/`--comment-file` is
-    // supported for `-hp` (the comment is attached after creation through the
-    // editor).    // The version table is the single write knob: `-ma4` selects v29 (the
-    // legacy RAR4 pipeline), `-ma7` v70 (every member v70, 32 MiB default
-    // dictionary), and `-ma5`/default v50 — a > 4 GiB `-md` keeps the
-    // legacy auto mode (v70 members only when a member's effective
-    // dictionary exceeds 4 GiB — exactly the bytes the writer produced
-    // before).
-    // The `-md` dictionary in bytes. The legacy v29 pipeline never
-    // receives one: its writer picks the per-member window internally,
-    // and the legacy CLI silently ignored `-md` there.
-    let dictionary = if version.is_rar13_to40() {
-        None
-    } else {
-        v70_dict_bytes
-            .or(dict_size_bytes)
-            .or_else(|| dict_size_log.map(|log| (128u64 * 1024) << log))
-            .map(|bytes| {
-                rar_rs::DictionarySize::try_from(bytes)
-                    .map_err(|e| CliError::from(e).context("dictionary"))
-            })
-            .transpose()?
-    };
-    // `--solid-reset` implies solid mode unless `-s-` explicitly disables it;
-    // `-sd`/`-sv`/`-se` all enable solid creation.
-    let solid_mode = match (
-        misc.solid_reset.as_str(),
-        crate::args::solid_enabled(
-            args.solid,
-            args.no_solid,
-            args.solid_params.is_some(),
-            &misc.solid_reset,
-        ),
-    ) {
-        (_, false) => rar_rs::SolidMode::Disabled,
-        // Stored members cannot form a solid chain, so a bare `-s`/`-sd -m0` is
-        // not solid (WinRAR leaves ARCHIVE_FLAG_SOLID clear). An explicit
-        // `-s=v`/`-se` reset keeps its mode so the format can still reject an
-        // unrepresentable reset (e.g. `-ma4 -s=v`).
-        // Keep m/mf's explicit -s flag even when storing without compression.
-        _ if !moving
-            && args.level == 0
-            && !matches!(misc.solid_reset.as_str(), "volume" | "extension") =>
-        {
-            rar_rs::SolidMode::Disabled
-        }
-        ("volume", _) => rar_rs::SolidMode::PerVolume,
-        ("extension", _) => rar_rs::SolidMode::PerExtension,
-        _ => rar_rs::SolidMode::Continuous,
-    };
-    let opts = rar_rs::WriterOptions::new()
-        .compression(version)
-        .solid_mode(solid_mode)
-        .quick_open(args.quick_open && !args.no_quick_open)
-        // WinRAR's default is the automatic rule; `-qo+` forces the record and
-        // `-qo-` (or `-hp`, which cannot carry one) turns it off entirely. A
-        // bare `-qo` spells out the default, so it turns the automatic rule on
-        // where the format could express it — which also keeps
-        // `-ma4`/`-ma14` `-qo` rejected by the format's own validation.
-        .quick_open_automatic(
-            args.quick_open_auto
-                || (!args.no_quick_open
-                    && !args.quick_open
-                    && !header_encrypt
-                    && version.is_rar50_plus()),
-        )
-        .blake2(args.blake2)
-        .encrypt_headers(header_encrypt)
-        .filters(match args.mc_params.as_deref() {
-            Some(spec) => crate::args::parse_mc_params(spec),
-            None => Default::default(),
-        });
-    let opts = if let Some(pw) = &password {
-        opts.password(pw.clone())
-    } else {
-        opts
-    };
-    let opts = match (args.recovery_percent, args.recovery_sectors) {
-        (Some(percent), None) => opts.recovery_percent(percent),
-        // A bare `-rr<N>` is the legacy RAR4 record's native unit: exactly N
-        // parity sectors (measured against 6.23, size-independent). A RAR5
-        // record is sized by percent only, and WinRAR reads the same number
-        // there as that percent (`-rr10` and `-rr10%` write identical RAR5
-        // records), so it maps onto the percent option.
-        (None, Some(sectors)) if version.is_rar15_to40() => opts.recovery_sectors(sectors),
-        (None, Some(sectors)) => {
-            let percent = u8::try_from(sectors).map_err(|_| {
-                error::CliError::from(format!("invalid recovery percent: -rr{sectors}"))
-            })?;
-            opts.recovery_percent(percent)
-        }
-        // Both were given: the library rejects the combination.
-        (Some(percent), Some(_)) => opts.recovery_percent(percent),
-        (None, None) => opts,
-    };
-    let opts = if let Some(percent) = recovery_volumes_percent {
-        opts.recovery_volumes_percent(percent)
-    } else {
-        opts
-    };
-    let opts = if let Some(count) = recovery_volume_count {
-        opts.recovery_volume_count(count)
-    } else {
-        opts
-    };
-    // Official rar clamps a positive `-v` request below 1000 bytes to 1000
-    // (sub_435150 in rar 7.30: `max(requested, 0x3E8)` before subtracting
-    // header/tail reserves, with a 512-byte floor). Small archives then fit
-    // in one volume, while a large member still splits.
-    let volumes: Vec<u64> = args
-        .volume_sizes
-        .iter()
-        .copied()
-        .filter(|s| *s > 0)
-        .map(|s| s.max(1000))
-        .collect();
-    // A set may be addressed by its base. -v only applies to fresh creates,
-    // even when replacement erases the entire staged archive.
-    let volume_set = rar_rs::discover_volumes(archive_path).len() > 1;
-    let existing = std::path::Path::new(archive_path).exists() || volume_set;
-    let opts = if existing || volumes.is_empty() {
-        opts
-    } else {
-        opts.volume_sizes(volumes)
-    };
-    let opts = if args.old_numbering {
-        opts.old_numbering(true)
-    } else {
-        opts
-    };
-    let opts = if let Some(size) = dictionary {
-        opts.dictionary_size(size)
-    } else {
-        opts
-    };
-    let opts = if let Some(bits) = rar4_dict_bits {
-        opts.rar4_dictionary_bits(bits)
-    } else {
-        opts
-    };
-    let opts = if let Some(threads) = args.threads {
-        opts.thread_count(rar_rs::ThreadCount::from(threads))
-    } else {
-        opts
-    };
-    let opts = opts
-        .save_ctime(ts.save_ctime)
-        .save_atime(ts.save_atime)
-        .save_mtime(ts.save_mtime)
-        .save_owner(misc.owner)
-        .save_streams(misc.save_streams)
-        .ignore_attributes(misc.ignore_attr)
-        .save_archive_origin(misc.saves_archive_metadata())
-        .time_precision(if ts.precision_seconds {
-            rar_rs::TimePrecision::Seconds
-        } else {
-            rar_rs::TimePrecision::Nanoseconds
-        });
-
-    // -tk: keep the archive's original modification time on update, or set
-    // the archive time to the given local date.
-    let keep_original_time = args.keep_time.as_deref() == Some("");
-    let tk_date = match args.keep_time.as_deref() {
-        Some(spec) if !spec.is_empty() => {
-            Some(time::parse_tk_date(spec).map_err(|e| CliError::from(e).context("-tk"))?)
-        }
-        _ => None,
-    };
-    let orig_mtime = if keep_original_time && existing {
-        std::fs::metadata(archive_path)
-            .and_then(|m| m.modified())
-            .ok()
-    } else {
-        None
-    };
-    // The writer is opened lazily, after the candidate list is final: for an
-    // existing archive the same-named members are replaced (deleted) first,
-    // so the append handle is only opened after that rewrite; a new archive
-    // is created just before the first add. This also keeps `-oi3`/`-oi4`
-    // (identical-file listings) from creating an archive at all.
-
-    let policy = crate::name_policy::NamePolicy {
-        path_prefix: args.path_prefix.clone(),
-        exclude_prefix: args.exclude_prefix.clone(),
-        basename_only: args.basename_only,
-        strip_base: args.strip_base,
-        full_paths: args.full_paths,
-        full_paths_drive: args.full_paths_drive,
-        no_recurse: args.no_recurse,
-        // `-r0` recurses exactly like `-r` for the `a` command (measured
-        // against 7.30: `-r0 *` and `-r0 d1/*` match at every depth).
-        recurse: args.recurse || args.recurse_zero,
-        case,
-        ..Default::default()
-    };
     let collection = collect_inputs(
-        policy,
-        files,
+        name_policy(args),
+        &files,
         args.level,
-        archive_path,
+        &archive,
         args.store_links || moving,
         misc,
     )?;
-    let missing_args = collection.missing_args;
+    crate::log::protect_inputs(ctx, misc, path, &collection.members);
     let mut collected = collection.members;
     let mut skipped = HashSet::new();
-    let mut sync_only = false;
-    let (set_recovery_volumes, target_version) = if existing {
-        let source = ctx
-            .open(
-                std::path::Path::new(archive_path),
-                password.as_deref(),
-                archive_ops::OpenPurpose::CreateSource,
-            )?
-            .reader;
-        let target_version = source.container_version();
-        crate::edit::require_mutable(target_version)?;
-        let count = if volume_set {
-            let ownership = source.volume_ownership_report();
-            crate::args::exclude_volume_sources(&mut collected, ownership.confirmed_paths())?;
-            ownership.confirmed_recovery_paths().len()
-        } else {
-            0
-        };
-        // -o- skips writing and cleaning an archived name, not retaining
-        // it. With -as there may still be other names to remove.
-        if args.overwrite.as_deref() == Some("never") && !collected.is_empty() {
-            let archived: HashSet<_> = source
+    let existing = path.exists() || rar_rs::discover_volumes(path).len() > 1;
+    let (target, reader) = if existing {
+        let (target, reader) = Target::inspect(path, policy.password.as_deref(), ctx)?;
+        crate::args::exclude_volume_sources(&mut collected, target.inputs())?;
+        if args.overwrite.as_deref() == Some("never") {
+            let archived: HashSet<_> = reader
                 .entries()
                 .map(|entry| entry.metadata().name())
                 .collect();
@@ -416,957 +83,225 @@ pub(crate) fn add_members(
                     true
                 }
             });
-            sync_only = args.sync_archive && !skipped.is_empty() && skipped.len() < archived.len();
         }
-        (count, target_version)
+        (target, Some(reader))
     } else {
-        (0, version)
+        (Target::fresh(path), None)
     };
-    if !sync_only && collected.is_empty() && missing_args.is_empty() && args.stdin_name.is_none() {
-        if !skipped.is_empty() {
-            rar_cli::info!("Updating archive {archive_path}");
-            rar_cli::info!("\nWARNING: No files");
+    let sync_only = args.sync_archive
+        && !skipped.is_empty()
+        && reader
+            .as_ref()
+            .is_some_and(|r| r.entries().any(|e| !skipped.contains(e.name())));
+    if !sync_only
+        && collected.is_empty()
+        && collection.missing_args.is_empty()
+        && args.stdin_name.is_none()
+    {
+        if skipped.is_empty() {
+            info!("No files to add");
         } else {
-            rar_cli::info!("No files to add");
+            info!("Updating archive {archive}");
+            info!("\nWARNING: No files");
         }
-        return Err(crate::error::CliError::silent(crate::error::EXIT_NO_FILES));
+        return Err(CliError::silent(EXIT_NO_FILES));
     }
-    // -ms<list>: files matching one of the listed types (extensions or
-    // wildcard masks, semicolon-separated, repeatable) are stored without
-    // compression (level 0), like WinRAR.
+    filter_members(args, &mut collected)?;
+    let plan = WritePlan {
+        path,
+        target,
+        reader,
+        policy,
+        selection: Selection::Add {
+            mode,
+            sync_keep: args.sync_archive.then_some(skipped),
+            flattened: collection.flattened_dirs,
+        },
+        files: collected,
+    };
+    let result = plan.execute(ctx);
+    if !collection.missing_args.is_empty()
+        && (result.is_ok()
+            || result
+                .as_ref()
+                .is_err_and(|e| e.exit_code() == EXIT_NO_FILES))
+    {
+        // RAR 7.30 records missing plain-path arguments even on partial success.
+        if let Some(log) = misc.log_errors.as_deref() {
+            let lines = collection
+                .missing_args
+                .iter()
+                .map(|arg| format!("Cannot open {arg}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            crate::log::append_error(Some(log), &ctx.protected_log_paths, &lines);
+        }
+    }
+    let Some(summary) = result? else {
+        return Ok(());
+    };
+    if moving {
+        info!("Moved {} file(s) to {archive}", summary.files);
+    } else if !args.volume_sizes.is_empty() {
+        info!(
+            "Created {} volume(s) ({} file(s), level {})",
+            summary.volumes,
+            files.len(),
+            args.level
+        );
+    } else if existing {
+        info!(
+            "Updated {archive} ({} file(s), level {})",
+            files.len(),
+            args.level
+        );
+    } else {
+        info!(
+            "Created {archive} ({} file(s), level {})",
+            files.len(),
+            args.level
+        );
+    }
+    // A partial success still warns and exits 10 (RAR 7.30).
+    if !collection.missing_args.is_empty() {
+        return Err(CliError::silent(EXIT_NO_FILES));
+    }
+    Ok(())
+}
+
+fn archive_name(args: &CreateArgs, moving: bool) -> String {
+    let mut name = args.archive.clone();
+    if let Some(fmt) = &args.auto_name {
+        let (y, mo, d, hour, minute, second) = rar_rs::internal::time::local_civil_now();
+        let stamp = crate::time::format_auto_name(fmt, y, mo, d, hour, minute, second);
+        if name.contains('*') {
+            name = name.replace('*', &stamp);
+        } else {
+            // A dot in a parent directory is not an extension separator.
+            let start = name.rfind(std::path::is_separator).map_or(0, |i| i + 1);
+            let pos = name[start..].rfind('.').map_or(name.len(), |i| start + i);
+            name.insert_str(pos, &stamp);
+        }
+    }
+    if !moving && Path::new(&name).extension().is_none() {
+        name.push_str(".rar");
+    }
+    name
+}
+
+fn name_policy(args: &CreateArgs) -> NamePolicy {
+    NamePolicy {
+        path_prefix: args.path_prefix.clone(),
+        exclude_prefix: args.exclude_prefix.clone(),
+        basename_only: args.basename_only,
+        strip_base: args.strip_base,
+        full_paths: args.full_paths,
+        full_paths_drive: args.full_paths_drive,
+        no_recurse: args.no_recurse,
+        // `-r0` recurses exactly like `-r` for `a` (RAR 7.30).
+        recurse: args.recurse || args.recurse_zero,
+        case: match (args.lowercase, args.uppercase) {
+            (true, false) => Some(CaseKind::Lower),
+            (false, true) => Some(CaseKind::Upper),
+            _ => None,
+        },
+        ..Default::default()
+    }
+}
+
+fn filter_members(args: &CreateArgs, collected: &mut Vec<Collected>) -> CliResult<()> {
     if !args.store_types.is_empty() {
-        let masks: Vec<String> = args
+        let masks: Vec<_> = args
             .store_types
             .iter()
             .flat_map(|l| l.split(';'))
-            .map(|s| s.trim().to_string())
+            .map(str::trim)
             .filter(|s| !s.is_empty())
             .collect();
-        for c in collected.iter_mut() {
-            if !c.is_dir && masks.iter().any(|m| store_type_matches(m, &c.name)) {
-                c.level = 0;
+        for item in collected.iter_mut() {
+            if !item.is_dir && masks.iter().any(|m| store_type_matches(m, &item.name)) {
+                item.level = 0;
             }
         }
     }
-
-    // -sl / -sm: size filters (files only; directories pass).
     if args.size_less.is_some() || args.size_more.is_some() {
-        collected.retain(|c| {
-            if c.is_dir {
+        collected.retain(|item| {
+            if item.is_dir {
                 return true;
             }
-            let size = std::fs::metadata(&c.path).map(|m| m.len()).unwrap_or(0);
-            let less_ok = args.size_less.is_none_or(|s| size < s);
-            let more_ok = args.size_more.is_none_or(|s| size > s);
-            less_ok && more_ok
+            let size = item.path.metadata().map(|m| m.len()).unwrap_or(0);
+            args.size_less.is_none_or(|s| size < s) && args.size_more.is_none_or(|s| size > s)
         });
     }
-    // `-ed` stores no directory records at all; `-ed1` drops only the
-    // directories whose subtree holds no (surviving) file — a directory with
-    // files keeps its record, so its times/attributes survive (WinRAR 7.30).
+    // `-ed` drops every directory record, `-ed1` drops empty subtrees.
     if args.no_empty_dirs {
         collected.retain(|c| !c.is_dir);
     } else if args.no_empty_dirs1 {
-        let files: Vec<std::path::PathBuf> = collected
+        let files: Vec<_> = collected
             .iter()
             .filter(|c| !c.is_dir)
             .map(|c| c.path.clone())
             .collect();
         collected.retain(|c| !c.is_dir || files.iter().any(|file| file.starts_with(&c.path)));
     }
-    // Time filters (-ta / -tb absolute dates, -tn / -to relative periods):
-    // only members whose time falls in the window are added (directories
-    // always pass). `-tn<period>` keeps files with time >= now - period
-    // (exact match included), `-to<period>` keeps time < now - period
-    // (exact match excluded); WinRAR treats an unparsable/empty period as 0
-    // seconds. Multiple -tn/-to switches combine with AND logic.
-    if args.after.is_some()
-        || args.before.is_some()
-        || !args.tn_filters.is_empty()
-        || !args.to_filters.is_empty()
-    {
-        // WinRAR keeps one filter per time kind: a later switch naming the
-        // same kind replaces the earlier one (`-tnm1d -tnmc30d` ends up with
-        // a 30-day mtime bound), while different kinds are kept. Plain
-        // filters must all pass; the `o` filters form one OR group.
-        let mut slots: [Option<(TimeBound, bool)>; 3] = [None, None, None];
-        let mut set = |kinds: &[TimeKind], or: bool, bound: TimeBound| {
-            for kind in kinds {
-                slots[kind.index()] = Some((bound, or));
-            }
+    filter_times(args, collected)
+}
+
+fn filter_times(args: &CreateArgs, collected: &mut Vec<Collected>) -> CliResult<()> {
+    // A later switch naming the same time kind replaces its bound. Plain
+    // filters must all pass; `o` filters form one OR group.
+    let mut slots: [Option<(TimeBound, bool)>; 3] = [None, None, None];
+    let mut set = |kinds: &[TimeKind], or: bool, bound: TimeBound| {
+        for kind in kinds {
+            slots[kind.index()] = Some((bound, or));
+        }
+    };
+    if let Some(spec) = args.after.as_deref() {
+        let (kinds, or, date) = parse_date_filter(spec)?;
+        set(&kinds, or, TimeBound::After(date));
+    }
+    if let Some(spec) = args.before.as_deref() {
+        let (kinds, or, date) = parse_date_filter(spec)?;
+        set(&kinds, or, TimeBound::Before(date));
+    }
+    for spec in &args.tn_filters {
+        let (kinds, or, period) = parse_period_filter(spec)?;
+        set(&kinds, or, TimeBound::Newer(period));
+    }
+    for spec in &args.to_filters {
+        let (kinds, or, period) = parse_period_filter(spec)?;
+        set(&kinds, or, TimeBound::Older(period));
+    }
+    if slots.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    // Whole seconds would drop same-second files for a bare `-to`.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX))
+        .unwrap_or(0);
+    collected.retain(|item| {
+        if item.is_dir {
+            return true;
+        }
+        let Ok(meta) = item.path.metadata() else {
+            return false;
         };
-        if let Some(spec) = args.after.as_deref() {
-            let (kinds, or, date) = parse_date_filter(spec)?;
-            set(&kinds, or, TimeBound::After(date));
-        }
-        if let Some(spec) = args.before.as_deref() {
-            let (kinds, or, date) = parse_date_filter(spec)?;
-            set(&kinds, or, TimeBound::Before(date));
-        }
-        for spec in &args.tn_filters {
-            let (kinds, or, period) = parse_period_filter(spec)?;
-            set(&kinds, or, TimeBound::Newer(period));
-        }
-        for spec in &args.to_filters {
-            let (kinds, or, period) = parse_period_filter(spec)?;
-            set(&kinds, or, TimeBound::Older(period));
-        }
-        // Compare in nanosecond precision (like WinRAR): whole-second
-        // truncation would wrongly drop files created within the same
-        // second as the run, e.g. `-to` with an empty period.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX))
-            .unwrap_or(0);
-        collected.retain(|c| {
-            if c.is_dir {
-                return true;
-            }
-            let meta = match std::fs::metadata(&c.path) {
-                Ok(m) => m,
-                Err(_) => return false,
+        let mut or_seen = false;
+        let mut or_ok = false;
+        for kind in [TimeKind::Modified, TimeKind::Created, TimeKind::Accessed] {
+            let Some((bound, or)) = slots[kind.index()] else {
+                continue;
             };
-            let mut plain_ok = true;
-            let mut or_seen = false;
-            let mut or_ok = false;
-            for (index, slot) in slots.iter().enumerate() {
-                let Some((bound, or)) = slot else { continue };
-                let kind = match index {
-                    0 => TimeKind::Modified,
-                    1 => TimeKind::Created,
-                    _ => TimeKind::Accessed,
-                };
-                let pass = bound_matches(kind, *bound, &meta, now);
-                if *or {
-                    or_seen = true;
-                    or_ok |= pass;
-                } else {
-                    plain_ok &= pass;
-                }
-            }
-            plain_ok && (!or_seen || or_ok)
-        });
-    }
-    // Directory links are leaves for moves, even without -ol. Separate
-    // them before -oh can mistake two links to one directory for hard links.
-    let mut directory_links = Vec::new();
-    if moving && !misc.skip_links {
-        let links = collected
-            .extract_if(.., |item| !item.is_dir && item.path.is_dir())
-            .collect();
-        let (unresolved, links) = crate::links::split_link_redirects(links, true, false, false);
-        if !unresolved.is_empty() {
-            return Err("cannot move an unresolved directory link".into());
-        }
-        directory_links = links;
-    }
-    // -ol / -oh: symbolic links and hard links are stored as redirect
-    // records instead of their data. The data member of a hard-link group
-    // (first occurrence) is archived normally; the rest reference it.
-    // RAR4 has no redirect records, and WinRAR's `-ma4 -oh` likewise stores
-    // the files in full, so `-oh` is a no-op for the legacy pipeline.
-    let (mut collected, mut redirects) = crate::links::split_link_redirects(
-        collected,
-        args.store_links,
-        args.store_hardlinks && target_version.is_rar50_plus(),
-        misc.skip_links,
-    );
-    redirects.append(&mut directory_links);
-    // -oi: identical-file references. The listing modes (-oi3/-oi4) print
-    // the groups and create no archive at all; the dedup modes store the
-    // first file and redirect the rest (RAR4 has no redirect records, and
-    // WinRAR's `-ma4 -oi` likewise stores the files in full).
-    let identical = crate::links::parse_identical(misc.identical.as_deref())?;
-    if let Some(spec) = identical.as_ref() {
-        if matches!(
-            spec.mode,
-            crate::links::IdenticalMode::List | crate::links::IdenticalMode::ListBare
-        ) {
-            crate::links::print_identical_groups(&collected, spec);
-            return Ok(());
-        }
-        if target_version.is_rar50_plus() {
-            let (kept, mut copies) = crate::links::apply_identical_redirects(collected, spec);
-            collected = kept;
-            redirects.append(&mut copies);
-        }
-    }
-    // WinRAR aborts with "WARNING: No files" (exit code 10) and leaves the
-    // archive untouched when every candidate was filtered out; since the
-    // writer opens lazily, nothing has been created at this point. The
-    // `Cannot open` warnings still reach `-ilog` (official 7.30 writes them).
-    if !sync_only && collected.is_empty() && args.stdin_name.is_none() && redirects.is_empty() {
-        log_missing_args(misc, &missing_args);
-        info!("WARNING: No files");
-        process::exit(10);
-    }
-    // The writer only knows the .rar path. Refuse an occupied SFX name
-    // (including a dangling link) before committing any single-file archive.
-    // For split output the first part's padding depends on the final count;
-    // the exclusive install below checks the actual name in either case.
-    if !existing && args.sfx_module.is_some() && args.volume_sizes.is_empty() {
-        let exe = std::path::Path::new(archive_path).with_extension(crate::sfx::sfx_extension());
-        match exe.symlink_metadata() {
-            Ok(_) => return Err(CliError::bad_archive(&exe)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(CliError::from(error).context("sfx")),
-        }
-    }
-    // WinRAR sizes the main header's locator offset fields from an estimate of
-    // the input size. Measured against 6.23: a 600-byte input still gets
-    // 4-byte fields when it compresses to 103 bytes, a 100 000-byte input gets
-    // 5 when it compresses to 161, and a 200 000-byte input split into 20 KiB
-    // volumes still gets 5 — so the volume size plays no part and the input
-    // total is the whole rule. Compression only shrinks the archive, which
-    // makes the input total a safe upper bound for the fields.
-    let input_total: u64 = collected
-        .iter()
-        .filter(|c| !c.is_dir)
-        .filter_map(|c| std::fs::metadata(&c.path).ok())
-        .map(|m| m.len())
-        .sum();
-    // `estimated_size` must be positive, but a directory-only or empty input
-    // (0 bytes) still picks WinRAR's smallest locator width, so clamp to 1.
-    let opts = if version.is_rar50_plus() {
-        opts.estimated_size(input_total.max(1))
-    } else {
-        opts
-    };
-    // -log: capture the member names before the candidate list is reordered
-    // for writing.
-    let logs = crate::log::specs_from(misc)?;
-    let log_files: Vec<String> = if logs.is_empty() {
-        Vec::new()
-    } else {
-        collected
-            .iter()
-            .map(|c| c.name.clone())
-            .chain(redirects.iter().map(|redirect| redirect.name.clone()))
-            .chain(args.stdin_name.iter().cloned())
-            .collect()
-    };
-    if !existing
-        && args.sfx_module.is_some()
-        && args.old_numbering
-        && target_version.is_rar15_to40()
-        && !args.volume_sizes.is_empty()
-    {
-        return Err("SFX volume sets require part-number naming; remove -vn".into());
-    }
-    if volume_set && args.sfx_module.is_some() {
-        return Err("cannot change the SFX module of an existing volume set".into());
-    }
-    let created: Option<rar_rs::ArchiveWriter> = if existing {
-        None
-    } else {
-        Some(
-            ctx.create_with_prefix(
-                archive_path,
-                with_cli_writer_progress(opts.clone(), misc.pause_volumes),
-                args.sfx_module
-                    .as_deref()
-                    .map(crate::sfx::module_prefix)
-                    .transpose()?,
-            )?,
-        )
-    };
-    // Directory entries always come after the files, like WinRAR, deepest
-    // first (see `sort_directories_deepest_first`).
-    let (file_entries, dir_entries): (Vec<_>, Vec<_>) =
-        collected.into_iter().partition(|c| !c.is_dir);
-    let mut collected: Vec<_> = file_entries;
-    // `-se` (reset the solid chain on a file-extension change) is handled
-    // per-member inside the writer via `reset_solid_chain_on_extension_change`, so
-    // WinRAR's input order is preserved (we do NOT reorder by extension here
-    // — WinRAR keeps order and resets only when the extension changes).
-    // rarfiles.lst: user-defined add order for solid archives (mask list
-    // with optional `$default`); matched files are grouped by the
-    // highest-priority mask, where a mask whose matches are a subset of
-    // another mask's wins regardless of position (WinRAR semantics).
-    // Without a list, WinRAR groups the members by extension and sorts each
-    // group by name (`sort_solid_by_extension`). Both are skipped for stored
-    // archives (`-m0`), which WinRAR leaves in collection order, and for
-    // `-ds`.
-    let sorted_solid = crate::args::solid_enabled(
-        args.solid,
-        args.no_solid,
-        args.solid_params.is_some(),
-        &misc.solid_reset,
-    ) && !args.no_sort
-        && args.level > 0;
-    if sorted_solid {
-        let masks = input::read_rarfiles_lst();
-        if masks.is_empty() {
-            crate::list::sort_solid_by_extension(&mut collected);
-        } else {
-            apply_rarfiles_order(&mut collected, &masks);
-        }
-    }
-    // Directory entries follow the same group order when it applies, then
-    // go deepest first.
-    let mut dir_entries = dir_entries;
-    if sorted_solid {
-        crate::list::sort_solid_by_extension(&mut dir_entries);
-    }
-    crate::list::sort_directories_deepest_first(&mut dir_entries);
-    collected.extend(dir_entries);
-    // -tsp: snapshot source access times before reading the files.
-    #[cfg(unix)]
-    let ts_preserve_atimes: Vec<(std::path::PathBuf, std::time::SystemTime)> =
-        if misc.ts_preserve || ts.preserve_atime {
-            collected
-                .iter()
-                .filter(|c| !c.is_dir)
-                .filter_map(|c| {
-                    let m = std::fs::metadata(&c.path).ok()?;
-                    Some((c.path.clone(), m.accessed().ok()?))
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-    #[cfg(not(unix))]
-    let ts_preserve_atimes: Vec<(std::path::PathBuf, std::time::SystemTime)> = Vec::new();
-    let mut write_entries: Vec<rar_rs::WriteEntry<'_>> = Vec::with_capacity(collected.len());
-    for c in &collected {
-        let options = rar_rs::EntryWriteOptions::new().compression_level(
-            rar_rs::CompressionLevel::try_from(c.level)
-                .map_err(|e| CliError::from(e).context("level"))?,
-        );
-        if c.is_dir {
-            write_entries.push(rar_rs::WriteEntry::Directory {
-                path: &c.path,
-                name: Some(&c.name),
-            });
-        } else {
-            write_entries.push(rar_rs::WriteEntry::Path {
-                path: &c.path,
-                name: Some(&c.name),
-                options,
-            });
-        }
-    }
-    // The member write sequence is shared by the fresh-create and the
-    // transactional replace paths.
-    let write_members = |mut writer: rar_rs::ArchiveWriter,
-                         written: &HashSet<usize>|
-     -> CliResult<rar_rs::WriteReport> {
-        // WinRAR prints the operation line before the members, then one
-        // padded line per member. The batch indices the writer reports are
-        // exactly the positions of `write_entries`, followed by the
-        // redirects and the `-si` member.
-        let operation = format!(
-            "{} archive {}",
-            if existing { "Updating" } else { "Creating" },
-            archive_path
-        );
-        // WinRAR labels the member lines with the operation verb: an append
-        // says `Updating` there too, not `Adding`.
-        crate::progress::begin(if existing { "Updating" } else { "Adding" }, &operation);
-        let guard = crate::progress::FinishGuard::new("Done");
-        let mut members: Vec<(usize, String)> = collected
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| (index, entry.name.clone()))
-            .collect();
-        for redirect in &redirects {
-            members.push((members.len(), redirect.name.clone()));
-        }
-        let stdin_member = args.stdin_name.as_ref().map(|name| {
-            if name.is_empty() {
-                "stdin".to_string()
-            } else {
-                name.replace('\\', "/")
-            }
-        });
-        if let Some(name) = &stdin_member {
-            members.push((members.len(), name.clone()));
-        }
-        crate::progress::set_members(members);
-        // RAR 1.3/1.4 and RAR 1.5/2.x keep the comment inside the main
-        // header, which is written before the first member: `-z` has to be
-        // queued here. RAR 3.0+ (and RAR5) attach it after creation through
-        // the editor below.
-        if (version.is_rar13() || version.embeds_archive_comment())
-            && let Some(comment_file) = &misc.comment_file
-        {
-            // A bare `-z` (empty value) reads the comment from stdin,
-            // like WinRAR.
-            let data = if comment_file.is_empty() {
-                use std::io::Read;
-                let mut data = Vec::new();
-                std::io::stdin()
-                    .read_to_end(&mut data)
-                    .map_err(|e| CliError::from(e).context("stdin"))?;
-                data
-            } else {
-                crate::comment::read_comment_file(comment_file)?
-            };
-            let data = crate::charset::comment_input(data);
-            writer
-                .set_archive_comment(data)
-                .map_err(|e| CliError::from(e).context("comment"))?;
-        }
-        let pending: Vec<_> = write_entries
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !written.contains(i))
-            .map(|(_, entry)| *entry)
-            .collect();
-        writer
-            .add_batch(&pending)
-            .map_err(|e| CliError::from(e).context("add"))?;
-        // Link redirects are recorded after their data members (the
-        // reference target name is what matters, not the order).
-        for redirect in &redirects {
-            writer
-                .add_redirect(
-                    rar_rs::RedirectMember::new(&redirect.name, redirect.kind, &redirect.target)
-                        .with_size(redirect.size)
-                        .with_mtime(
-                            redirect.mtime,
-                            (redirect.mtime_ns != 0).then_some(redirect.mtime_ns),
-                        ),
-                )
-                .map_err(|e| CliError::from(e).context(format!("link {}", redirect.name)))?;
-        }
-        // -si<name>: one member read from stdin. A bare `-si` names it
-        // `stdin`, like WinRAR.
-        if let Some(name) = &args.stdin_name {
-            use std::io::Read;
-            let mut data = Vec::new();
-            std::io::stdin()
-                .read_to_end(&mut data)
-                .map_err(|e| CliError::from(e).context("stdin"))?;
-            let name = if name.is_empty() {
-                "stdin".to_string()
-            } else {
-                name.replace('\\', "/")
-            };
-            let stdin_options = rar_rs::EntryWriteOptions::new().compression_level(
-                rar_rs::CompressionLevel::try_from(args.level)
-                    .map_err(|e| CliError::from(e).context("level"))?,
-            );
-            writer
-                .add_bytes_with(&name, &data, stdin_options)
-                .map_err(|e| CliError::from(e).context("add stdin"))?;
-        }
-        let report = writer
-            .finish()
-            .map_err(|e| CliError::from(e).context("close"))?;
-        guard.disarm();
-        crate::progress::finish("Done", true);
-        if misc.clear_attr {
-            for item in collected.iter().filter(|item| !item.is_dir) {
-                crate::attrs::clear_archive_bit(&item.path);
+            let pass = bound_matches(kind, bound, &meta, now);
+            if or {
+                or_seen = true;
+                or_ok |= pass;
+            } else if !pass {
+                return false;
             }
         }
-        Ok(report)
-    };
-    // WinRAR `rar a` semantics on an existing archive: members with the
-    // same name as an incoming file are replaced — deleted first through
-    // the editor role, then re-added through the typed append; every other
-    // member is preserved verbatim. Delete and append share one staged copy
-    // of the archive and the original is replaced only when both succeed
-    // (the update path's transaction), so a failed append never loses the
-    // old member.
-    let (write_report, mut outputs) = if existing {
-        let incoming: Vec<String> = collected
-            .iter()
-            .map(|c| c.name.clone())
-            .chain(redirects.iter().map(|redirect| redirect.name.clone()))
-            .chain(args.stdin_name.iter().map(|n| {
-                if n.is_empty() {
-                    "stdin".to_string()
-                } else {
-                    n.replace('\\', "/")
-                }
-            }))
-            .collect();
-        let sync_keep = args.sync_archive.then(|| {
-            incoming
-                .iter()
-                .chain(&skipped)
-                .cloned()
-                .collect::<HashSet<_>>()
-        });
-        // `-ver` keeps the replaced member as an old version; the sort keeps
-        // the per-name version walk deterministic.
-        let mut incoming_names = incoming.clone();
-        incoming_names.sort();
-        incoming_names.dedup();
-        let version_spec = misc.version_control.clone();
-        let apply = |staged_path: &std::path::Path| {
-            // Capture the set's shape and the archive-level metadata before
-            // the delete. Replacing the last remaining member erases the
-            // staged archive, so the recreate below has to put back the
-            // volume size, format, solid flag, header encryption, comment and
-            // recovery record the original carried.
-            let staged_volumes = rar_rs::discover_volumes(staged_path);
-            // Capture every part's length so a scheduled set (`-v100k -v200k`)
-            // is rebuilt with the same per-volume sizes; the last length also
-            // covers any parts added later.
-            let set_volume_sizes: Vec<u64> = if staged_volumes.len() > 1 {
-                let mut lengths: Vec<u64> = staged_volumes
-                    .iter()
-                    .filter_map(|volume| std::fs::metadata(volume).ok())
-                    .map(|metadata| metadata.len())
-                    .collect();
-                // The final part was not filled to its limit, so its length
-                // is not the limit the set was built with; give it slack so
-                // the replayed data and the end block still fit.
-                if let Some(last) = lengths.last_mut() {
-                    *last = last.saturating_add(1 << 20);
-                }
-                lengths
-            } else {
-                Vec::new()
-            };
-            let (
-                original_version,
-                original_solid,
-                headers_encrypted,
-                archive_comment,
-                recovery,
-                old_numbering,
-            ) = {
-                let opened = ctx
-                    .open(
-                        staged_path,
-                        password.as_deref(),
-                        archive_ops::OpenPurpose::CreateSource,
-                    )
-                    .map_err(|e| {
-                        if e.is_archive_failure() {
-                            CliError::bad_archive(std::path::Path::new(archive_path))
-                        } else {
-                            e.context("replace")
-                        }
-                    })?;
-                let mut source = opened.reader;
-                // Appending to a damaged archive would rewrite members whose
-                // headers could not be verified: official prints the damage
-                // report, tells the user to run Repair and aborts (exit 3).
-                archive_ops::refuse_damaged(&source)?;
-                let version = Some(source.container_version());
-                let solid = source.is_solid();
-                let headers = source.headers_encrypted();
-                let comment = source
-                    .comment()
-                    .map_err(|e| CliError::from(e).context("replace"))?;
-                let recovery = source
-                    .recovery_record()
-                    .map_err(|e| CliError::from(e).context("replace"))?;
-                let old_numbering = staged_volumes.len() > 1 && !source.is_new_numbering();
-                (version, solid, headers, comment, recovery, old_numbering)
-            };
-            let prefix = crate::sfx::existing_prefix(staged_path)?;
-            if prefix.is_some() && !set_volume_sizes.is_empty() {
-                return Err("cannot append to a multi-volume SFX archive".into());
-            }
-            let mut editor = open_editor(staged_path, password.as_deref(), ctx)?;
-            let outcome = if let Some(spec) = &version_spec {
-                let edits = crate::edit::version_edits(&editor, &incoming_names, spec)
-                    .map_err(|e| CliError::from(e).context("replace"))?;
-                crate::edit::apply_version_edits(&mut editor, edits)
-                    .map_err(|e| e.context("replace"))?;
-                crate::slots::sync_versions(&mut editor, sync_keep.as_ref())?
-            } else {
-                crate::slots::apply_add(
-                    &mut editor,
-                    &collected,
-                    &incoming,
-                    sync_keep.as_ref(),
-                    ts.precision_seconds,
-                )?
-            };
-            // The editor follows a repack from part01 to part1. A missing
-            // original path alone is never evidence that the set was erased.
-            let (report, recreated) = if !outcome.erased {
-                let mut append_opts = rar_rs::AppendOptions::new();
-                if let Some(pw) = &password {
-                    append_opts = append_opts.password(pw.clone());
-                }
-                if let Some(size) = dictionary {
-                    append_opts = append_opts.dictionary_size(size);
-                }
-                append_opts = append_opts
-                    .save_archive_origin(misc.saves_archive_metadata())
-                    .save_ctime(ts.save_ctime)
-                    .save_atime(ts.save_atime)
-                    .save_mtime(ts.save_mtime)
-                    .save_owner(misc.owner)
-                    .save_streams(misc.save_streams)
-                    .ignore_attributes(misc.ignore_attr)
-                    .blake2(args.blake2)
-                    .filters(match args.mc_params.as_deref() {
-                        Some(spec) => crate::args::parse_mc_params(spec),
-                        None => Default::default(),
-                    })
-                    .time_precision(if ts.precision_seconds {
-                        rar_rs::TimePrecision::Seconds
-                    } else {
-                        rar_rs::TimePrecision::Nanoseconds
-                    });
-                let writer = ctx
-                    .append_writer(
-                        editor.path(),
-                        with_cli_append_progress(append_opts, misc.pause_volumes),
-                    )
-                    .map_err(|e| CliError::from(e).context("open"))?;
-                (write_members(writer, &outcome.written)?, false)
-            } else {
-                // Rebuild with the shape and metadata captured above; plain
-                // `rar a` never changes an existing archive's format, volume
-                // size, solid flag or encryption.
-                let mut recreate = match original_version {
-                    // The legacy writer rejects RAR5-only knobs (quick-open,
-                    // dictionaries, Blake2) that `opts` carries when the CLI
-                    // defaulted to a RAR5 format, so build a minimal option
-                    // set from what actually applies.
-                    Some(version) if version.is_rar13_to40() => {
-                        let mut minimal = rar_rs::WriterOptions::new().compression(version);
-                        if let Some(pw) = &password {
-                            minimal = minimal.password(pw.clone());
-                        }
-                        minimal
-                    }
-                    Some(version) => opts.clone().compression(version),
-                    None => opts.clone(),
-                };
-                if !set_volume_sizes.is_empty() {
-                    recreate = recreate.volume_sizes(set_volume_sizes.clone());
-                }
-                if old_numbering && original_version.is_some_and(|version| version.is_rar15_to40())
-                {
-                    recreate = recreate.old_numbering(true);
-                }
-                if original_solid && solid_mode == rar_rs::SolidMode::Disabled {
-                    recreate = recreate.solid_mode(rar_rs::SolidMode::Continuous);
-                }
-                if headers_encrypted {
-                    recreate = recreate
-                        .encrypt_headers(true)
-                        // Quick-open records live outside the encrypted
-                        // header and cannot accompany it.
-                        .quick_open(false)
-                        .quick_open_automatic(false);
-                }
-                // Same for `-rv`: the commit retires the old `.rev` files,
-                // so a rebuild that lost them would silently drop the set's
-                // ability to replace a lost volume. An explicit `-rv` wins.
-                if args.recovery_volumes.is_none() && set_recovery_volumes > 0 {
-                    recreate = recreate.recovery_volume_count(
-                        u32::try_from(set_recovery_volumes).unwrap_or(u32::MAX),
-                    );
-                }
-                // An explicit `-rr` on the command line wins over the record
-                // the erased archive carried.
-                if args.recovery_percent.is_none() && args.recovery_sectors.is_none() {
-                    match recovery {
-                        Some(rar_rs::RecoveryRecord::Percent(percent)) => {
-                            recreate = recreate.recovery_percent(percent);
-                        }
-                        Some(rar_rs::RecoveryRecord::Sectors(sectors)) => {
-                            recreate = recreate.recovery_sectors(sectors);
-                        }
-                        None => {}
-                    }
-                }
-                let writer = ctx.create_with_prefix(
-                    staged_path,
-                    with_cli_writer_progress(recreate, misc.pause_volumes),
-                    prefix,
-                )?;
-                (write_members(writer, &outcome.written)?, true)
-            };
-            outcome
-                .order
-                .restore(report.primary_path(), password.as_deref())?;
-            if recreated && let Some(comment) = archive_comment {
-                let mut editor = open_editor(report.primary_path(), password.as_deref(), ctx)?;
-                editor
-                    .apply(rar_rs::EditPlan::new().set_comment(comment))
-                    .map_err(|e| CliError::from(e).context("replace"))?;
-            }
-            Ok(report)
-        };
-        if volume_set {
-            crate::transaction::update_volume_set_transactionally_with(
-                std::path::Path::new(archive_path),
-                password.as_deref(),
-                apply,
-            )?
-        } else {
-            let report = crate::transaction::update_archive_transactionally_with(
-                std::path::Path::new(archive_path),
-                apply,
-            )?;
-            (report, vec![std::path::PathBuf::from(archive_path)])
-        }
-    } else {
-        let report = write_members(created.expect("new archive opened above"), &HashSet::new())?;
-        let mut paths = report.volume_paths().to_vec();
-        // WriteReport lists data only. Include confirmed parity outputs in
-        // protection without listing them as data volumes in -logA.
-        if args.recovery_volumes.is_some()
-            && (!logs.is_empty() || args.delete_after || args.recycle_bin)
-        {
-            let reader = ctx
-                .open(
-                    report.primary_path(),
-                    password.as_deref(),
-                    archive_ops::OpenPurpose::Read,
-                )?
-                .reader;
-            paths.extend_from_slice(reader.volume_ownership_report().confirmed_recovery_paths());
-        }
-        (report, paths)
-    };
-    // WinRAR rewrites the main header on an append, so an `-ams` record is
-    // refreshed (and one without `-ams` disappears). The rewrite must run on
-    // the committed archive, not the staged copy the transaction replaced.
-    if existing {
-        crate::edit::refresh_archive_metadata(
-            &outputs[0].to_string_lossy(),
-            password.as_deref(),
-            misc.saves_archive_metadata(),
-            ctx,
-        )?;
-    }
-    let was_existing = existing;
-    let data_count = write_report.count();
-    if data_count > outputs.len() {
-        return Err("missing committed data volumes".into());
-    }
-    // Fresh archives already contain the module, covered by any recovery rows.
-    // A created SFX archive is named like WinRAR names it: the first volume
-    // takes the platform's executable extension (`{base}.exe`/`.part1.exe` on
-    // Windows, `{base}.sfx`/`.part1.sfx` elsewhere), while the remaining
-    // volumes keep their `.partN.rar` names.
-    if let Some(module) = &args.sfx_module {
-        let target = &outputs[0];
-        if was_existing {
-            crate::sfx::prepend_module_in_place(target, Some(module.as_str()))?;
-        } else {
-            // Keep the writer's actual numbering, including a single
-            // header-encrypted volume that could not be demoted.
-            let first = target;
-            let exe = first.with_extension(crate::sfx::sfx_extension());
-            if exe != *first {
-                std::fs::hard_link(first, &exe)
-                    .and_then(|()| std::fs::remove_file(first))
-                    .map_err(|error| CliError::from(error).context("sfx"))?;
-            }
-            outputs[0] = exe;
-        }
-    }
-    let report_volumes = &outputs[..data_count];
-    crate::log::write_protected_logs(&logs, report_volumes, &log_files, &outputs)?;
-    // -tsp: restore the source files' access times that were recorded
-    // before archiving (reading the files may have refreshed them).
-    if misc.ts_preserve || ts.preserve_atime {
-        #[cfg(unix)]
-        for (path, atime) in &ts_preserve_atimes {
-            warn_on_time_error(
-                "restore the access time of",
-                path,
-                std::fs::File::options()
-                    .write(true)
-                    .open(path)
-                    .and_then(|f| f.set_times(std::fs::FileTimes::new().set_accessed(*atime))),
-            );
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = misc;
-            let _ = &ts_preserve_atimes;
-        }
-    }
-    // -tk: restore the archive's original modification time.
-    if let Some(t) = orig_mtime {
-        let path = std::path::Path::new(archive_path);
-        warn_on_time_error(
-            "restore the archive time of",
-            path,
-            std::fs::File::options()
-                .write(true)
-                .open(path)
-                .and_then(|f| f.set_times(std::fs::FileTimes::new().set_modified(t))),
-        );
-    }
-    // -tl: set the archive's modification time to the newest member.
-    if args.latest_time && !collected.is_empty() {
-        let latest = collected
-            .iter()
-            .filter(|c| !c.is_dir)
-            .filter_map(|c| std::fs::metadata(&c.path).ok()?.modified().ok())
-            .max();
-        if let Some(t) = latest {
-            let path = report_volumes
-                .first()
-                .map(std::path::PathBuf::as_path)
-                .unwrap_or_else(|| std::path::Path::new(archive_path));
-            warn_on_time_error(
-                "set the archive time of",
-                path,
-                std::fs::File::options()
-                    .write(true)
-                    .open(path)
-                    .and_then(|f| f.set_times(std::fs::FileTimes::new().set_modified(t))),
-            );
-        }
-    }
-    // -tk<date>: assign the requested archive modification time.
-    if let Some(t) = tk_date {
-        let path = report_volumes
-            .first()
-            .map(std::path::PathBuf::as_path)
-            .unwrap_or_else(|| std::path::Path::new(archive_path));
-        warn_on_time_error(
-            "set the archive time of",
-            path,
-            time::set_file_mtime(path, t),
-        );
-    }
-    // -t: test the archive right after creating it without materializing
-    // member contents or extracting to a temporary directory. Runs before
-    // -df so a failed post-test never destroys the source files.
-    if args.test_after {
-        let test_path = report_volumes
-            .first()
-            .cloned()
-            .unwrap_or_else(|| std::path::PathBuf::from(archive_path));
-        let opened = ctx
-            .open(
-                &test_path,
-                password.as_deref(),
-                archive_ops::OpenPurpose::Read,
-            )
-            .map_err(|e| e.context("open"))?;
-        let mut ar = opened.reader;
-        let report: rar_rs::VerificationReport = ar
-            .verify_with(archive_ops::verify_options(None, None))
-            .map_err(|e| error::CliError::from(e).context("test failed"))?;
-        if report.failed() != 0 {
-            return Err(format!("test failed: {} member(s) failed", report.failed()).into());
-        }
-    }
-    if moving {
-        info!(
-            "Moved {} file(s) to {archive_path}",
-            collected.len() + redirects.len()
-        );
-    } else if !args.volume_sizes.is_empty() {
-        info!(
-            "Created {} volume(s) ({} file(s), level {})",
-            data_count,
-            files.len(),
-            args.level
-        );
-    } else if was_existing {
-        info!(
-            "Updated {archive_path} ({} file(s), level {})",
-            files.len(),
-            args.level
-        );
-    } else {
-        info!(
-            "Created {archive_path} ({} file(s), level {})",
-            files.len(),
-            args.level
-        );
-    }
-    // A created SFX archive is the renamed first volume (`{base}.exe` /
-    // `.part1.exe`), so the comment and lock steps must target the final path,
-    // not the pre-rename `.rar` that no longer exists.
-    let final_first: String = report_volumes
-        .first()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|| archive_path.clone());
-    // -z<file>: attach an archive comment through the editor role (the RAR
-    // 1.3/1.4 and RAR 1.5/2.x comments were already queued before the first
-    // member above).
-    // The resolved password includes a `-hp<password>` value, unlike the raw
-    // `args.password` (an `-hp`-encrypted archive needs it here).
-    if !version.is_rar13() && !version.embeds_archive_comment() && misc.comment_file.is_some() {
-        crate::comment::cmd_comment_set(
-            &crate::args::CommentArgs {
-                password: crate::password::PasswordArgs {
-                    password: password.clone(),
-                },
-                archive: final_first.clone(),
-            },
-            misc,
-            ctx,
-        )?;
-    }
-    // -k: lock the archive after a successful create.
-    if misc.lock {
-        crate::recovery::cmd_lock(
-            &crate::args::ArchiveArgs {
-                password: crate::password::PasswordArgs {
-                    password: password.clone(),
-                },
-                archive: final_first,
-            },
-            ctx,
-        )?;
-    }
-    // `-dr` implies deletion even without `-df`. Wait for synchronization
-    // and the other archive edits to succeed before removing any sources.
-    if args.delete_after || args.recycle_bin {
-        if mode == AddMode::MoveFiles {
-            collected.retain(|item| !item.is_dir);
-        }
-        crate::cleanup::delete_sources(
-            &collected,
-            redirects.into_iter().map(|redirect| redirect.source_path),
-            if mode == AddMode::Move {
-                collection.flattened_dirs
-            } else {
-                Vec::new()
-            },
-            args.recycle_bin,
-            &outputs,
-        )?;
-    }
-    // A plain-path argument that named nothing still exits 10 after the
-    // archive is written: official `a f1.txt nosuch` stores `f1.txt`, warns
-    // `Cannot open nosuch` (also into `-ilog`) and exits 10 (measured
-    // against 7.30).
-    if !missing_args.is_empty() {
-        log_missing_args(misc, &missing_args);
-        process::exit(10);
-    }
+        !or_seen || or_ok
+    });
     Ok(())
-}
-
-/// Append one `Cannot open <name>` line per missing plain-path argument to
-/// the `-ilog` file (official 7.30 records them there; best-effort).
-fn log_missing_args(misc: &parse::MiscSwitches, missing_args: &[String]) {
-    let Some(log) = &misc.log_errors else {
-        return;
-    };
-    let _ = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log)
-        .and_then(|mut f| {
-            use std::io::Write;
-            let lines: String = missing_args
-                .iter()
-                .map(|arg| format!("Cannot open {arg}\n"))
-                .collect();
-            f.write_all(lines.as_bytes())
-        });
-}
-
-/// Report a failed best-effort time restoration without failing the create:
-/// `-tsp`/`-tk`/`-tl` only move metadata, but a silent failure hid a
-/// filesystem that refused it.
-fn warn_on_time_error(what: &str, path: &std::path::Path, result: std::io::Result<()>) {
-    if let Err(error) = result {
-        eprintln!("rar: cannot {what} {}: {error}", path.display());
-    }
 }

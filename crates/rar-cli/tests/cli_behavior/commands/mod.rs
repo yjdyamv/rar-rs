@@ -4,6 +4,7 @@ mod create;
 mod edit;
 mod extract;
 mod integrity;
+mod publication;
 mod recovery;
 mod sfx;
 mod update;

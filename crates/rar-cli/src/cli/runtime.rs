@@ -13,6 +13,9 @@ use crate::cli::archive_ops::{ArchiveDiagnostics, OpenPurpose, OpenRequest, Open
 
 pub struct CliContext {
     pub diagnostics: ArchiveDiagnostics,
+    /// Inputs and targets that must still be protected if the top-level
+    /// error handler opens `-ilog` after the write plan has unwound.
+    pub protected_log_paths: Vec<std::path::PathBuf>,
     /// Shared cooperative-cancellation token used by `-limt`, Ctrl-C and
     /// operations that support cancellation.
     cancel: CancelToken,
@@ -42,6 +45,7 @@ impl CliContext {
         }
         Self {
             diagnostics: ArchiveDiagnostics::default(),
+            protected_log_paths: Vec::new(),
             cancel,
             timed_out,
             interrupted,

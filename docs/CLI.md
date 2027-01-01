@@ -538,6 +538,21 @@ opts into the CLI behavior.
 
 ### Behavior notes
 
+**Publication and source deletion.** `a`, `m`, `mf`, `u` and `f` work in a
+private directory beside the destination. Allow space for a copy of the
+existing set and the rewrite. Comment edits, `-k`, `-t` and archive timestamp
+changes run before publication. A failure at those steps leaves the original
+set untouched and does not delete inputs. If a comment changes the split
+points, the final data and recovery volumes are installed together under the
+new numbering. Concurrent readers can still see intermediate renames.
+
+`-log` runs after publication, before source cleanup. A log failure leaves the
+published archive in place and skips cleanup. Log files cannot alias the
+collected inputs or installed volumes. `-ilog` is best effort and skips a
+conflicting path. Source deletion itself is not transactional: a later delete
+error does not restore earlier deletions. A missing argument can still yield
+partial success (exit 10) for other files.
+
 **Accepted as no-ops** (Windows-only or interactive in WinRAR, like WinRAR's own
 parser): `-dh`, `-ieml`, `-ioff`, `-isnd`, `-mlp`. `-os` is a no-op off Windows.
 **Rejected with an error** rather than silently ignored, because they would

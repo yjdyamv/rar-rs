@@ -8,7 +8,14 @@ use rar_rs::{ArchiveEditor, EditOptions, EditPlan, EntryId};
 use crate::error::{CliError, CliResult};
 use crate::name_policy::Collected;
 
-pub(crate) fn replace_file(
+/// Selection against a reader carries an occurrence, never a reader-scoped ID.
+pub(crate) struct Replacement {
+    pub path: std::path::PathBuf,
+    pub name: String,
+    pub occurrence: usize,
+}
+
+fn replace_file(
     plan: EditPlan,
     id: EntryId,
     item: &Collected,
@@ -89,7 +96,7 @@ impl LegacyOrder {
 }
 
 #[derive(Default)]
-pub(crate) struct AddOutcome {
+pub(crate) struct EditOutcome {
     pub erased: bool,
     pub written: HashSet<usize>,
     pub order: LegacyOrder,
@@ -97,12 +104,12 @@ pub(crate) struct AddOutcome {
 
 /// Version edits already moved the current members into history. Only
 /// prune unrelated names; never match the incoming files a second time.
-pub(crate) fn sync_versions(
+fn sync_versions(
     editor: &mut ArchiveEditor,
     sync_keep: Option<&HashSet<String>>,
-) -> CliResult<AddOutcome> {
+) -> CliResult<EditOutcome> {
     let Some(keep) = sync_keep else {
-        return Ok(AddOutcome::default());
+        return Ok(EditOutcome::default());
     };
     let legacy = !editor.is_rar50_plus();
     let mut plan = EditPlan::new();
@@ -116,7 +123,7 @@ pub(crate) fn sync_versions(
             plan = plan.delete(entry.id());
         }
     }
-    let mut outcome = AddOutcome::default();
+    let mut outcome = EditOutcome::default();
     if !plan.is_empty() {
         editor.apply(plan)?;
         outcome.erased = editor.entries().len() == 0;
@@ -124,15 +131,75 @@ pub(crate) fn sync_versions(
     Ok(outcome)
 }
 
+/// Resolve matches after sort and redirect conversion. `a` consumes the next
+/// slot; `u/f` may have skipped older occurrences or added a new duplicate.
+/// In both cases the returned indices refer to the final write order.
+fn matches(
+    queues: &mut HashMap<&str, VecDeque<EntryId>>,
+    incoming: &[String],
+    refresh: Option<&[Replacement]>,
+    sources: impl Iterator<Item = (std::path::PathBuf, String)>,
+) -> CliResult<Vec<(usize, EntryId)>> {
+    if let Some(replacements) = refresh {
+        let mut positions = HashMap::<_, VecDeque<_>>::new();
+        for (i, key) in sources.enumerate() {
+            positions.entry(key).or_default().push_back(i);
+        }
+        return replacements
+            .iter()
+            .map(|replacement| {
+                let id = queues
+                    .get(replacement.name.as_str())
+                    .and_then(|slots| slots.get(replacement.occurrence))
+                    .ok_or_else(|| rar_rs::RarError::member_not_found(replacement.name.clone()))?;
+                let key = (replacement.path.clone(), replacement.name.clone());
+                let i = positions
+                    .get_mut(&key)
+                    .and_then(VecDeque::pop_front)
+                    .ok_or("replacement source was filtered out")?;
+                Ok((i, *id))
+            })
+            .collect();
+    }
+    Ok(incoming
+        .iter()
+        .enumerate()
+        .filter_map(|(i, name)| {
+            queues
+                .get_mut(name.as_str())
+                .and_then(VecDeque::pop_front)
+                .map(|id| (i, id))
+        })
+        .collect())
+}
+
 /// Keep duplicate and referenced targets in their slots. Ordinary additions
 /// still use the streaming batch writer with the chosen compression policy.
-pub(crate) fn apply_add(
+pub(crate) fn apply(
     editor: &mut ArchiveEditor,
-    files: &[Collected],
-    incoming: &[String],
-    sync_keep: Option<&HashSet<String>>,
+    members: &crate::write::Members,
+    selection: &crate::write::Selection,
+    version_spec: Option<&str>,
     seconds: bool,
-) -> CliResult<AddOutcome> {
+    split: bool,
+) -> CliResult<EditOutcome> {
+    let files = &members.files;
+    let incoming: Vec<_> = members.names().cloned().collect();
+    let (sync_keep, refresh) = match selection {
+        crate::write::Selection::Add { sync_keep, .. } => (sync_keep.as_ref(), None),
+        crate::write::Selection::Refresh(replacements) => (None, Some(replacements.as_slice())),
+    };
+    if let Some(spec) = version_spec {
+        let mut names = match refresh {
+            Some(items) => items.iter().map(|r| r.name.clone()).collect(),
+            None => incoming,
+        };
+        names.sort();
+        names.dedup();
+        let edits = crate::edit::version_edits(editor, &names, spec)?;
+        crate::edit::apply_version_edits(editor, edits)?;
+        return sync_versions(editor, sync_keep);
+    }
     let mut queues = HashMap::<_, VecDeque<_>>::new();
     let mut fixed = HashSet::new();
     for entry in editor.entries() {
@@ -150,15 +217,25 @@ pub(crate) fn apply_add(
             fixed.insert(link.target);
         }
     }
-    let mut outcome = AddOutcome::default();
+    let slots = matches(
+        &mut queues,
+        &incoming,
+        refresh,
+        members.sources().map(|(p, n)| (p.clone(), n.clone())),
+    )?;
+    let prefer_in_place = refresh.is_some()
+        && !split
+        && files.len() == incoming.len()
+        && editor.is_rar50_plus()
+        && slots
+            .iter()
+            .all(|&(i, id)| !files[i].is_dir && editor.member_is_replaceable(id).unwrap_or(false));
+    let mut outcome = EditOutcome::default();
     let mut plan = EditPlan::new();
     let mut replaced = HashMap::new();
     let mut deleted = HashSet::new();
-    for (i, name) in incoming.iter().enumerate() {
-        let Some(id) = queues.get_mut(name.as_str()).and_then(VecDeque::pop_front) else {
-            continue;
-        };
-        if editor.is_rar50_plus() && fixed.contains(name) {
+    for (i, id) in slots {
+        if prefer_in_place || (editor.is_rar50_plus() && fixed.contains(&incoming[i])) {
             let item = files
                 .get(i)
                 .filter(|f| !f.is_dir)

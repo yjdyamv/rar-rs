@@ -384,22 +384,15 @@ impl RarArchive {
                 .file_name()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
         });
-        // A rebuild writes the staged set under its first volume's name
-        // (`v.part1.rar`), but `-ams` must record the set's real base name.
-        let stored_name = match stored_name.strip_suffix(".part1.rar") {
-            Some(base) if stored_name != ".part1.rar" => format!("{base}.rar"),
-            _ => stored_name,
-        };
+        // The first leaf may carry an SFX extension, and a rewrite can
+        // already know the original set's padding. Later parts are .rar.
         let name = match volume_number {
             None => stored_name,
             Some(number) => {
-                // The volume number field is one less than the part number
-                // (`part2` carries 1), so the stored name uses `number + 1`.
-                let part = number + 1;
-                match stored_name.rsplit_once(".rar") {
-                    Some((base, "")) => format!("{base}.part{part}.rar"),
-                    _ => format!("{stored_name}.part{part}"),
-                }
+                let first = std::path::Path::new(&stored_name);
+                let base = volume_base_of(first);
+                let width = crate::fs::volume::volume_part_width(first);
+                format!("{base}.part{:0width$}.rar", number + 1)
             }
         };
         let time = meta

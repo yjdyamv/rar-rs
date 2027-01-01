@@ -289,49 +289,6 @@ pub(crate) fn editor_delete_selector_plan(
     Ok(plan)
 }
 
-/// Refresh (or drop) the `-ams` main-header metadata record on an archive
-/// that was just appended to. WinRAR rewrites the main header on every
-/// append: without `-am` the original-name record disappears, with `-ams` it
-/// is refreshed to the archive's current name and time.
-///
-/// The rewrite goes through the editor (a self-rename gives it a non-empty
-/// plan), so the transaction path applies the strip/refresh rule. Volume
-/// sets are skipped here: their append carries the flag into the staged
-/// rewrite, which stamps every part with its own record.
-pub(crate) fn refresh_archive_metadata(
-    path: &str,
-    password: Option<&str>,
-    keep: bool,
-    ctx: &CliContext,
-) -> CliResult<()> {
-    if rar_rs::discover_volumes(std::path::Path::new(path)).len() > 1 {
-        return Ok(());
-    }
-    let mut editor = open_editor(path, password, ctx)?;
-    let had = editor
-        .archive_origin()
-        .map_err(|e| CliError::from(e).context("archive metadata"))?
-        .is_some();
-    if !keep && !had {
-        return Ok(());
-    }
-    let Some((id, name)) = editor
-        .entries()
-        .next()
-        .map(|entry| (entry.id(), entry.name().to_string()))
-    else {
-        return Ok(());
-    };
-    let mut plan = rar_rs::EditPlan::new().rename(id, name);
-    if keep || editor.is_rar50_plus() {
-        plan = plan.set_archive_origin(keep);
-    }
-    editor
-        .apply(plan)
-        .map_err(|e| CliError::from(e).context("archive metadata"))?;
-    Ok(())
-}
-
 /// Resolve rename pairs onto an [`rar_rs::EditPlan`]. A pair whose old name
 /// matches nothing is skipped — WinRAR's `rn` treats the list as a filter, not
 /// as an assertion, so `rn arc.rar gone.txt new.txt` succeeds and leaves the

@@ -161,12 +161,8 @@ fn archive_metadata_follows_each_volume_of_a_set() {
         .collect();
     volumes.sort();
     assert!(volumes.len() >= 2, "{volumes:?}");
-    for (index, volume) in volumes.iter().enumerate() {
-        let expected = if index == 0 {
-            "Original name: set.rar".to_string()
-        } else {
-            format!("Original name: {volume}")
-        };
+    for volume in &volumes {
+        let expected = format!("Original name: {volume}");
         let text = names(volume);
         assert!(text.contains(&expected), "{volume}: {text}");
     }
@@ -190,13 +186,9 @@ fn archive_metadata_follows_each_volume_of_a_set() {
         .filter(|name| name.starts_with("set.part") && name.ends_with(".rar"))
         .collect();
     volumes.sort();
-    for (index, volume) in volumes.iter().enumerate() {
+    for volume in &volumes {
         let text = names(volume);
-        let expected = if index == 0 {
-            "Original name: set.rar".to_string()
-        } else {
-            format!("Original name: {volume}")
-        };
+        let expected = format!("Original name: {volume}");
         assert!(text.contains(&expected), "{volume}: {text}");
     }
 

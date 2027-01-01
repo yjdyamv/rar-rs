@@ -312,6 +312,12 @@ impl RarArchive {
             renames,
             ..
         } = plan.members;
+        let meta = &mut self.write_ctx_mut().meta;
+        if meta.save_archive_metadata && meta.archive_metadata_base.is_none() {
+            meta.archive_metadata_base = plan.original_volumes[0]
+                .file_name()
+                .map(|leaf| leaf.to_string_lossy().into_owned());
+        }
         self.path = plan.parent.join(format!("{}.rar", plan.base));
         self.write_ctx_mut().output.volume_size = Some(plan.volume_size);
         self.volume_paths = vec![volume_path(&plan.parent, &plan.base, 1)];

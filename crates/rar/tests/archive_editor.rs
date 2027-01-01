@@ -1129,15 +1129,10 @@ fn multivolume_origin_policy_is_local_to_one_transaction() {
         .unwrap();
     let volumes = rar_rs::discover_volumes(&base);
     assert!(volumes.len() > 1);
-    for (index, path) in volumes.iter().enumerate() {
+    for path in &volumes {
         let mut reader = ArchiveReader::open(path).unwrap();
         let origin = reader.archive_origin().unwrap().unwrap();
-        let expected = if index == 0 {
-            "origin.rar".to_string()
-        } else {
-            format!("origin.part{}.rar", index + 1)
-        };
-        assert_eq!(origin.name, expected);
+        assert_eq!(origin.name, path.file_name().unwrap().to_string_lossy());
         assert_eq!(origin.time, pinned);
     }
     editor.apply(EditPlan::new().set_comment(b"next")).unwrap();

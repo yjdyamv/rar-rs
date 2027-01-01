@@ -188,6 +188,46 @@ fn our_rv_then_winrar_rc_rebuilds_byte_identical() {
     );
 }
 
+/// A comment can change both the number and the padding of the volumes
+/// after the first writer has already produced parity. The official tool
+/// must restore the actual final bytes, including the per-part origin.
+#[test]
+fn winrar_recovers_after_comment_resplits_the_staged_set() {
+    let (Some(rar), Some(unrar)) = (rar_bin(), unrar_bin()) else {
+        eprintln!("skipped: WinRAR not found");
+        return;
+    };
+    for (size, count) in [(3280, 3), (17200, 10)] {
+        let dir = temp_dir();
+        let root = dir.path();
+        let payload = vec![42; size];
+        std::fs::write(root.join("a"), &payload).unwrap();
+        std::fs::write(root.join("c"), [b'C'; 900]).unwrap();
+        let (ok, out) = run(Command::new(env!("CARGO_BIN_EXE_rar"))
+            .current_dir(root)
+            .args([
+                "a", "-m0", "-v2k", "-rv1", "-zc", "-ams", "-t", "-df", "set.rar", "a",
+            ]));
+        assert!(ok, "creation failed: {out}");
+        let volumes = rar_rs::discover_volumes(root.join("set.rar"));
+        assert_eq!(volumes.len(), count);
+        assert!(!root.join("a").exists());
+        let last = volumes.last().unwrap();
+        let bytes = std::fs::read(last).unwrap();
+        std::fs::remove_file(last).unwrap();
+        let (ok, out) = run(Command::new(&rar).args(["rc", "-idq"]).arg(&volumes[0]));
+        assert!(ok, "WinRAR rc failed: {out}");
+        assert_eq!(std::fs::read(last).unwrap(), bytes);
+        let out = Command::new(&unrar)
+            .args(["p", "-inul"])
+            .arg(&volumes[0])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, payload);
+    }
+}
+
 /// Phase 2.1 cross-validation, direction 3: zero-padded volume sets.
 /// WinRAR creates a >= 10 volume set (part01..partNN); our `rv` adds
 /// `.rev` files named with the set's zero-padding; then both WinRAR's and

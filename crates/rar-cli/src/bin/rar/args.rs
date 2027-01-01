@@ -1150,7 +1150,7 @@ pub(crate) fn as_create_args(args: &FilesArgs) -> CreateArgs {
         sync_archive: false,
         solid_params: None,
         long_match: None,
-        recycle_bin: false,
+        recycle_bin: args.recycle_bin,
         wipe: false,
         stdin_name: None,
     }

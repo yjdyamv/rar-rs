@@ -202,6 +202,10 @@ impl ArchiveEditor {
         &self.archive.path
     }
 
+    pub(crate) fn data_paths(&self) -> &[std::path::PathBuf] {
+        &self.archive.volume_paths
+    }
+
     /// Iterate over all members in archive order.
     pub fn entries(&self) -> Entries<'_> {
         Entries::new(self.archive.catalog_token(), &self.archive.entries)

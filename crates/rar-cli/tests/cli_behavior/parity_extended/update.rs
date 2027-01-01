@@ -301,7 +301,7 @@ fn update_rebuild_records_each_volume_name_with_ams() {
             .archive_origin()
             .unwrap()
             .map(|metadata| metadata.name),
-        Some("v.rar".to_string())
+        Some("v.part1.rar".to_string())
     );
     assert_eq!(
         part2

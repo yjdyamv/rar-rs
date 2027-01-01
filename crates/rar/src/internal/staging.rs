@@ -1,9 +1,20 @@
 //! Transactional replacement handles used by the CLI and tests.
 
 /// Replacement of a whole archive volume set.
-pub use crate::archive::volume_set::StagedVolumeSet;
+pub use crate::archive::volume_set::{PreparedVolumeSet, StagedVolumeSet};
 /// Replacement of a single archive file.
 pub use crate::fs::atomic::StagedCopy;
+
+/// Initial modern volume name, before the writer knows whether it will
+/// demote the set to a single archive or zero-pad the final part numbers.
+pub fn first_part(path: &std::path::Path) -> std::path::PathBuf {
+    use crate::fs::volume::{volume_base_of, volume_path};
+    volume_path(
+        &crate::fs::atomic::parent_dir(path),
+        &volume_base_of(path),
+        1,
+    )
+}
 
 /// Stream an opened SFX module into the first staged volume, before the signature.
 pub fn create_prefixed(
@@ -12,6 +23,12 @@ pub fn create_prefixed(
     prefix: (std::fs::File, u64),
 ) -> crate::RarResult<crate::ArchiveWriter> {
     crate::ArchiveWriter::create_prefixed(path, options, Some(prefix))
+}
+
+/// Data volumes after the editor's last successful rewrite and rescan.
+/// A comment can change both the part count and the width of every name.
+pub fn edited_data_paths(editor: &crate::ArchiveEditor) -> &[std::path::PathBuf] {
+    editor.data_paths()
 }
 
 /// Restore the CLI's duplicate ordering after a staged legacy append.

@@ -1,0 +1,227 @@
+//! Selected sources, before and after conversion to link records. These
+//! remain the cleanup set even when the editor writes some files in place.
+use std::collections::HashSet;
+use std::io::Read;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use super::{Policy, Selection};
+use crate::error::{CliError, CliResult};
+use crate::links::{self, IdenticalMode, LinkRedirect};
+use crate::name_policy::Collected;
+use crate::transaction::Published;
+use rar_rs::{
+    ArchiveVersion, ArchiveWriter, CompressionLevel, EntryWriteOptions, RedirectMember, WriteEntry,
+};
+
+pub(crate) struct Members {
+    pub files: Vec<Collected>,
+    redirects: Vec<LinkRedirect>,
+    stdin: Option<String>,
+}
+
+impl Members {
+    /// Listing-only `-oi` modes consume the command without opening a writer.
+    pub fn select(
+        mut files: Vec<Collected>,
+        policy: &Policy<'_>,
+        version: ArchiveVersion,
+        moving: bool,
+    ) -> CliResult<Option<Self>> {
+        let args = policy.args;
+        let misc = policy.misc;
+        // A moved directory link is a leaf, even without -ol. Separate it
+        // before -oh can mistake links to a directory for hard links.
+        let mut directory_links = Vec::new();
+        if moving && !misc.skip_links {
+            let links = files
+                .extract_if(.., |item| !item.is_dir && item.path.is_dir())
+                .collect();
+            let (unresolved, links) = links::split_link_redirects(links, true, false, false);
+            if !unresolved.is_empty() {
+                return Err("cannot move an unresolved directory link".into());
+            }
+            directory_links = links;
+        }
+        let (mut files, mut redirects) = links::split_link_redirects(
+            files,
+            args.store_links,
+            args.store_hardlinks && version.is_rar50_plus(),
+            misc.skip_links,
+        );
+        redirects.append(&mut directory_links);
+        if let Some(spec) = links::parse_identical(misc.identical.as_deref())? {
+            if matches!(spec.mode, IdenticalMode::List | IdenticalMode::ListBare) {
+                links::print_identical_groups(&files, &spec);
+                return Ok(None);
+            }
+            if version.is_rar50_plus() {
+                let (kept, mut copies) = links::apply_identical_redirects(files, &spec);
+                files = kept;
+                redirects.append(&mut copies);
+            }
+        }
+        let stdin = args.stdin_name.as_ref().map(|name| {
+            if name.is_empty() {
+                "stdin".to_owned()
+            } else {
+                name.replace('\\', "/")
+            }
+        });
+        Ok(Some(Self {
+            files,
+            redirects,
+            stdin,
+        }))
+    }
+
+    pub fn sort(&mut self, policy: &Policy<'_>, selection: &Selection) {
+        let mut dirs: Vec<_> = self.files.extract_if(.., |item| item.is_dir).collect();
+        // Unlike `a`, `u/f` sort even stored, non-solid files but never
+        // consult rarfiles.lst. All commands emit directories deepest first.
+        if !policy.args.no_sort {
+            if matches!(selection, Selection::Refresh(_)) {
+                crate::list::sort_solid_by_extension(&mut self.files);
+            } else if policy.solid_enabled() && policy.args.level > 0 {
+                let masks = crate::input::read_rarfiles_lst();
+                if masks.is_empty() {
+                    crate::list::sort_solid_by_extension(&mut self.files);
+                } else {
+                    crate::list::apply_rarfiles_order(&mut self.files, &masks);
+                }
+                crate::list::sort_solid_by_extension(&mut dirs);
+            }
+        }
+        crate::list::sort_directories_deepest_first(&mut dirs);
+        self.files.extend(dirs);
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        self.files
+            .iter()
+            .map(|f| &f.name)
+            .chain(self.redirects.iter().map(|r| &r.name))
+            .chain(self.stdin.iter())
+    }
+
+    pub fn sources(&self) -> impl Iterator<Item = (&PathBuf, &String)> {
+        self.files
+            .iter()
+            .map(|f| (&f.path, &f.name))
+            .chain(self.redirects.iter().map(|r| (&r.source_path, &r.name)))
+    }
+
+    pub fn estimate(&self) -> u64 {
+        // WinRAR sizes the RAR5 locator from the uncompressed input total.
+        self.files
+            .iter()
+            .filter(|f| !f.is_dir)
+            .filter_map(|f| f.path.metadata().ok())
+            .fold(0u64, |sum, m| sum.saturating_add(m.len()))
+    }
+
+    pub fn latest(&self) -> Option<SystemTime> {
+        self.files
+            .iter()
+            .filter(|f| !f.is_dir)
+            .filter_map(|f| f.path.metadata().ok()?.modified().ok())
+            .max()
+    }
+
+    pub fn write(
+        &self,
+        mut writer: ArchiveWriter,
+        written: &HashSet<usize>,
+        level: u8,
+    ) -> CliResult<Vec<PathBuf>> {
+        let options = |level| -> CliResult<_> {
+            Ok(EntryWriteOptions::new().compression_level(
+                CompressionLevel::try_from(level)
+                    .map_err(|e| CliError::from(e).context("level"))?,
+            ))
+        };
+        let mut pending = Vec::with_capacity(self.files.len() - written.len());
+        for (i, item) in self.files.iter().enumerate() {
+            if written.contains(&i) {
+                continue;
+            }
+            let name = Some(item.name.as_str());
+            pending.push(if item.is_dir {
+                WriteEntry::Directory {
+                    path: &item.path,
+                    name,
+                }
+            } else {
+                WriteEntry::Path {
+                    path: &item.path,
+                    name,
+                    options: options(item.level)?,
+                }
+            });
+        }
+        writer
+            .add_batch(&pending)
+            .map_err(|e| CliError::from(e).context("add"))?;
+        for link in &self.redirects {
+            writer
+                .add_redirect(
+                    RedirectMember::new(&link.name, link.kind, &link.target)
+                        .with_size(link.size)
+                        .with_mtime(link.mtime, (link.mtime_ns != 0).then_some(link.mtime_ns)),
+                )
+                .map_err(|e| CliError::from(e).context(format!("link {}", link.name)))?;
+        }
+        if let Some(name) = &self.stdin {
+            let mut data = Vec::new();
+            std::io::stdin()
+                .read_to_end(&mut data)
+                .map_err(|e| CliError::from(e).context("stdin"))?;
+            writer
+                .add_bytes_with(name, &data, options(level)?)
+                .map_err(|e| CliError::from(e).context("add stdin"))?;
+        }
+        Ok(writer
+            .finish()
+            .map_err(|e| CliError::from(e).context("close"))?
+            .into_volume_paths())
+    }
+
+    pub fn cleanup(
+        mut self,
+        selection: Selection,
+        policy: &Policy<'_>,
+        outputs: &Published,
+    ) -> CliResult<()> {
+        if policy.misc.clear_attr {
+            for file in self.files.iter().filter(|f| !f.is_dir) {
+                crate::attrs::clear_archive_bit(&file.path);
+            }
+        }
+        let args = policy.args;
+        if !args.delete_after && !args.recycle_bin {
+            return Ok(());
+        }
+        let dirs = match selection {
+            Selection::Add {
+                mode: crate::create::AddMode::Move,
+                flattened,
+                ..
+            } => flattened,
+            Selection::Add {
+                mode: crate::create::AddMode::MoveFiles,
+                ..
+            } => {
+                self.files.retain(|item| !item.is_dir);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        crate::cleanup::delete_sources(
+            &self.files,
+            self.redirects.into_iter().map(|link| link.source_path),
+            dirs,
+            args.recycle_bin,
+            outputs.all(),
+        )
+    }
+}

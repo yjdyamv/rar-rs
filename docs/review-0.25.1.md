@@ -248,7 +248,16 @@
 - 118–122：创建时先写模块再写归档，卷预算和 REV 覆盖完整前缀。重建保留模块和注释；Unix 替换继承普通权限位，不复制特殊位。RAR4 分卷锁定和改头更新 ENDARC 数据校验并与 REV 一起提交。完整的 `.part1.sfx` / `.part1.exe` 是有效首卷，缺失时 REV 不记录原扩展名，按 `.rar` 恢复，内容含模块。7.30 官方模块实测两端双向恢复，分别删首卷和第二卷后逐字节核对。RAR4 分卷 SFX 不支持 `-vn`；旧式 REV 没有逐卷长度表，SFX 与 REV 组合要求 RAR4 有明文 ENDARC、首卷足够容纳模块和头部，或使用 RAR5。已有多卷 SFX 拒绝追加和更新，不降级为普通归档。
 - 124–126、130、131：无负载的硬链接、文件复制不再当独立压缩数据解码，仍计入逻辑大小，带引用的验证走串行；Linux 与官方 7.30 双向对照。非分卷大小按字节解析，stdout 在每个成员前检查累计额度。旧格式 `-oh/-oi` 退回完整数据。RAR13/14 修改命令统一拒绝并返回 4，不照搬官方 `rn/k` 的假成功。
 
+## 共享写入计划与发布边界（基线 `653c77a6`）
+
+- [x] 132 `a/m/mf/u/f -t -df` 更新时，保留成员的负载损坏使验证返回 2，但原归档已被替换。`a -zabsent` 同样会先写出结果再返回 6。五条路径已共用 `WritePlan`：注释、锁定、验证和归档时间设置均在发布前完成。回归对比整个目录，包含原档、源、恢复卷和不应生成的成功日志。
+- [x] 133 注释会使卷数和编号宽度改变。实测 `a -m0 -ams -zc -v2k -t -df` 写入 3280 字节和 900 字节注释时，暂存内验证成功，按旧卷表发布却漏了第三卷，官方只读回 3051 字节且源已删除。17200 字节时从 9 卷变成 10 卷，旧名称全部失效。改为按最后一次编辑的实际卷表发布，并与私有目录逐项核对。两组自动回归均由官方 7.30 `rc` 逐字节恢复末卷，再由 UnRAR 完整读回。
+- [x] 134 `-ams` 首卷曾保存 `set.rar`，补零后各卷也可能仍记旧名。按官方 7.30 的实际首卷名和编号宽度写入，重切或降为单卷后在暂存区复核。Linux 下 28 组普通、SFX、加密头、注释和恢复卷组合逐卷核对 `Original name` 并比对全部负载。
+- [x] 135 `-ilogone.rar` 可在失败后将错误追加到原档，`-log=data -df` 可在删除源之前把源截断成日志。错误日志保护显式路径和已收集输入，普通日志在写入前按打开的文件身份检查输入、数据卷和恢复卷；冲突时保留已发布归档和源。日志与删除不是归档事务的一部分。
+
 ## 定向验证入口
+
+- `crates/rar-cli/tests/cli_behavior/commands/publication.rs`、`crates/rar-cli/src/bin/rar/tests.rs`：五命令失败不发布、同路径竞争、漏卷、日志别名和提交后的清理边界。`crates/rar-cli/tests/winrar_interop/recovery.rs` 的 `winrar_recovers_after_comment_resplits_the_staged_set` 覆盖重切后的官方恢复。
 
 - `crates/rar-cli/tests/cli_behavior/commands/integrity.rs`：显式入口、卷尾、槽位、同步、SFX、权限、恢复、引用、预算和旧格式拒绝策略。
 - `crates/rar-cli/tests/winrar_interop/rar4_create.rs`、`crates/rar-cli/tests/winrar_interop/links.rs`、`crates/rar-cli/tests/winrar_interop/recovery.rs`：官方跨卷提取、历史编码器、硬链接、文件复制及 SFX 整卷恢复。

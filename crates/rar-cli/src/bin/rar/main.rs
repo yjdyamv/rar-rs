@@ -23,6 +23,7 @@ mod sfx;
 mod slots;
 mod transaction;
 mod update;
+mod write;
 
 #[cfg(test)]
 mod tests;
@@ -113,40 +114,24 @@ fn main() {
         }
         if let Some((limit, current)) = e.disk_write_limit() {
             error::report_disk_write_limit(limit, current);
-            if let Some(log) = &log_errors {
-                let _ = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(log)
-                    .and_then(|mut f| {
-                        use std::io::Write;
-                        f.write_all(
-                            format!(
-                                "Disk write limit exceeded. Allowed {limit} bytes, current {current} bytes.\n"
-                            )
-                            .as_bytes(),
-                        )
-                    });
-            }
+            log::append_error(
+                log_errors.as_deref(),
+                &ctx.protected_log_paths,
+                &format!(
+                    "Disk write limit exceeded. Allowed {limit} bytes, current {current} bytes."
+                ),
+            );
             process::exit(e.exit_code());
         }
         if let Some((limit, current)) = e.memory_usage_limit() {
             error::report_memory_usage_limit(limit, current);
-            if let Some(log) = &log_errors {
-                let _ = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(log)
-                    .and_then(|mut f| {
-                        use std::io::Write;
-                        f.write_all(
-                            format!(
-                                "Memory usage limit exceeded. Allowed {limit} bytes, current {current} bytes.\n"
-                            )
-                            .as_bytes(),
-                        )
-                    });
-            }
+            log::append_error(
+                log_errors.as_deref(),
+                &ctx.protected_log_paths,
+                &format!(
+                    "Memory usage limit exceeded. Allowed {limit} bytes, current {current} bytes."
+                ),
+            );
             process::exit(e.exit_code());
         }
         // A silent outcome (exit code only) was already reported on stdout.
@@ -160,16 +145,7 @@ fn main() {
             if !output::silent() {
                 eprintln!("{line}");
             }
-            if let Some(log) = &log_errors {
-                let _ = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(log)
-                    .and_then(|mut f| {
-                        use std::io::Write;
-                        f.write_all(format!("{line}\n").as_bytes())
-                    });
-            }
+            log::append_error(log_errors.as_deref(), &ctx.protected_log_paths, &line);
         }
         process::exit(e.exit_code());
     }
@@ -212,6 +188,9 @@ fn validate_dictionary_switches(command: &Command) -> CliResult<()> {
 
 fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliResult<()> {
     let misc = &cli.misc;
+    if misc.log_errors.is_some() || !misc.log_specs.is_empty() {
+        log::protect_request(ctx, &cli.command, misc);
+    }
     validate_dictionary_switches(&cli.command)?;
     // WinRAR's `a` list modifier (`la`/`va`/`lba`/`vba`/`lta`/`vta`).
     let has_a = command.is_some_and(|name| name.ends_with('a'));
