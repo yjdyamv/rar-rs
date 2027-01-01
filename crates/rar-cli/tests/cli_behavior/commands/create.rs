@@ -4,6 +4,11 @@
 use crate::support::{
     RAR_CLI, UNRAR_CLI, make_temp_dir, pseudo_random_bytes, run_rar, sfx_stub, status_retrying_busy,
 };
+#[cfg(unix)]
+use std::os::unix::fs::symlink as symlink_file;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file;
+
 // ── -ms / -df / -t / -ep4 / -as / -or and `rar a` replace (WinRAR 7.23) ──
 
 /// `-ms<list>` stores matching files without compression (WinRAR: level 0
@@ -236,11 +241,9 @@ fn cli_delete_after_df_removes_hardlink_aliases() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn cli_delete_after_df_removes_only_archived_symlinks() {
-    use std::os::unix::fs::symlink;
-
     for command in ["a", "u"] {
         let dir = make_temp_dir();
         let cwd = dir.path();
@@ -248,9 +251,9 @@ fn cli_delete_after_df_removes_only_archived_symlinks() {
         if command == "u" {
             assert!(run_rar(&["a", "set.rar", "target"], cwd).status.success());
         }
-        symlink("target", cwd.join("link")).unwrap();
-        symlink("missing", cwd.join("dangling")).unwrap();
-        symlink("target", cwd.join("skip")).unwrap();
+        symlink_file("target", cwd.join("link")).unwrap();
+        symlink_file("missing", cwd.join("dangling")).unwrap();
+        symlink_file("target", cwd.join("skip")).unwrap();
         let output = run_rar(
             &[
                 command, "-df", "-ol", "-xskip", "set.rar", "link", "dangling", "skip",
@@ -316,16 +319,27 @@ fn cli_delete_after_df_sync_retains_replacement_redirect() {
     assert_eq!(entry.redirect().unwrap().target, "missing");
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn cli_delete_after_df_rejects_dangling_output_as_source() {
     let dir = make_temp_dir();
     let cwd = dir.path();
-    std::os::unix::fs::symlink("missing", cwd.join("set.rar")).unwrap();
-    let output = run_rar(&["a", "-ol", "-df", "set.rar", "./set.rar"], cwd);
-    assert!(!output.status.success());
-    assert!(cwd.join("set.rar").is_symlink());
-    assert!(!cwd.join("missing").exists());
+    symlink_file("missing", cwd.join("set.rar")).unwrap();
+    let alias = if cfg!(windows) {
+        "./SET.RAR"
+    } else {
+        "./set.rar"
+    };
+    assert!(cwd.join(alias).is_symlink());
+    std::fs::write(cwd.join("keep"), b"original").unwrap();
+    for source in [alias, "keep"] {
+        let output = run_rar(&["a", "-ol", "-df", "set.rar", source], cwd);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("cannot resolve output link"));
+        assert!(cwd.join("set.rar").is_symlink());
+        assert!(!cwd.join("missing").exists());
+        assert_eq!(std::fs::read(cwd.join("keep")).unwrap(), b"original");
+    }
 }
 
 /// `-df` removes directories deepest first and reports exit 14 for directories

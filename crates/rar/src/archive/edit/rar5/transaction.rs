@@ -72,6 +72,7 @@ impl RarArchive {
         if main.parsed.flags & ARCHIVE_FLAG_LOCKED != 0 {
             return Err(RarError::ArchiveLocked);
         }
+        let allow_password_change = edit.allow_replacement_password_change;
         let (members, changes, summary) = self.validate_members(edit)?;
         if summary.deleted > 0 && summary.deleted == self.entries.len() {
             if !changes.is_empty() {
@@ -104,9 +105,43 @@ impl RarArchive {
                 origin: changes.origin,
             }
         } else {
+            if !allow_password_change {
+                for &idx in members.replacements.keys() {
+                    self.check_cancel()?;
+                    self.verify_replacement_password(idx)?;
+                }
+            }
             EditAction::Single(self.plan_rewrite(&mut reader, main, members, changes)?)
         };
         Ok((action, summary))
+    }
+
+    // Standalone replacements never decode the original payload. Check the
+    // member's own password before staging, not an unrelated archive password.
+    fn verify_replacement_password(&self, idx: usize) -> RarResult<()> {
+        let extra = &self.entries[idx].header.extra_data;
+        let Some(params) = crate::crypto::parse_encryption_extra(extra)? else {
+            return Ok(());
+        };
+        let password = self.password.as_deref().ok_or_else(|| {
+            RarError::encrypted("replacing an encrypted member requires its password")
+        })?;
+        if params.checksum.is_none() {
+            return Err(RarError::unsupported(
+                "cannot confirm replacement password without a member password check",
+            ));
+        }
+        let cap = self.read_ctx().read_limits.max_kdf_strength;
+        if params.strength > cap {
+            return Err(RarError::limit_exceeded(
+                u64::from(cap),
+                "member key derivation strength exceeds the editor's limit",
+            ));
+        }
+        if params.derive_and_verify(password)?.is_none() {
+            return Err(RarError::WrongPassword);
+        }
+        Ok(())
     }
 
     fn validate_members(
@@ -119,6 +154,7 @@ impl RarArchive {
             versions,
             replacements,
             archive,
+            allow_replacement_password_change: _,
         } = edit;
         let mut deleted = vec![false; self.entries.len()];
         let mut deleted_count = 0;

@@ -414,8 +414,11 @@ fn cmd_update_freshen(
                 }
             }
             if usable && !plan.is_empty() {
+                // WinRAR u/f writes the new input with the caller's password
+                // (or none), even when the old member was encrypted.
+                let options = rar_rs::EditOptions::new().allow_replacement_password_change(true);
                 editor
-                    .apply(plan)
+                    .apply_with(plan, options)
                     .map_err(|error| CliError::from(error).context("replace staged members"))?;
                 replaced_in_place = true;
             }

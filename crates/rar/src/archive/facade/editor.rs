@@ -41,6 +41,7 @@ pub struct EditOptions {
     pub(crate) cancel: Option<CancelToken>,
     pub(crate) progress: EditProgressSlot,
     pub(crate) archive_origin: Option<(bool, Option<SystemTime>)>,
+    allow_replacement_password_change: bool,
 }
 
 impl EditOptions {
@@ -66,6 +67,20 @@ impl EditOptions {
         self
     }
 
+    /// Allow replacing encrypted RAR5 members without confirming their original
+    /// password, as in WinRAR's `u` and `f`. The replacement uses the editor's
+    /// password, or **plaintext** if none was supplied. Plain members stay plain.
+    /// This does not waive passwords needed to read headers or a solid chain.
+    ///
+    /// By default each encrypted replacement requires a matching member password
+    /// check. Members without a check value are rejected rather than silently
+    /// changing their password.
+    #[must_use]
+    pub fn allow_replacement_password_change(mut self, allow: bool) -> Self {
+        self.allow_replacement_password_change = allow;
+        self
+    }
+
     /// Save the archive's original name and creation time (`-ams`) on this
     /// rewrite, or drop the existing record when `enabled` is false.
     #[must_use]
@@ -86,6 +101,10 @@ impl std::fmt::Debug for EditOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EditOptions")
             .field("archive_origin", &self.archive_origin)
+            .field(
+                "allow_replacement_password_change",
+                &self.allow_replacement_password_change,
+            )
             .field("cancel", &self.cancel.is_some())
             .field("progress", &self.progress.is_installed())
             .finish()
@@ -102,6 +121,7 @@ impl EditOptions {
 impl PartialEq for EditOptions {
     fn eq(&self, other: &Self) -> bool {
         self.archive_origin == other.archive_origin
+            && self.allow_replacement_password_change == other.allow_replacement_password_change
     }
 }
 
@@ -379,7 +399,9 @@ impl EditPlan {
     /// `id` (like WinRAR's `u`/`f`): the member keeps its slot and name, its
     /// header is rebuilt from the new `data`, the `mtime` stamp, and a fresh
     /// CRC. RAR5 single-volume only; a solid-chain member is repacked with its
-    /// chain (see [`ArchiveEditor::member_is_replaceable`]).
+    /// chain (see [`ArchiveEditor::member_is_replaceable`]). Encrypted members
+    /// require their original password unless the caller explicitly opts into
+    /// [`EditOptions::allow_replacement_password_change`].
     ///
     /// `mtime` is a [`SystemTime`], the common case; use
     /// [`Self::replace_raw`] when raw RAR timestamp fields are already at hand.
@@ -581,7 +603,7 @@ impl ArchiveEditor {
                     slot.with(|callback| callback(done, total));
                 }))));
         }
-        let result = self.apply_inner(plan);
+        let result = self.apply_inner(plan, &options);
         self.archive.progress = previous_progress;
         self.archive.progress_member = previous_progress_member;
         if let Some(previous) = previous_cancel {
@@ -590,7 +612,7 @@ impl ArchiveEditor {
         result
     }
 
-    fn apply_inner(&mut self, plan: EditPlan) -> RarResult<EditReport> {
+    fn apply_inner(&mut self, plan: EditPlan, options: &EditOptions) -> RarResult<EditReport> {
         if self.archive.is_rar15_to40() {
             return self.apply_rar4(&plan);
         }
@@ -601,7 +623,8 @@ impl ArchiveEditor {
                 "editing RAR 1.3/1.4 archives is not supported",
             ));
         }
-        let edit = self.resolve_rar5(plan)?;
+        let mut edit = self.resolve_rar5(plan)?;
+        edit.allow_replacement_password_change = options.allow_replacement_password_change;
         let summary = self.archive.edit_plan(edit)?;
         self.archive.reset_catalog_token()?;
         Ok(EditReport {

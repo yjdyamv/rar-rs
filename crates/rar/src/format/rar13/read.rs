@@ -59,6 +59,7 @@ pub(crate) fn open_read_rar13_salvage(cx: &mut dyn ReadEngine) -> RarResult<()> 
 fn open_read_rar13_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()> {
     cx.clear_catalog();
     cx.read_ctx_mut().streams.clear();
+    cx.read_ctx_mut().confirmed_volumes = 0;
 
     let mut merge = SplitMerge::default();
     for (vol_idx, path) in cx.volume_paths().to_vec().iter().enumerate() {
@@ -67,6 +68,12 @@ fn open_read_rar13_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()>
         // Only the first volume may carry the SFX stub.
         let offset = if vol_idx == 0 { cx.sfx_offset() } else { 0 };
         let volume = parse_volume(&mut stream, offset, file_len)?;
+        if volume.flags & MHD_VOLUME != 0
+            && cx.read_ctx().confirmed_volumes == vol_idx
+            && (vol_idx == 0 || merge.pending_mut().is_some())
+        {
+            cx.read_ctx_mut().confirmed_volumes += 1;
+        }
         if vol_idx == 0 {
             cx.set_archive_solid(volume.flags & MHD_SOLID != 0);
             cx.read_ctx_mut().volume_set = volume.flags & MHD_VOLUME != 0;

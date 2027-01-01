@@ -330,9 +330,12 @@ pub(crate) fn parent_dir(path: &Path) -> PathBuf {
 /// its replace APIs order metadata), so this is a no-op off Unix.
 #[cfg(unix)]
 pub(super) fn sync_parent_dir(parent: &Path) -> RarResult<()> {
-    File::open(parent_dir(parent))?
-        .sync_all()
-        .map_err(RarError::Io)
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    File::open(parent)?.sync_all().map_err(RarError::Io)
 }
 
 #[cfg(not(unix))]

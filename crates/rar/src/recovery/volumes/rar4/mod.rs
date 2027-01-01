@@ -49,6 +49,65 @@ pub(super) fn map_coder(error: rs8::Rs8Error) -> RarError {
     RarError::format(format!("legacy recovery: {error}"))
 }
 
+/// Legacy recovery volumes have no data CRC table. Check their actual parity:
+/// even a valid trailer of the right length may belong to an older set.
+pub(crate) fn matching_recovery_volumes(
+    paths: &[std::path::PathBuf],
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> crate::error::RarResult<Vec<std::path::PathBuf>> {
+    use trailer::{Format, TRAILER_LEN};
+    let (parent, layout, format, sizes) = layout::recovery_name_layout(paths)?;
+    let set = layout::collect_recovery_volumes(&parent, &layout.base)?;
+    let meta = set.meta;
+    if meta.data_count != paths.len() || set.format != format {
+        return Ok(Vec::new());
+    }
+    let len = sizes.iter().copied().max().unwrap_or(0);
+    let mut rows = Vec::new();
+    let mut matched = Vec::new();
+    for source in set.payloads {
+        let index = source.index;
+        let expected = match format {
+            Format::Trailer => layout.trailer_rev_path(&parent, index),
+            Format::Legacy => layout.legacy_rev_path(&parent, index, &meta),
+        };
+        if source.path.file_name() == expected.file_name()
+            && source.len == len
+            && source.path.symlink_metadata()?.is_file()
+        {
+            rows.push((index, std::fs::File::open(&source.path)?, len));
+            matched.push(source.path);
+        }
+    }
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let missing: Vec<_> = (0..meta.rec_count)
+        .filter(|index| !rows.iter().any(|row| row.0 == *index))
+        .map(|index| meta.data_count + index)
+        .collect();
+    let coder = rs8::Rsc8::new(meta.rec_count).map_err(map_coder)?;
+    let zero_from = (format == Format::Trailer).then(|| len.saturating_sub(TRAILER_LEN as u64));
+    if repair::locate_damage(
+        paths,
+        &sizes,
+        &[],
+        &mut rows,
+        &meta,
+        &coder,
+        zero_from.unwrap_or(len),
+        &missing,
+        cancel,
+        repair::CHUNK,
+        zero_from,
+    )?
+    .is_some()
+    {
+        return Ok(Vec::new());
+    }
+    Ok(matched)
+}
+
 #[cfg(test)]
 mod tests {
     use super::RarError;

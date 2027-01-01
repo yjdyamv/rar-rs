@@ -484,3 +484,133 @@ fn cli_limm_matches_winrar_memory_limit() {
     );
     assert_eq!(std::fs::read(store_out.join("a.bin")).unwrap(), payload);
 }
+
+#[test]
+fn cli_da_keeps_unrelated_and_extracted_files() {
+    for cli in [RAR_CLI, UNRAR_CLI] {
+        let dir = make_temp_dir();
+        let root = dir.path();
+        std::fs::write(root.join("arc.notes.rev"), b"member").unwrap();
+        let status = std::process::Command::new(RAR_CLI)
+            .current_dir(root)
+            .args(["a", "-idq", "arc.rar", "arc.notes.rev"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::remove_file(root.join("arc.notes.rev")).unwrap();
+        let unrelated = ["arc.spare.rev", "arc1.rev", "arc.part1.rev"];
+        for name in unrelated {
+            std::fs::write(root.join(name), b"keep").unwrap();
+        }
+        // An independently valid archive also matches discovery by name.
+        std::fs::copy(root.join("arc.rar"), root.join("arc.r00")).unwrap();
+        let status = std::process::Command::new(cli)
+            .current_dir(root)
+            .args(["x", "-da", "-o+", "-idq", "arc.rar"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(!root.join("arc.rar").exists());
+        assert!(root.join("arc.r00").exists());
+        assert_eq!(
+            std::fs::read(root.join("arc.notes.rev")).unwrap(),
+            b"member"
+        );
+        for name in unrelated {
+            assert_eq!(std::fs::read(root.join(name)).unwrap(), b"keep");
+        }
+    }
+}
+
+#[test]
+fn cli_da_deletes_verified_sets_but_not_replaced_recovery_volumes() {
+    for (cli, format, old) in [
+        (RAR_CLI, "-ma5", false),
+        (UNRAR_CLI, "-ma4", false),
+        (RAR_CLI, "-ma4", true),
+    ] {
+        let dir = make_temp_dir();
+        let root = dir.path();
+        let payload = pseudo_random_bytes(72 * 1024, 42);
+        let (data, replaced, recovery, fake) = if old {
+            (
+                ["set.rar", "set.r00", "set.r01"],
+                "set1.rev",
+                "set2.rev",
+                "set3.rev",
+            )
+        } else {
+            (
+                ["set.part1.rar", "set.part2.rar", "set.part3.rar"],
+                "set.part1.rev",
+                "set.part2.rev",
+                "set.part3.rev",
+            )
+        };
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/payload"), &payload).unwrap();
+        std::fs::write(root.join("src").join(replaced), b"replacement").unwrap();
+        let mut create = std::process::Command::new(RAR_CLI);
+        create
+            .current_dir(root.join("src"))
+            .args(["a", "-idq", format, "-m0", "-v32k", "-rv2"]);
+        if old {
+            create.arg("-vn");
+        }
+        let status = create
+            .arg(root.join("set.rar"))
+            .args(["payload", replaced])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        for name in data.into_iter().chain([replaced, recovery]) {
+            assert!(root.join(name).is_file(), "expected {name}");
+        }
+        std::fs::write(root.join(fake), b"not a recovery volume").unwrap();
+        let status = std::process::Command::new(cli)
+            .current_dir(root)
+            .args(["x", "-da", "-o+", "-idq", data[0]])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(std::fs::read(root.join("payload")).unwrap(), payload);
+        assert_eq!(std::fs::read(root.join(replaced)).unwrap(), b"replacement");
+        assert_eq!(
+            std::fs::read(root.join(fake)).unwrap(),
+            b"not a recovery volume"
+        );
+        for name in data.into_iter().chain([recovery]) {
+            assert!(!root.join(name).exists(), "{format} -da left {name}");
+        }
+    }
+}
+
+#[test]
+fn cli_da_keeps_genuine_recovery_volume_from_another_set() {
+    for format in ["-ma5", "-ma4"] {
+        let dir = make_temp_dir();
+        let root = dir.path();
+        for (base, seed) in [("arc.rar", 1), ("other.rar", 2)] {
+            std::fs::write(root.join("payload"), pseudo_random_bytes(72 * 1024, seed)).unwrap();
+            let status = std::process::Command::new(RAR_CLI)
+                .current_dir(root)
+                .args(["a", "-idq", format, "-m0", "-v32k", "-rv1", base, "payload"])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        // Correct name, size, row and volume counts, but wrong data.
+        let other = std::fs::read(root.join("other.part1.rev")).unwrap();
+        std::fs::write(root.join("arc.part1.rev"), &other).unwrap();
+        let status = std::process::Command::new(UNRAR_CLI)
+            .current_dir(root)
+            .args(["x", "-da", "-o+", "-idq", "arc.part2.rar"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(!root.join("arc.part1.rar").exists());
+        assert!(!root.join("arc.part2.rar").exists());
+        assert!(!root.join("arc.part3.rar").exists());
+        assert_eq!(std::fs::read(root.join("arc.part1.rev")).unwrap(), other);
+    }
+}

@@ -179,6 +179,8 @@ fn extract_archive(
         }
         return Err(error::CliError::silent(error::EXIT_WARNING));
     }
+    let cleanup = (args.delete_archive && stdin_archive.is_none())
+        .then(|| crate::cleanup::ArchiveCleanup::snapshot(&rar));
     let extracted = match archive_ops::extract(&mut rar, &request) {
         Ok(extracted) => extracted,
         Err(error) => {
@@ -256,8 +258,8 @@ fn extract_archive(
             return Err(error::CliError::silent(code));
         }
         info!("{}", extract_summary(report.written_count(), &request.dest));
-        if args.delete_archive && stdin_archive.is_none() {
-            crate::cleanup::delete_archive_set(&args.archive)?;
+        if let Some(cleanup) = cleanup {
+            cleanup.delete(report.written())?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
             // Every selected member was left untouched: official `Rar.exe

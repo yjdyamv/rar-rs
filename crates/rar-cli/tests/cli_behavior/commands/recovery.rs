@@ -103,6 +103,47 @@ fn cli_rv_creates_recovery_volumes_and_rc_rebuilds() {
     );
 }
 
+#[test]
+fn cli_rc_rebuilds_a_rar5_volume_with_a_corrupt_main_header() {
+    use crate::support::run_rar;
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::write(cwd.join("data"), vec![0x42; 85_000]).unwrap();
+    let create = run_rar(
+        &["a", "-ma5", "-m0", "-v32k", "-rv1", "set.rar", "data"],
+        cwd,
+    );
+    assert!(create.status.success(), "{create:?}");
+    let first = cwd.join("set.part1.rar");
+    let original = fs::read(&first).unwrap();
+    let mut damaged = original.clone();
+    damaged[8] ^= 1; // Main header CRC, just past the RAR5 signature.
+    fs::write(&first, &damaged).unwrap();
+    let rc = run_rar(&["rc", "set.part1.rar"], cwd);
+    assert_eq!(rc.status.code(), Some(3), "{rc:?}");
+    assert!(String::from_utf8_lossy(&rc.stderr).contains("Main archive header is corrupt"));
+    assert_eq!(fs::read(&first).unwrap(), original);
+    assert_eq!(
+        fs::read(first.with_added_extension("bad")).unwrap(),
+        damaged
+    );
+
+    // Even with matching parity, a non-archive must not be replaced.
+    fs::write(&first, b"not a RAR archive").unwrap();
+    let bad = run_rar(&["rc", "set.part1.rar"], cwd);
+    assert!(bad.status.success(), "{bad:?}");
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("Bad archive"));
+    assert_eq!(fs::read(&first).unwrap(), b"not a RAR archive");
+
+    fs::remove_file(cwd.join("set.part1.rev")).unwrap();
+    fs::write(&first, &damaged).unwrap();
+    let no_rev = run_rar(&["rc", "set.part1.rar"], cwd);
+    assert_eq!(no_rev.status.code(), Some(3), "{no_rev:?}");
+    assert_eq!(fs::read(&first).unwrap(), damaged);
+}
+
 /// `rar rv` / `rar rc` round trip on a legacy RAR4 (`.rar`/`.rNN`) volume
 /// set: the recovery volume gets WinRAR's legacy full-parity layout with
 /// the counts in the file name, and a deleted volume is rebuilt exactly.

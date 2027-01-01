@@ -322,3 +322,35 @@ fn rar4_recovery_volumes_are_staged_and_usable() {
         staging_leftovers(dir.path())
     );
 }
+
+#[test]
+fn rebuild_retries_after_a_blocked_commit_marker_without_installing_early() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut writer = ArchiveWriter::create_with(
+        dir.path().join("z.rar"),
+        WriterOptions::new()
+            .volume_size(32 * 1024)
+            .recovery_volume_count(1),
+    )
+    .unwrap();
+    writer
+        .add_bytes_with("data", &patterned(80_000, 251), stored())
+        .unwrap();
+    let volumes = writer.finish().unwrap().into_volume_paths();
+    let victim = &volumes[1];
+    let original = std::fs::read(victim).unwrap();
+    std::fs::remove_file(victim).unwrap();
+    let marker = dir.path().join(".z.commit.done");
+    std::fs::create_dir(&marker).unwrap();
+    for _ in 0..2 {
+        assert!(rar_rs::rebuild_missing_volumes(&volumes[0]).is_err());
+        assert!(!victim.exists());
+        assert!(marker.is_dir());
+        assert!(!dir.path().join(".z.commit.j").exists());
+    }
+    std::fs::remove_dir(marker).unwrap();
+    let rebuilt = rar_rs::rebuild_missing_volumes(&volumes[0]).unwrap();
+    assert_eq!(rebuilt, vec![victim.clone()]);
+    assert_eq!(std::fs::read(victim).unwrap(), original);
+    assert!(staging_leftovers(dir.path()).is_empty());
+}

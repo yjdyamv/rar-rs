@@ -507,19 +507,6 @@ pub(crate) fn cmd_create(
         args.store_hardlinks && !version.is_rar15_to40(),
         misc.skip_links,
     );
-    // A dangling output link cannot be canonicalized by collect_inputs.
-    // Do not write through it and then unlink the archive itself under -df.
-    let output = std::path::Path::new(archive_path);
-    if !existing && args.store_links && crate::name_policy::is_link_like(output) {
-        let parent = |path: &std::path::Path| std::fs::canonicalize(path.parent()?.join(".")).ok();
-        let output_parent = parent(output);
-        if redirects.iter().any(|redirect| {
-            redirect.source_path.file_name() == output.file_name()
-                && parent(&redirect.source_path) == output_parent
-        }) {
-            return Err("cannot archive the output link itself".into());
-        }
-    }
     // -oi: identical-file references. The listing modes (-oi3/-oi4) print
     // the groups and create no archive at all; the dedup modes store the
     // first file and redirect the rest (RAR4 has no redirect records, and

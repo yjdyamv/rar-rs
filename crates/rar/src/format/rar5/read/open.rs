@@ -65,6 +65,8 @@ struct CatalogBuilder {
     /// one part is on disk, which is what the listing's `, volume` label
     /// needs.
     volume_set: bool,
+    confirmed_volumes: usize,
+    expects_next: bool,
 }
 
 impl CatalogBuilder {
@@ -87,6 +89,8 @@ impl CatalogBuilder {
             truncated_mid_block: false,
             saw_main: false,
             volume_set: false,
+            confirmed_volumes: 0,
+            expects_next: false,
         }
     }
 
@@ -119,6 +123,7 @@ impl CatalogBuilder {
         // `[IV][AES-256-CBC header]`; volume sets repeat the header on every
         // volume, so the key is re-derived per source).
         let mut encr_key: Option<[u8; 32]> = None;
+        let expected = volume_index == 0 || std::mem::take(&mut self.expects_next);
 
         loop {
             let block_start = stream.stream_position()?;
@@ -217,6 +222,14 @@ impl CatalogBuilder {
                         || ah.volume_number.is_some()
                     {
                         self.volume_set = true;
+                        if expected
+                            && !meta.damaged
+                            && self.confirmed_volumes == volume_index
+                            && ah.flags & crate::format::rar5::ARCHIVE_FLAG_VOLUME != 0
+                            && ah.volume_number.unwrap_or(0) == volume_index as u64
+                        {
+                            self.confirmed_volumes += 1;
+                        }
                     }
                 }
                 BLOCK_TYPE_FILE_HEADER => {
@@ -340,7 +353,9 @@ impl CatalogBuilder {
                 BLOCK_TYPE_END_ARCHIVE => {
                     // Parsed for validation, like the volume-set walker
                     // always did; the walker stops at the end block.
-                    let _ = crate::format::rar5::headers::EndOfArchiveHeader::from_raw(raw)?;
+                    let end = crate::format::rar5::headers::EndOfArchiveHeader::from_raw(raw)?;
+                    self.expects_next =
+                        !meta.damaged && end.flags & crate::format::rar5::END_FLAG_NEXT_VOLUME != 0;
                     if meta.damaged {
                         // The end block is read tolerantly like every other
                         // header, so a CRC failure only shows up here. WinRAR
@@ -917,6 +932,7 @@ fn rebuild_catalog_capped(
     }
 
     cx.read_ctx_mut().volume_set = builder.volume_set;
+    cx.read_ctx_mut().confirmed_volumes = builder.confirmed_volumes;
     cx.replace_catalog(builder.entries);
     let streams = builder.streams;
     cx.read_ctx_mut().streams = streams;

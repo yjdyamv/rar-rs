@@ -4,9 +4,10 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::error::{RarError, RarResult};
+use crate::error::RarResult;
 
 use super::journal::{
     COMMIT_JOURNAL_VERSION, COMMIT_JOURNAL_VERSION_V1, COMMIT_JOURNAL_VERSION_V2,
@@ -93,6 +94,71 @@ impl Drop for StagedSet {
     }
 }
 
+// A missing entry can mean an earlier recovery already handled it. Other
+// errors must leave the journal in place for another attempt.
+fn if_present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn require_vacant(path: &Path) -> io::Result<()> {
+    if if_present(path.symlink_metadata())?.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            path.display().to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn file_present(path: &Path) -> io::Result<bool> {
+    let Some(meta) = if_present(path.symlink_metadata())? else {
+        return Ok(false);
+    };
+    if meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            path.display().to_string(),
+        ));
+    }
+    Ok(true)
+}
+
+// v1–v3 publish an empty regular file. Neither follow links nor remove a
+// different kind of entry just because it occupies the reserved name.
+fn is_commit_marker(marker: &Path) -> io::Result<bool> {
+    Ok(
+        if_present(marker.symlink_metadata())?
+            .is_some_and(|meta| meta.is_file() && meta.len() == 0),
+    )
+}
+
+fn clear_stale_marker(parent: &Path, marker: &Path) -> RarResult<()> {
+    if is_commit_marker(marker)? {
+        fs::remove_file(marker)?;
+        sync_parent_dir(parent)?;
+    }
+    Ok(())
+}
+
+fn finish_committed(
+    parent: &Path,
+    journal: &Path,
+    marker: &Path,
+    backups: &[(PathBuf, PathBuf)],
+) -> RarResult<()> {
+    for (backup, _) in backups {
+        if_present(fs::remove_file(backup))?;
+    }
+    // Never leave a journal without its commit decision after dropping backups.
+    fs::remove_file(journal)?;
+    sync_parent_dir(parent)?;
+    clear_stale_marker(parent, marker)
+}
+
 /// Roll back or finish an interrupted multi-file commit, if a journal is
 /// present next to `base`.
 ///
@@ -101,11 +167,9 @@ impl Drop for StagedSet {
 /// new set won, the parked originals are dropped and explicit parks stay at
 /// their parked names; without it the commit had not finished, so newly
 /// installed files are removed, parked originals (and explicit parks) are
-/// restored, and leftover staged files are discarded. A final is only removed
-/// when it either had no pre-existing original (no backup/park record) or that
-/// original was actually parked (the backup/park file exists): a kill between
-/// the parks leaves later finals untouched *and* unbacked, and deleting them
-/// would destroy the old set. Malformed records (unknown escapes, wrong field
+/// restored, and leftover staged files are discarded. A recorded original
+/// with no backup was never parked or has already been restored: never
+/// delete that final. Malformed records (unknown escapes, wrong field
 /// counts, names that are not plain siblings) and unknown record kinds are
 /// skipped and keep the journal in place, so nothing skipped is silently
 /// forgotten; a journal with an unknown version header is left untouched
@@ -114,12 +178,9 @@ pub(crate) fn recover_interrupted_commit(parent: &Path, base: &str) -> RarResult
     let journal = journal_path(parent, base);
     // A crash between writing and renaming the journal leaves only this.
     let _ = fs::remove_file(journal_writing_path(parent, base));
-    let Ok(text) = fs::read_to_string(&journal) else {
-        // No journal: any done marker is stale (the commit that wrote it
-        // removed its journal). Clear it so a later commit killed mid-write
-        // cannot be misread as finished.
-        let _ = fs::remove_file(commit_done_path(parent, base));
-        return Ok(());
+    let marker = commit_done_path(parent, base);
+    let Some(text) = if_present(fs::read_to_string(&journal))? else {
+        return clear_stale_marker(parent, &marker);
     };
     let mut lines = text.lines();
     let escaped = match lines.next() {
@@ -164,49 +225,35 @@ pub(crate) fn recover_interrupted_commit(parent: &Path, base: &str) -> RarResult
             _ => malformed = true,
         }
     }
-    if commit_done_path(parent, base).exists() {
-        for (backup, _) in &backups {
-            let _ = fs::remove_file(backup);
+    if is_commit_marker(&marker)? {
+        if !malformed {
+            finish_committed(parent, &journal, &marker, &backups)?;
         }
-    } else {
-        // A final has a recorded original when a backup or a park names it;
-        // that original was actually parked when the file exists.
-        let has_original_record = |final_path: &Path| {
-            backups.iter().any(|(_, final_)| final_ == final_path)
-                || parks.iter().any(|(_, final_)| final_ == final_path)
-        };
-        let original_parked = |final_path: &Path| {
-            backups
-                .iter()
-                .any(|(backup, final_)| final_ == final_path && backup.exists())
-                || parks
-                    .iter()
-                    .any(|(parked, final_)| final_ == final_path && parked.exists())
-        };
-        for (_, final_path) in &installs {
-            let has_record = has_original_record(final_path);
-            let parked = original_parked(final_path);
-            if !has_record || parked {
-                let _ = fs::remove_file(final_path);
-            }
+        return Ok(());
+    }
+    for (staged, final_path) in &installs {
+        if !backups
+            .iter()
+            .chain(&parks)
+            .any(|(_, path)| path == final_path)
+        {
+            if_present(fs::remove_file(final_path))?;
         }
-        for (backup, final_path) in &backups {
-            if backup.exists() {
-                let _ = restore_file(backup, final_path);
-            }
+        // A volume staged in a subdirectory may have the same leaf name
+        // as its final. The journal only records leaves, not directories.
+        if staged != final_path {
+            if_present(fs::remove_file(staged))?;
         }
-        for (parked, final_path) in &parks {
-            if parked.exists() {
-                let _ = restore_file(parked, final_path);
-            }
-        }
-        for (staged, _) in &installs {
-            let _ = fs::remove_file(staged);
+    }
+    for (original, final_path) in backups.iter().chain(&parks) {
+        if file_present(original)? {
+            restore_file(original, final_path)?;
         }
     }
     if !malformed {
-        let _ = fs::remove_file(&journal);
-        let _ = fs::remove_file(commit_done_path(parent, base));
+        require_vacant(&marker)?;
+        sync_parent_dir(parent)?;
+        fs::remove_file(&journal)?;
     }
     Ok(())
 }
@@ -220,8 +267,8 @@ pub(crate) fn recover_interrupted_commit(parent: &Path, base: &str) -> RarResult
 /// sibling, then the staged files are moved onto their final names (the
 /// retired files stay parked). A failure at any step rolls the whole set back:
 /// installed files return to their staged names and every parked original
-/// returns to its final name. The caller therefore observes either the
-/// complete new set or the untouched old set, never a mix. On success the
+/// returns to its final name. If rollback itself fails, the error escapes
+/// and the journal remains for a later recovery attempt. On success the
 /// parked files (replaced originals and retired extras) are deleted.
 ///
 /// Staged files that were not installed are left in place for the caller's
@@ -273,100 +320,67 @@ fn commit_files_impl(
         if parks.iter().any(|(_, final_)| final_ == final_path) {
             continue;
         }
-        if final_path.exists() {
+        if file_present(final_path)? {
             backups.push((backup_sibling_path(final_path, ""), final_path.clone()));
         }
     }
-    // A marker left by a commit killed between removing the journal and the
-    // marker must not make this commit look finished to recovery; clear it
-    // before this commit's journal exists.
-    let _ = fs::remove_file(commit_done_path(parent, base));
+    // The journal may only name vacant parking slots: recovery treats any
+    // existing backup or park as an original moved by this transaction.
+    for (_, final_path) in parks {
+        file_present(final_path)?;
+    }
+    for (parked, _) in parks.iter().chain(&backups) {
+        require_vacant(parked)?;
+    }
+    // Some callers commit directly. Never overwrite a still-needed log or
+    // let a stale marker decide the outcome of a new transaction.
+    let journal = journal_path(parent, base);
+    let marker = commit_done_path(parent, base);
+    require_vacant(&journal)?;
+    clear_stale_marker(parent, &marker)?;
+    require_vacant(&marker)?;
     write_commit_journal(parent, base, &backups, install, parks)?;
 
-    // (final path, staged path) for everything already installed.
-    let mut installed: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let rollback = |backups: &[(PathBuf, PathBuf)],
-                    parks: &[(PathBuf, PathBuf)],
-                    installed: &[(PathBuf, PathBuf)]| {
-        for (final_path, staged) in installed.iter().rev() {
-            let _ = restore_file(final_path, staged);
+    // Undo only renames that actually ran, in reverse order. In particular
+    // a failed park must not be mistaken for a backup we own.
+    let mut undo = Vec::new();
+    let mut marker_created = false;
+    let result = (|| -> RarResult<()> {
+        for (parked, final_path) in parks.iter().chain(&backups) {
+            // Truncation or case folding can make two parking slots alias.
+            require_vacant(parked)?;
+            fs::rename(final_path, parked)?;
+            undo.push((parked, final_path));
         }
-        for (backup, final_path) in backups.iter().rev() {
-            // A missing backup means this final was never parked (the kill
-            // or failure happened before its phase-1 rename): leave the
-            // original untouched instead of treating the missing backup as
-            // "remove whatever is there".
-            if backup.exists() {
-                let _ = restore_file(backup, final_path);
-            }
+        for (staged, final_path) in install {
+            sync_file(staged)?;
+            replace_file(staged, final_path)?;
+            undo.push((final_path, staged));
         }
-        for (parked, final_path) in parks.iter().rev() {
-            if parked.exists() {
-                let _ = restore_file(parked, final_path);
-            }
-        }
-    };
+        sync_parent_dir(parent)?;
 
-    // Phase 1: park every pre-existing final (explicit parks first, then the
-    // replaced/retired originals).
-    for (parked, final_path) in parks {
-        if let Err(error) = fs::rename(final_path, parked) {
-            rollback(&backups, parks, &installed);
-            let _ = fs::remove_file(journal_path(parent, base));
-            return Err(RarError::Io(error));
+        // The decision must be durable before any original is discarded.
+        let file = fs::File::create_new(&marker)?;
+        marker_created = true;
+        file.sync_all()?;
+        sync_parent_dir(parent)
+    })();
+    if let Err(error) = result {
+        if marker_created && is_commit_marker(&marker)? {
+            // A directory sync failure may be what brought us here. Undo
+            // the moves before retrying that sync, with the journal intact.
+            if_present(fs::remove_file(&marker))?;
         }
-    }
-    for (backup, final_path) in &backups {
-        if let Err(error) = fs::rename(final_path, backup) {
-            rollback(&backups, parks, &installed);
-            let _ = fs::remove_file(journal_path(parent, base));
-            return Err(RarError::Io(error));
+        for (from, to) in undo.into_iter().rev() {
+            fs::rename(from, to)?;
         }
-    }
-
-    // Phase 2: install the staged files. Each staged file is flushed first:
-    // the rename must not be able to become durable ahead of the bytes it
-    // names.
-    for (staged, final_path) in install {
-        if let Err(error) = sync_file(staged).and_then(|()| replace_file(staged, final_path)) {
-            rollback(&backups, parks, &installed);
-            let _ = fs::remove_file(journal_path(parent, base));
-            return Err(error);
-        }
-        installed.push((final_path.clone(), staged.clone()));
-    }
-
-    // Make the swap durable before dropping the parked originals: the
-    // journal, the parks and the installs all renamed entries in `parent`.
-    if let Err(error) = sync_parent_dir(parent) {
-        rollback(&backups, parks, &installed);
-        let _ = fs::remove_file(journal_path(parent, base));
+        sync_parent_dir(parent)?;
+        fs::remove_file(&journal)?;
         return Err(error);
     }
 
-    // Phase 3: mark committed, then drop the parked originals. The marker
-    // must be durable before any backup goes away: if a power loss persisted
-    // the backup removals while losing the marker, recovery would see "not
-    // done", delete the new installs, and have no originals left to restore.
-    // Explicit parks stay: they are the caller's damaged-original copies.
-    let marker = commit_done_path(parent, base);
-    let marked = fs::write(&marker, b"")
-        .map_err(RarError::Io)
-        .and_then(|()| sync_file(&marker))
-        .and_then(|()| sync_parent_dir(parent));
-    // If the marker did not reach stable storage, keep the journal and the
-    // backups so recovery rolls the old set back (there is no durable "done"
-    // evidence), and report the failure.
-    marked?;
-    for (backup, _) in &backups {
-        let _ = fs::remove_file(backup);
-    }
-    let _ = fs::remove_file(journal_path(parent, base));
-    let _ = fs::remove_file(&marker);
-    // Flush the removals as a batch: either the journal and marker removal
-    // both persist (recovery is a no-op) or neither does (the durable marker
-    // sends recovery down the "committed" path), never marker-gone while the
-    // journal still names the removed backups.
-    let _ = sync_parent_dir(parent);
+    // Already committed: a cleanup failure cannot undo the decision. Leave
+    // the journal and marker for recovery rather than reporting a failed swap.
+    let _ = finish_committed(parent, &journal, &marker, &backups);
     Ok(())
 }

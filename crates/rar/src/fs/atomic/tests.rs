@@ -1,4 +1,5 @@
 use super::{commit_files, install_durable, read_write_create, replace_file};
+use std::fs;
 use std::path::Path;
 
 /// `Path::new("bare.rar").parent()` is `Some("")`: a bare relative
@@ -943,6 +944,215 @@ fn recovery_clears_a_stale_done_marker_without_a_journal() {
     super::recover_interrupted_commit(parent, "set").unwrap();
 
     assert!(!super::commit_done_path(parent, "set").exists());
+}
+
+#[test]
+fn unknown_marker_survives_recovery_and_blocks_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path();
+    let marker = super::commit_done_path(parent, "set");
+    let dest = parent.join("set.part1.rar");
+    fs::write(&marker, b"unrelated").unwrap();
+    fs::write(&dest, b"old").unwrap();
+
+    super::recover_interrupted_commit(parent, "set").unwrap();
+    assert_eq!(fs::read(&marker).unwrap(), b"unrelated");
+    let mut set = super::StagedSet::new(parent, "set").unwrap();
+    set.track(staged_sibling(&dest, b"new"), &dest);
+    assert!(set.commit().is_err());
+    assert_eq!(fs::read(marker).unwrap(), b"unrelated");
+    assert_eq!(fs::read(dest).unwrap(), b"old");
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 2);
+}
+
+#[test]
+fn commit_never_parks_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path();
+    let dest = parent.join("set.part1.rar");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("keep"), b"keep").unwrap();
+    for explicit_park in [false, true] {
+        let mut set = super::StagedSet::new(parent, "set").unwrap();
+        if explicit_park {
+            set.park(&dest, parent.join("set.part1.rar.bad"));
+        }
+        set.track(staged_sibling(&dest, b"new"), &dest);
+        assert!(set.commit().is_err());
+        assert_eq!(fs::read(dest.join("keep")).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn commit_preserves_occupied_backup_and_park_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path();
+    let dest = parent.join("set.part1.rar");
+    fs::write(&dest, b"old").unwrap();
+    for name in [".set.part1.rar.bak", "set.part1.rar.bad"] {
+        let occupied = parent.join(name);
+        fs::write(&occupied, b"keep").unwrap();
+        let mut set = super::StagedSet::new(parent, "set").unwrap();
+        if name.ends_with(".bad") {
+            set.park(&dest, occupied.clone());
+        }
+        set.track(staged_sibling(&dest, b"new"), &dest);
+        assert!(set.commit().is_err());
+        assert_eq!(fs::read(&occupied).unwrap(), b"keep");
+        assert_eq!(fs::read(&dest).unwrap(), b"old");
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 2);
+        fs::remove_file(occupied).unwrap();
+    }
+}
+
+#[test]
+fn failed_marker_creation_undoes_every_completed_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path();
+    let replaced = parent.join("set.part1.rar");
+    let damaged = parent.join("set.part2.rar");
+    let parked = parent.join("set.part2.rar.bad");
+    let missing = parent.join("set.part3.rar");
+    let marker = super::commit_done_path(parent, "set");
+    fs::write(&replaced, b"old").unwrap();
+    fs::write(&damaged, b"damaged").unwrap();
+
+    let mut set = super::StagedSet::new(parent, "set").unwrap();
+    set.park(&damaged, parked.clone());
+    // Occupy the marker *after* stale-marker cleanup, as the last install.
+    for path in [&replaced, &damaged, &missing, &marker] {
+        set.track(staged_sibling(path, b"new"), path);
+    }
+    assert!(set.commit().is_err());
+    assert_eq!(fs::read(&replaced).unwrap(), b"old");
+    assert_eq!(fs::read(&damaged).unwrap(), b"damaged");
+    assert!(!missing.exists());
+    assert!(!parked.exists());
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 2);
+}
+
+#[test]
+fn recovery_never_commits_on_a_marker_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path();
+    let marker = super::commit_done_path(parent, "set");
+    let journal = super::journal_path(parent, "set");
+    let dest = parent.join("set.part1.rar");
+    fs::create_dir(&marker).unwrap();
+    fs::write(&dest, b"new").unwrap();
+    fs::write(parent.join("original"), b"old").unwrap();
+    fs::write(
+        &journal,
+        "rar5commit v3\nbackup\toriginal\tset.part1.rar\ninstall\tstage\tset.part1.rar\n",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert!(super::recover_interrupted_commit(parent, "set").is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"old");
+        assert!(journal.exists());
+    }
+    fs::remove_dir(marker).unwrap();
+    super::recover_interrupted_commit(parent, "set").unwrap();
+    assert!(!journal.exists());
+    assert_eq!(fs::read(dest).unwrap(), b"old");
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_does_not_follow_a_marker_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path();
+    let target = parent.join("empty");
+    fs::write(&target, b"").unwrap();
+    let marker = super::commit_done_path(parent, "set");
+    std::os::unix::fs::symlink(&target, &marker).unwrap();
+    super::recover_interrupted_commit(parent, "set").unwrap();
+    assert!(marker.is_symlink());
+    fs::write(parent.join("new"), b"new").unwrap();
+    assert!(commit_files(parent, "set", &[], &[parent.join("new")]).is_err());
+    assert!(marker.is_symlink());
+    fs::write(
+        super::journal_path(parent, "set"),
+        "rar5commit v3\ninstall\tstage\tnew\n",
+    )
+    .unwrap();
+    assert!(super::recover_interrupted_commit(parent, "set").is_err());
+    assert!(marker.is_symlink());
+    assert!(target.exists());
+    assert!(!parent.join("new").exists());
+    fs::remove_file(marker).unwrap();
+    super::recover_interrupted_commit(parent, "set").unwrap();
+    assert!(!super::journal_path(parent, "set").exists());
+}
+
+#[test]
+fn recovery_retries_blocked_backups_and_parks_without_losing_restored_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path();
+    let journal = super::journal_path(parent, "set");
+    let plan = "rar5commit v3\n\
+                backup\t.one.bak\tone\n\
+                backup\t.two.bak\ttwo\n\
+                park\tthree.bad\tthree\n\
+                install\tone\tone\n\
+                install\ttmp2\ttwo\n\
+                install\ttmp3\tthree\n";
+    fs::write(&journal, plan).unwrap();
+    fs::write(parent.join("one"), b"new").unwrap();
+    fs::write(parent.join(".one.bak"), b"first").unwrap();
+    fs::write(parent.join(".two.bak"), b"second").unwrap();
+    fs::write(parent.join("three.bad"), b"third").unwrap();
+    fs::create_dir(parent.join("two")).unwrap();
+    fs::create_dir(parent.join("three")).unwrap();
+
+    for (blocked, source, bytes) in [
+        ("two", ".two.bak", "second"),
+        ("three", "three.bad", "third"),
+    ] {
+        for _ in 0..2 {
+            assert!(super::recover_interrupted_commit(parent, "set").is_err());
+            assert_eq!(fs::read(parent.join("one")).unwrap(), b"first");
+            assert_eq!(fs::read(parent.join(source)).unwrap(), bytes.as_bytes());
+            assert_eq!(fs::read_to_string(&journal).unwrap(), plan);
+        }
+        fs::remove_dir(parent.join(blocked)).unwrap();
+    }
+    for _ in 0..2 {
+        super::recover_interrupted_commit(parent, "set").unwrap();
+        assert_eq!(fs::read(parent.join("one")).unwrap(), b"first");
+        assert_eq!(fs::read(parent.join("two")).unwrap(), b"second");
+        assert_eq!(fs::read(parent.join("three")).unwrap(), b"third");
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 3);
+    }
+}
+
+#[test]
+fn committed_cleanup_keeps_the_marker_and_journal_until_it_can_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path();
+    let journal = super::journal_path(parent, "set");
+    let marker = super::commit_done_path(parent, "set");
+    let blocked = parent.join(".one.bak");
+    let installed = parent.join("two");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(&installed, b"new").unwrap();
+    fs::write(
+        &journal,
+        "rar5commit v3\nbackup\t.one.bak\tone\ninstall\tstage\ttwo\n",
+    )
+    .unwrap();
+    fs::write(&marker, b"").unwrap();
+
+    assert!(super::recover_interrupted_commit(parent, "set").is_err());
+    assert!(commit_files(parent, "set", &[], std::slice::from_ref(&installed)).is_err());
+    assert!(journal.exists());
+    assert!(marker.is_file());
+    fs::remove_dir(blocked).unwrap();
+    super::recover_interrupted_commit(parent, "set").unwrap();
+    assert_eq!(fs::read(installed).unwrap(), b"new");
+    assert!(!journal.exists());
+    assert!(!marker.exists());
 }
 
 /// A name another writer already owns must not turn into a hard failure:

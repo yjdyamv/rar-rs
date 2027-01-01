@@ -72,6 +72,40 @@ impl RarArchive {
         }
     }
 
+    pub(crate) fn confirmed_volume_paths(&self) -> Vec<PathBuf> {
+        let count = self.read_ctx().confirmed_volumes;
+        let mut paths: Vec<_> = self
+            .volume_paths
+            .iter()
+            .take(count.max(1))
+            .cloned()
+            .collect();
+        // A requested suffix can have an unrelated, independently readable
+        // prefix. Never attribute that prefix to an unconfirmed suffix.
+        if self.volume_paths[paths.len()..].contains(&self.path) {
+            return Vec::new();
+        }
+        if count == 0 || paths.is_empty() || self.is_rar13() {
+            return paths;
+        }
+        let recovery = if self.is_rar15_to40() {
+            crate::recovery::volumes::rar4::matching_recovery_volumes(
+                &paths,
+                self.cancel
+                    .as_ref()
+                    .map(crate::hooks::CancelToken::as_atomic),
+            )
+        } else {
+            crate::recovery::volumes::rar5::matching_recovery_volumes(&paths, || {
+                self.check_cancel()
+            })
+        };
+        if let Ok(confirmed) = recovery {
+            paths.extend(confirmed);
+        }
+        paths
+    }
+
     /// Original archive name and creation time saved by `-ams`, if the
     /// archive carries the main-header metadata record.
     ///

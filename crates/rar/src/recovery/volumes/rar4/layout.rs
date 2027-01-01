@@ -175,6 +175,14 @@ pub(super) fn collect_recovery_volumes(parent: &Path, base: &str) -> RarResult<R
         {
             continue;
         }
+        // Do not open a device or block on a named pipe while looking for parity.
+        let Ok(metadata) = fs::metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let len = metadata.len();
         // Only trailer-format candidates need the trailer CRC parsed; the
         // trailer is streamed in bounded chunks, not materialized.
         let needs_trailer = candidates.iter().any(|candidate| {
@@ -187,9 +195,6 @@ pub(super) fn collect_recovery_volumes(parent: &Path, base: &str) -> RarResult<R
             }
         } else {
             None
-        };
-        let Ok(len) = fs::metadata(&path).map(|metadata| metadata.len()) else {
-            continue;
         };
         // WinRAR 7.30: a recovery file shorter than the 7-byte trailer is
         // unusable (legacy names still carry metadata, so without this it

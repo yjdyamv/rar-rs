@@ -32,6 +32,7 @@ pub(crate) struct ResolvedEdit {
     pub renames: Vec<(usize, String)>,
     pub versions: HashMap<usize, u64>,
     pub replacements: HashMap<usize, Replacement>,
+    pub allow_replacement_password_change: bool,
     pub archive: ArchiveChanges,
 }
 

@@ -588,6 +588,8 @@ fn extract_one(
         rar_cli::info!("No files to extract");
         return Err(error::CliError::silent(error::EXIT_WARNING));
     }
+    let cleanup = (args.delete_archive && args.stdin_name.is_none())
+        .then(|| cleanup::ArchiveCleanup::snapshot(&rar));
     let extracted = match archive_ops::extract(&mut rar, request) {
         Ok(extracted) => extracted,
         Err(error) => {
@@ -645,8 +647,10 @@ fn extract_one(
         if misc.ntfs_compressed {
             crate::attrs::compress_extracted(report.written());
         }
-        if args.delete_archive && args.stdin_name.is_none() {
-            cleanup::delete_archive_set(archive)?;
+        if report.failed_count() == 0
+            && let Some(cleanup) = cleanup
+        {
+            cleanup.delete(report.written())?;
         }
         if report.written_count() == 0 && report.skipped_count() > 0 {
             // Every member was skipped: official `UnRAR.exe x -o-` reports

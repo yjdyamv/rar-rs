@@ -205,6 +205,13 @@ WinRAR's console mode.
 
 #### Encryption & integrity
 
+**Updating encrypted files:** Like WinRAR, `u` and `f` can replace a standalone
+RAR5 encrypted member **with plaintext** if you omit `-p`. Supply the intended
+output password on every update. This does not bypass reading encrypted headers
+or decoding solid chains. The Rust `ArchiveEditor` instead checks the member's
+original password by default; `EditOptions::allow_replacement_password_change`
+opts into the CLI behavior.
+
 | Switch                 | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `-p<password>` / `-p-` | Set / clear password (file-level; AES-256 for RAR5, the legacy per-generation ciphers for RAR 1.5–4.x). A bare `-p` with no value asks for the password — `Enter password:` with echo off when stdin is a terminal, and one line from stdin otherwise, so the official `rar -p texts.rar *.txt < psw.txt` form works; passwords are case-sensitive and truncated to WinRAR's 127 characters; `-p-` disables the prompt entirely                                                                                                                                                                                                               |

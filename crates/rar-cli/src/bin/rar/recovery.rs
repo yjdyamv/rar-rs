@@ -105,26 +105,32 @@ pub(crate) fn cmd_rr(args: &RecoveryArgs, ctx: &CliContext) -> CliResult<()> {
     Ok(())
 }
 
-/// Whether `path` is a RAR archive (RAR 1.3/1.4 signature or a RAR4/RAR5
-/// main header, including an SFX stub). Used to distinguish a non-RAR input
-/// from a valid single-volume archive in the raw-byte recovery commands.
-fn is_rar_archive_file(path: &std::path::Path) -> bool {
+enum RecoveryInput {
+    Archive,
+    DamagedRar5Header,
+    NotArchive,
+}
+
+/// Only `rc` can use a RAR5 signature without a valid main header: REV5
+/// checks the raw volume bytes. An SFX still needs a validated header.
+fn recovery_input(path: &std::path::Path) -> RecoveryInput {
     use std::io::Read;
     let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
+        return RecoveryInput::NotArchive;
     };
     let mut head = [0u8; 8];
     let Ok(read) = file.read(&mut head) else {
-        return false;
+        return RecoveryInput::NotArchive;
     };
-    let rar13 = rar_rs::detect::RAR13_SIGNATURE;
-    if read >= rar13.len() && head.starts_with(rar13) {
-        return true;
+    let head = &head[..read];
+    if head.starts_with(rar_rs::detect::RAR13_SIGNATURE) {
+        return RecoveryInput::Archive;
     }
-    let Ok(mut scan) = std::fs::File::open(path) else {
-        return false;
-    };
-    matches!(rar_rs::detect::sfx_offset_of_reader(&mut scan), Ok(Some(_)))
+    match rar_rs::detect::sfx_offset_of_reader(&mut file) {
+        Ok(Some(_)) => RecoveryInput::Archive,
+        Ok(None) if head == rar_rs::detect::RAR5_SIGNATURE => RecoveryInput::DamagedRar5Header,
+        _ => RecoveryInput::NotArchive,
+    }
 }
 
 /// Create recovery volumes for an existing multi-volume set (like
@@ -139,7 +145,7 @@ pub(crate) fn cmd_recovery_volumes(args: &RecoveryVolumesArgs) -> CliResult<()> 
     if !first.exists() {
         return Err(crate::archive_ops::missing_archive_error(first));
     }
-    if !is_rar_archive_file(first) {
+    if !matches!(recovery_input(first), RecoveryInput::Archive) {
         crate::edit::report_bad_archive_noop(first)?;
         return Ok(());
     }
@@ -507,26 +513,36 @@ pub(crate) fn cmd_rebuild_volumes(args: &ArchiveArgs, ctx: &CliContext) -> CliRe
     let is_rev = first
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("rev"));
-    if !is_rev && !is_rar_archive_file(first) {
-        crate::edit::report_bad_archive_noop(first)?;
-        return Ok(());
-    }
+    let damaged_header = if is_rev {
+        false
+    } else {
+        match recovery_input(first) {
+            RecoveryInput::Archive => false,
+            RecoveryInput::DamagedRar5Header => true,
+            RecoveryInput::NotArchive => return crate::edit::report_bad_archive_noop(first),
+        }
+    };
     let mut options = rar_rs::RecoveryOptions::new();
     if let Some(token) = ctx.cancel() {
         options = options.with_cancel(token.clone());
     }
-    let rebuilt = match rar_rs::rebuild_missing_volumes_with(first, options) {
-        Ok(rebuilt) => rebuilt,
-        // No `.rev` set next to the archive: WinRAR exits 0 without a message.
-        Err(error) if !is_rev && error.is_no_recovery_volumes() => return Ok(()),
-        Err(error) => return Err(CliError::from(error).context("rc")),
-    };
-    if rebuilt.is_empty() {
-        info!("All volumes present");
-    } else {
-        for path in &rebuilt {
-            info!("Rebuilt {}", path.display());
+    match rar_rs::rebuild_missing_volumes_with(first, options) {
+        Ok(rebuilt) if rebuilt.is_empty() => info!("All volumes present"),
+        Ok(rebuilt) => {
+            for path in &rebuilt {
+                info!("Rebuilt {}", path.display());
+            }
         }
+        // No `.rev` set is not itself an error for a data volume.
+        Err(error) if !is_rev && error.is_no_recovery_volumes() => {}
+        Err(error) => return Err(CliError::from(error).context("rc")),
+    }
+    // RAR 7.30 reports the input header error even after a successful rebuild.
+    if damaged_header {
+        return Err(CliError::with_code(
+            "Main archive header is corrupt",
+            error::EXIT_CRC,
+        ));
     }
     Ok(())
 }

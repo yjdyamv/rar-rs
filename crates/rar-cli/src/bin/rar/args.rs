@@ -1185,6 +1185,10 @@ pub(crate) fn collect_inputs(
         collection.members.retain(
             |item| !matches!(std::fs::canonicalize(&item.path), Ok(path) if path == abs_archive),
         );
+    } else if store_links && crate::name_policy::is_link_like(std::path::Path::new(archive_path)) {
+        // A dangling output may also be an -ol input under another spelling
+        // (e.g. different case on Windows). Never let -df unlink it after writing.
+        return Err(format!("cannot resolve output link: {archive_path}").into());
     }
     let attr_filter = crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?;
     crate::attrs::retain_collected(&mut collection.members, attr_filter, misc.archive_attr);

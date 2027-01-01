@@ -270,7 +270,7 @@ impl RarArchive {
             self.password.as_deref(),
             crate::format::rar5::read::payload::PayloadLimits {
                 max_packed: crate::options::DecodeSpec::default().max_packed_bytes(),
-                max_kdf_strength: crate::crypto::MAX_KDF_COUNT_LOG,
+                max_kdf_strength: self.read_ctx().read_limits.max_kdf_strength,
                 allow_truncated: false,
             },
             || Ok(()),

@@ -181,6 +181,8 @@ pub(crate) struct ReadState {
     /// set with a missing part still is a volume set, and WinRAR keeps
     /// labelling it as one.
     pub volume_set: bool,
+    /// Leading data volumes linked by the scanned headers, not merely by name.
+    pub confirmed_volumes: usize,
 }
 
 impl Default for ReadState {
@@ -202,6 +204,7 @@ impl Default for ReadState {
             trailing_header_damaged: false,
             truncated_service: None,
             volume_set: false,
+            confirmed_volumes: 0,
         }
     }
 }

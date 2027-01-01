@@ -79,6 +79,7 @@ fn open_read_rar4_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()> 
     let new_numbering = scan.new_numbering;
     let header_encrypted = scan.header_encrypted;
     let volume_set = scan.volume_set;
+    let confirmed_volumes = scan.confirmed_volumes;
     let damaged = scan.damaged;
     let scan_main_damaged = scan.main_damaged;
     let scan_end_damaged = scan.end_damaged;
@@ -100,6 +101,7 @@ fn open_read_rar4_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()> 
     cx.read_ctx_mut().legacy.new_numbering = new_numbering;
     cx.read_ctx_mut().legacy.header_encrypted = header_encrypted;
     cx.read_ctx_mut().volume_set = volume_set;
+    cx.read_ctx_mut().confirmed_volumes = confirmed_volumes;
     cx.read_ctx_mut().legacy.saw_endarc = saw_endarc;
     // Same rule as RAR5: only a walk that ran out of file where more was
     // promised (`truncated_tail`) saw a prefix. A missing ENDARC is not a

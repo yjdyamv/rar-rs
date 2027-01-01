@@ -153,6 +153,8 @@ pub(crate) struct Rar4VolumeScan {
     /// The main header of the first volume carried MHD_VOLUME: the container
     /// is a volume set, whether or not every part is on disk.
     pub volume_set: bool,
+    pub confirmed_volumes: usize,
+    expects_next: Option<bool>,
     /// Set when a salvage scan had to resync past a corrupt block.
     pub damaged: bool,
     /// Set when the main header's CRC16 failed but its body parsed: official
@@ -224,6 +226,12 @@ impl Rar4VolumeScan {
         out: &mut Vec<EntryMetadata>,
         salvage: bool,
     ) -> RarResult<()> {
+        // Older containers have no ENDARC: only a split member links volumes.
+        let expected = volume_index == 0
+            || self
+                .expects_next
+                .take()
+                .unwrap_or_else(|| self.merge.pending_mut().is_some());
         // Set when this volume's main header carries MHD_PASSWORD: every
         // later block is header-encrypted. Resets per volume (each volume
         // starts with its own plaintext marker + main header).
@@ -310,6 +318,13 @@ impl Rar4VolumeScan {
                     }
                     if block.head_type == MAIN_HEAD && block.flags & MHD_VOLUME != 0 {
                         self.volume_set = true;
+                        if expected
+                            && !block.damaged
+                            && self.confirmed_volumes == volume_index
+                            && (volume_index == 0 || block.flags & MHD_FIRSTVOLUME == 0)
+                        {
+                            self.confirmed_volumes += 1;
+                        }
                     }
                 }
                 FILE_HEAD => {
@@ -351,6 +366,8 @@ impl Rar4VolumeScan {
                 }
                 ENDARC_HEAD => {
                     self.saw_endarc = true;
+                    const EARC_NEXT_VOLUME: u16 = 0x0001;
+                    self.expects_next = Some(!block.damaged && block.flags & EARC_NEXT_VOLUME != 0);
                     if block.damaged {
                         // No message for this one — official only sets exit 3.
                         self.end_damaged = true;

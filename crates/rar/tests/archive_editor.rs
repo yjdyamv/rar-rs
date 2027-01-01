@@ -1929,6 +1929,66 @@ fn editor_replaces_a_member_in_place() {
     assert_eq!(mtime, 1_700_000_000, "the new mtime is stamped");
 }
 
+#[test]
+fn encrypted_replacement_checks_each_member_before_rewriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.rar");
+    let mut writer = ArchiveWriter::create(&path).unwrap();
+    writer.add_bytes_with("plain", b"a", stored()).unwrap();
+    writer.finish().unwrap();
+    let mut writer =
+        ArchiveWriter::append_with(&path, rar_rs::AppendOptions::new().password("pw")).unwrap();
+    writer.add_bytes_with("secret", b"b", stored()).unwrap();
+    writer.finish().unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let plan = |editor: &ArchiveEditor| {
+        EditPlan::new()
+            .replace_raw(editor.unique_entry("plain").unwrap(), b"new a", 1, 0)
+            .replace_raw(editor.unique_entry("secret").unwrap(), b"new b", 1, 0)
+    };
+    for password in ["", "wrong"] {
+        let mut editor = ArchiveEditor::open_with_password(&path, password).unwrap();
+        let err = editor.apply(plan(&editor)).unwrap_err();
+        if password.is_empty() {
+            assert!(matches!(err, RarError::Encrypted(_)));
+        } else {
+            assert!(matches!(err, RarError::WrongPassword));
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+    let limited = rar_rs::OpenOptions::new()
+        .password("pw")
+        .max_kdf_strength(1);
+    let mut editor = ArchiveEditor::open_with(&path, limited).unwrap();
+    assert!(matches!(
+        editor.apply(plan(&editor)),
+        Err(RarError::LimitExceeded { limit: 1, .. })
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    drop(editor);
+    let mut editor = ArchiveEditor::open_with_password(&path, "pw").unwrap();
+    editor.apply(plan(&editor)).unwrap();
+    drop(editor);
+    let mut reader = ArchiveReader::open_with_password(&path, "pw").unwrap();
+    let plain = reader.unique_entry("plain").unwrap();
+    let secret = reader.unique_entry("secret").unwrap();
+    assert!(!reader.entry(plain).unwrap().is_encrypted());
+    assert!(reader.entry(secret).unwrap().is_encrypted());
+    assert_eq!(reader.read_entry(plain).unwrap(), b"new a");
+    assert_eq!(reader.read_entry(secret).unwrap(), b"new b");
+    drop(reader);
+
+    let options = EditOptions::new().allow_replacement_password_change(true);
+    assert!(!options.same_policy_as(&EditOptions::new()));
+    let mut editor = ArchiveEditor::open_with_password(&path, "new password").unwrap();
+    editor.apply_with(plan(&editor), options).unwrap();
+    drop(editor);
+    let mut reader = ArchiveReader::open_with_password(&path, "new password").unwrap();
+    let secret = reader.unique_entry("secret").unwrap();
+    assert!(reader.entry(secret).unwrap().is_encrypted());
+    assert_eq!(reader.read_entry(secret).unwrap(), b"new b");
+}
+
 /// A solid chain member IS replaceable: its whole chain is repacked in place
 /// (the replaced member keeps its slot) and the member AFTER it still decodes
 /// against the repacked shared window.

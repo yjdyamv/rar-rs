@@ -147,6 +147,30 @@ fn cli_lock_command_freezes_the_archive_against_edits() {
 }
 
 #[test]
+fn cli_update_encrypted_replacement_uses_the_requested_output_password() {
+    for password in [None, Some("-pnew")] {
+        let dir = make_temp_dir();
+        let cwd = dir.path();
+        let source = cwd.join("file");
+        std::fs::write(&source, b"old").unwrap();
+        set_mtime_ago(&source, 240);
+        let created = run_rar(&["a", "-pold", "set.rar", "file"], cwd);
+        assert!(created.status.success(), "{created:?}");
+        std::fs::write(&source, b"updated").unwrap();
+        let mut args = vec!["u"];
+        args.extend(password);
+        args.extend(["set.rar", "file"]);
+        let updated = run_rar(&args, cwd);
+        assert!(updated.status.success(), "{updated:?}");
+        let mut reader =
+            rar_rs::ArchiveReader::open_with_password(cwd.join("set.rar"), "new").unwrap();
+        let id = reader.unique_entry("file").unwrap();
+        assert_eq!(reader.entry(id).unwrap().is_encrypted(), password.is_some());
+        assert_eq!(reader.read_entry(id).unwrap(), b"updated");
+    }
+}
+
+#[test]
 fn cli_update_df_implicit_wildcard_excludes_resolved_archive() {
     let dir = make_temp_dir();
     let cwd = dir.path();

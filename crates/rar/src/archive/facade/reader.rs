@@ -305,6 +305,14 @@ impl ArchiveReader {
         self.archive.read_ctx().volume_set
     }
 
+    /// The opened primary file and its confirmed data and recovery volumes.
+    /// Unlike name-based discovery this stops at the end of the scanned set.
+    /// This may read all volumes to verify parity; unreadable or ambiguous
+    /// recovery files are omitted. The returned paths are a snapshot only.
+    pub fn confirmed_volume_paths(&self) -> Vec<PathBuf> {
+        self.archive.confirmed_volume_paths()
+    }
+
     /// Whether a legacy volume set used the newer `.partN.rar` numbering
     /// (`MHD_NEWNUMBERING`); display-only.
     pub fn is_new_numbering(&self) -> bool {
