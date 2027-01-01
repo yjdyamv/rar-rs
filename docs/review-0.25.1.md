@@ -298,6 +298,31 @@
 
 **分卷复验。** 替换大文件时暂存集可能先缩成一个很短的首卷，再扩回多卷；追加沿用原始分卷上限和编号，不再按临时尾卷推断。若最终只剩首卷，下次按基名写入须有卷头证据，不能误改同名独立归档。旧 REV 只参与归属和发布校验，最后按最终数据卷生成新 REV；`-rv0`、`-rv0%`、`-rv-` 移除，显式正数和比例上限为数据卷数的十倍，仍受格式容量限制。实测 RAR 7.30 `rc` 对旧式非等长中间卷返回 0 却将 2048 字节补成 4096 字节。新建和更新带 REV 的旧档要求 RAR4 明文头，非尾卷等长、尾卷不更长；不能满足时不发布、不删源。RAR5/7 仍支持不等长分卷。
 
+## `1f4c6073` 跨格式连续写入与复杂度复审
+
+本节是未修复清单，不是已支持行为。Linux 上用同一归档依次追加、更新、刷新、改名、删除、再追加及替换，每步重开，用本项目和官方 UnRAR 7.30 校验、按成员读回；旧格式外部样本只由 RAR 6.23 生成。55 组中 39 组走完整条链，5 组 RAR 1.3/1.4 按预期可读但拒绝修改，10 组在 `rn -hpabc` 停下（#160），1 组 RAR4 创建时因非尾卷不等长拒绝 `-rv1`，没有算作读回通过。另用 10 组头加密归档独立检查 `rn -pabc`、`d -pabc`、`a -hpabc`，每步官方解压到新目录，均保留预期文件和原始大成员字节。
+
+### P0 · 退出成功仍会损失数据
+
+- [ ] 154 **历史版本被当作普通重名槽位。** 用 `a -ver set.rar data` 依次写入 v1、v2、v3，时间递增。再写更新的 `latest`，执行 `u -t -df set.rar data`。返回 0、源已删，默认解压仍是 v3，`x -ver` 得到 `data;1=latest`、`data;2=v2`，v1 消失。`a/u/f -df`、`m/mf` 在本项目 v50、v70 和官方 7.30 创建的归档上全部复现，RAR4 的 `;N` 存在名字中，不触发。输入时间介于 v1 和 v2 时 `u -ver -df` 甚至把旧输入提升为当前版本；官方返回 10 且不删源。`crates/rar-cli/src/bin/rar/update.rs` 的 `select`/`select_stream` 和 `crates/rar-cli/src/bin/rar/slots.rs` 的 `apply` 均只按名字匹配。普通写入应只消费当前版本的同名队列，历史单独索引；显式版本轮换才允许改历史。发布前校验目标的名字、版本、同名序号和内容，不能只验证写入的物理槽位。持续用 `-ver1/-ver2` 写六轮的对照正常，关键是写到一半切换开关。
+- [ ] 155 **修改引用目标后，保留下来的成员不能再提取。** `a -oi set.rar a.bin b.bin`（两份相同的 128 KiB 文件）或 `-oh`（两个硬链接名），先用 `lt` 确认第二项引用第一项。`rn set.rar a.bin renamed`、`d set.rar a.bin` 或 `a -as -o- set.rar b.bin` 均返回 0；两端 `t` 也返回 0，新目录 `x` 却缺 `b.bin`（本项目 2，官方分别 6、9）。加入新成员执行 `a -as -o- -t -df` 同样发布损坏关系并删除新源。RAR 7.30 自己编辑也可复现，不能照搬。`crates/rar/src/archive/edit/rar5/transaction.rs` 的 `validate_members` 要按最终目录检查引用，改名同步改目标；删目标要保留可解出的负载或在改写前拒绝。`crates/rar/src/archive/facade/reader.rs` 的 `verify_ids_inner` 对无负载引用直接计完成；至少应检查目标存在、顺序及可解析性，不应把普通符号链接按负载引用处理。
+
+### P1 · 多轮漂移与命令语义
+
+- [ ] 156 **把短尾卷当成下一轮的重复上限。** `a -ma5 -m0 -v16k set.rar data`，只含一个 41000 字节文件。后续每次递增 mtime，`u -m0 set.rar data` 依次替换为 80000、31000、80000、31000、80000 字节。卷数 `3 → 8 → 2 → 6 → 3 → 6986`，倒数第二轮尾卷仅 75 字节，最后有 6983 个 75 字节卷。v70、`f`、带 `-rv1` 均复现；7.30 仍能完整解出。反过来 `a` 给旧尾卷多加 1 MiB，第一轮增长就出现 47634 字节的卷。v15/20/29 也有超限或过度拆分；RAR4 带 `-rv1` 会触发等长保护而拒绝扩容。`crates/rar-cli/src/bin/rar/write/policy.rs` 的 `Layout::schedule` 在全删重建时直接回放物理长度，和 `append_options` 不同。应分开记录非尾卷上限与实际用量，保留可确认的前导异长卷，后续重复最后可靠上限；不能取消旧 REV 的等长检查。回归用小样本断言下一轮计划，不在 CI 生成数千个文件。
+- [ ] 157 **恢复卷比例反复向上取整。** `-m0 -v16k -rv1` 创建 `keep`（4 字节）和 `data`（41000 字节），保留 `keep`，反复 `a -m0` 把 `data` 换成 58000 和 41000 字节。RAR4/5 的 `(数据卷, REV)` 依次为 `(3,1) → (4,2) → (3,2) → (4,3) → (3,3) → (4,4)`。`Layout::inherited_parity` 每次都拿上一次取整后的比值当原始比例。归档没有充分证据还原用户原先指定的是行数还是百分比；先明确无显式 `-rv` 的稳定继承规则与保护强度取舍，不要把上次取整结果当成持久配置。
+- [ ] 158 **替换丢失源文件模式。** 原成员为 0600，磁盘新版本为 0755，RAR5/7 单卷 `u/f -df` 成功删源，官方解出仍为 0600；本项目普通 `a` 与官方 `u/f` 为 0755。`crates/rar-cli/src/bin/rar/slots.rs` 的 `replace_file` 只传字节和 mtime，`crates/rar/src/archive/edit/rar5/solid_repack.rs` 的 `emit_encoded` 沿用 `hdr.attributes`。CLI 从路径替换和公共 API 只换字节是两个不同意图，不要全局改掉后者。
+- [ ] 159 **原位替换忽略显式元数据策略。** 同一输入下 `u/f -tsm-` 仍写 mtime，`-tsca` 没有 ctime/atime，`-ai` 保留旧模式；本项目普通 `a` 和官方 `u/f` 均应用相应开关。`crates/rar/src/archive/facade/writer/format.rs` 的 `append_options` 投影了这些策略，`replacement_options` 却只带压缩级别、哈希、字典、版本和加密。应复用同一份源元数据和选项投影，用 `lt` 对比，不只比较解出内容。
+- [ ] 160 **非创建命令未消费 `-hp<密码>`。** RAR4/5 头加密档的 `d/rn/t/lb/ch/k -hpabc` 返回 12，使用相同密码的 `-pabc` 可打开；7.30 两种拼法都接受。`crates/rar-cli/src/cli/parse/switches.rs` 将其规范化为 `--header-encrypt`，而 `crates/rar-cli/src/bin/rar/args.rs` 只有 `CreateArgs` 持有该值。区分读取凭据和输出加密要求，补上无密码、错密码和重复开关测试，不要把读参数转换成改变归档保护的指令。
+
+### P2 · 写入成本与设计
+
+- [ ] 161 **一次用户写入对应多次整档复制。** `crates/rar-cli/src/bin/rar/transaction.rs` 的 `Target::publish` 先 `stage_data`；`crates/rar-cli/src/bin/rar/write.rs` 的 `Batch::write` 可先删再追加；`finalize` 对保留成员的 RAR5 再调用 `apply_with`，即使普通元数据计划为空，`metadata_options` 仍携带 QO 意图。Linux debug、8 MiB STORE 常驻成员和一个小文件，替换 8 字节：RAR5 单卷 `a` 的进程 `rchar/wchar` 为 55.18/32.00 MiB，`u` 为 46.15/24.00 MiB；`-v2m` 下两者约 103.97/32.01 MiB。RAR4 分卷替换约 135.73/24.01 MiB。这是 `/proc/<pid>/io` 逻辑 I/O，包含重新读目录、校验和日志取证，不是物理落盘量。应先标明每次整档遍历的原因，让最后一次产出数据的写入同时完成 QO、RR、注释和来源；仍按最终字节生成 REV，保留发布锁和删除授权。
+- [ ] 162 **替换内存随整批输入增长。** `slots.rs::replace_file` 的 `std::fs::read` 把所有被替换的文件装入 `EditPlan` 后才执行。保留一个小成员，`u -mt1 -m0` 替换 1、4、10、20 个 4 MiB 文件，Linux 子进程峰值 RSS 约 26、38、62、102 MiB。普通 `a` 在这个范围也会缓存一批，但 `crates/rar/src/format/rar5/write/batch.rs` 对路径有 64 MiB 单文件和 256 MiB 波次门槛，不能由这些数字推断两条路径都无界。为 CLI 增加有界路径输入，复用读取身份检查，保留公共 `replace_raw` 的自有字节语义。
+- [ ] 163 **版本轮换逐名重扫目录。** `crates/rar-cli/src/bin/rar/edit.rs::version_edits` 对 K 个名字各扫描 N 个成员，旧格式分支还在内层拼接 `name;`。3200 个不同名字各 1 字节时单次 `a -m0 -ver` 约 0.64 秒，对照普通 `a` 约 0.14 秒（debug 单次观测，不是发布性能承诺）。复用 #154 的一次性索引，按命中版本链排序，测访问次数而非固定耗时。
+
+**长期回归。** `crates/rar-cli/tests/winrar_interop/lifecycle.rs` 将新建、追加、更新、改名、删除、刷新串在同一个归档上，每次重开检查容器代际和完整成员集合，再用 UnRAR 7.30 解到新的空目录比对每个文件。既测本地各代写入器，也测官方生产的 RAR4/5 Solid；对 RAR 1.3/1.4 则核对拒绝编辑、归档字节和待删源不变。以上未勾选问题另需各自的反例测试，不能用这条正常链代替。
+
 ## 定向验证入口
 
 - `crates/rar-cli/tests/cli_behavior/commands/write_format.rs`：新建别名、旧档拒绝、Solid 槽位、字典、RR/QO/REV 及分卷收缩后的连续更新。`crates/rar-cli/tests/winrar_interop/write_intent.rs` 检查官方 `vt` 中目标槽位和服务记录，并读回小字典过滤数据；`crates/rar-cli/tests/winrar_interop/recovery.rs` 删除重新分卷后的尾卷，再由官方 `rc` 逐字节复原。

@@ -10,6 +10,7 @@
 mod compression;
 mod filters;
 mod large;
+mod lifecycle;
 mod links;
 mod member_selection;
 mod misc;
