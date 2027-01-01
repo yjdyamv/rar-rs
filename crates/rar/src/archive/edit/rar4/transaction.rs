@@ -278,7 +278,7 @@ pub(crate) fn append_prelude(archive: &RarArchive) -> RarResult<AppendPrelude> {
     let rr_sectors = layout.protect.as_ref().map(|protect| protect.rec_sectors);
     if archive.volume_paths.len() > 1
         || layout.main_flags & MHD_VOLUME != 0
-        || archive.write_ctx().append_volume_size.is_some()
+        || !archive.write_ctx().output.volume_sizes.is_empty()
     {
         // A volume set — or a requested `-v` reshape — repacks the whole set
         // at close. With a requested size the surviving members (and a
@@ -534,7 +534,7 @@ fn edit_ordered(
                     members: plan,
                     solid: is_solid,
                     old_numbering: layout.main_flags & MHD_NEWNUMBERING == 0,
-                    volume_size_override: None,
+                    volume_sizes: Vec::new(),
                 },
             )?;
         } else {

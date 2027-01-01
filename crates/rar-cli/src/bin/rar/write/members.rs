@@ -62,7 +62,10 @@ impl Members {
             if version.is_rar50_plus() {
                 let (kept, mut copies) = links::apply_identical_redirects(files, &spec);
                 files = kept;
-                redirects.append(&mut copies);
+                // A hard link's original can itself become a file copy.
+                // Emit copies first so every dependency precedes its uses.
+                copies.append(&mut redirects);
+                redirects = copies;
             }
         }
         Ok(Some(Self {
@@ -112,6 +115,13 @@ impl Members {
             .iter()
             .map(|f| (&f.path, &f.name))
             .chain(self.redirects.iter().map(|r| (&r.source_path, &r.name)))
+    }
+
+    pub(super) fn has_references(&self) -> bool {
+        use rar_rs::RedirectType::{FileCopy, Hardlink};
+        self.redirects
+            .iter()
+            .any(|r| matches!(r.kind, FileCopy | Hardlink))
     }
 
     pub fn estimate(&self) -> u64 {
@@ -195,14 +205,33 @@ impl Members {
         &self,
         reader: &mut rar_rs::ArchiveReader,
         positions: &[usize],
+        occurrences: &HashMap<usize, usize>,
         sources: &super::Sources,
     ) -> CliResult<()> {
         use crate::cleanup::refused;
         use rar_rs::RedirectType::{FileCopy, Hardlink};
-        let ids: Vec<_> = reader.entries().map(|e| e.id()).collect();
+        let mut counts = HashMap::new();
+        let slots: Vec<_> = reader
+            .entries()
+            .map(|entry| {
+                let ordinal = entry.file_version().is_none().then(|| {
+                    let count = counts.entry(entry.metadata().name()).or_insert(0usize);
+                    *count += 1;
+                    *count - 1
+                });
+                (entry.id(), ordinal)
+            })
+            .collect();
+        drop(counts);
         let mut payloads = HashMap::new();
+        let mut targets = HashMap::new();
+        for link in &self.redirects {
+            if matches!(link.kind, FileCopy | Hardlink) {
+                targets.insert(link.target.as_str(), None);
+            }
+        }
         for (i, (path, name)) in self.sources().enumerate() {
-            let id = *ids
+            let (id, ordinal) = *slots
                 .get(positions[i])
                 .ok_or_else(|| refused("missing staged source"))?;
             let entry = reader.entry(id)?;
@@ -212,7 +241,12 @@ impl Members {
             } else {
                 entry.name()
             };
-            if stored != name {
+            if stored != name
+                || ordinal.is_none()
+                || occurrences
+                    .get(&i)
+                    .is_some_and(|&expected| Some(expected) != ordinal)
+            {
                 return Err(refused(format!("wrong staged slot for {name}")));
             }
             let payload = if let Some(file) = self.files.get(i) {
@@ -237,8 +271,19 @@ impl Members {
                     }
                     continue;
                 }
-                reader.unique_entry(&record.target).map_err(refused)?
+                // Generated links only refer to earlier inputs of this batch.
+                // Use the verified live slot, not a same-named old version.
+                targets
+                    .get(record.target.as_str())
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| refused("missing staged link target"))?
             };
+            if let Some(target) = targets.get_mut(name.as_str())
+                && target.replace(payload).is_some()
+            {
+                return Err(refused(format!("ambiguous link target: {name}")));
+            }
             let digest = sources.digest(path)?;
             if payloads
                 .insert(payload, digest)
@@ -248,7 +293,7 @@ impl Members {
             }
         }
         // Decode in archive order so solid chains can reuse their state.
-        for id in ids {
+        for (id, _) in slots {
             if let Some(expected) = payloads.get(&id)
                 && rar_rs::internal::staging::payload_digest(reader, id).map_err(refused)?
                     != *expected

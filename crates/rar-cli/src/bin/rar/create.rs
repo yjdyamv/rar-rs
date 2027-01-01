@@ -118,8 +118,7 @@ pub(crate) fn add_members(
             collected = selected;
             refresh = Some(replacements);
         } else if never {
-            let archived: HashSet<_> = reader
-                .entries()
+            let archived: HashSet<_> = crate::slots::current(reader.entries())
                 .map(|entry| entry.metadata().name())
                 .collect();
             collected.retain(|item| {
@@ -133,10 +132,9 @@ pub(crate) fn add_members(
         }
     }
     let sync_only = args.sync_archive
-        && !skipped.is_empty()
         && reader
             .as_ref()
-            .is_some_and(|r| r.entries().any(|e| !skipped.contains(e.name())));
+            .is_some_and(|r| crate::slots::sync_deletes(r, &skipped));
     if refresh.is_none()
         && !sync_only
         && collected.is_empty()

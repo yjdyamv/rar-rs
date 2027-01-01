@@ -241,17 +241,18 @@ impl RarArchive {
                 }
             }
         }
-        Ok((
-            MemberEdits {
-                deleted,
-                chains,
-                renames,
-                versions,
-                replacements,
-            },
-            archive,
-            summary,
-        ))
+        let mut members = MemberEdits {
+            deleted,
+            chains,
+            renames,
+            versions,
+            replacements,
+            ..Default::default()
+        };
+        if deleted_count != self.entries.len() {
+            members.bind_references(&self.entries)?;
+        }
+        Ok((members, archive, summary))
     }
 
     /// Index range `[s, e]` of the solid chain affected by deleting member

@@ -10,13 +10,15 @@ use crate::time::{self, TsSettings};
 use crate::transaction::Target;
 use rar_rs::internal::staging::WriteFormat;
 use rar_rs::{
-    AppendOptions, ArchiveReader, ArchiveVersion, DictionarySize, Password, RecoveryRecord,
-    SolidMode, TimePrecision, WriterOptions,
+    ArchiveReader, ArchiveVersion, DictionarySize, Password, RecoveryRecord, SolidMode,
+    TimePrecision, WriterOptions,
 };
 
 pub(super) struct Layout {
     pub version: ArchiveVersion,
-    pub sizes: Vec<u64>,
+    /// Non-final part sizes only. The writer repeats the last known limit;
+    /// the partially used tail is never evidence of a capacity.
+    pub limits: Vec<u64>,
     old_numbering: bool,
     solid: bool,
     recovery: Option<RecoveryRecord>,
@@ -32,18 +34,18 @@ impl Layout {
             ArchiveVersion::V36 => ArchiveVersion::V29,
             v => v,
         };
-        let mut sizes = Vec::new();
-        if target.data().len() > 1 {
-            for path in target.data() {
-                sizes.push(path.metadata()?.len());
+        let mut limits = Vec::new();
+        if let Some((_, full)) = target.data().split_last() {
+            for path in full {
+                limits.push(path.metadata()?.len());
             }
         }
         Ok(Self {
             version,
-            old_numbering: !sizes.is_empty()
+            old_numbering: !limits.is_empty()
                 && version.is_rar15_to40()
                 && !reader.is_new_numbering(),
-            sizes,
+            limits,
             solid: reader.is_solid(),
             recovery: reader.recovery_record()?,
             recovery_count: target.recovery_count(),
@@ -51,51 +53,19 @@ impl Layout {
         })
     }
 
-    /// Deleting the replaced member can temporarily reduce a set to one
-    /// tiny part. It is neither the final ceiling nor an independent archive.
-    pub fn append_options(&self, format: &WriteFormat) -> AppendOptions {
-        let options = format.append_options();
-        let Some((_, full)) = self.sizes.split_last() else {
-            return options;
-        };
-        let ceiling = if self.version.is_rar15_to40() {
-            self.sizes.iter().max()
-        } else {
-            full.iter().min()
-        };
-        match ceiling {
-            Some(&size) => options.volume_size(size),
-            None => options,
-        }
-    }
-
     /// Retained-member appends inherit the input ratio, never the ratio of
     /// the temporary set after deletion. A rebuild carries the original count.
     pub fn inherited_parity(&self, volumes: usize, erased: bool) -> Option<RecoveryVolumes> {
-        if self.recovery_count == 0 || self.sizes.is_empty() {
+        if self.recovery_count == 0 || self.limits.is_empty() {
             return None;
         }
         let count = if erased {
             self.recovery_count
         } else {
-            (self.recovery_count as u64 * volumes as u64).div_ceil(self.sizes.len() as u64) as usize
+            (self.recovery_count as u64 * volumes as u64).div_ceil(self.limits.len() as u64 + 1)
+                as usize
         };
         Some(RecoveryVolumes::Count(count as u32))
-    }
-
-    fn schedule(&self, selection: &Selection) -> Vec<u64> {
-        let mut sizes = self.sizes.clone();
-        if self.version.is_rar15_to40() && self.recovery.is_some() {
-            // The legacy splitter reserves parity on every volume. Replaying
-            // the short last part as a limit can force an extra part.
-            sizes.truncate(1);
-        } else if matches!(selection, Selection::Add { .. })
-            && let Some(last) = sizes.last_mut()
-        {
-            // `a` allows the partially filled tail to absorb the new end block.
-            *last = last.saturating_add(1 << 20);
-        }
-        sizes
     }
 }
 
@@ -245,7 +215,7 @@ impl<'a> Policy<'a> {
     fn origin_name(&self, staged: &std::path::Path, original: Option<&Layout>) -> Option<String> {
         let split = original.map_or_else(
             || self.args.volume_sizes.iter().any(|&n| n != 0),
-            |o| !o.sizes.is_empty(),
+            |o| !o.limits.is_empty(),
         );
         let mut first = if split {
             rar_rs::internal::staging::first_part(staged)
@@ -311,7 +281,7 @@ impl<'a> Policy<'a> {
         }
         opts = if let Some(o) = original {
             opts.old_numbering(o.old_numbering)
-                .volume_sizes(o.schedule(selection))
+                .volume_sizes(o.limits.iter().copied())
         } else {
             // RAR 7.30 clamps positive requests below 1000 bytes.
             opts.old_numbering(a.old_numbering).volume_sizes(

@@ -754,7 +754,7 @@ impl AppendOptions {
     /// new size. `None` (the default) keeps the archive's own shape.
     #[must_use]
     pub fn volume_size(mut self, bytes: u64) -> Self {
-        self.policy.volume_size = Some(bytes);
+        self.policy.volume_sizes = vec![bytes];
         self
     }
 }
@@ -782,7 +782,7 @@ impl fmt::Debug for AppendOptions {
             .field("password", &policy.password)
             .field("dictionary_size", &policy.dictionary_size)
             .field("thread_count", &self.thread_count)
-            .field("volume_size", &policy.volume_size)
+            .field("volume_size", &policy.volume_sizes.first())
             .field("save_archive_origin", &policy.save_archive_metadata)
             .field("save_ctime", &policy.save_ctime)
             .field("save_atime", &policy.save_atime)

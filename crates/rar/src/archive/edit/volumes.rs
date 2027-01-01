@@ -11,6 +11,15 @@ use crate::error::{RarError, RarResult};
 use crate::fs::atomic::parent_dir;
 use crate::fs::volume::{publication_candidates, stale_volume_paths, volume_base_of};
 
+/// Preserve non-final capacities in order. The splitter repeats the last
+/// limit when growing. A lone tail gives no evidence of a capacity at all.
+pub(crate) fn inherited_limits(paths: &[PathBuf]) -> RarResult<Vec<u64>> {
+    let Some((_, full)) = paths.split_last() else {
+        return Ok(Vec::new());
+    };
+    full.iter().map(|path| Ok(path.metadata()?.len())).collect()
+}
+
 #[derive(Default)]
 pub(crate) struct VolumeInputs {
     paths: Vec<PathBuf>,

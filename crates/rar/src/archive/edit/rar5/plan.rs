@@ -30,6 +30,7 @@ impl RarArchive {
             deleted,
             chains,
             renames,
+            mut references,
             versions,
             mut replacements,
         } = members;
@@ -132,12 +133,18 @@ impl RarArchive {
                         // header too, with a fresh VERSION extra record.
                         let renamed = renames.get(&idx);
                         let version = versions.get(&idx);
+                        let reference = references.remove(&idx);
                         let (header_bytes, rebuild_header) = if renamed.is_some()
                             || version.is_some()
+                            || reference.is_some()
                         {
                             let mut fh = self.entries[idx].header.clone();
                             if let Some(new_name) = renamed {
                                 fh.name = new_name.clone();
+                            }
+                            if let Some(update) = reference {
+                                fh.extra_data = update.extra_data;
+                                fh.unpacked_size = update.size;
                             }
                             if let Some(version) = version {
                                 fh.version = Some(*version);

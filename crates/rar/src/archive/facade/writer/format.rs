@@ -37,7 +37,7 @@ impl WriteFormat {
         AppendOptions {
             policy: AppendSettings {
                 password: p.password.clone(),
-                volume_size: None,
+                volume_sizes: p.volume_sizes.clone(),
                 dictionary_size: self.dictionary,
                 force_v70: p.force_v70,
                 rar4_dict_bits: p.rar4_dict_bits,

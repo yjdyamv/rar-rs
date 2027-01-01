@@ -64,7 +64,7 @@ pub(crate) fn select_stream(
     never: bool,
 ) -> bool {
     use crate::create::AddMode;
-    match reader.entries().find(|e| e.name() == name) {
+    match crate::slots::current(reader.entries()).find(|e| e.name() == name) {
         None => mode != AddMode::Freshen,
         Some(entry) => {
             !never
@@ -89,7 +89,7 @@ pub(crate) fn select(
     // Index the catalog once. Each input consumes one same-name slot, even
     // when too old. Keep the occurrence, not a reader-scoped ID.
     let mut remaining = std::collections::HashMap::<_, std::collections::VecDeque<_>>::new();
-    for entry in reader.entries() {
+    for entry in crate::slots::current(reader.entries()) {
         let slots = remaining.entry(entry.metadata().name()).or_default();
         slots.push_back((slots.len(), entry));
     }

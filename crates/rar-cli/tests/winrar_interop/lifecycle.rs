@@ -129,6 +129,104 @@ fn local_generations_survive_repeated_edits_or_reject_them_unchanged() {
 }
 
 #[test]
+fn plain_update_of_official_version_chain_preserves_every_old_payload() {
+    let (Some(rar), Some(unrar)) = (rar_bin(), unrar_bin()) else {
+        return;
+    };
+    let tmp = temp_dir();
+    let dir = tmp.path();
+    let data = dir.join("data");
+    for i in 1..=3 {
+        fs::write(&data, [i]).unwrap();
+        set_mtime(
+            &data,
+            Duration::from_secs(1_600_000_000 + 10 * u64::from(i)),
+        );
+        execute(&rar, dir, &["a", "-idq", "-ver2", ARCHIVE, "data"]);
+    }
+    fs::write(&data, b"latest").unwrap();
+    set_mtime(&data, Duration::from_secs(1_610_000_000));
+    execute(Path::new(OURS), dir, &["u", "-df", "-t", ARCHIVE, "data"]);
+    assert!(!data.exists());
+    for versions in [false, true] {
+        let out = temp_dir();
+        let mut cmd = Command::new(&unrar);
+        cmd.current_dir(dir).args(["x", "-idq", "-y"]);
+        if versions {
+            cmd.arg("-ver");
+        }
+        let (ok, message) = run(cmd.arg(ARCHIVE).arg(out.path()));
+        assert!(ok, "{message}");
+        assert_eq!(fs::read(out.path().join("data")).unwrap(), b"latest");
+        assert_eq!(
+            fs::read_dir(out.path()).unwrap().count(),
+            if versions { 3 } else { 1 }
+        );
+        if versions {
+            for i in 1..=2 {
+                assert_eq!(fs::read(out.path().join(format!("data;{i}"))).unwrap(), [i]);
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(any(unix, windows))]
+fn renamed_encrypted_split_references_extract_to_empty_directories() {
+    let (Some(rar), Some(unrar)) = (rar_bin(), unrar_bin()) else {
+        return;
+    };
+    for producer in [Path::new(OURS), &rar] {
+        for flag in ["-oi", "-oh"] {
+            let tmp = temp_dir();
+            let dir = tmp.path();
+            let data = vec![42; 128 * 1024];
+            fs::write(dir.join("a"), &data).unwrap();
+            fs::hard_link(dir.join("a"), dir.join("b")).unwrap();
+            execute(
+                producer,
+                dir,
+                &[
+                    "a", "-idq", "-hpabc", "-m0", "-v32k", flag, ARCHIVE, "a", "b",
+                ],
+            );
+            let paths = rar_rs::discover_volumes(dir.join(ARCHIVE));
+            assert!(paths.len() > 1);
+            let reader = ArchiveReader::open_with_password(&paths[0], "abc").unwrap();
+            let link = reader
+                .entries()
+                .find(|e| e.is_redirect())
+                .expect("missing reference");
+            let target = link.redirect().unwrap().target;
+            let name = link.name().to_owned();
+            drop(reader);
+            let first = paths[0].file_name().unwrap().to_str().unwrap();
+            execute(
+                Path::new(OURS),
+                dir,
+                &["rn", "-pabc", first, &target, "renamed"],
+            );
+            // The official producer estimates the width before deduplication;
+            // the rewrite uses the actual final count (part01 -> part1).
+            let final_paths = rar_rs::discover_volumes(dir.join(ARCHIVE));
+            let out = temp_dir();
+            let (ok, message) = run(Command::new(&unrar)
+                .current_dir(dir)
+                .args(["x", "-idq", "-pabc", "-y"])
+                .arg(&final_paths[0])
+                .arg(out.path()));
+            assert!(ok, "{flag}: {message}");
+            let renamed = out.path().join("renamed");
+            let linked = out.path().join(name);
+            assert!(fs::read(&renamed).unwrap() == data);
+            assert!(fs::read(&linked).unwrap() == data);
+            fs::write(renamed, b"change").unwrap();
+            assert_eq!(fs::read(linked).unwrap() == b"change", flag == "-oh");
+        }
+    }
+}
+
+#[test]
 fn official_solid_archives_survive_repeated_edits() {
     let Some(unrar) = unrar_bin() else { return };
     if let Some(rar) = rar_bin() {

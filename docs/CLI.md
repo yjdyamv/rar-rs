@@ -297,9 +297,10 @@ Without an explicit `-rr` the existing recovery strength is retained;
 - **Rebuilds** — `ch` runs that change other parameters still rebuild every
   volume so each part stays within its size. A rebuild that erases the staged
   archive (`u` replacing the last member, `a` replacing the only one) carries
-  the record over; with legacy RAR4 sets the splitter's per-volume parity
-  reserve makes an exact size replay roll an extra volume out, so that path
-  replays the first volume's size for every part instead. Recovery volumes are
+  the record over. Rebuilds and appends use the lengths of the original
+  nonfinal parts in order and repeat the last known limit when growing.
+  The last part can be nearly empty: its length is not a size limit. A lone
+  part does not record the original capacity. Recovery volumes are
   generated only after the final split and all metadata changes. Without an
   explicit `-rv`, a full rebuild keeps the original number of recovery rows;
   an append retaining old members scales the original ratio up to a whole row.
@@ -396,7 +397,12 @@ Without an explicit `-rr` the existing recovery strength is retained;
   (Windows only)
 - `-oi[0-4][:<minsize>]` — identical files as references: `-oi`/`-oi1` store the
   first file and reference the rest, `-oi2` announces the groups, `-oi3`/`-oi4`
-  list them and create no archive; default 64 KiB minimum (RAR5 only)
+  list them and create no archive; default 64 KiB minimum (RAR5 only).
+  File copies and `-oh` hard links must resolve to an unambiguous earlier
+  member with data, directly or through other references. `t` checks these
+  relationships. `rn` updates references to renamed members; removing a
+  target while retaining its references fails without publishing the edit.
+  Symbolic link targets are stored literally.
 - `-sfx[name]` — create an SFX archive at create time. The module goes on the
   first volume only, named like WinRAR names it: `{base}.exe` for a
   single-volume archive and `{base}.part1.exe` for a set (later volumes stay
@@ -518,7 +524,11 @@ Without an explicit `-rr` the existing recovery strength is retained;
   so WinRAR reads our archives the same way. Each update renumbers the chain
   oldest-first like WinRAR: the physically oldest member holds `;1`, the next
   one `;2`, and the unversioned member is the current copy; a cap (`-verN`)
-  drops the oldest entries and renumbers what survives
+  drops the oldest entries and renumbers what survives. Without `-ver`,
+  ordinary writes match current members only, even if older versions come
+  first. `u` and `f` compare the input time to the current member before
+  rotation. Rotation refuses ambiguous chains (multiple current members of
+  the same name or duplicate version numbers).
 - `-ag[fmt]` — auto-name from the local time
 - `-y` / `-o[±]` — yes / overwrite mode (`-o` alone is the default ask mode and
   takes part in last-wins with `-o+`/`-o-`). On a console (stdin is a terminal),

@@ -8,6 +8,28 @@ use rar_rs::{ArchiveEditor, EditPlan, EntryId};
 use crate::error::{CliError, CliResult};
 use crate::name_policy::Collected;
 
+/// Only live entries take part in ordinary name/occurrence matching. RAR5
+/// history shares the current name, whereas legacy history is named `name;N`.
+pub(crate) fn current(entries: rar_rs::Entries<'_>) -> impl Iterator<Item = rar_rs::Entry<'_>> {
+    entries.filter(|e| e.file_version().is_none())
+}
+
+pub(crate) fn legacy_version(name: &str) -> Option<(&str, u64)> {
+    let (stem, suffix) = name.rsplit_once(';')?;
+    let version = suffix.parse().ok()?;
+    (version > 0).then_some((stem, version))
+}
+
+fn keep_name(keep: &HashSet<String>, legacy: bool, name: &str) -> bool {
+    keep.contains(name)
+        || legacy && legacy_version(name).is_some_and(|(stem, _)| keep.contains(stem))
+}
+
+pub(crate) fn sync_deletes(reader: &rar_rs::ArchiveReader, keep: &HashSet<String>) -> bool {
+    let legacy = reader.container_version().is_rar15_to40();
+    !keep.is_empty() && reader.entries().any(|e| !keep_name(keep, legacy, e.name()))
+}
+
 /// Selection against a reader carries an occurrence, never a reader-scoped ID.
 pub(crate) struct Replacement {
     pub path: std::path::PathBuf,
@@ -108,6 +130,9 @@ pub(crate) struct EditOutcome {
     pub erased: bool,
     /// Input index -> surviving catalog slot, before any append.
     pub written: HashMap<usize, usize>,
+    /// Occurrence among live members, independent of the physical position
+    /// used by the encoder (which includes historical versions).
+    pub occurrences: HashMap<usize, usize>,
     pub order: LegacyOrder,
 }
 
@@ -145,12 +170,7 @@ fn sync_versions(
     let legacy = !editor.is_rar50_plus();
     let mut plan = EditPlan::new();
     for entry in editor.entries() {
-        let name = entry.name();
-        let history = legacy
-            && name.rsplit_once(';').is_some_and(|(stem, suffix)| {
-                keep.contains(stem) && suffix.parse::<u64>().is_ok_and(|version| version > 0)
-            });
-        if !keep.contains(name) && !history {
+        if !keep_name(keep, legacy, entry.name()) {
             plan = plan.delete(entry.id());
         }
     }
@@ -166,11 +186,11 @@ fn sync_versions(
 /// slot; `u/f` may have skipped older occurrences or added a new duplicate.
 /// In both cases the returned indices refer to the final write order.
 fn matches(
-    queues: &mut HashMap<&str, VecDeque<EntryId>>,
+    queues: &mut HashMap<&str, VecDeque<(EntryId, usize)>>,
     incoming: &[String],
     refresh: Option<&[Replacement]>,
     sources: impl Iterator<Item = (std::path::PathBuf, String)>,
-) -> CliResult<Vec<(usize, EntryId)>> {
+) -> CliResult<Vec<(usize, EntryId, usize)>> {
     if let Some(replacements) = refresh {
         let mut positions = HashMap::<_, VecDeque<_>>::new();
         for (i, key) in sources.enumerate() {
@@ -179,7 +199,7 @@ fn matches(
         return replacements
             .iter()
             .map(|replacement| {
-                let id = queues
+                let &(id, ordinal) = queues
                     .get(replacement.name.as_str())
                     .and_then(|slots| slots.get(replacement.occurrence))
                     .ok_or_else(|| rar_rs::RarError::member_not_found(replacement.name.clone()))?;
@@ -188,7 +208,7 @@ fn matches(
                     .get_mut(&key)
                     .and_then(VecDeque::pop_front)
                     .ok_or("replacement source was filtered out")?;
-                Ok((i, *id))
+                Ok((i, id, ordinal))
             })
             .collect();
     }
@@ -199,7 +219,7 @@ fn matches(
             queues
                 .get_mut(name.as_str())
                 .and_then(VecDeque::pop_front)
-                .map(|id| (i, id))
+                .map(|(id, ordinal)| (i, id, ordinal))
         })
         .collect())
 }
@@ -228,18 +248,17 @@ pub(crate) fn apply(
         };
         names.sort();
         names.dedup();
-        let edits = crate::edit::version_edits(editor, &names, spec)?;
-        crate::edit::apply_version_edits(editor, edits)?;
+        crate::edit::rotate_versions(editor, &names, spec)?;
         return sync_versions(editor, sync_keep);
     }
     let mut queues = HashMap::<_, VecDeque<_>>::new();
     let mut fixed = HashSet::new();
-    for entry in editor.entries() {
+    for entry in current(editor.entries()) {
         let queue = queues.entry(entry.metadata().name()).or_default();
         if !queue.is_empty() {
             fixed.insert(entry.name().to_owned());
         }
-        queue.push_back(entry.id());
+        queue.push_back((entry.id(), queue.len()));
         if let Some(link) = entry.metadata().redirect()
             && matches!(
                 link.kind,
@@ -260,15 +279,16 @@ pub(crate) fn apply(
         && !split
         && files.len() == incoming.len()
         && editor.is_rar50_plus()
-        && slots
-            .iter()
-            .all(|&(i, id)| !files[i].is_dir && editor.member_is_replaceable(id).unwrap_or(false));
+        && slots.iter().all(|&(i, id, _)| {
+            !files[i].is_dir && editor.member_is_replaceable(id).unwrap_or(false)
+        });
     let mut outcome = EditOutcome::default();
     let mut plan = EditPlan::new();
     let mut in_place = HashMap::new();
     let mut replaced = HashMap::new();
     let mut deleted = HashSet::new();
-    for (i, id) in slots {
+    for (i, id, ordinal) in slots {
+        outcome.occurrences.insert(i, ordinal);
         if prefer_in_place
             || (!protection.upgrade && editor.is_rar50_plus() && fixed.contains(&incoming[i]))
         {
@@ -287,10 +307,11 @@ pub(crate) fn apply(
         }
     }
     if let Some(keep) = sync_keep {
+        let legacy = !editor.is_rar50_plus();
         deleted.extend(
             editor
                 .entries()
-                .filter(|e| !keep.contains(e.name()))
+                .filter(|e| !keep_name(keep, legacy, e.name()))
                 .map(|e| e.id()),
         );
     }

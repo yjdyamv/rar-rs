@@ -168,7 +168,7 @@ impl RarArchive {
     ) -> RarResult<Self> {
         let settings = crate::options::AppendSettings {
             password: (!password.is_empty()).then(|| Password::from(password)),
-            volume_size,
+            volume_sizes: volume_size.into_iter().collect(),
             save_mtime: true,
             ..Default::default()
         };
@@ -182,7 +182,7 @@ impl RarArchive {
         path: impl AsRef<Path>,
         settings: crate::options::AppendSettings,
     ) -> RarResult<Self> {
-        if settings.volume_size == Some(0) {
+        if settings.volume_sizes.contains(&0) {
             return Err(RarError::invalid_option(
                 "volume size must be greater than zero",
             ));
@@ -209,7 +209,6 @@ impl RarArchive {
             write.compression.filters = settings.filters;
             write.compression.force_v70 = settings.force_v70;
             write.solid.rar4_dict_bits_cap = settings.rar4_dict_bits;
-            write.append_volume_size = settings.volume_size;
         }
         // Recovery can replace the very headers used to plan an append.
         // Recover before scanning, then keep cooperating installations out
@@ -226,6 +225,7 @@ impl RarArchive {
                     archive.family,
                     &settings,
                 )?;
+                archive.write_ctx_mut().output.volume_sizes = settings.volume_sizes;
                 archive.prepare_append()
             });
         if let Err(error) = appended {
@@ -303,7 +303,7 @@ impl RarArchive {
             self.stream = Some(Box::new(dst));
             return Ok(());
         }
-        if self.volume_paths.len() > 1 || self.write_ctx().append_volume_size.is_some() {
+        if self.volume_paths.len() > 1 || !self.write_ctx().output.volume_sizes.is_empty() {
             // A volume set cannot be appended to in place: the new members
             // would need a fresh volume plus a rebuilt quick-open record and
             // recovery record per volume. Rebuild the whole set instead, the

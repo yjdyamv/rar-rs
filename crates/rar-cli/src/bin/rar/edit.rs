@@ -202,28 +202,6 @@ fn read_comment_switch(misc: &parse::MiscSwitches) -> CliResult<Vec<u8>> {
     Ok(comment)
 }
 
-/// Resolve delete names onto an [`rar_rs::EditPlan`] by exact stored name.
-/// Used by the internal replacement paths, which already know the exact
-/// members to drop: every name deletes the first matching member that is not
-/// already selected, and a missing name fails the whole plan.
-pub(crate) fn editor_delete_plan(
-    editor: &rar_rs::ArchiveEditor,
-    names: &[&str],
-) -> Result<rar_rs::EditPlan, rar_rs::RarError> {
-    let mut plan = rar_rs::EditPlan::new();
-    let mut chosen: Vec<rar_rs::EntryId> = Vec::new();
-    for name in names {
-        let id = editor
-            .entries_named(name)
-            .map(|entry| entry.id())
-            .find(|id| !chosen.contains(id))
-            .ok_or_else(|| rar_rs::RarError::member_not_found((*name).to_string()))?;
-        chosen.push(id);
-        plan = plan.delete(id);
-    }
-    Ok(plan)
-}
-
 /// Answer to WinRAR's `ch -amr` overwrite question.
 enum OverwriteAnswer {
     Yes,
@@ -332,166 +310,82 @@ fn normalized_name(name: &str) -> String {
     }
 }
 
-/// Resolve chained rename pairs onto an [`rar_rs::EditPlan`] mirroring the
-/// legacy name-based `rename` resolution exactly: each old name targets the
-/// first member whose stored name — or already-planned rename in this call —
-/// equals it, so version chains (`a.txt -> a.txt;1 -> a.txt;2`) and repeated
-/// old names resolve like the legacy sequential rewrite while staying
-/// index-addressed.
-pub(crate) fn editor_chained_rename_plan(
-    editor: &rar_rs::ArchiveEditor,
-    pairs: &[(&str, &str)],
-) -> Result<rar_rs::EditPlan, rar_rs::RarError> {
-    let mut plan = rar_rs::EditPlan::new();
-    let mut planned: std::collections::HashMap<rar_rs::EntryId, String> =
-        std::collections::HashMap::new();
-    for (old, new) in pairs {
-        let old_norm = normalized_name(old);
-        let Some(id) = editor
-            .entries()
-            .find(|entry| {
-                normalized_name(
-                    planned
-                        .get(&entry.id())
-                        .map(String::as_str)
-                        .unwrap_or_else(|| entry.name()),
-                ) == old_norm
-            })
-            .map(|entry| entry.id())
-        else {
-            continue;
-        };
-        planned.insert(id, (*new).to_string());
-        plan = plan.rename(id, (*new).to_string());
-    }
-    Ok(plan)
-}
-
-/// Non-RAR5 members keep versions in the name (`name;N`); RAR5 marks them
-/// with a VERSION extra record.
-pub(crate) enum VersionEdits {
-    /// RAR5: one plan carrying every version marking and cap drop.
-    Rar5(rar_rs::EditPlan),
-    /// RAR 1.5–4.x: rename old versions to `name;N`, then drop the overflow.
-    Legacy {
-        renames: Vec<(String, String)>,
-        drops: Vec<String>,
-    },
-}
-
-/// Build the WinRAR `-ver[n]` edits for the existing members named by
-/// `names`: every version of each member shifts up by one (the current
-/// member becomes version 1), and a `-verN` cap drops the overflow. The
-/// archive family decides whether the version lives in the header (RAR5) or
-/// in the name (RAR 1.5–4.x).
-pub(crate) fn version_edits(
-    editor: &rar_rs::ArchiveEditor,
+/// Index only the requested chains in one catalog walk. Both formats use
+/// the original IDs throughout: a legacy `;2` renamed to `;1` must not be
+/// mistaken for the old `;1` that the same rotation drops.
+pub(crate) fn rotate_versions(
+    editor: &mut rar_rs::ArchiveEditor,
     names: &[String],
     spec: &str,
-) -> Result<VersionEdits, String> {
-    let max_versions = if spec.is_empty() {
-        None
-    } else {
-        spec.parse::<u32>().ok().filter(|count| *count > 0)
-    };
-    let legacy = editor.entries().next().is_some_and(|entry| {
-        let version = entry.version();
-        version.is_rar13_to40()
-    });
-    let mut plan = rar_rs::EditPlan::new();
-    let mut renames: Vec<(String, String)> = Vec::new();
-    let mut drops: Vec<String> = Vec::new();
-    for name in names {
-        let mut members: Vec<(u64, rar_rs::EntryId, String)> = Vec::new();
-        for entry in editor.entries() {
-            let member = entry.name();
-            let version = if member == name {
-                Some(entry.file_version().unwrap_or(0))
-            } else if legacy {
-                member
-                    .strip_prefix(&format!("{name};"))
-                    .and_then(|suffix| suffix.parse::<u64>().ok())
-            } else {
-                None
-            };
-            if let Some(version) = version {
-                members.push((version, entry.id(), member.to_string()));
+) -> CliResult<()> {
+    let plan = version_plan(editor.entries(), !editor.is_rar50_plus(), names, spec)?;
+    if !plan.is_empty() {
+        editor
+            .apply(plan)
+            .map_err(|e| CliError::from(e).context("rotate staged versions"))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn version_plan<'a>(
+    entries: impl Iterator<Item = rar_rs::Entry<'a>>,
+    legacy: bool,
+    names: &[String],
+    spec: &str,
+) -> CliResult<rar_rs::EditPlan> {
+    let limit = spec.parse::<u32>().ok().filter(|&n| n > 0);
+    let mut chains: std::collections::HashMap<_, Vec<_>> =
+        names.iter().map(|n| (n.as_str(), Vec::new())).collect();
+    for entry in entries {
+        let name = entry.name();
+        if legacy
+            && let Some((stem, n)) = crate::slots::legacy_version(name)
+            && chains.contains_key(stem)
+        {
+            if chains.contains_key(name) {
+                return Err(format!("ambiguous legacy version name: {name}").into());
             }
+            chains.get_mut(stem).unwrap().push((Some(n), entry.id()));
+        } else if let Some(chain) = chains.get_mut(name) {
+            chain.push((entry.file_version(), entry.id()));
         }
+    }
+    let mut plan = rar_rs::EditPlan::new();
+    for name in names {
+        let Some(mut members) = chains.remove(name.as_str()) else {
+            continue;
+        };
         // Stored members age from `;1` up; the unversioned member is the
         // newest of the old chain (it is the one being replaced). WinRAR
         // renumbers the surviving chain on every update, so the slot that
         // holds the oldest data always carries `;1` (measured with 7.30:
         // four updates under `-ver2` keep `;1`/`;2` and drop the oldest,
         // where adding one to each member's number would rotate them).
-        members.sort_by_key(|(version, _, _)| if *version == 0 { u64::MAX } else { *version });
-        let total = members.len();
-        let dropped = max_versions.map_or(0, |limit| total.saturating_sub(limit as usize));
-        for (position, (_, id, member)) in members.iter().enumerate() {
+        members.sort_by_key(|(version, _)| (version.is_none(), *version));
+        // A version cap may discard old history, never a second live member
+        // or one of two indistinguishable copies of the same history slot.
+        if members.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(format!("ambiguous version chain: {name}").into());
+        }
+        let dropped = limit.map_or(0, |n| members.len().saturating_sub(n as usize));
+        for (position, &(version, id)) in members.iter().enumerate() {
             if position < dropped {
-                if legacy {
-                    drops.push(member.clone());
-                } else {
-                    plan = plan.delete(*id);
-                }
+                plan = plan.delete(id);
                 continue;
             }
-            let new_version = u64::try_from(position - dropped + 1)
-                .map_err(|_| format!("version number overflow for {member}"))?;
-            if legacy {
-                renames.push((member.clone(), format!("{name};{new_version}")));
-            } else {
-                plan = plan.set_file_version(*id, new_version);
+            let next = (position - dropped + 1) as u64;
+            if version != Some(next) {
+                plan = if legacy {
+                    plan.rename(id, format!("{name};{next}"))
+                } else {
+                    plan.set_file_version(id, next)
+                };
             }
         }
     }
-    if legacy {
-        Ok(VersionEdits::Legacy { renames, drops })
-    } else {
-        Ok(VersionEdits::Rar5(plan))
-    }
+    Ok(plan)
 }
 
-/// Apply [`version_edits`] to the staged archive in order (the RAR5 header
-/// rewrite, then the legacy name-based drop).
-pub(crate) fn apply_version_edits(
-    editor: &mut rar_rs::ArchiveEditor,
-    edits: VersionEdits,
-) -> CliResult<()> {
-    match edits {
-        VersionEdits::Rar5(plan) => {
-            if !plan.is_empty() {
-                editor
-                    .apply(plan)
-                    .map_err(|error| CliError::from(error).context("mark staged versions"))?;
-            }
-        }
-        VersionEdits::Legacy { renames, drops } => {
-            if !renames.is_empty() {
-                let pairs: Vec<(&str, &str)> = renames
-                    .iter()
-                    .map(|(old, new)| (old.as_str(), new.as_str()))
-                    .collect();
-                let plan = editor_chained_rename_plan(editor, &pairs)
-                    .map_err(|error| CliError::from(error).context("rename staged members"))?;
-                editor
-                    .apply(plan)
-                    .map_err(|error| CliError::from(error).context("rename staged members"))?;
-            }
-            if !drops.is_empty() {
-                let names: Vec<&str> = drops.iter().map(String::as_str).collect();
-                let plan = editor_delete_plan(editor, &names)
-                    .map_err(|error| CliError::from(error).context("delete staged versions"))?;
-                editor
-                    .apply(plan)
-                    .map_err(|error| CliError::from(error).context("delete staged versions"))?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Delete members from an archive without rebuilding it (mirrors `rar d`).
 /// Report that the archive the edit read was cut, and turn a successful edit
 /// into exit 1 like official does (`d`/`rn` still rewrite the file).
 fn warn_if_truncated(

@@ -1167,6 +1167,66 @@ fn version_marking_is_not_counted_as_rename() {
 }
 
 #[test]
+fn reference_chains_keep_their_ids_across_rename_and_replacement() {
+    use rar_rs::{RedirectMember, RedirectType};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chain.rar");
+    let mut writer = ArchiveWriter::create(&path).unwrap();
+    writer.add_bytes("source", b"old").unwrap();
+    writer.add_bytes("other", b"keep").unwrap();
+    for (name, kind, target) in [
+        ("copy", RedirectType::FileCopy, "source"),
+        ("link", RedirectType::Hardlink, "copy"),
+        ("literal", RedirectType::UnixSymlink, "source"),
+    ] {
+        writer
+            .add_redirect(RedirectMember::new(name, kind, target))
+            .unwrap();
+    }
+    writer.finish().unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let source = editor.unique_entry("source").unwrap();
+    let other = editor.unique_entry("other").unwrap();
+    let copy = editor.unique_entry("copy").unwrap();
+    for plan in [
+        EditPlan::new().delete(copy),
+        EditPlan::new().set_file_version(source, 1),
+        EditPlan::new().rename(other, "source"),
+        EditPlan::new().delete(source).rename(other, "source"),
+    ] {
+        assert!(editor.validate(&plan).is_err());
+        let failure = editor.apply_detailed(plan, EditOptions::new()).unwrap_err();
+        assert_eq!(failure.state(), rar_rs::EditCommitState::NotStarted);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+    editor
+        .apply(EditPlan::new().rename(source, "new").rename(copy, "second"))
+        .unwrap();
+    let new = editor.unique_entry("new").unwrap();
+    editor
+        .apply(EditPlan::new().replace_raw(new, b"longer", 1, 0))
+        .unwrap();
+    for (name, target) in [("second", "new"), ("link", "second"), ("literal", "source")] {
+        let entry = editor.entry(editor.unique_entry(name).unwrap()).unwrap();
+        assert_eq!(entry.redirect().unwrap().target, target);
+        if name != "literal" {
+            assert_eq!(entry.unpacked_size(), 6);
+        }
+    }
+    let link = editor.unique_entry("link").unwrap();
+    editor
+        .apply(EditPlan::new().set_file_version(link, 1))
+        .unwrap();
+    let new = editor.unique_entry("new").unwrap();
+    assert!(
+        editor
+            .validate(&EditPlan::new().replace_raw(new, b"changed", 2, 0))
+            .is_err()
+    );
+}
+
+#[test]
 fn replacement_rejects_redirects_before_staging() {
     use rar_rs::{RedirectMember, RedirectType};
 

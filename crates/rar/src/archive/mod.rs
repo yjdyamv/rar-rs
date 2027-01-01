@@ -8,6 +8,7 @@
 pub(crate) mod edit;
 mod facade;
 mod reconstruct;
+mod references;
 pub(crate) mod session;
 pub(crate) mod volume_set;
 

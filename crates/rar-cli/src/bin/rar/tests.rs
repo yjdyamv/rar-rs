@@ -9,6 +9,27 @@ fn size_parsing_checks_multiplication_overflow() {
 }
 
 #[test]
+fn version_rotation_visits_each_slot_once_for_many_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("versions.rar");
+    let mut writer = rar_rs::ArchiveWriter::create(&path).unwrap();
+    let names: Vec<_> = (0..64).map(|i| format!("item{i}")).collect();
+    for name in &names {
+        writer.add_bytes(name, b"v2").unwrap();
+        writer.add_bytes(&format!("{name};1"), b"v1").unwrap();
+    }
+    writer.finish().unwrap();
+    let editor = rar_rs::ArchiveEditor::open(path).unwrap();
+    for legacy in [false, true] {
+        let mut visited = 0;
+        let entries = editor.entries().inspect(|_| visited += 1);
+        let plan = crate::edit::version_plan(entries, legacy, &names, "1").unwrap();
+        assert_eq!(visited, names.len() * 2);
+        assert_eq!(plan.len(), names.len() * if legacy { 2 } else { 1 });
+    }
+}
+
+#[test]
 fn failed_archive_transaction_preserves_original_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let archive = dir.path().join("archive.rar");

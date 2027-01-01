@@ -514,7 +514,7 @@ pub(crate) struct ReplacementEncoding {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AppendSettings {
     pub password: Option<Password>,
-    pub volume_size: Option<u64>,
+    pub volume_sizes: Vec<u64>,
     pub dictionary_size: Option<DictionarySize>,
     pub force_v70: bool,
     pub rar4_dict_bits: Option<u8>,

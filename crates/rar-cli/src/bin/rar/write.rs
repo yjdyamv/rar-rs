@@ -53,7 +53,7 @@ impl Selection {
         else {
             return false;
         };
-        !keep.is_empty() && reader.is_some_and(|r| r.entries().any(|e| !keep.contains(e.name())))
+        reader.is_some_and(|r| slots::sync_deletes(r, keep))
     }
 
     fn progress(&self) -> bool {
@@ -224,7 +224,7 @@ fn check_sfx(
         return Err("-sfx is not supported for RAR 1.3/1.4 archives (official tools only accept the DOS-era stub)".into());
     }
     if let Some(layout) = original {
-        if !layout.sizes.is_empty() {
+        if !layout.limits.is_empty() {
             return Err("cannot change the SFX module of an existing volume set".into());
         }
     } else if policy.args.volume_sizes.is_empty() {
@@ -284,7 +284,7 @@ impl Batch<'_> {
         let format = WriteFormat::resolve(&options)?;
         let prefix = if let Some(original) = &self.original {
             let prefix = crate::sfx::existing_prefix(staged)?;
-            if prefix.is_some() && !original.sizes.is_empty() {
+            if prefix.is_some() && !original.limits.is_empty() {
                 return Err("cannot update a multi-volume SFX archive".into());
             }
             if !matches!(self.selection, Selection::Refresh(items) if items.is_empty()) {
@@ -296,7 +296,7 @@ impl Batch<'_> {
                     policy,
                     self.protection,
                     &format,
-                    !original.sizes.is_empty(),
+                    !original.limits.is_empty(),
                 )?;
                 // A repack may change the padding width even when it retains
                 // members. Only an explicit erase outcome permits rebuilding.
@@ -327,11 +327,7 @@ impl Batch<'_> {
                 ctx.create_with_prefix(staged, options, prefix)?
             } else {
                 let first = current.first().ok_or("missing edited volume")?;
-                let layout = self
-                    .original
-                    .as_ref()
-                    .expect("append retains an existing archive");
-                ctx.append_writer(first, layout.append_options(&format))
+                ctx.append_writer(first, format.append_options())
                     .map_err(|e| CliError::from(e).context("open staged archive for append"))?
             };
             if rebuild
@@ -439,7 +435,9 @@ impl Batch<'_> {
                     .inherited_parity(paths.len(), outcome.erased)
             })
             .filter(|request| paths.len() > 1 && request.enabled());
+        let check_references = self.members.has_references();
         if self.policy.args.test_after
+            || check_references
             || self.protection.payloads
             || self.sources.tracking()
             || parity.is_some()
@@ -457,16 +455,41 @@ impl Batch<'_> {
                 self.protection
                     .verify(&reader, paths.len(), self.members, &positions)?;
                 if self.sources.tracking() {
-                    self.members
-                        .verify_sources(&mut reader, &positions, self.sources)?;
+                    self.members.verify_sources(
+                        &mut reader,
+                        &positions,
+                        &outcome.occurrences,
+                        self.sources,
+                    )?;
                 }
             }
-            if self.policy.args.test_after {
-                let report = reader
-                    .verify_with(archive_ops::verify_options(None, None))
-                    .map_err(|e| CliError::from(e).context("test failed"))?;
-                if report.failed() != 0 {
-                    return Err(format!("test failed: {} member(s) failed", report.failed()).into());
+            if self.policy.args.test_after || check_references {
+                let options = archive_ops::verify_options(None, None);
+                let report = if self.policy.args.test_after {
+                    reader.verify_with(options)
+                } else {
+                    // A fresh archive may never pass through the editor. Check
+                    // the final names after flattening, rotation and append,
+                    // without decoding every unrelated payload as `-t` would.
+                    use rar_rs::RedirectType::{FileCopy, Hardlink};
+                    let ids: Vec<_> = reader
+                        .entries()
+                        .filter(|e| {
+                            e.redirect()
+                                .is_some_and(|r| matches!(r.kind, FileCopy | Hardlink))
+                        })
+                        .map(|e| e.id())
+                        .collect();
+                    reader.verify_ids_with(&ids, options)
+                }
+                .map_err(|e| CliError::from(e).context("test failed"))?;
+                if let Some(failure) = report.failures().first() {
+                    return Err(format!(
+                        "test failed: {} member(s) failed: {}",
+                        report.failed(),
+                        failure.error()
+                    )
+                    .into());
                 }
             }
         }

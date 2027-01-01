@@ -17,6 +17,7 @@ mod execute;
 mod header;
 mod multivolume;
 mod plan;
+mod references;
 mod solid_repack;
 #[cfg(test)]
 mod tests;
@@ -60,6 +61,7 @@ struct MemberEdits {
     deleted: Vec<bool>,
     chains: Vec<(usize, usize)>,
     renames: HashMap<usize, String>,
+    references: HashMap<usize, references::ReferenceUpdate>,
     versions: HashMap<usize, u64>,
     replacements: HashMap<usize, Replacement>,
 }

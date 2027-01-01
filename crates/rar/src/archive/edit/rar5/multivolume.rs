@@ -96,7 +96,7 @@ struct VolumeRewritePlan<'a> {
     original_path: PathBuf,
     original_volumes: Vec<PathBuf>,
     inputs: VolumeInputs,
-    volume_size: u64,
+    volume_sizes: Vec<u64>,
     parent: PathBuf,
     base: String,
     tmp_base: String,
@@ -133,23 +133,15 @@ impl<'a> VolumeRewritePlan<'a> {
         members: &'a super::MemberEdits,
         comment: Option<&'a [u8]>,
     ) -> RarResult<Self> {
-        // Only an append can reshape the set with an explicit `-v`.
-        let requested = match mode {
-            VolumeRewriteMode::Edit => None,
-            VolumeRewriteMode::DeferredAppend => archive.write_ctx().append_volume_size,
-        };
-        let volume_size = match requested {
-            Some(size) => size,
-            None => {
-                // Every volume except the last is exactly the size limit.
-                let mut sizes = Vec::with_capacity(archive.volume_paths.len());
-                for path in &archive.volume_paths {
-                    sizes.push(fs::metadata(path)?.len());
-                }
-                *sizes[..sizes.len() - 1].iter().min().unwrap_or(&sizes[0])
+        let volume_sizes = match mode {
+            VolumeRewriteMode::DeferredAppend
+                if !archive.write_ctx().output.volume_sizes.is_empty() =>
+            {
+                archive.write_ctx().output.volume_sizes.clone()
             }
+            _ => crate::archive::edit::volumes::inherited_limits(&archive.volume_paths)?,
         };
-        if volume_size == 0 {
+        if volume_sizes.is_empty() || volume_sizes.contains(&0) {
             return Err(RarError::format(match mode {
                 VolumeRewriteMode::Edit => "cannot rewrite: volume size is zero",
                 VolumeRewriteMode::DeferredAppend => "cannot append: volume size is zero",
@@ -167,7 +159,7 @@ impl<'a> VolumeRewritePlan<'a> {
             original_path: archive.path.clone(),
             original_volumes: archive.volume_paths.clone(),
             inputs: VolumeInputs::capture(archive)?,
-            volume_size,
+            volume_sizes,
             parent,
             base,
             tmp_base,
@@ -319,7 +311,12 @@ impl RarArchive {
                 .map(|leaf| leaf.to_string_lossy().into_owned());
         }
         self.path = plan.parent.join(format!("{}.rar", plan.base));
-        self.write_ctx_mut().output.volume_size = Some(plan.volume_size);
+        let first_limit = plan.volume_sizes[0];
+        self.write_ctx_mut()
+            .output
+            .volume_sizes
+            .clone_from(&plan.volume_sizes);
+        self.write_ctx_mut().output.volume_size = Some(first_limit);
         self.volume_paths = vec![volume_path(&plan.parent, &plan.base, 1)];
         self.write_ctx_mut().output.current_volume = 1;
         self.write_ctx_mut().output.bytes_written = 0;
@@ -329,7 +326,7 @@ impl RarArchive {
             final_base: plan.base.clone(),
         });
         if self.sfx_offset != 0 {
-            if self.sfx_offset >= plan.volume_size {
+            if self.sfx_offset >= first_limit {
                 return Err(RarError::unsupported(
                     "SFX module does not fit the rewrite volume size",
                 ));
@@ -360,7 +357,7 @@ impl RarArchive {
                 self.on_disk_header_len(block.len() as u64) + payload.len() as u64;
             let eoa_size = self.on_disk_header_len(8);
             let prefix = self.write_ctx().output.bytes_written + comment_on_disk;
-            if prefix + eoa_size + self.recovery_volume_reserve(prefix) > plan.volume_size {
+            if prefix + eoa_size + self.recovery_volume_reserve(prefix) > first_limit {
                 return Err(RarError::unsupported(
                     "rewriting a multi-volume archive whose comment does not fit in one volume is not supported",
                 ));
@@ -462,6 +459,7 @@ impl RarArchive {
             let payload = self.read_member_packed(&mut readers, idx)?;
             processed += payload.data.len() as u64;
             let hdr = &entry.header;
+            let reference = plan.members.references.get(&idx);
             let stored_payload = match (payload.params.as_ref(), payload.keys.as_ref()) {
                 (Some(params), Some(keys)) => {
                     crate::crypto::encrypt_data(&payload.data, &keys.key, &params.iv)
@@ -472,12 +470,12 @@ impl RarArchive {
                 self,
                 &MemberPlan {
                     name: entry_name,
-                    unpacked_size: hdr.unpacked_size,
+                    unpacked_size: reference.map_or(hdr.unpacked_size, |r| r.size),
                     file_crc: hdr.crc32_val.unwrap_or(0),
                     method: hdr.comp_method,
                     dict_size_log: hdr.comp_dict_size,
                     dict_size_bytes: hdr.dict_size_bytes,
-                    extra_data: hdr.extra_data.clone(),
+                    extra_data: reference.map_or(&hdr.extra_data, |r| &r.extra_data).clone(),
                     attrs: hdr.attributes,
                     mtime: hdr.mtime,
                     solid: hdr.comp_solid,

@@ -13,6 +13,7 @@ use super::entries::{Entries, Entry, EntryId, EntryMatches};
 use super::info::ArchiveInfo;
 use super::open_options::{OpenOptions, RecoveryRecord, SalvageOptions};
 use super::operation::OperationTarget;
+use crate::archive::references::{References, is_payload_reference};
 use crate::archive::{ExtractionReport, RarArchive};
 use crate::error::{RarError, RarResult};
 use crate::options::{
@@ -141,18 +142,6 @@ impl VerificationReport {
     pub fn into_failures(self) -> Vec<VerificationFailure> {
         self.failures
     }
-}
-
-// A copy or hard link has a logical length, not a second payload to decode.
-// Its header was checked during scanning. Never bypass a nonempty data area.
-fn is_payload_reference(entry: &crate::EntryMetadata) -> bool {
-    entry.packed_size() == 0
-        && entry.redirect().is_some_and(|r| {
-            matches!(
-                r.kind,
-                crate::RedirectType::Hardlink | crate::RedirectType::FileCopy
-            )
-        })
 }
 
 /// Verify `ids` on the pool.
@@ -590,6 +579,10 @@ impl ArchiveReader {
     }
 
     /// Verify only the listed member IDs with safe default limits.
+    ///
+    /// A hard link or file copy must resolve to an earlier regular member in
+    /// the full catalog. Verifying the reference checks that relationship;
+    /// include the target ID to verify its data as well.
     pub fn verify_ids(&mut self, ids: &[EntryId]) -> RarResult<VerificationReport> {
         self.verify_ids_with(ids, ReadOptions::default())
     }
@@ -654,6 +647,7 @@ impl ArchiveReader {
 
         let mut sink = std::io::sink();
         let bytes_sink = spec.hooks.member_progress.clone();
+        let mut references = None;
 
         for &id in ids {
             // Verification decodes into `sink`; wrap it so a progress display
@@ -669,11 +663,25 @@ impl ArchiveReader {
                     continue;
                 }
             };
-            let member_size = self.archive.entries[index].unpacked_size();
-            if is_payload_reference(&self.archive.entries[index]) {
+            let entry = &self.archive.entries[index];
+            let member_size = entry.unpacked_size();
+            if is_payload_reference(entry) {
                 self.archive.check_cancel()?;
-                crate::hooks::report_member_done(&spec.hooks.progress, member_size);
-                continue;
+                let refs =
+                    references.get_or_insert_with(|| References::resolve(&self.archive.entries));
+                if let Err(error) = refs.binding(index) {
+                    failures.push(VerificationFailure {
+                        entry_id: id,
+                        error,
+                    });
+                    continue;
+                }
+                // A valid reference has logical length but no second payload.
+                // Never bypass a nonempty data area.
+                if entry.packed_size() == 0 {
+                    crate::hooks::report_member_done(&spec.hooks.progress, member_size);
+                    continue;
+                }
             }
             let mut counted = crate::hooks::MemberByteCounter::new(
                 &mut sink,

@@ -175,7 +175,7 @@ impl RarArchive {
                 members: RepackPlan::append(self.entries.len(), additions, comment),
                 solid: self.archive_solid,
                 old_numbering,
-                volume_size_override: self.write_ctx().append_volume_size,
+                volume_sizes: std::mem::take(&mut self.write_ctx_mut().output.volume_sizes),
             };
             return rar4::repack_multivolume_archive(self, plan);
         }

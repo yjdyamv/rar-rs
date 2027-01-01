@@ -72,7 +72,7 @@ pub(crate) struct VolumeRepackPlan {
     pub(crate) members: RepackPlan,
     pub(crate) solid: bool,
     pub(crate) old_numbering: bool,
-    pub(crate) volume_size_override: Option<u64>,
+    pub(crate) volume_sizes: Vec<u64>,
 }
 
 /// One surviving member of a solid repack: the metadata needed to re-emit it
@@ -396,7 +396,7 @@ pub(crate) fn repack_multivolume_archive(
         members,
         solid,
         old_numbering,
-        volume_size_override,
+        mut volume_sizes,
     } = plan;
     if archive.sfx_offset != 0 {
         return Err(RarError::unsupported(
@@ -409,23 +409,12 @@ pub(crate) fn repack_multivolume_archive(
     let final_comment = members.final_comment(archive)?;
     let first = first_volume(archive).to_path_buf();
 
-    // Same volume ceiling as the original set (the largest existing volume),
-    // unless a size was requested (WinRAR `-v` on an existing archive, which
-    // deliberately changes the set's shape then).
-    let volume_size = match volume_size_override {
-        Some(requested) => Some(requested),
-        // A complete one-part set has no full part from which to infer a
-        // limit. Its short tail may not even fit the next member header.
-        // Emit a standalone archive unless the caller retained the ceiling.
-        None if archive.volume_paths.len() == 1 => None,
-        None => Some(
-            archive
-                .volume_paths
-                .iter()
-                .map(|path| fs::metadata(path).map(|m| m.len()))
-                .try_fold(0, |size, next| next.map(|n| size.max(n)))?,
-        ),
-    };
+    // An append may retain the schedule from before a deletion shrank the
+    // staged set. Otherwise infer it from all parts except the short tail.
+    if volume_sizes.is_empty() {
+        volume_sizes = crate::archive::edit::volumes::inherited_limits(&archive.volume_paths)?;
+    }
+    let volume_size = volume_sizes.first().copied();
 
     // Recovery shape: an explicit request wins, otherwise each volume keeps a
     // record of the first volume's strength (WinRAR writes one per volume).
@@ -463,6 +452,7 @@ pub(crate) fn repack_multivolume_archive(
                     password: password.clone(),
                     encrypt_headers: hp,
                     volume_size,
+                    volume_sizes,
                     old_numbering: old_numbering && volume_size.is_some(),
                     // Keep the set's `.partNN.rar` shape even if the edit
                     // shrinks it to one volume: this is an edit of an existing

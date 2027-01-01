@@ -296,6 +296,59 @@ fn entry_ids_are_reader_scoped_and_unique_lookup_detects_duplicates() {
 }
 
 #[test]
+fn verification_resolves_only_unambiguous_earlier_payloads() {
+    use rar_rs::{RedirectMember, RedirectType::*};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("references.rar");
+    let mut writer = ArchiveWriter::create(&path).unwrap();
+    writer.add_bytes("original", b"real").unwrap();
+    writer.add_bytes("duplicate", b"first").unwrap();
+    for (name, kind, target) in [
+        ("copy", FileCopy, "original"),
+        ("chain", Hardlink, "copy"),
+        ("symlink", UnixSymlink, "outside"),
+        ("missing", FileCopy, "absent"),
+        ("forward", Hardlink, "later"),
+        ("self", FileCopy, "self"),
+        ("indirect", Hardlink, "missing"),
+        ("not-data", FileCopy, "symlink"),
+        ("ambiguous", Hardlink, "duplicate"),
+    ] {
+        writer
+            .add_redirect(RedirectMember::new(name, kind, target))
+            .unwrap();
+    }
+    writer.add_bytes("later", b"late").unwrap();
+    writer.add_bytes("duplicate", b"second").unwrap();
+    writer.finish().unwrap();
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    let report = reader.verify().unwrap();
+    let failed: Vec<_> = report
+        .failures()
+        .iter()
+        .map(|failure| reader.entry(failure.entry_id()).unwrap().metadata().name())
+        .collect();
+    assert_eq!(
+        failed,
+        [
+            "missing",
+            "forward",
+            "self",
+            "indirect",
+            "not-data",
+            "ambiguous"
+        ]
+    );
+    // The target needn't be in the query. Conversely, searching the whole
+    // catalog for a target name isn't sufficient if it only occurs later.
+    let valid = reader.unique_entry("chain").unwrap();
+    let bad = reader.unique_entry("forward").unwrap();
+    let selected = reader.verify_ids(&[bad, valid, bad]).unwrap();
+    assert_eq!((selected.checked(), selected.failed()), (3, 2));
+    assert!(selected.failures().iter().all(|f| f.entry_id() == bad));
+}
+
+#[test]
 fn verification_enforces_the_total_unpacked_limit() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("verification-limit.rar");

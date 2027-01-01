@@ -244,7 +244,6 @@ impl RarArchive {
                     rar13_tail_patch: None,
                     legacy_tail_patch: None,
                 },
-                append_volume_size: None,
             }),
         };
         Ok(archive)
