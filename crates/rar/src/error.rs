@@ -142,6 +142,14 @@ pub enum RarError {
         /// The cumulative total that would have been reached (bytes).
         current: u64,
     },
+    /// A member's decoding dictionary would exceed the configured memory
+    /// usage limit (`-limm`).
+    MemoryUsageLimitExceeded {
+        /// The configured limit (bytes).
+        limit: u64,
+        /// The dictionary size the member would allocate (bytes).
+        current: u64,
+    },
     /// The requested member does not exist in the archive.
     MemberNotFound {
         /// The member name (or selector) that matched nothing.
@@ -280,6 +288,11 @@ impl RarError {
         Self::DiskWriteLimitExceeded { limit, current }
     }
 
+    /// A member's decoding dictionary exceeds the memory usage `limit`.
+    pub fn memory_usage_limit_exceeded(limit: u64, current: u64) -> Self {
+        Self::MemoryUsageLimitExceeded { limit, current }
+    }
+
     /// Annotate `source` with what was being done, usually including the
     /// file path (for example `open /tmp/x.rar`).
     ///
@@ -339,9 +352,9 @@ impl RarError {
             Self::Encrypted(_) => ErrorCode::Encrypted,
             Self::Unsupported(_) => ErrorCode::Unsupported,
             Self::Security(_) => ErrorCode::Security,
-            Self::LimitExceeded { .. } | Self::DiskWriteLimitExceeded { .. } => {
-                ErrorCode::LimitExceeded
-            }
+            Self::LimitExceeded { .. }
+            | Self::DiskWriteLimitExceeded { .. }
+            | Self::MemoryUsageLimitExceeded { .. } => ErrorCode::LimitExceeded,
             Self::MemberNotFound { .. } => ErrorCode::MemberNotFound,
             Self::AmbiguousMember { .. } => ErrorCode::AmbiguousMember,
             Self::StaleEntryId => ErrorCode::StaleEntryId,
@@ -391,6 +404,10 @@ impl fmt::Display for RarError {
                 f,
                 "disk write limit exceeded: allowed {limit} bytes, current {current} bytes"
             ),
+            RarError::MemoryUsageLimitExceeded { limit, current } => write!(
+                f,
+                "memory usage limit exceeded: allowed {limit} bytes, current {current} bytes"
+            ),
             RarError::MemberNotFound { name } => write!(f, "member not found: {name}"),
             RarError::AmbiguousMember { name, matches } => {
                 write!(f, "member name is ambiguous: {name} ({matches} matches)")
@@ -437,6 +454,17 @@ impl RarError {
         match self {
             Self::DiskWriteLimitExceeded { limit, current } => Some((*limit, *current)),
             Self::Context { source, .. } => source.disk_write_limit(),
+            _ => None,
+        }
+    }
+
+    /// The configured memory usage limit and dictionary size when decoding
+    /// was refused, looking through [`RarError::Context`] annotations.
+    #[must_use]
+    pub fn memory_usage_limit(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::MemoryUsageLimitExceeded { limit, current } => Some((*limit, *current)),
+            Self::Context { source, .. } => source.memory_usage_limit(),
             _ => None,
         }
     }
@@ -562,6 +590,22 @@ mod tests {
             Some(std::io::ErrorKind::NotFound)
         );
         assert!(std::error::Error::source(&error).is_some());
+    }
+
+    #[test]
+    fn memory_usage_limit_is_a_structured_limit_error() {
+        let error = RarError::context(
+            "extract a.rar",
+            RarError::memory_usage_limit_exceeded(1024, 131_072),
+        );
+        assert_eq!(error.code(), ErrorCode::LimitExceeded);
+        assert_eq!(error.memory_usage_limit(), Some((1024, 131_072)));
+        assert!(error.disk_write_limit().is_none());
+        assert!(
+            error
+                .to_string()
+                .contains("memory usage limit exceeded: allowed 1024 bytes, current 131072 bytes")
+        );
     }
 
     #[test]

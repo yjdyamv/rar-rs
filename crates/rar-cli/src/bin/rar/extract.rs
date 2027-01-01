@@ -19,6 +19,7 @@ pub(crate) fn cmd_print(
         args.max_unpacked,
         args.max_total_unpacked,
         misc.disk_write_limit,
+        misc.memory_limit,
     )?;
     let opened = ctx.open(
         std::path::Path::new(&args.archive),
@@ -61,6 +62,7 @@ fn size_limits(
         args.max_unpacked,
         args.max_total_unpacked,
         misc.disk_write_limit,
+        misc.memory_limit,
     )
 }
 
@@ -122,6 +124,7 @@ fn extract_archive(
         max_unpacked_bytes: limits.max_unpacked_bytes,
         max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
         disk_write_limit: limits.disk_write_limit,
+        memory_limit: limits.memory_limit,
         cancel: ctx.cancel().cloned(),
         mark_web: parse::mark_web(misc.mark_web.as_deref())?,
         overwrite: args.overwrite.clone(),
@@ -222,7 +225,7 @@ fn extract_archive(
                 info!("Total errors: {}", if truncated { 2 } else { 1 });
                 return Err(error::CliError::silent(error::EXIT_CRC));
             }
-            if error.disk_write_limit().is_some() {
+            if error.disk_write_limit().is_some() || error.memory_usage_limit().is_some() {
                 if !args.stdout {
                     crate::progress::abandon_next_member();
                 }

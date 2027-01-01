@@ -689,6 +689,19 @@ CHANGELOG。
 - **有界内存**：成员从不整块进内存（分块大小与峰值见
   [`ARCHITECTURE.md`](ARCHITECTURE.md)「设计不变量」）；legacy 大成员（≥64 MiB）
   与压缩成员同样走 spill。
+- **`-limm` 限制的是解码字典分配，不是进程 RSS**：官方 7.30
+  只对需要字典的压缩成员检查，STORE 成员即使头里写 128 KiB 也不触发，目录不触发；
+  字典等于上限允许（`>` 才拒）；`current` 报成员声明的字典字节（RAR5
+  `128 KiB<<log` / RAR7 直接字节 / legacy `64 KiB<<bits`），不是总内存。
+  超限退出 15，stderr 是 `\r\nMemory usage limit exceeded. Allowed <limit> bytes,
+  current <dict> bytes.`（无尾换行），stdout 打 `Program aborted`；`-idq`
+  只保留 stderr、`-inul` 全静默；列表命令接受但忽略。实现走
+  `ReadLimits::max_memory_bytes` + `check_member_limits`（串行/并行/验证共用），
+  回归 `cli_limm_matches_winrar_memory_limit`。**别把它并进
+  `max_dict_size`**：后者是 `-mdx` 的 4 GiB 字典上限（退出 8），两者消息和语义都不同。
+  `-limm` 与 `-limd` 可同时给：两者各自生效，但任一先触发即中止，只打印一条诊断；
+  同一压缩成员两者都会超限时内存检查先于落盘计费，所以报内存错误（官方 7.30
+  同）。
 - **`-mcde+` 按 64 KiB 块二选一**，记录**不相交**（重叠记录会被官方 UnRAR 拒）；
   缓冲与流式两条路径都如此。
 - **KDF strength 上限 2²⁴ 是 DoS 护栏，不是待补功能**：ENCR 头/记录里的

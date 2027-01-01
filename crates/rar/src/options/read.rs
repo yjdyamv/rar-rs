@@ -16,6 +16,8 @@ pub(crate) struct ReadLimits {
     pub(crate) max_total_unpacked_bytes: Option<u64>,
     /// Maximum dictionary size accepted while decoding (`None` = unlimited).
     pub(crate) max_dict_size: Option<u64>,
+    /// Maximum decoding dictionary memory (`None` = unlimited), WinRAR `-limm`.
+    pub(crate) max_memory_bytes: Option<u64>,
     /// Maximum KDF strength accepted from archive headers.
     pub(crate) max_kdf_strength: u8,
     /// Ceiling on buffered service payloads such as comments and streams.
@@ -28,6 +30,7 @@ impl Default for ReadLimits {
             max_unpacked_bytes: Some(super::DEFAULT_MAX_UNPACKED_BYTES),
             max_total_unpacked_bytes: Some(super::DEFAULT_MAX_TOTAL_UNPACKED_BYTES),
             max_dict_size: Some(4 * 1024 * 1024 * 1024),
+            max_memory_bytes: None,
             max_kdf_strength: MAX_KDF_COUNT_LOG,
             max_metadata_bytes: Some(MAX_METADATA_BYTES),
         }
@@ -47,6 +50,7 @@ impl ReadLimits {
             ("max_unpacked_bytes", self.max_unpacked_bytes),
             ("max_total_unpacked_bytes", self.max_total_unpacked_bytes),
             ("max_dict_size", self.max_dict_size),
+            ("max_memory_bytes", self.max_memory_bytes),
             ("max_metadata_bytes", self.max_metadata_bytes),
         ] {
             if value == Some(0) {
@@ -90,6 +94,10 @@ impl ReadLimits {
 
     pub(crate) fn set_max_dict_size(&mut self, limit: Option<u64>) {
         self.max_dict_size = limit;
+    }
+
+    pub(crate) fn set_max_memory_bytes(&mut self, limit: Option<u64>) {
+        self.max_memory_bytes = limit;
     }
 
     pub(crate) fn set_max_kdf_strength(&mut self, max: u8) {
@@ -162,6 +170,17 @@ impl ReadOptions {
     #[must_use]
     pub fn max_dict_size(mut self, limit: Option<u64>) -> Self {
         self.limits.set_max_dict_size(limit);
+        self
+    }
+
+    /// Maximum memory a compressed member's decoding dictionary may use
+    /// (`None` = unlimited). Mirrors WinRAR's `-limm<size>`: a compressed
+    /// member whose dictionary is larger is refused with
+    /// [`RarError::MemoryUsageLimitExceeded`]; stored members allocate no
+    /// dictionary and are not checked.
+    #[must_use]
+    pub fn max_memory_bytes(mut self, limit: Option<u64>) -> Self {
+        self.limits.set_max_memory_bytes(limit);
         self
     }
 
@@ -262,6 +281,7 @@ impl std::fmt::Debug for ReadOptions {
                 &self.limits.max_total_unpacked_bytes,
             )
             .field("max_dict_size", &self.limits.max_dict_size)
+            .field("max_memory_bytes", &self.limits.max_memory_bytes)
             .field("max_kdf_strength", &self.limits.max_kdf_strength)
             .field("max_metadata_bytes", &self.limits.max_metadata_bytes)
             .field("threads", &self.threads)

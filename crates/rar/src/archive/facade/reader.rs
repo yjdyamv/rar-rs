@@ -109,7 +109,7 @@ fn verify_parallel(
     };
     for (idx, result) in results {
         if let Err(error) = result {
-            if matches!(error, RarError::Cancelled) {
+            if matches!(error, RarError::Cancelled) || error.memory_usage_limit().is_some() {
                 return Err(error);
             }
             let id = indices
@@ -604,7 +604,8 @@ impl ArchiveReader {
                     crate::hooks::report_member_done(&options.hooks.progress, member_size);
                 }
                 Err(error) => {
-                    if matches!(error, RarError::Cancelled) {
+                    if matches!(error, RarError::Cancelled) || error.memory_usage_limit().is_some()
+                    {
                         return Err(error);
                     }
                     failures.push(VerificationFailure {

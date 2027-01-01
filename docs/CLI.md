@@ -426,6 +426,19 @@ WinRAR's console mode.
   cap. The rule of thumb: official WinRAR has only this option, while
   `--max-unpacked` / `--max-total-unpacked` are optional rar-rs safety
   extensions that also default to unlimited.
+- `-limm<size>` — abort extraction/test/print once a compressed member's
+  decoding dictionary would exceed `<size>` (WinRAR 7.30: same no-space syntax
+  and units as `-limd`, and bare/`0` clears the limit). Stored members and
+  directories allocate no dictionary and are not checked, and a dictionary
+  equal to the limit is allowed. stderr prints `Memory usage limit exceeded.
+  Allowed <size> bytes, current <dict> bytes.` (no trailing newline), stdout
+  prints `Program aborted`, and the run exits 15. It applies to `x`/`e`/`p`/
+  `t`/`-so` in both `rar` and `unrar`; listing commands accept and ignore it
+  like WinRAR. `-idq` keeps the stderr diagnostic and drops stdout, `-inul`
+  hides both. `-limm` and `-limd` are independent and may be combined: each
+  limit is enforced, but the run aborts on the first refusal and prints one
+  diagnostic. For the same compressed member the dictionary check runs before
+  the disk-write charge, so memory wins when both would trip, like WinRAR 7.30.
 - `-limt<sec>` — abort a long operation once that many seconds have elapsed: the
   timer sets a cancel flag installed on every archive the run opens, and a
   timeout exits 15 with `Timeout exceeded.` (rar only; UnRAR rejects the switch,
@@ -539,10 +552,8 @@ version string rather than WinRAR's bare `<version> <arch>`.
 
 ### Switch status against WinRAR 7.30
 
-`Rar.txt` in 7.30 lists 93 switch headings. All are accepted except
-`-limm<size>` (the memory limit form of `-lim<d|m|t>`, refused as an unknown
-option; `-limd` and `-limt` work). The headings with reduced or absent
-behaviour:
+`Rar.txt` in 7.30 lists 93 switch headings. All are accepted. The headings
+with reduced or absent behaviour:
 
 | Switch           | Status                                                                                                                              |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -555,7 +566,7 @@ behaviour:
 | `-me<par>`       | only `s` (`-mes`) exists, exactly like 7.30                                                                                         |
 
 Everything else is wired: `-ac`/`-ai`/`-ao`/`-e`, `-am[s,r]`, `-da`,
-`-limd`/`-limt`, `-oh`, `-oi`, `-om`, `-os`, `-ow`, `-ms`, `-ag`, `-as`, `-ed`,
+`-limd`/`-limm`/`-limt`, `-oh`, `-oi`, `-om`, `-os`, `-ow`, `-ms`, `-ag`, `-as`, `-ed`,
 `-ds`, `-mc…`, `-ri`, `-sc`, `-si`, `-oc`, `-vp`, `-qo`, `-tsp`,
 `-ts[mcap][+,-,1]`, `i[i|c|h|t]=`, `ch` parameters, and the earlier
 progress/`-id` family.
@@ -587,7 +598,7 @@ or a locked archive instead of seeing every failure as exit 1.
 | 12   | Password required   | `ErrorCode::Encrypted` with no `-p`: an encrypted archive/set needs a password before it can be read (official 7.30 exits 12, not 11); also a closed stdin at a password/next-volume prompt                                                                                                                                                                                                                                                                                                                                                                     |
 | 13   | Bad archive         | A non-RAR input: `x`/`e`/`t`/`p` on an existing `.rar` path and `a`/`u`/`f`/`m`/`mf`/`d`/`cw` (and our `cf` extension) on any suffix print `ERROR: Bad archive <name>` and exit 13 (official 7.30 exits 13 for `x junk.rar`); read/test/print inputs with any other suffix exit 10 instead                                                                                                                                                                                                                                                                                                   |
 | 14   | Delete error        | A `-da`/`-df`/`-dr` source deletion failed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| 15   | Timeout exceeded    | `--time-limit` (`-limt<sec>`, `rar` only) expired; also `-limd<size>` disk-write limit exceeded (`Disk write limit exceeded. Allowed <size> bytes, current <n> bytes.`)                                                                                                                                                                                                                                                                                                                                                                                              |
+| 15   | Timeout exceeded    | `--time-limit` (`-limt<sec>`, `rar` only) expired; also `-limd<size>` disk-write limit exceeded (`Disk write limit exceeded. Allowed <size> bytes, current <n> bytes.`) or `-limm<size>` memory usage limit exceeded (`Memory usage limit exceeded. Allowed <size> bytes, current <dict> bytes.`)                                                                                                           |
 | 255  | User break          | Cooperative cancellation (Ctrl-C, or an API cancel flag)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 Codes 5 and 6 are part of WinRAR's documented table
@@ -681,7 +692,8 @@ error, never a silent dump into a `<name>/` folder.
 | `v` / `lb` / `lt` / `vb` / `vt` | Verbose list / list bare / list technical / verbose bare / verbose technical |
 
 `unrar` accepts the same password/path/time switches as `rar` where they apply
-(e.g. `-p<password>`, `-o±`, `-y`, `-kb`), plus `-limd<size>` and rar-rs's
+(e.g. `-p<password>`, `-o±`, `-y`, `-kb`), plus `-limd<size>`, `-limm<size>`
+and rar-rs's
 `--max-unpacked` / `--max-total-unpacked` on `x`/`e`/`p` (see _Paths, time &
 _misc_ above).
 

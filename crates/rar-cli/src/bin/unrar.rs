@@ -183,6 +183,7 @@ fn size_limits(
         args.max_unpacked,
         args.max_total_unpacked,
         misc.disk_write_limit,
+        misc.memory_limit,
     )
 }
 
@@ -285,6 +286,10 @@ fn main() {
         }
         if let Some((limit, current)) = e.disk_write_limit() {
             error::report_disk_write_limit(limit, current);
+            process::exit(e.exit_code());
+        }
+        if let Some((limit, current)) = e.memory_usage_limit() {
+            error::report_memory_usage_limit(limit, current);
             process::exit(e.exit_code());
         }
         // A silent outcome (exit code only) was already reported on stdout.
@@ -530,6 +535,7 @@ fn cmd_extract(
         max_unpacked_bytes: limits.max_unpacked_bytes,
         max_total_unpacked_bytes: limits.max_total_unpacked_bytes,
         disk_write_limit: limits.disk_write_limit,
+        memory_limit: limits.memory_limit,
         cancel: cli.cancel().cloned(),
         mark_web: ctx.motw.clone(),
         overwrite: args.overwrite.clone(),
@@ -628,7 +634,7 @@ fn extract_one(
                 info!("Total errors: {}", if truncated { 2 } else { 1 });
                 return Err(error::CliError::silent(error::EXIT_CRC));
             }
-            if error.disk_write_limit().is_some() {
+            if error.disk_write_limit().is_some() || error.memory_usage_limit().is_some() {
                 crate::progress::abandon_next_member();
                 crate::progress::program_aborted();
             }
@@ -696,14 +702,24 @@ fn cmd_test(
     let mut rar = opened.reader;
     archive_ops::report_damage(&rar, &mut ctx.diagnostics);
     archive_ops::report_truncated_service(&rar, true, &mut ctx.diagnostics);
-    let report = archive_ops::verify_members(
+    let report = match archive_ops::verify_members(
         &mut rar,
         &names,
         misc.skip_encrypted,
         crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?,
         max_dict_size,
+        misc.memory_limit,
         ctx.cancel(),
-    )?;
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            if error.memory_usage_limit().is_some() {
+                crate::progress::finish("All OK", false);
+                crate::progress::program_aborted();
+            }
+            return Err(error);
+        }
+    };
     info!();
     if report.failed() == 0 {
         info!("All {} files OK", report.checked());
@@ -732,6 +748,7 @@ fn cmd_print(
         args.max_unpacked,
         args.max_total_unpacked,
         misc.disk_write_limit,
+        misc.memory_limit,
     )?;
     let opened = ctx.open(
         std::path::Path::new(&args.archive),

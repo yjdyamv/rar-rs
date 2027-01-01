@@ -359,6 +359,14 @@ impl ExtractOptions {
         self
     }
 
+    /// Maximum memory a compressed member's decoding dictionary may use
+    /// (`None` = unlimited). Mirrors WinRAR's `-limm<size>`.
+    #[must_use]
+    pub fn max_memory_bytes(mut self, limit: Option<u64>) -> Self {
+        self.limits.set_max_memory_bytes(limit);
+        self
+    }
+
     /// Maximum KDF strength accepted from archive headers.
     #[must_use]
     pub fn max_kdf_strength(mut self, max: u8) -> Self {
@@ -530,6 +538,7 @@ impl std::fmt::Debug for ExtractOptions {
                 &self.limits.max_total_unpacked_bytes,
             )
             .field("max_dict_size", &self.limits.max_dict_size)
+            .field("max_memory_bytes", &self.limits.max_memory_bytes)
             .field("max_kdf_strength", &self.limits.max_kdf_strength)
             .field("max_metadata_bytes", &self.limits.max_metadata_bytes)
             .field("safe_paths", &self.safe_paths)

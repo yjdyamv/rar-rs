@@ -57,13 +57,28 @@ enum ArchiveFailure {
     BadArchive(String),
 }
 
+/// Which WinRAR resource-limit refusal a [`CliError`] carries: both report
+/// exit 15 with a dedicated diagnostic, but with different wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResourceLimitKind {
+    DiskWrite,
+    MemoryUsage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ResourceLimit {
+    kind: ResourceLimitKind,
+    limit: u64,
+    current: u64,
+}
+
 /// A user-facing failure together with the process exit code it maps to.
 #[derive(Debug)]
 pub struct CliError {
     message: String,
     exit_code: i32,
     missing_volume_member: Option<String>,
-    disk_write_limit: Option<(u64, u64)>,
+    resource_limit: Option<ResourceLimit>,
     /// Set when the command site must not reclassify the exit code (for
     /// example a `-z<file>` open error inside a create stays exit 6).
     fixed_code: bool,
@@ -79,7 +94,7 @@ impl CliError {
             message: message.into(),
             exit_code: EXIT_FATAL,
             missing_volume_member: None,
-            disk_write_limit: None,
+            resource_limit: None,
             fixed_code: false,
             archive_failure: None,
         }
@@ -91,7 +106,7 @@ impl CliError {
             message: message.into(),
             exit_code,
             missing_volume_member: None,
-            disk_write_limit: None,
+            resource_limit: None,
             fixed_code: false,
             archive_failure: None,
         }
@@ -104,7 +119,7 @@ impl CliError {
             message: message.into(),
             exit_code,
             missing_volume_member: None,
-            disk_write_limit: None,
+            resource_limit: None,
             fixed_code: true,
             archive_failure: None,
         }
@@ -118,7 +133,7 @@ impl CliError {
             message: format!("{label} is not RAR archive"),
             exit_code: EXIT_NO_FILES,
             missing_volume_member: None,
-            disk_write_limit: None,
+            resource_limit: None,
             fixed_code: false,
             archive_failure: Some(ArchiveFailure::NotRarArchive(label)),
         }
@@ -131,7 +146,7 @@ impl CliError {
             message: format!("Bad archive {label}"),
             exit_code: EXIT_BAD_ARCHIVE,
             missing_volume_member: None,
-            disk_write_limit: None,
+            resource_limit: None,
             fixed_code: false,
             archive_failure: Some(ArchiveFailure::BadArchive(label)),
         }
@@ -161,7 +176,7 @@ impl CliError {
             message: String::new(),
             exit_code,
             missing_volume_member: None,
-            disk_write_limit: None,
+            resource_limit: None,
             fixed_code: false,
             archive_failure: None,
         }
@@ -174,7 +189,28 @@ impl CliError {
             message: String::new(),
             exit_code: EXIT_TIMEOUT,
             missing_volume_member: None,
-            disk_write_limit: Some((limit, current)),
+            resource_limit: Some(ResourceLimit {
+                kind: ResourceLimitKind::DiskWrite,
+                limit,
+                current,
+            }),
+            fixed_code: false,
+            archive_failure: None,
+        }
+    }
+
+    /// A WinRAR `-limm` refusal: exit 15 and a dedicated diagnostic printed
+    /// by the top-level handler (without a generic `rar:`/`unrar:` prefix).
+    pub fn memory_usage_limit_error(limit: u64, current: u64) -> Self {
+        Self {
+            message: String::new(),
+            exit_code: EXIT_TIMEOUT,
+            missing_volume_member: None,
+            resource_limit: Some(ResourceLimit {
+                kind: ResourceLimitKind::MemoryUsage,
+                limit,
+                current,
+            }),
             fixed_code: false,
             archive_failure: None,
         }
@@ -212,7 +248,15 @@ impl CliError {
     }
 
     pub fn disk_write_limit(&self) -> Option<(u64, u64)> {
-        self.disk_write_limit
+        self.resource_limit
+            .filter(|limit| limit.kind == ResourceLimitKind::DiskWrite)
+            .map(|limit| (limit.limit, limit.current))
+    }
+
+    pub fn memory_usage_limit(&self) -> Option<(u64, u64)> {
+        self.resource_limit
+            .filter(|limit| limit.kind == ResourceLimitKind::MemoryUsage)
+            .map(|limit| (limit.limit, limit.current))
     }
 }
 
@@ -225,11 +269,24 @@ pub fn report_disk_write_limit(limit: u64, current: u64) {
             "\r\nDisk write limit exceeded. Allowed {limit} bytes, current {current} bytes."
         ));
     }
-    {
-        use std::io::Write as _;
-        let _ = std::io::stderr().flush();
-        let _ = std::io::stdout().flush();
+    flush_streams();
+}
+
+/// Print WinRAR's `-limm` diagnostic without a program-name prefix and flush
+/// both streams before the process exits.
+pub fn report_memory_usage_limit(limit: u64, current: u64) {
+    if !crate::cli::output::silent() {
+        crate::cli::conout::print_stderr(format_args!(
+            "\r\nMemory usage limit exceeded. Allowed {limit} bytes, current {current} bytes."
+        ));
     }
+    flush_streams();
+}
+
+fn flush_streams() {
+    use std::io::Write as _;
+    let _ = std::io::stderr().flush();
+    let _ = std::io::stdout().flush();
 }
 
 impl fmt::Display for CliError {
@@ -272,6 +329,9 @@ impl CliError {
         if let Some((limit, current)) = error.disk_write_limit() {
             return Self::disk_write_limit_error(limit, current);
         }
+        if let Some((limit, current)) = error.memory_usage_limit() {
+            return Self::memory_usage_limit_error(limit, current);
+        }
         if let Some(io) = error.io_error()
             && io.kind() == std::io::ErrorKind::BrokenPipe
         {
@@ -304,7 +364,7 @@ impl CliError {
                 exit_code: exit_code_for(error.code()),
                 message: error.to_string(),
                 missing_volume_member: None,
-                disk_write_limit: None,
+                resource_limit: None,
                 fixed_code: false,
                 archive_failure: None,
             },

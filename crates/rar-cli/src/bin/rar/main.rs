@@ -129,6 +129,25 @@ fn main() {
             }
             process::exit(e.exit_code());
         }
+        if let Some((limit, current)) = e.memory_usage_limit() {
+            error::report_memory_usage_limit(limit, current);
+            if let Some(log) = &log_errors {
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(log)
+                    .and_then(|mut f| {
+                        use std::io::Write;
+                        f.write_all(
+                            format!(
+                                "Memory usage limit exceeded. Allowed {limit} bytes, current {current} bytes.\n"
+                            )
+                            .as_bytes(),
+                        )
+                    });
+            }
+            process::exit(e.exit_code());
+        }
         // A silent outcome (exit code only) was already reported on stdout.
         // `-inul` drops even the error message while keeping the exit code.
         if !e.message().is_empty() {

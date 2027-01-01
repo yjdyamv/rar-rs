@@ -44,9 +44,11 @@
   `-si` 加密分卷的非末卷文件头可带
   `FHFL_UNPUNKNOWN` 未知解包大小，读取时用末块头的真实大小覆盖；RAR4
   恢复卷集里短于 7 字节 trailer 的 `.rev` 直接跳过，不影响其余有效卷恢复。
-  7.30 新增的 `la`/`va`/`lba`/`vba` 列表已接；`-limd` 与 `-limt` 已实现，
-  `-limm` 尚未实现。互操作测试 `winrar_730_encrypted_multivolume_stdin_interop`
-  （7.30 双向对拍）与 `short_rev_file_does_not_break_recovery` 钉住。
+  7.30 新增的 `la`/`va`/`lba`/`vba` 列表已接；`-limd`、`-limm` 与 `-limt`
+  均已实现（`-limm` 按成员解码字典判压缩成员、跳过 STORE/目录，退出 15 与精确
+  诊断，回归 `cli_limm_matches_winrar_memory_limit`）。互操作测试
+  `winrar_730_encrypted_multivolume_stdin_interop`（7.30 双向对拍）与
+  `short_rev_file_does_not_break_recovery` 钉住。
 - **老容器族读取（RAR 1.3–4.x）**：三代解码器（RAR29/20/15）+ PPMd + 五大标准 VM
   过滤器 + 通用 RARVM 解释器，solid 链、分卷、`-hp`、各代数据解密。
 - **RAR4 创建全能力**：LZSS m1–m5 + PPMd + 六大标准 VM 过滤器 + `-hp` + 多卷 +

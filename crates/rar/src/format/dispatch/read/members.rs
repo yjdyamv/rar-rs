@@ -177,13 +177,28 @@ where
     }
 }
 
+/// The decoding dictionary a member declares, in bytes.
+///
+/// RAR5 uses `128 KiB << comp_dict_size`; RAR7 carries the byte count
+/// directly. Legacy RAR 1.5–4.x store `log2(window/64 KiB)` in the same bits
+/// (RAR 1.3/1.4 leave it at zero, the fixed 64 KiB window).
+fn member_dictionary_bytes(hdr: &crate::model::FileHeader) -> u64 {
+    if hdr.format_version >= 5 {
+        hdr.dict_size_bytes
+            .unwrap_or_else(|| (128u64 * 1024) << hdr.comp_dict_size)
+    } else {
+        (64u64 * 1024) << hdr.comp_dict_size.min(6)
+    }
+}
+
 /// Reject a member whose declared limits the current options cannot serve.
 ///
-/// The dictionary-size log and the unpacked size are checked here once for
-/// every extract path: the serial validation, both parallel decode phases and
-/// the reuse of a cached member. Keeping the two rules together is what stops
-/// one path admitting a member another rejects — the parallel phases call this
-/// with the same `opts` the serial path validated with.
+/// The dictionary-size log, the unpacked size and WinRAR's `-limm` memory
+/// usage limit are checked here once for every extract path: the serial
+/// validation, both parallel decode phases and the reuse of a cached member.
+/// Keeping the rules together is what stops one path admitting a member
+/// another rejects — the parallel phases call this with the same `opts` the
+/// serial path validated with.
 fn check_member_limits(hdr: &crate::model::FileHeader, spec: &DecodeSpec) -> RarResult<()> {
     if hdr.comp_dict_size > MAX_DICT_SIZE_LOG {
         return Err(RarError::limit_exceeded(
@@ -193,6 +208,15 @@ fn check_member_limits(hdr: &crate::model::FileHeader, spec: &DecodeSpec) -> Rar
                 hdr.name, hdr.comp_dict_size, MAX_DICT_SIZE_LOG
             ),
         ));
+    }
+    if let Some(limit) = spec.limits.max_memory_bytes
+        && !hdr.is_directory
+        && hdr.comp_method != 0
+    {
+        let current = member_dictionary_bytes(hdr);
+        if current > limit {
+            return Err(RarError::memory_usage_limit_exceeded(limit, current));
+        }
     }
     if let Some(limit) = spec.limits.max_unpacked_bytes
         && hdr.unpacked_size > limit

@@ -1210,7 +1210,7 @@ pub(crate) fn cmd_create(
             .map_err(|e| e.context("open"))?;
         let mut ar = opened.reader;
         let report: rar_rs::VerificationReport = ar
-            .verify_with(archive_ops::verify_options(None))
+            .verify_with(archive_ops::verify_options(None, None))
             .map_err(|e| error::CliError::from(e).context("test failed"))?;
         if report.failed() != 0 {
             return Err(format!("test failed: {} member(s) failed", report.failed()).into());

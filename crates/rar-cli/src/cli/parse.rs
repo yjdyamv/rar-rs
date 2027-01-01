@@ -136,8 +136,8 @@ pub enum SizeSyntax {
     /// WinRAR `-v` size: fractions allowed; lowercase binary, uppercase
     /// decimal thousands; `b` bytes; no suffix means thousands of bytes.
     WinRarVolume,
-    /// WinRAR `-limd` disk-write limit: same fractions/units as `-v`, except
-    /// no suffix means bytes and an empty value means unlimited (`0`).
+    /// WinRAR `-limd`/`-limm` resource limits: same fractions/units as `-v`,
+    /// except no suffix means bytes and an empty value means unlimited (`0`).
     WinRarLimit,
     /// WinRAR `-mdx` extraction dictionary cap: optional binary suffix; no
     /// suffix means GiB.
@@ -839,6 +839,11 @@ pub struct MiscSwitches {
     /// limit)
     #[arg(global = true, long = "disk-write-limit", value_name = "SIZE", value_parser = |s: &str| parse_size(s, SizeSyntax::WinRarLimit))]
     pub disk_write_limit: Option<u64>,
+    /// Abort extraction when a compressed member's decoding dictionary
+    /// exceeds SIZE (`-limm<size>`; WinRAR reports exit 15; `0` or bare
+    /// removes the limit)
+    #[arg(global = true, long = "memory-limit", value_name = "SIZE", value_parser = |s: &str| parse_size(s, SizeSyntax::WinRarLimit))]
+    pub memory_limit: Option<u64>,
     /// Erase disk contents before creating volume (`-vd`; removable
     /// media only, never touched)
     #[arg(global = true, long = "erase-disk")]
@@ -1059,6 +1064,7 @@ const PREFIX_SWITCHES: &[(&str, &str)] = &[
     ("-ioff", "--power-off="),
     ("-isnd", "--sound="),
     ("-limd", "--disk-write-limit="),
+    ("-limm", "--memory-limit="),
     ("-limt", "--time-limit="),
     ("-mcl", "--long-match="),
     ("-mdx", "--dict-extract="),
@@ -1615,6 +1621,8 @@ mod tests {
             ("-limt10", "--time-limit=10"),
             ("-limd1.5k", "--disk-write-limit=1.5k"),
             ("-limd", "--disk-write-limit="),
+            ("-limm1.5k", "--memory-limit=1.5k"),
+            ("-limm", "--memory-limit="),
             ("-log=name", "--log==name"),
             ("-ep4src", "--exclude-prefix=src"),
             ("-ep2", "--full-paths"),

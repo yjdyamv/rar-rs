@@ -65,6 +65,7 @@ mod tests {
             base.clone().max_unpacked_bytes(Some(0)),
             base.clone().max_total_unpacked_bytes(Some(0)),
             base.clone().max_dict_size(Some(0)),
+            base.clone().max_memory_bytes(Some(0)),
             base.clone().max_metadata_bytes(Some(0)),
         ] {
             assert!(zero.validate().is_err());

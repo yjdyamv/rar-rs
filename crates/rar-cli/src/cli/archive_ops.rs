@@ -462,6 +462,7 @@ mod tests {
             max_unpacked_bytes: None,
             max_total_unpacked_bytes: None,
             disk_write_limit: None,
+            memory_limit: None,
             cancel: None,
             mark_web: None,
             overwrite: None,
@@ -519,7 +520,7 @@ mod tests {
     /// memory and stays.
     #[test]
     fn verify_options_drop_the_read_size_caps() {
-        let options = verify_options(None);
+        let options = verify_options(None, None);
         let rendered = format!("{options:?}");
         assert!(rendered.contains("max_unpacked_bytes: None"), "{rendered}");
         assert!(
@@ -589,23 +590,26 @@ mod tests {
     /// switches impose caps, and `0` keeps them unlimited.
     #[test]
     fn cli_limits_default_unlimited_and_switches_impose_caps() {
-        let default = super::ExtractLimits::from_cli(None, None, None).unwrap();
+        let default = super::ExtractLimits::from_cli(None, None, None, None).unwrap();
         assert_eq!(default, super::ExtractLimits::default());
         assert_eq!(default.max_unpacked_bytes, None);
         assert_eq!(default.max_total_unpacked_bytes, None);
         assert_eq!(default.disk_write_limit, None);
-        let zero = super::ExtractLimits::from_cli(Some(0), Some(0), Some(0)).unwrap();
+        assert_eq!(default.memory_limit, None);
+        let zero = super::ExtractLimits::from_cli(Some(0), Some(0), Some(0), Some(0)).unwrap();
         assert_eq!(zero, default);
-        let per_only = super::ExtractLimits::from_cli(Some(1024), Some(0), Some(1500)).unwrap();
+        let per_only =
+            super::ExtractLimits::from_cli(Some(1024), Some(0), Some(1500), Some(2048)).unwrap();
         assert_eq!(per_only.max_unpacked_bytes, Some(1024));
         assert_eq!(per_only.max_total_unpacked_bytes, None);
         assert_eq!(per_only.disk_write_limit, Some(1500));
-        assert!(super::ExtractLimits::from_cli(Some(2_000), Some(1_000), None).is_err());
-        let total_only = super::ExtractLimits::from_cli(None, Some(6144), None).unwrap();
+        assert_eq!(per_only.memory_limit, Some(2048));
+        assert!(super::ExtractLimits::from_cli(Some(2_000), Some(1_000), None, None).is_err());
+        let total_only = super::ExtractLimits::from_cli(None, Some(6144), None, None).unwrap();
         assert_eq!(total_only.max_unpacked_bytes, None);
         assert_eq!(total_only.max_total_unpacked_bytes, Some(6144));
         let large_per = 64 * 1024 * 1024 * 1024;
-        let per_only = super::ExtractLimits::from_cli(Some(large_per), None, None).unwrap();
+        let per_only = super::ExtractLimits::from_cli(Some(large_per), None, None, None).unwrap();
         assert_eq!(per_only.max_unpacked_bytes, Some(large_per));
         assert_eq!(per_only.max_total_unpacked_bytes, None);
     }

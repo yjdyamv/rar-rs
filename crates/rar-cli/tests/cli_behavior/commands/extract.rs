@@ -300,3 +300,187 @@ fn cli_limd_matches_winrar_disk_write_limit() {
         vec![b'b'; 1000]
     );
 }
+
+/// WinRAR's `-limm<size>`: memory usage is checked against the decoding
+/// dictionary of compressed members, with official exit code 15 and exact
+/// stderr diagnostics. Store members allocate no dictionary, malformed
+/// switches are parsed like `-limd`, and quiet modes behave like WinRAR 7.30.
+#[test]
+fn cli_limm_matches_winrar_memory_limit() {
+    let dir = make_temp_dir();
+    let payload = vec![b'x'; 64 * 1024];
+    std::fs::write(dir.path().join("a.bin"), &payload).unwrap();
+
+    for (format, archive_name) in [("-ma5", "limm5.rar"), ("-ma4", "limm4.rar")] {
+        let archive = dir.path().join(archive_name);
+        let status = std::process::Command::new(RAR_CLI)
+            .args(["a", "-idq", format, "-m1", "-md128k"])
+            .arg(&archive)
+            .arg("a.bin")
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "archive creation must succeed");
+
+        // 1 KiB < the 128 KiB member dictionary: exit 15, the exact diagnostic
+        // on stderr, `Program aborted` on stdout, and no destination created.
+        let out = dir.path().join(format!("out-{archive_name}"));
+        let result = std::process::Command::new(RAR_CLI)
+            .args(["x", "-y", "-limm1k"])
+            .arg(&archive)
+            .arg("--dest")
+            .arg(&out)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(15));
+        assert!(!out.join("a.bin").exists());
+        assert_eq!(
+            result.stderr,
+            b"\r\nMemory usage limit exceeded. Allowed 1024 bytes, current 131072 bytes."
+        );
+        assert!(
+            String::from_utf8_lossy(&result.stdout).contains("Program aborted"),
+            "stdout: {:?}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+
+        // `-idq`: stderr diagnostic stays, stdout is silent. `-inul` hides
+        // both while keeping exit 15.
+        let quiet_out = dir.path().join(format!("quiet-{archive_name}"));
+        let quiet = std::process::Command::new(RAR_CLI)
+            .args(["x", "-y", "-limm1k", "-idq"])
+            .arg(&archive)
+            .arg("--dest")
+            .arg(&quiet_out)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(quiet.status.code(), Some(15));
+        assert!(quiet.stdout.is_empty());
+        assert_eq!(
+            quiet.stderr,
+            b"\r\nMemory usage limit exceeded. Allowed 1024 bytes, current 131072 bytes."
+        );
+
+        let silent_out = dir.path().join(format!("silent-{archive_name}"));
+        let silent = std::process::Command::new(RAR_CLI)
+            .args(["x", "-y", "-limm1k", "-inul"])
+            .arg(&archive)
+            .arg("--dest")
+            .arg(&silent_out)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(silent.status.code(), Some(15));
+        assert!(silent.stdout.is_empty());
+        assert!(silent.stderr.is_empty());
+
+        // `unrar`, `t` and `p` share the contract.
+        let unrar_out = dir.path().join(format!("unrar-{archive_name}"));
+        let unrar = std::process::Command::new(UNRAR_CLI)
+            .args(["x", "-y", "-limm1k"])
+            .arg(&archive)
+            .arg("--dest")
+            .arg(&unrar_out)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(unrar.status.code(), Some(15));
+        assert!(!unrar_out.join("a.bin").exists());
+        assert_eq!(
+            unrar.stderr,
+            b"\r\nMemory usage limit exceeded. Allowed 1024 bytes, current 131072 bytes."
+        );
+
+        let test = std::process::Command::new(RAR_CLI)
+            .args(["t", "-limm1k"])
+            .arg(&archive)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(test.status.code(), Some(15));
+        assert_eq!(
+            test.stderr,
+            b"\r\nMemory usage limit exceeded. Allowed 1024 bytes, current 131072 bytes."
+        );
+        assert!(
+            String::from_utf8_lossy(&test.stdout).contains("Program aborted"),
+            "stdout: {:?}",
+            String::from_utf8_lossy(&test.stdout)
+        );
+
+        let print = std::process::Command::new(RAR_CLI)
+            .args(["p", "-limm1k"])
+            .arg(&archive)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(print.status.code(), Some(15));
+        assert!(print.stdout.is_empty());
+        assert_eq!(
+            print.stderr,
+            b"\r\nMemory usage limit exceeded. Allowed 1024 bytes, current 131072 bytes."
+        );
+
+        // A limit at the member dictionary size succeeds, and bare/0 mean
+        // unlimited.
+        for (limit, out_name) in [
+            ("-limm128k", format!("at-limit-{archive_name}")),
+            ("-limm", format!("bare-{archive_name}")),
+            ("-limm0", format!("zero-{archive_name}")),
+        ] {
+            let ok_out = dir.path().join(out_name);
+            let ok = std::process::Command::new(RAR_CLI)
+                .args(["x", "-y", limit])
+                .arg(&archive)
+                .arg("--dest")
+                .arg(&ok_out)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                ok.status.success(),
+                "{limit} must extract: {:?}",
+                String::from_utf8_lossy(&ok.stderr)
+            );
+            assert_eq!(std::fs::read(ok_out.join("a.bin")).unwrap(), payload);
+        }
+
+        // Listings accept and ignore the memory limit, like WinRAR.
+        let list = std::process::Command::new(RAR_CLI)
+            .args(["l", "-limm1k"])
+            .arg(&archive)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(list.status.success());
+    }
+
+    // A STORE member allocates no decoding dictionary, so a limit below the
+    // header's dictionary does not refuse it (WinRAR 7.30).
+    let store = dir.path().join("store.rar");
+    let status = std::process::Command::new(RAR_CLI)
+        .args(["a", "-idq", "-ma5", "-m0"])
+        .arg(&store)
+        .arg("a.bin")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let store_out = dir.path().join("store-out");
+    let store_ok = std::process::Command::new(RAR_CLI)
+        .args(["x", "-y", "-limm1k"])
+        .arg(&store)
+        .arg("--dest")
+        .arg(&store_out)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        store_ok.status.success(),
+        "stderr: {:?}",
+        String::from_utf8_lossy(&store_ok.stderr)
+    );
+    assert_eq!(std::fs::read(store_out.join("a.bin")).unwrap(), payload);
+}

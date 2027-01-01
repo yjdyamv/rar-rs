@@ -316,14 +316,25 @@ pub(crate) fn cmd_test(
         crate::extract::dict_cap(args.dict_extract.as_deref(), args.dict_size.as_deref())?;
     crate::progress::begin("Testing", &format!("Testing archive {}", args.archive));
     let guard = crate::progress::FinishGuard::new("All OK");
-    let report = archive_ops::verify_members(
+    let report = match archive_ops::verify_members(
         &mut rar,
         &names,
         misc.skip_encrypted,
         crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?,
         max_dict_size,
+        misc.memory_limit,
         ctx.cancel(),
-    )?;
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            if error.memory_usage_limit().is_some() {
+                guard.disarm();
+                crate::progress::finish("All OK", false);
+                crate::progress::program_aborted();
+            }
+            return Err(error);
+        }
+    };
     guard.disarm();
     if !archive_ops::MULTI_ARCHIVE.load(std::sync::atomic::Ordering::Relaxed)
         && report.failed() == 0
