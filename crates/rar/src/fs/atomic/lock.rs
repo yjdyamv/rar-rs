@@ -29,15 +29,19 @@ pub(crate) fn with_commit_lock<T>(
     f()
 }
 
-#[cfg(not(windows))]
-struct Guard {
+/// Owns the namespace until dropped, including across a thread handoff.
+#[must_use]
+pub(crate) struct ArchiveLock {
+    #[cfg(not(windows))]
     path: PathBuf,
+    #[cfg(windows)]
+    _file: File,
     #[cfg(unix)]
     file: File,
 }
 
 #[cfg(not(windows))]
-impl Drop for Guard {
+impl Drop for ArchiveLock {
     fn drop(&mut self) {
         // Unlink *before* releasing the kernel lock. Never unlink a successor.
         #[cfg(unix)]
@@ -57,23 +61,39 @@ fn still_named(file: &File, path: &Path) -> io::Result<bool> {
 }
 
 #[cfg(unix)]
-fn acquire(path: PathBuf) -> io::Result<Guard> {
+pub(super) fn acquire(path: PathBuf) -> io::Result<ArchiveLock> {
     use std::io::{Read, Write};
     use std::os::unix::fs::OpenOptionsExt;
 
-    // A killed process releases flock but can leave its file behind. Only
-    // reclaim our exact signature, never an unrelated file, FIFO or symlink.
+    // Publish only a fully initialized, already locked inode. A process
+    // killed before publication can leave a private sibling; never sweep
+    // these by name or let repeated crashes use up a fixed set of slots.
     const SIGNATURE: &[u8] = b"rar-rs commit lock v1\n";
-    let occupied = match File::create_new(&path) {
-        Ok(file) => {
-            let mut guard = Guard { path, file };
-            guard.file.try_lock()?;
-            guard.file.write_all(SIGNATURE)?;
-            return Ok(guard);
+    let seed = path.with_file_name(format!("rar-rs.commit.lock.{:016x}", rand::random::<u64>()));
+    let (temp, file) = super::primitives::create_temp(&seed)?;
+    let mut pending = ArchiveLock { path: temp, file };
+    #[cfg(test)]
+    super::crash_tests::crash_at("lock_created");
+    pending.file.try_lock()?;
+    pending.file.write_all(SIGNATURE)?;
+    #[cfg(test)]
+    super::crash_tests::crash_at("lock_initialized");
+    // link never replaces a competing entry. Fail closed on filesystems
+    // without hard links rather than fall back to an overwriting rename.
+    let occupied = match fs::hard_link(&pending.path, &path) {
+        Ok(()) => {
+            #[cfg(test)]
+            super::crash_tests::crash_at("lock_published");
+            let temp = std::mem::replace(&mut pending.path, path);
+            fs::remove_file(temp)?;
+            return Ok(pending);
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => e,
         Err(e) => return Err(e),
     };
+    drop(pending);
+    // A killed process releases flock. Only reclaim our exact signature,
+    // never an unrelated file, FIFO, symlink or incomplete legacy lock.
     if !path.symlink_metadata()?.is_file() {
         return Err(occupied);
     }
@@ -82,9 +102,6 @@ fn acquire(path: PathBuf) -> io::Result<Guard> {
         .write(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(&path)?;
-    // Check *before* try_lock: stealing the lock between create_new and
-    // the creator's try_lock could strand an empty file. A crash during
-    // initialization leaves an unrecognized entry, so fail closed too.
     let mut bytes = [0; SIGNATURE.len()];
     if file.metadata()?.len() != SIGNATURE.len() as u64 {
         return Err(occupied);
@@ -99,28 +116,29 @@ fn acquire(path: PathBuf) -> io::Result<Guard> {
     if !still_named(&file, &path)? {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    Ok(Guard { path, file })
+    Ok(ArchiveLock { path, file })
 }
 
 #[cfg(windows)]
-fn acquire(path: PathBuf) -> io::Result<File> {
+pub(super) fn acquire(path: PathBuf) -> io::Result<ArchiveLock> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
 
     // CREATE_NEW protects unrelated entries. The kernel owns cleanup even
     // on process termination; no close-then-delete race with another opener.
-    fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .share_mode(0)
         .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-        .open(path)
+        .open(path)?;
+    Ok(ArchiveLock { _file: file })
 }
 
 #[cfg(not(any(unix, windows)))]
-fn acquire(path: PathBuf) -> io::Result<Guard> {
+pub(super) fn acquire(path: PathBuf) -> io::Result<ArchiveLock> {
     // WASI Preview 1 has no kernel lock. Fail closed after an abnormal exit:
     // the operator must verify that no writer is live before removing it.
     File::create_new(&path)?;
-    Ok(Guard { path })
+    Ok(ArchiveLock { path })
 }

@@ -1,58 +1,38 @@
-//! RAR4 create-side policy owned by the RAR4 format module: options the
-//! legacy container cannot express are rejected here so RAR4 concerns stay
-//! out of the shared archive writer layer.
+//! RAR4 container capabilities and write limits.
 
 use crate::error::{RarError, RarResult};
+use crate::version::{
+    ContainerCapabilities,
+    OperationSupport::{NotApplicable, NotImplemented, Supported},
+};
 
-/// The subset of typed writer options the RAR4 container cannot express.
-///
-/// Grouped so the shared writer hands the RAR4 policy exactly what it needs
-/// to reject, keeping the legacy container decoupled from the typed writer
-/// layer (no `archive::` type crosses into the format module).
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Rar4WriteOptions {
-    pub quick_open: bool,
-    pub blake2: bool,
-    pub save_owner: bool,
-    pub save_streams: bool,
-    pub has_dictionary: bool,
-    /// RAR4 `-md` window as FHD bits (0..=6), if the caller requested one.
-    pub rar4_dict_bits: Option<u8>,
-}
-
-/// Reject typed options the RAR4 container cannot express. Called by the
-/// shared writer validation when the RAR4 format is selected.
-pub(crate) fn validate_rar4_only(options: Rar4WriteOptions) -> RarResult<()> {
-    if options.quick_open {
-        return Err(RarError::invalid_option(
-            "quick-open is not supported for RAR4 archives",
-        ));
-    }
-    if options.blake2 {
-        return Err(RarError::invalid_option(
-            "BLAKE2sp hashes are not supported for RAR4 archives",
-        ));
-    }
-    if options.save_owner || options.save_streams {
-        return Err(RarError::invalid_option(
-            "owner and stream records are not supported for RAR4 archives",
-        ));
-    }
-    // The RAR4 writer selects its own per-member window (64 KiB - 4 MiB,
-    // from the member size); it has no configurable dictionary, so a
-    // requested size would be silently ignored by the legacy layer.
-    if options.has_dictionary {
-        return Err(RarError::invalid_option(
-            "RAR4 archives do not support configurable dictionary sizes",
-        ));
-    }
-    if options.rar4_dict_bits.is_some_and(|bits| bits > 6) {
-        return Err(RarError::invalid_option(
-            "RAR4 dictionary bits must be in 0..=6",
-        ));
-    }
-    Ok(())
-}
+pub(crate) const CAPABILITIES: ContainerCapabilities = ContainerCapabilities {
+    append: Supported,
+    edit: Supported,
+    lock: Supported,
+    queue_comment: Supported,
+    edit_member_comment: Supported,
+    replace_member: NotImplemented(
+        "in-place member replacement is only supported for RAR5 archives",
+    ),
+    file_version: NotApplicable(
+        "file versions are only supported for RAR5 archives; RAR 1.5-4.x keeps ;N in the name",
+    ),
+    archive_origin: NotApplicable(
+        "archive-origin metadata (-ams) is only supported for RAR5 archives",
+    ),
+    quick_open: NotApplicable("quick-open is not supported for RAR4 archives"),
+    blake2: NotApplicable("BLAKE2sp hashes are not supported for RAR4 archives"),
+    recovery_record: Supported,
+    recovery_sectors: Supported,
+    recovery_volumes: Supported,
+    owner_and_streams: NotImplemented(
+        "owner and stream records are not supported for RAR4 archives",
+    ),
+    dictionary: NotApplicable("RAR4 archives do not support configurable dictionary sizes"),
+    rar4_dict_bits: Supported,
+    encrypt_headers: Supported,
+};
 
 /// Reject a member the RAR4 container cannot describe: its FILE_HEAD stores
 /// the packed and unpacked sizes in 32-bit fields, so a larger member would

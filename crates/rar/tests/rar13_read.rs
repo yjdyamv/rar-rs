@@ -4,14 +4,14 @@
 //!
 //! No released WinRAR can still write this container (the oldest cached build,
 //! 2.90, writes `unp_ver 20`), so the archives here are produced by our own
-//! V14 writer and two byte-level mutations on its output. UnRAR 7.23 decodes
+//! V14 writer and byte-level mutations on its output. UnRAR 7.23 decodes
 //! the same writer output byte-identically in
 //! `crates/rar-cli/tests/winrar_interop/rar13.rs`, which is what keeps the
 //! writer honest; these tests check the read side against those archives.
 
 use rar_rs::{
-    ArchiveReader, ArchiveVersion, CompressionLevel, EntryWriteOptions, OpenOptions, SolidMode,
-    WriterOptions,
+    ArchiveReader, ArchiveVersion, CompressionLevel, EntryWriteOptions, OpenOptions, RarError,
+    SolidMode, WriterOptions,
 };
 
 #[path = "support/mod.rs"]
@@ -243,6 +243,150 @@ fn rar14_old_style_multivolume_sets_reassemble() {
         "old numbering writes .rar/.r00"
     );
     assert_eq!(read_member(&path, "RANDOM.BIN"), random);
+}
+
+/// With a 7-byte main header and a 22-byte file header, `a` takes
+/// 995 + 995 + 10 bytes. `b` is independent and follows the final fragment.
+fn three_volume_set() -> Vec<std::path::PathBuf> {
+    let path = target("split.rar");
+    let options = v14().volume_size(1024).old_numbering(true);
+    let mut writer = rar_rs::ArchiveWriter::create_with(path, options).unwrap();
+    writer.add_bytes_with("a", &[42; 2000], store()).unwrap();
+    writer.add_bytes_with("b", b"tail", store()).unwrap();
+    let volumes = writer.finish().unwrap().volume_paths().to_vec();
+    assert_eq!(volumes.len(), 3);
+    volumes
+}
+
+#[test]
+fn rar14_missing_volumes_only_salvage_the_contiguous_fragments() {
+    for (missing, opened, packed, chunks, leading, trailing) in [
+        (&[0][..], 1, 1005, 2, true, false),
+        (&[1], 0, 995, 1, false, true),
+        (&[1], 2, 10, 1, true, false),
+        (&[2], 0, 1990, 2, false, true),
+        (&[0, 2], 1, 995, 1, true, true),
+    ] {
+        let volumes = three_volume_set();
+        for &index in missing {
+            std::fs::remove_file(&volumes[index]).unwrap();
+        }
+        let path = &volumes[opened];
+        let error = ArchiveReader::open(path).unwrap_err();
+        if leading {
+            assert!(matches!(error, RarError::Format(msg) if msg.contains("without a start")));
+        } else {
+            assert!(matches!(error, RarError::MissingVolume { member, .. } if member == "a"));
+        }
+
+        let mut reader = ArchiveReader::open_salvage(path).unwrap();
+        let entry = reader.entries().next().unwrap();
+        assert_eq!(entry.name(), "a");
+        assert_eq!(entry.packed_size(), packed);
+        assert_eq!(entry.unpacked_size(), 2000);
+        assert_eq!(entry.starts_in_earlier_volume(), leading);
+        assert_eq!(entry.chunks().len(), chunks);
+        assert_eq!(entry.chunks().last().unwrap().is_final, !trailing);
+        assert_eq!(reader.entries().count(), if trailing { 1 } else { 2 });
+        if !trailing {
+            let id = reader.unique_entry("b").unwrap();
+            assert_eq!(reader.read_entry(id).unwrap(), b"tail");
+        }
+    }
+}
+
+#[test]
+fn rar14_does_not_merge_a_final_fragment_after_a_numbering_gap() {
+    let volumes = three_volume_set();
+    let last = volumes[0].with_extension("s00");
+    std::fs::rename(&volumes[2], &last).unwrap();
+    assert!(matches!(
+        ArchiveReader::open(&volumes[0]),
+        Err(RarError::MissingVolume { .. })
+    ));
+    let prefix = ArchiveReader::open_salvage(&volumes[0]).unwrap();
+    assert_eq!(prefix.entries().next().unwrap().chunks().len(), 2);
+    assert_eq!(prefix.entries().count(), 1);
+    let suffix = ArchiveReader::open_salvage(&last).unwrap();
+    assert!(suffix.entries().next().unwrap().starts_in_earlier_volume());
+}
+
+fn assert_invalid_split(path: &std::path::Path, reason: &str) {
+    for result in [ArchiveReader::open(path), ArchiveReader::open_salvage(path)] {
+        let error = result.unwrap_err();
+        assert!(
+            matches!(&error, RarError::Format(msg) if msg.contains(reason)),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn rar14_wrong_continuation_name_never_merges() {
+    for index in [1, 2] {
+        let volumes = three_volume_set();
+        let mut bytes = std::fs::read(&volumes[index]).unwrap();
+        let header = first_file_header(&bytes);
+        bytes[header + 21] = b'x';
+        std::fs::write(&volumes[index], bytes).unwrap();
+        assert_invalid_split(&volumes[0], "name mismatch");
+    }
+}
+
+#[test]
+fn rar14_independent_member_or_empty_volume_interrupts_a_split() {
+    let volumes = three_volume_set();
+    let middle = std::fs::read(&volumes[1]).unwrap();
+    let main = &middle[..first_file_header(&middle)];
+    std::fs::write(&volumes[1], main).unwrap();
+    assert_invalid_split(&volumes[0], "empty volume");
+
+    let regular = std::fs::read(build("regular.rar", v14(), &[("other", b"data")])).unwrap();
+    let member = &regular[first_file_header(&regular)..];
+    std::fs::write(&volumes[1], [main, member, &middle[main.len()..]].concat()).unwrap();
+    assert_invalid_split(&volumes[0], "interrupted");
+}
+
+#[test]
+fn rar14_only_a_volume_boundary_can_join_fragments() {
+    let volumes = three_volume_set();
+    let mut first = std::fs::read(&volumes[0]).unwrap();
+    let middle = std::fs::read(&volumes[1]).unwrap();
+    let original_len = first.len();
+    first.extend_from_slice(&middle[first_file_header(&middle)..]);
+    std::fs::write(&volumes[0], &first).unwrap();
+    assert_invalid_split(&volumes[0], "not first");
+
+    // A continuation after a complete member is not a missing prefix.
+    first.truncate(original_len);
+    let header = first_file_header(&first);
+    first[header + 17] &= !0x02;
+    std::fs::write(&volumes[0], first).unwrap();
+    assert_invalid_split(&volumes[0], "without a start");
+}
+
+#[test]
+fn rar14_empty_fragments_link_empty_member_to_next_volume() {
+    let path = target("empty-split.rar");
+    let mut writer =
+        rar_rs::ArchiveWriter::create_with(&path, v14().volume_sizes([29, 1024])).unwrap();
+    writer.add_bytes_with("a", b"", store()).unwrap();
+    writer.add_bytes_with("b", b"tail", store()).unwrap();
+    let report = writer.finish().unwrap();
+    assert_eq!(report.volume_paths().len(), 2);
+    for mut reader in [
+        ArchiveReader::open(&path).unwrap(),
+        ArchiveReader::open_salvage(&path).unwrap(),
+    ] {
+        let entry = reader.entries().next().unwrap();
+        assert_eq!(entry.name(), "a");
+        assert_eq!(entry.packed_size(), 0);
+        assert_eq!(entry.chunks().len(), 2);
+        assert!(!entry.chunks()[0].is_final);
+        assert!(entry.chunks()[1].is_final);
+        let id = reader.unique_entry("b").unwrap();
+        assert_eq!(reader.read_entry(id).unwrap(), b"tail");
+    }
 }
 
 #[test]

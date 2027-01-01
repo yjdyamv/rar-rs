@@ -73,6 +73,57 @@ impl ArchiveFamily {
     }
 }
 
+/// A family-level gate, not a preflight for a particular archive. Keep missing
+/// implementations distinct from features without a corresponding wire field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OperationSupport {
+    Supported,
+    NotImplemented(&'static str),
+    NotApplicable(&'static str),
+}
+
+impl OperationSupport {
+    pub(crate) fn require(self) -> crate::RarResult<()> {
+        match self {
+            Self::Supported => Ok(()),
+            Self::NotImplemented(reason) | Self::NotApplicable(reason) => {
+                Err(crate::RarError::unsupported(reason))
+            }
+        }
+    }
+
+    pub(crate) fn require_option(self) -> crate::RarResult<()> {
+        match self {
+            Self::Supported => Ok(()),
+            Self::NotImplemented(reason) | Self::NotApplicable(reason) => {
+                Err(crate::RarError::invalid_option(reason))
+            }
+        }
+    }
+}
+
+/// Capabilities of the container, independent of whether a specific member
+/// version can be selected for creation (notably the V26 and V36 aliases).
+pub(crate) struct ContainerCapabilities {
+    pub append: OperationSupport,
+    pub edit: OperationSupport,
+    pub lock: OperationSupport,
+    pub queue_comment: OperationSupport,
+    pub edit_member_comment: OperationSupport,
+    pub replace_member: OperationSupport,
+    pub file_version: OperationSupport,
+    pub archive_origin: OperationSupport,
+    pub quick_open: OperationSupport,
+    pub blake2: OperationSupport,
+    pub recovery_record: OperationSupport,
+    pub recovery_sectors: OperationSupport,
+    pub recovery_volumes: OperationSupport,
+    pub owner_and_streams: OperationSupport,
+    pub dictionary: OperationSupport,
+    pub rar4_dict_bits: OperationSupport,
+    pub encrypt_headers: OperationSupport,
+}
+
 /// The member codec family selected by an [`ArchiveVersion`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -363,6 +414,25 @@ impl LegacyCodec {
 #[cfg(test)]
 mod tests {
     use super::{ArchiveVersion, LegacyCodec};
+
+    #[test]
+    fn container_capabilities_distinguish_missing_operations_from_absent_fields() {
+        use super::OperationSupport::{NotApplicable, NotImplemented, Supported};
+        let dos = ArchiveVersion::V14.family().capabilities();
+        assert!(matches!(dos.append, NotImplemented(_)));
+        assert!(matches!(dos.edit, NotImplemented(_)));
+        assert!(matches!(dos.encrypt_headers, NotApplicable(_)));
+        for version in [ArchiveVersion::V26, ArchiveVersion::V36] {
+            let legacy = version.family().capabilities();
+            assert_eq!(legacy.edit, Supported);
+            assert_eq!(legacy.append, Supported);
+            assert!(matches!(legacy.replace_member, NotImplemented(_)));
+            assert!(matches!(legacy.archive_origin, NotApplicable(_)));
+        }
+        let modern = ArchiveVersion::V70.family().capabilities();
+        assert_eq!(modern.replace_member, Supported);
+        assert!(matches!(modern.recovery_sectors, NotApplicable(_)));
+    }
 
     #[test]
     fn the_table_is_exhaustive_and_two_digit_named() {

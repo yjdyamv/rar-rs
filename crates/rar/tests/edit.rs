@@ -921,6 +921,51 @@ fn stale_editor_cannot_overwrite_an_equal_length_rename() {
 }
 
 #[test]
+fn editor_rejects_in_place_changes_beyond_first_page() {
+    use rar_rs::{EditCommitState, EditOptions, EditPlan, RarError};
+    use std::io::{Seek, SeekFrom, Write};
+    let dir = make_temp_dir();
+    let path = dir.path().join("in-place.rar");
+    let mut writer = ArchiveWriter::create(&path).unwrap();
+    writer
+        .add_bytes_with(
+            "old",
+            &[7; 64 * 1024],
+            rar_rs::EntryWriteOptions::new().compression_level(rar_rs::CompressionLevel::STORE),
+        )
+        .unwrap();
+    writer.finish().unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let plan = EditPlan::new().rename(editor.unique_entry("old").unwrap(), "new");
+    let mut file = std::fs::File::options().write(true).open(&path).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    // Middle and trailer are sampled even if timestamps are preserved.
+    // At an unsampled location the mtime must not be silently adopted.
+    for (index, stamp) in [
+        (original.len() / 2, modified),
+        (original.len() - 512, modified),
+        (8192, modified - std::time::Duration::from_secs(60)),
+    ] {
+        file.seek(SeekFrom::Start(index as u64)).unwrap();
+        file.write_all(&[original[index] ^ 1]).unwrap();
+        file.set_modified(stamp).unwrap();
+        for _ in 0..2 {
+            let fail = editor
+                .apply_detailed(plan.clone(), EditOptions::new())
+                .unwrap_err();
+            assert_eq!(fail.state(), EditCommitState::NotStarted);
+            assert!(matches!(fail.error(), RarError::InvalidState(_)));
+        }
+        file.seek(SeekFrom::Start(index as u64)).unwrap();
+        file.write_all(&original[index..=index]).unwrap();
+        file.set_modified(modified).unwrap();
+        editor.validate(&plan).unwrap();
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+}
+
+#[test]
 fn editor_refuses_source_growth_during_rewrite() {
     use rar_rs::{EditCommitState, EditOptions, EditPlan, RarError};
     use std::io::Write;
@@ -1023,6 +1068,7 @@ fn check_copy_retry(len: usize) {
     }
     writer.finish().unwrap();
     let original = std::fs::read(&path).unwrap();
+    let modified = path.metadata().unwrap().modified().unwrap();
     let mut editor = ArchiveEditor::open(&path).unwrap();
     let first = editor.unique_entry("first").unwrap();
     let plan = EditPlan::new().rename(first, "renamed");
@@ -1060,8 +1106,15 @@ fn check_copy_retry(len: usize) {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     assert_eq!(editor.unique_entry("first").unwrap(), first);
 
-    // Repair the injected source fault, not the editor or the original IDs.
+    // Restore both the original payload and its timestamp. A new mtime
+    // alone is evidence of possible changes outside the sampled windows.
     std::fs::write(&path, original).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
     editor.apply(plan).unwrap();
     drop(editor);
     let mut reader = ArchiveReader::open(&path).unwrap();

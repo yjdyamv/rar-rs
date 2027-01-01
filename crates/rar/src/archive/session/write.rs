@@ -23,6 +23,7 @@ use crate::fs::atomic::{
     commit_files_locked, create_staged_volume, create_temp, install_durable, parent_dir,
     recover_interrupted_commit, with_commit_lock,
 };
+use crate::version::{ArchiveFamily, ContainerCapabilities};
 use crate::vint;
 
 mod finalize;
@@ -499,12 +500,13 @@ fn recovery_install_paths(
 /// ([`WriterOptions`](super::WriterOptions)) and the plain
 /// [`CreateOptions`](crate::options::CreateOptions). Keeping the mapping in one
 /// place is what stops the two surfaces from drifting, and it keeps the
-/// format-specific rules (`format::{rar4,rar13}::create`) off the facades.
+/// format-specific rules off the facades.
 pub(crate) struct WriteOptionFlags {
     quick_open: bool,
     blake2: bool,
     recovery: crate::options::RecoveryRecordChoice,
     recovery_volumes: crate::options::RecoveryVolumesChoice,
+    save_archive_metadata: bool,
     save_owner: bool,
     save_streams: bool,
     has_dictionary: bool,
@@ -523,6 +525,7 @@ impl WriteOptionFlags {
             // `new_with_options` already normalized zero choices to None.
             recovery: options.recovery,
             recovery_volumes: options.recovery_volumes,
+            save_archive_metadata: options.save_archive_metadata,
             save_owner: options.save_owner,
             save_streams: options.save_streams,
             // The legacy pipeline picks its own per-member window, so either
@@ -537,7 +540,7 @@ impl WriteOptionFlags {
 /// Reject append metadata/filter options the archive's container cannot
 /// express, so an append never silently ignores a requested policy.
 pub(crate) fn validate_append_settings(
-    version: crate::version::ArchiveVersion,
+    family: ArchiveFamily,
     settings: &crate::options::AppendSettings,
 ) -> RarResult<()> {
     if let Some(channels) = settings.filters.delta_channels
@@ -547,77 +550,67 @@ pub(crate) fn validate_append_settings(
             "delta filter channels must be in 1..=31, got {channels}"
         )));
     }
-    if settings.save_archive_metadata && version.is_rar15_to40() {
-        return Err(RarError::invalid_option(
-            "archive-origin metadata (-ams) is only supported for RAR5 archives",
-        ));
+    WriteOptionFlags {
+        quick_open: false,
+        blake2: settings.blake2,
+        recovery: crate::options::RecoveryRecordChoice::None,
+        recovery_volumes: crate::options::RecoveryVolumesChoice::None,
+        save_archive_metadata: settings.save_archive_metadata,
+        save_owner: settings.save_owner,
+        save_streams: settings.save_streams,
+        has_dictionary: settings.dictionary_size.is_some(),
+        rar4_dict_bits: None,
+        encrypt_headers: false,
     }
-    validate_write_options(
-        version,
-        &WriteOptionFlags {
-            quick_open: false,
-            blake2: settings.blake2,
-            recovery: crate::options::RecoveryRecordChoice::None,
-            recovery_volumes: crate::options::RecoveryVolumesChoice::None,
-            save_owner: settings.save_owner,
-            save_streams: settings.save_streams,
-            has_dictionary: settings.dictionary_size.is_some(),
-            rar4_dict_bits: None,
-            encrypt_headers: false,
-        },
-    )
+    .validate(family.capabilities())
 }
 
-/// Family-specific policy for the option set `flags` describes. The rules
-/// belong to the family that cannot express them, so this layer carries no
-/// duplicated rule set — it only routes.
 pub(crate) fn validate_write_options(
     version: crate::version::ArchiveVersion,
     flags: &WriteOptionFlags,
 ) -> RarResult<()> {
-    // The RAR4 dictionary window is a fixed-width `-ma4` field; reject it for
-    // every other family instead of silently ignoring it.
-    if flags.rar4_dict_bits.is_some() && !version.is_rar15_to40() {
-        return Err(RarError::invalid_option(
-            "RAR4 dictionary bits are only supported for -ma4 archives",
-        ));
+    flags.validate(version.family().capabilities())
+}
+
+impl WriteOptionFlags {
+    fn validate(&self, caps: &ContainerCapabilities) -> RarResult<()> {
+        if self.save_archive_metadata {
+            caps.archive_origin.require_option()?;
+        }
+        if let Some(bits) = self.rar4_dict_bits {
+            caps.rar4_dict_bits.require_option()?;
+            if bits > 6 {
+                return Err(RarError::invalid_option(format!(
+                    "RAR4 dictionary bits must be in 0..=6, got {bits}"
+                )));
+            }
+        }
+        if self.quick_open {
+            caps.quick_open.require_option()?;
+        }
+        if self.blake2 {
+            caps.blake2.require_option()?;
+        }
+        if self.recovery.percent().is_some() {
+            caps.recovery_record.require_option()?;
+        }
+        if self.recovery.sectors().is_some_and(|count| count > 0) {
+            caps.recovery_sectors.require_option()?;
+        }
+        if self.recovery_volumes.percent().is_some() || self.recovery_volumes.count().is_some() {
+            caps.recovery_volumes.require_option()?;
+        }
+        if self.save_owner || self.save_streams {
+            caps.owner_and_streams.require_option()?;
+        }
+        if self.has_dictionary {
+            caps.dictionary.require_option()?;
+        }
+        if self.encrypt_headers {
+            caps.encrypt_headers.require_option()?;
+        }
+        Ok(())
     }
-    if version.is_rar15_to40() {
-        crate::format::rar4::policy::validate_rar4_only(
-            crate::format::rar4::policy::Rar4WriteOptions {
-                quick_open: flags.quick_open,
-                blake2: flags.blake2,
-                save_owner: flags.save_owner,
-                save_streams: flags.save_streams,
-                has_dictionary: flags.has_dictionary,
-                rar4_dict_bits: flags.rar4_dict_bits,
-            },
-        )?;
-    }
-    if version.is_rar13() {
-        crate::format::rar13::policy::validate_rar13_only(
-            crate::format::rar13::policy::Rar13WriteOptions {
-                quick_open: flags.quick_open,
-                blake2: flags.blake2,
-                recovery_percent: flags.recovery.percent(),
-                recovery_sectors: flags.recovery.sectors().filter(|count| *count > 0),
-                recovery_volumes_percent: flags.recovery_volumes.percent(),
-                recovery_volume_count: flags.recovery_volumes.count(),
-                save_owner: flags.save_owner,
-                save_streams: flags.save_streams,
-                has_dictionary: flags.has_dictionary,
-                encrypt_headers: flags.encrypt_headers,
-            },
-        )?;
-    }
-    // Parity sectors are the legacy RAR4 record's native unit; a RAR5 record is
-    // sized by percent, so an exact count would otherwise be dropped silently.
-    if flags.recovery.sectors().is_some_and(|count| count > 0) && version.is_rar50_plus() {
-        return Err(RarError::invalid_option(
-            "an exact recovery-sector count is a legacy RAR4 option; a RAR5 recovery record is sized by percent",
-        ));
-    }
-    Ok(())
 }
 
 /// RAR5 dictionary fields for the requested size. Dictionary mapping is owned

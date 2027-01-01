@@ -9,12 +9,13 @@ use std::path::{Path, PathBuf};
 
 use crate::error::RarResult;
 
+use super::ArchiveLock;
 use super::journal::{
     COMMIT_JOURNAL_VERSION, COMMIT_JOURNAL_VERSION_V1, COMMIT_JOURNAL_VERSION_V2,
     backup_sibling_path, commit_done_path, journal_path, journal_writing_path, plain_journal_name,
     restore_file, unescape_journal_name, write_commit_journal,
 };
-use super::lock::{lock_path, with_commit_lock};
+use super::lock::{acquire, lock_path, with_commit_lock};
 use super::primitives::{replace_file, sync_file, sync_parent_dir};
 
 /// A set of staged files installed as one journaled commit.
@@ -113,15 +114,19 @@ fn if_present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 /// Hold the namespace across a catalog scan or final source check. A previous
 /// writer may have died *after* this caller staged a replacement. Never let
 /// even a single-file rename race the eventual rollback of that set.
+pub(crate) fn acquire_archive_lock(parent: &Path, base: &str) -> RarResult<ArchiveLock> {
+    let guard = acquire(lock_path(parent, base))?;
+    require_vacant(&journal_path(parent, base))?;
+    Ok(guard)
+}
+
 pub(crate) fn with_archive_lock<T>(
     parent: &Path,
     base: &str,
     f: impl FnOnce() -> RarResult<T>,
 ) -> RarResult<T> {
-    with_commit_lock(parent, base, || {
-        require_vacant(&journal_path(parent, base))?;
-        f()
-    })
+    let _guard = acquire_archive_lock(parent, base)?;
+    f()
 }
 
 fn require_vacant(path: &Path) -> io::Result<()> {

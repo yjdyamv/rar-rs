@@ -92,13 +92,37 @@ fn open_read_rar13_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()>
             legacy.rar13_extra = volume.extra.clone();
         }
 
-        for mut entry in volume.entries {
+        // A split needs a header on the very next volume. An empty final
+        // fragment still has a header, unlike a main-header-only volume.
+        if volume.entries.is_empty() && merge.pending_mut().is_some() {
+            return Err(RarError::format(
+                "RAR 1.3: split member is interrupted by an empty volume",
+            ));
+        }
+        for (entry_idx, mut entry) in volume.entries.into_iter().enumerate() {
             for chunk in &mut entry.chunks {
                 chunk.volume_index = vol_idx;
             }
             let split_before = entry.header.flags & u64::from(LHD_SPLIT_BEFORE) != 0;
             let split_after = entry.header.flags & u64::from(LHD_SPLIT_AFTER) != 0;
-            let merged = if salvage {
+            if split_before {
+                if entry_idx != 0 {
+                    return Err(RarError::format(
+                        "RAR 1.3: split continuation is not first in its volume",
+                    ));
+                }
+                if let Some(pending) = merge.pending_mut()
+                    && pending.header.name != entry.header.name
+                {
+                    return Err(RarError::format(format!(
+                        "RAR 1.3: split continuation name mismatch: expected {}, found {}",
+                        pending.header.name, entry.header.name
+                    )));
+                }
+            }
+            // Only the first header of the scanned suffix can legitimately
+            // lack its start. Internal breaks are errors even in salvage.
+            let merged = if salvage && vol_idx == 0 && entry_idx == 0 {
                 merge.push_salvage(entry, split_before, split_after)
             } else {
                 merge.push(entry, split_before, split_after)

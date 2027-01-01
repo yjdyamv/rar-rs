@@ -144,6 +144,59 @@
 - [x] 79 P2：`EditSourceSnapshot` 管理有界源检测，`EditCommit` 管理安装与提交状态。创建没有源快照，追加在打开时捕获输入，编辑在每次尝试时复核。
 - [x] 80 P1：RAR 1.3/1.4 的 995 字节 STORE 成员恰好占满 1 KiB 首卷后，UnRAR 7.30 返回成功却漏掉后续成员。修复分片标志、累计 packed 校验和及空续片，官方实际解压覆盖压缩、加密、目录和空文件。另修复独立归档误读邻卷、目录负载被丢弃、主头超限和延迟注释静默失效，补目录项上限和取消检查。追加、编辑、锁定仍不支持，验证拒绝后各卷逐字节不变。官方 RAR 7.30 和本项目 CLI 拒绝追加时退出码分别为 4、2，尚未对齐。
 
+## d740a672 分片、能力与并发边界
+
+- [x] 81 P1：RAR13 续片必须在相邻卷开头且名称匹配。严格模式拒绝孤立续片和未结束的分片；救援只保留扫描范围首尾的残片，不放过中间的缺片或插入成员。旧式卷序跨 `.r99` 到 `.s00` 也检查连续性。
+- [x] 82 P1：`format/rar13/write/` 分离入口、头部、编码、流式输入和分卷输出，`OutputState::rar13_tail_patch` 显式保存末片修补状态。官方 UnRAR 7.30 实际提取验证跨成员换卷、空文件、目录、压缩及 66 MiB 流式输入。
+- [x] 83 P1：编辑器扫描前后比对路径、修改时间和头中尾采样，`PublicationScope` 把安装锁保留至重扫和快照刷新结束。Unix 在已加锁且签名完整后才发布固定锁名，覆盖初始化中断。只保证同一日志命名空间内的协作，不证明文件归属或检测所有等长改写。
+- [x] 84 P2：`ContainerCapabilities` 集中容器能力，`OperationSupport` 区分已实现、尚未实现和格式不适用。创建选项与编辑预检复用判断，保留操作与选项原来的错误分类。同步 `ARCHITECTURE.md` 的锁与采样说明、`USAGE.md` 的 RAR4 分卷只改头时改名计数例外。
+
+## 未推送变更复审：`6b46e1ad` 至 `d740a672` 及工作树
+
+范围包括本地 `origin/main` 之后的 18 个提交和 81–84，发现不一定由最后一个提交引入。以下均未修复。实测使用 Linux 临时目录、调试版 CLI、Rust API 或本地 Node 绑定；官方对照用 RAR / UnRAR 7.30。模拟日志用手工构造的事务中断状态，不等于实机断电。静态项尚未运行对应场景。
+
+### P0 · 命令成功仍可能丢文件或撤销提交
+
+- [ ] 85 实测：已有非 Solid RAR5 成员 `f`，两个较新的不同源执行 `rar u -ep1 -df set.rar a/f b/f` 或改用 `f` 命令，均返回 0、只写第一份却删除两份。7.30 的 `u` 写两个同名成员再删两份，`f` 只写第一份并留下 `b/f`。`rar-cli/src/bin/rar/update.rs` 不能用变换后的名称反查唯一来源；有冲突时走保留重复成员的路径或在写入前拒绝，只清理实际提交的源。
+- [ ] 86 实测：Unix 下 `set.sfx` 为指向 `other` 的符号链接，`rar a -ma5 -sfxmodule.sfx -ol -df set.rar payload set.sfx` 返回 0，目录只剩模块和 `other`。`create.rs` 安装 SFX 改变了源路径指向，`cli/cleanup.rs` 又删除该路径。预检及清理都要保护最终输出，不能只排除 `set.rar`。
+- [ ] 87 实测：独立 RAR4 执行 `rar d aa.rar '*'`，分别放在旁边的 `aa.r00`、`aa.r01`、`aa.part1.rar`、`aa.part99.rar`、`aa.part1.rev` 均可被删；RAR5 也误收 `aa.r00`。7.30 保留这些邻文件。独立归档扫描应在首卷结束，全删不能按 `fs/volume.rs` 的候选名单扩大删除范围。
+- [ ] 88 实测：RAR5 两卷旁预放 `set.part99.rar`，仅 `set_archive_origin(true)` 也报告成功并删除它；从单卷用 `AppendOptions::volume_size(32768)` 追加，在 `finish()` 前新建同名哨兵，输出两卷后哨兵也消失。`archive/edit/source.rs` 对单卷不查邻卷，多卷仅比对名单。`rar5/multivolume.rs` 和 `session/write/finalize.rs` 只能退役确认属于输入的旧卷，目标冲突不得覆盖未知文件。
+- [ ] 89 实测：RAR4 各卷恰好包含独立成员，把另一套的第三卷放到 `set.part2.rar`，`rar x -da set.part1.rar out/` 解出两套的成员、返回 0 并删除错卷。`format/rar4/mod.rs` 仅凭主头标记确认后续卷；卷尾 ENDARC 带卷号时必须核对零基序号，矛盾时停止且禁止清理。卷号相符本身也不证明同属一套。
+- [ ] 90 模拟日志：两个 243 字节 ASCII 基名仅末字节不同，`.commit.j` 可保留 245 字节，`.commit.done` 只保留 242 字节。为 A 放置已安装卷、v3 日志和成功标记后，尝试追加不存在的 B 删除了 A 的标记，再打开 A 删除了已安装卷。`fs/atomic/{primitives,journal,set}.rs` 需让日志、标记与锁共享不混淆的身份；串行拿锁不能解决顺序恢复错误。
+- [ ] 91 实测：默认 `rar r a.rar` 重建无恢复记录的归档，在打印 `Building rebuilt.a.rar` 后独占创建该目标，未收到询问，命令返回 0 并覆盖新文件。`rar-cli/src/bin/rar/recovery.rs` 的 `Ask` 要区分“选择时不存在”和“已获准覆盖”，前者应独占安装或重新询问。
+
+### P1 · 恢复、卷身份与编辑语义
+
+- [ ] 92 实测：两套 RAR5 首卷相同、第二卷仅一处不同，各有两行 REV。将 B 的第一行换成 A 的，再执行 `rc set.part1.rev`，完整的 B 第二卷被停放为 `.bad`，新卷与 A 相同，返回 0。`recovery/volumes/rar5.rs` 凑够行后未检查剩余有效行；发现相互矛盾的卷表必须在写盘前失败。
+- [ ] 93 模拟日志：为上述两套卷模拟安装 B 后尚未写标记，旧 A 在备份中。执行 `rc` 后两个 REV 都是 A，第二数据卷却是 B，A 的第二卷变成 `.bad`。`StagedSet::new` 回滚前已打开 B 的恢复行，回滚后只重扫数据卷。应先恢复事务，再发现并打开所有输入。
+- [ ] 94 实测：两卷、11 行 REV 的非补零集合删除第二卷后，`rc set.part10.rev` 生成 `part01.rar` 和 `part02.rar`，原 `part1.rar` 仍在。不要从恢复行编号的自然位数推断数据卷补零宽度，验证只补缺卷且不另建一套。
+- [ ] 95 实测：移除全部数据卷，保留 RAR4 的 `set.part1.rev`、`set.part2.rev` 和另一套 RAR5 的第三、四行，指定第一行执行 `rc` 却生成 RAR5 数据卷。`recovery/volumes/rar5.rs` 不能把有效的旧式入口当作坏行跳过；格式冲突时拒绝跨族恢复。
+- [ ] 96 实测：`-ma4 -vn` 的 `x.part.rar + x.part.r00` 改名后 `x.part1.rev` 未更新，删除第二卷再恢复，`t` 通过但字节不同；对照 `x.rar + x.r00` 可逐字节还原。`fs/volume.rs` 的现代卷名分类不能遮蔽 `recovery/volumes/rar4` 的旧式尾部记录判定。
+- [ ] 97 实测：持有 `.x.commit.lock` 的独占锁时，`rar k x.rar` 返回 2，`rar k x.r00` 却返回 0。`volume_base_of` 对 `x.rar` 和 `x.r00` 返回不同基名。旧式卷入口应先统一到首卷身份，再用于编辑锁定、追加、全删和中断恢复；回归需双向验证互斥。
+- [ ] 98 静态：`archive/edit/rar5/transaction.rs` 用 `is_dir()` 过滤替换，但 Windows junction 对外不是普通目录。`solid_repack.rs` 写新内容时仍可能保留 REDIRECT。预检与执行应统一拒绝不支持的重定向替换，不能成功后仍解出链接。
+
+### P1 · CLI、内存与绑定契约
+
+- [ ] 99 实测：已有 `f` 时 `rar m -ep -o- set.rar a/f` 新增 `a/f` 并删源，7.30 返回 10、保留源且归档不变。`rar-cli/src/bin/rar/edit.rs` 的 `m/mf` 用 `arg_to_name`，应让 `-ep`、`-ap` 等策略同时决定冲突检查和实际写入名称。
+- [ ] 100 实测：`rar p -limm1k -limd1 set.rar` 两项同时超限时两端均返回 15，本项目先报磁盘，7.30 先报内存。`cli/archive_ops/extract.rs` 的 stdout 路径应按内存优先检查，覆盖 `p` 与 `x -so`，只打印一次。
+- [ ] 101 实测：尾卷缺失、首卷含完整压缩成员，`rar p -limm1k set.part1.rar` 报缺卷和校验错误，返回 6。缺卷分支仍按旧内存退出码 8 判断，吞掉限制错误 15；应按错误类型传播。
+- [ ] 102 静态：`format/dispatch/read/members.rs` 按声明字典检查 `max_memory_bytes`，`codec/lzss_huff/decoder/api.rs` 实际向上取二次幂。RAR7 的 6 MiB 字典可在 6 MiB 限制下申请 8 MiB 窗口。预算与分配需复用同一计算。
+- [ ] 103 静态：`format/rar5/read/{solid,decode}.rs` 流式读取可能先创建窗口再检查限制。覆盖 `copy_entry_to_with` 和串行 `verify_with`，首成员与回放前驱均需在分配前按本次选项检查。
+- [ ] 104 实测：非 Solid RAR5 加密内容、明文头，不传密码给 Node `verifyArchive`，单个 2 MiB 成员返回 `checked=1, failed=1`，并行读取四个同样大小的成员则整个 Promise 拒绝。`format/dispatch/read/members.rs` 的并行预读需按成员 ID 收集错误，不能随线程数改变报告契约。
+- [ ] 105 静态：npm `browser` 条件直接导向 `rar-rs-napi.wasi-browser.js`，绕过 `rar-rs.js` 的回调适配与错误转换。对发布包按条件入口分别验证进度对象和 `rarCode`，Node 强制 WASI 不能代替浏览器入口测试。
+
+### P2 · 生命周期、兼容性与工具
+
+- [ ] 106 实测：`ArchiveEditor` 全删成功后，同路径新建另一份归档，旧编辑器的 `lock()` 返回成功且新归档确实已锁。空源快照没有身份可核对；全删后应使编辑器失效或要求重新打开。
+- [ ] 107 静态：`recovery/volumes/rar4/{repair,build}.rs` 最后一次进度回调触发取消后仍可安装。提交前复查取消，验证原卷、损坏卷和临时文件状态。
+- [ ] 108 实测兼容差异：将正常的 RAR 1.4 `normal.rar + normal.r00` 手动改为 `set.part1.rar + set.part1.r00`，本项目寻找 `set.part2.rar` 返回 6，UnRAR 7.30 返回 0。属于非标准混合命名，需明确读取优先级，不能据此扩大可删除卷集合。
+- [ ] 109 静态：`crates/rar/tests/official_interop.rs` 的 `official_tools_validate_rar4_comments` 仍用 `rar4_writer()` 做部分读取。将 6.23 限于生产旧格式，读回统一用 7.30。
+- [ ] 110 静态：`scripts/dev/wsl/ci-linux.sh` 把 `default.sfx` 当程序检查可执行权限。可读的 `0644` 模块应通过，工具二进制仍要求可执行。
+
+### 本轮验证边界
+
+RAR13 读取先通过 17 项，补充编号缺口用例后定向验证新用例和相邻的救援用例，写入集成通过 26 项；编辑器和编辑集成分别通过 56、55 项；架构、依赖、布局和 API 检查共 21 项通过。官方定向验证为 RAR13 互操作 7 项（含单独执行的慢例）和 `official_interop` 10 项。以上不能代替未勾选问题的回归测试，也不是全平台 CI。优先补“未参与操作的文件逐字节不变”和“实际提取内容与每个来源对应”的断言，不能只看返回码和 `t`。
+
 ## 定向验证入口
 
 - `crates/rar-cli/tests/cli_behavior/commands/update.rs`：归档路径、筛选、源文件删除。

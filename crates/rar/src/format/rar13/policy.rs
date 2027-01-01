@@ -1,64 +1,36 @@
-//! RAR 1.3/1.4 create-side policy owned by the format module: options the
-//! DOS-era container cannot express are rejected here so RAR13 concerns stay
-//! out of the shared archive writer layer.
+//! RAR 1.3/1.4 container capabilities and write limits.
 
 use crate::error::{RarError, RarResult};
+use crate::version::{
+    ContainerCapabilities,
+    OperationSupport::{NotApplicable, NotImplemented, Supported},
+};
 
-/// The subset of typed writer options the RAR 1.3/1.4 container cannot
-/// express.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Rar13WriteOptions {
-    pub quick_open: bool,
-    pub blake2: bool,
-    pub recovery_percent: Option<u8>,
-    pub recovery_sectors: Option<u32>,
-    pub recovery_volumes_percent: Option<u8>,
-    pub recovery_volume_count: Option<u32>,
-    pub save_owner: bool,
-    pub save_streams: bool,
-    pub has_dictionary: bool,
-    pub encrypt_headers: bool,
-}
-
-/// Reject typed options the RAR 1.3/1.4 container cannot express.
-pub(crate) fn validate_rar13_only(options: Rar13WriteOptions) -> RarResult<()> {
-    if options.quick_open {
-        return Err(RarError::invalid_option(
-            "quick-open is not supported for RAR 1.3/1.4 archives",
-        ));
-    }
-    if options.blake2 {
-        return Err(RarError::invalid_option(
-            "BLAKE2sp hashes are not supported for RAR 1.3/1.4 archives",
-        ));
-    }
-    if options.recovery_percent.is_some() || options.recovery_sectors.is_some() {
-        return Err(RarError::invalid_option(
-            "recovery records are not supported for RAR 1.3/1.4 archives",
-        ));
-    }
-    if options.recovery_volumes_percent.is_some() || options.recovery_volume_count.is_some() {
-        return Err(RarError::invalid_option(
-            "recovery volumes are not supported for RAR 1.3/1.4 archives",
-        ));
-    }
-    if options.save_owner || options.save_streams {
-        return Err(RarError::invalid_option(
-            "owner and stream records are not supported for RAR 1.3/1.4 archives",
-        ));
-    }
-    if options.has_dictionary {
-        return Err(RarError::invalid_option(
-            "RAR 1.3/1.4 archives do not support configurable dictionary sizes",
-        ));
-    }
-    if options.encrypt_headers {
-        return Err(RarError::invalid_option(
-            "header encryption is not supported for RAR 1.3/1.4 archives",
-        ));
-    }
-    Ok(())
-}
+pub(crate) const CAPABILITIES: ContainerCapabilities = ContainerCapabilities {
+    append: NotImplemented("appending to RAR 1.3/1.4 archives is not supported"),
+    edit: NotImplemented("editing RAR 1.3/1.4 archives is not supported"),
+    lock: NotImplemented("locking RAR 1.3/1.4 archives is not supported"),
+    queue_comment: Supported,
+    edit_member_comment: NotImplemented("editing RAR 1.3/1.4 archives is not supported"),
+    replace_member: NotImplemented(
+        "in-place member replacement is only supported for RAR5 archives",
+    ),
+    file_version: NotApplicable("file versions are only supported for RAR5 archives"),
+    archive_origin: NotApplicable(
+        "archive-origin metadata (-ams) is only supported for RAR5 archives",
+    ),
+    quick_open: NotApplicable("quick-open is not supported for RAR 1.3/1.4 archives"),
+    blake2: NotApplicable("BLAKE2sp hashes are not supported for RAR 1.3/1.4 archives"),
+    recovery_record: NotApplicable("recovery records are not supported for RAR 1.3/1.4 archives"),
+    recovery_sectors: NotApplicable("recovery records are not supported for RAR 1.3/1.4 archives"),
+    recovery_volumes: NotApplicable("recovery volumes are not supported for RAR 1.3/1.4 archives"),
+    owner_and_streams: NotApplicable(
+        "owner and stream records are not supported for RAR 1.3/1.4 archives",
+    ),
+    dictionary: NotApplicable("RAR 1.3/1.4 archives do not support configurable dictionary sizes"),
+    rar4_dict_bits: NotApplicable("RAR4 dictionary bits are only supported for -ma4 archives"),
+    encrypt_headers: NotApplicable("header encryption is not supported for RAR 1.3/1.4 archives"),
+};
 
 /// Reject a member the RAR 1.3/1.4 container cannot describe: its file
 /// header stores both sizes in 32-bit fields.
@@ -74,56 +46,12 @@ pub(crate) fn ensure_member_size(unpacked: u64) -> RarResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Rar13WriteOptions, ensure_member_size, validate_rar13_only};
+    use super::ensure_member_size;
 
     #[test]
     fn rar13_member_size_above_u32_is_rejected() {
         assert!(ensure_member_size(0).is_ok());
         assert!(ensure_member_size(u32::MAX as u64).is_ok());
         assert!(ensure_member_size(u32::MAX as u64 + 1).is_err());
-    }
-
-    #[test]
-    fn rar13_rejects_options_it_cannot_express() {
-        assert!(validate_rar13_only(Rar13WriteOptions::default()).is_ok());
-        for options in [
-            Rar13WriteOptions {
-                quick_open: true,
-                ..Default::default()
-            },
-            Rar13WriteOptions {
-                blake2: true,
-                ..Default::default()
-            },
-            Rar13WriteOptions {
-                recovery_percent: Some(5),
-                ..Default::default()
-            },
-            Rar13WriteOptions {
-                recovery_volume_count: Some(1),
-                ..Default::default()
-            },
-            Rar13WriteOptions {
-                save_owner: true,
-                ..Default::default()
-            },
-            Rar13WriteOptions {
-                save_streams: true,
-                ..Default::default()
-            },
-            Rar13WriteOptions {
-                has_dictionary: true,
-                ..Default::default()
-            },
-            Rar13WriteOptions {
-                encrypt_headers: true,
-                ..Default::default()
-            },
-        ] {
-            assert!(matches!(
-                validate_rar13_only(options),
-                Err(crate::error::RarError::InvalidOption(_))
-            ));
-        }
     }
 }

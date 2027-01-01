@@ -213,12 +213,7 @@ impl ArchiveWriter {
 
     fn queue_archive_comment(&mut self, comment: Option<Vec<u8>>) -> RarResult<()> {
         self.apply(|archive| {
-            if !archive.is_rar13_to40() {
-                return Err(RarError::unsupported(
-                    "RAR5 archive comments are attached after creation through \
-                     ArchiveEditor / EditPlan::set_comment (or set_volume_comment)",
-                ));
-            }
+            archive.family.capabilities().queue_comment.require()?;
             archive.set_rar4_writer_comment(comment);
             Ok(())
         })
@@ -383,6 +378,36 @@ mod tests {
         assert_eq!(options.dict_size_log, None);
         assert_eq!(options.dict_size_bytes, None);
         assert!(!options.force_v70);
+    }
+
+    #[test]
+    fn archive_origin_uses_the_same_gate_for_create_and_append() {
+        for version in [
+            ArchiveVersion::V14,
+            ArchiveVersion::V29,
+            ArchiveVersion::V50,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("archive.rar");
+            let options = || WriterOptions::new().compression(version);
+            let create = options().save_archive_origin(true).into_policy();
+            let mut writer = crate::ArchiveWriter::create_with(&path, options()).unwrap();
+            writer.add_bytes("a", b"a").unwrap();
+            writer.finish().unwrap();
+            let append = crate::ArchiveWriter::append_with(
+                &path,
+                crate::AppendOptions::new().save_archive_origin(true),
+            );
+            if version == ArchiveVersion::V50 {
+                create.unwrap();
+                append.unwrap();
+            } else {
+                for error in [create.unwrap_err(), append.unwrap_err()] {
+                    assert!(matches!(error, crate::RarError::InvalidOption(_)));
+                    assert!(error.to_string().contains("archive-origin"), "{error}");
+                }
+            }
+        }
     }
 
     #[test]

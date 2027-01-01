@@ -212,6 +212,7 @@ impl RarArchive {
                     current_volume: 0,
                     bytes_written: 0,
                     rar13_header_pending: false,
+                    rar13_tail_patch: None,
                 },
                 append_volume_size: None,
             }),

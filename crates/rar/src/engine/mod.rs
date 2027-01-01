@@ -31,8 +31,8 @@ pub use entry::{Checksum, EntryKind, EntryMetadata, RawTimes, StreamInfo};
 pub(crate) use plan::MemberPlan;
 pub(crate) use state::{
     CompressionSettings, DecryptedPayload, LegacyDecoder, LegacySolidEncoder, LocatorState,
-    MetadataSettings, OutputState, PendingCommit, Rar4Append, ReadState, SolidAppendEntry,
-    SolidChain, StreamRecord, WriteState,
+    MetadataSettings, OutputState, PendingCommit, Rar4Append, Rar13TailPatch, ReadState,
+    SolidAppendEntry, SolidChain, StreamRecord, WriteState,
 };
 pub(crate) use traits::{
     CatalogOps, EngineCore, HeaderReadOps, HeaderWriteOps, Parts, ProgressCancelOps, ReadEngine,

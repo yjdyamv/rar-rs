@@ -310,8 +310,7 @@ pub fn discover_volumes(path: impl AsRef<Path>) -> Vec<PathBuf> {
         };
         let scan_from = |start: u64, width: usize| -> Vec<PathBuf> {
             let mut volumes = Vec::new();
-            let mut n = start.max(1);
-            loop {
+            for n in start.max(1)..=u64::MAX {
                 let vol = if n == 1 {
                     first_volume(width)
                 } else {
@@ -319,14 +318,15 @@ pub fn discover_volumes(path: impl AsRef<Path>) -> Vec<PathBuf> {
                 };
                 if let Some(vol) = vol {
                     volumes.push(vol);
-                    n += 1;
                 } else {
                     break;
                 }
             }
             volumes
         };
-        let requested_n = part_volume_number(file_name).unwrap_or(1);
+        let Some(requested_n) = part_volume_number(file_name).filter(|&n| n > 0) else {
+            return vec![path.to_path_buf()];
+        };
         let prefix = scan_from(1, width);
         if !prefix.is_empty() && requested_n <= prefix.len() as u64 {
             return prefix;
@@ -361,31 +361,24 @@ pub fn discover_volumes(path: impl AsRef<Path>) -> Vec<PathBuf> {
     // Legacy volume naming: x.rar, x.r00, x.r01, …; extension letters
     // advance every hundred volumes (r, s, t, …).
     if let Some(base) = legacy_volume_base_os(file_name) {
-        let mut volumes = Vec::new();
-        if let Some(first) = index.resolve(&parent.join(with_name_suffix(&base, ".rar"))) {
-            volumes.push(first);
-        }
-        let mut found_any = !volumes.is_empty();
-        for letter in b'r'..=b'z' {
-            let mut any_in_run = false;
-            for n in 0..100 {
-                let vol = legacy_volume_path(parent, &base, letter, n);
-                if let Some(vol) = index.resolve(&vol) {
-                    volumes.push(vol);
-                    any_in_run = true;
-                    found_any = true;
-                } else if any_in_run {
-                    // A gap ends the run.
+        let scan_from = |start: u64| -> Vec<PathBuf> {
+            let mut volumes = Vec::new();
+            for n in start..=crate::fs::volume::LEGACY_VOLUME_MAX as u64 {
+                let candidate = if n == 1 {
+                    parent.join(with_name_suffix(&base, ".rar"))
+                } else {
+                    let i = n - 2;
+                    legacy_volume_path(parent, &base, b'r' + (i / 100) as u8, (i % 100) as u8)
+                };
+                // A gap ends the whole chain, not just one letter's run.
+                let Some(vol) = index.resolve(&candidate) else {
                     break;
-                } else if !volumes.is_empty() && n == 0 {
-                    // Next letter after a completed run.
-                    break;
-                }
+                };
+                volumes.push(vol);
             }
-            if !any_in_run && !volumes.is_empty() {
-                break;
-            }
-        }
+            volumes
+        };
+        let volumes = scan_from(1);
         let requested_resolved = index.resolve(path);
         let requested_in_prefix = requested_resolved.as_ref().is_some_and(|requested| {
             volumes.iter().any(|volume| {
@@ -398,33 +391,12 @@ pub fn discover_volumes(path: impl AsRef<Path>) -> Vec<PathBuf> {
                     })
             })
         });
-        if found_any && requested_in_prefix {
+        if requested_in_prefix {
             return volumes;
         }
         if let Some(requested) = requested_resolved.as_ref() {
             let requested_n = legacy_volume_number(file_name).unwrap_or(1);
-            let mut suffix = Vec::new();
-            let mut n = requested_n;
-            loop {
-                let candidate = if n == 1 {
-                    parent.join(with_name_suffix(&base, ".rar"))
-                } else {
-                    let index_in_run = n - 2;
-                    legacy_volume_path(
-                        parent,
-                        &base,
-                        b'r' + (index_in_run / 100) as u8,
-                        (index_in_run % 100) as u8,
-                    )
-                };
-                let vol = index.resolve(&candidate);
-                if let Some(vol) = vol {
-                    suffix.push(vol);
-                    n += 1;
-                } else {
-                    break;
-                }
-            }
+            let suffix = scan_from(requested_n);
             if !suffix.is_empty() {
                 return suffix;
             }
@@ -434,7 +406,7 @@ pub fn discover_volumes(path: impl AsRef<Path>) -> Vec<PathBuf> {
         // own path rather than silently opening an earlier part. When no
         // legacy volume exists at all, fall through to the `{base}.part1`
         // inference below (the caller may have named the set's base).
-        if found_any {
+        if !volumes.is_empty() || legacy_volume_number(file_name) != Some(1) {
             return vec![path.to_path_buf()];
         }
     }
@@ -536,6 +508,38 @@ mod tests {
         assert_eq!(names(&dir.path().join("set.part4.rar")), ["set.part4.rar"]);
         // A nonexistent part must not fall back to an earlier existing part.
         assert_eq!(names(&dir.path().join("set.part2.rar")), ["set.part2.rar"]);
+    }
+
+    #[test]
+    fn invalid_part_numbers_do_not_fall_back_to_a_different_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("set.part1.rar"), b"x").unwrap();
+        for name in [
+            "set.part0.rar",
+            "set.part18446744073709551615.rar",
+            "set.part18446744073709551616.rar",
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"x").unwrap();
+            assert_eq!(names(&path), [name]);
+        }
+    }
+
+    #[test]
+    fn legacy_letter_roll_requires_all_preceding_volumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("set.rar");
+        let next = dir.path().join("set.s00");
+        for path in [&first, &next, &dir.path().join("set.r00")] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        assert_eq!(names(&first), ["set.rar", "set.r00"]);
+        assert_eq!(names(&next), ["set.s00"]);
+        for i in 1..100 {
+            std::fs::write(dir.path().join(format!("set.r{i:02}")), b"x").unwrap();
+        }
+        assert_eq!(names(&next), names(&first));
+        assert_eq!(names(&first).len(), 102);
     }
 
     #[test]

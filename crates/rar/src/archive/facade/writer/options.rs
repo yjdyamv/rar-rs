@@ -484,28 +484,12 @@ impl WriterOptions {
                 "delta filter channels must be in 1..=31, got {channels}"
             )));
         }
-        if let Some(bits) = self.policy.rar4_dict_bits
-            && bits > 6
-        {
-            return Err(RarError::invalid_option(format!(
-                "RAR4 dictionary bits must be in 0..=6, got {bits}"
-            )));
-        }
         let mut policy = self.policy.clone();
-        let legacy = policy.compression.is_rar13_to40();
         let v70 = policy.compression == ArchiveVersion::V70;
-        // Dictionary mapping is owned by the RAR5 format module. For legacy
-        // versions a requested dictionary is carried into validation only so
-        // the family validator can reject it, then cleared from the policy.
-        let (dictionary_log, dictionary_bytes) = if legacy {
-            (
-                None,
-                self.dictionary_size
-                    .map(crate::options::DictionarySize::bytes),
-            )
-        } else {
-            crate::archive::session::write::rar5_dictionary_fields(v70, self.dictionary_size)
-        };
+        // Either dictionary field records an explicit request. Legacy families
+        // reject both through the same option gate as append.
+        let (dictionary_log, dictionary_bytes) =
+            crate::archive::session::write::rar5_dictionary_fields(v70, self.dictionary_size);
         policy.dict_size_log = dictionary_log;
         policy.dict_size_bytes = dictionary_bytes;
         policy.force_v70 = v70;
@@ -517,9 +501,6 @@ impl WriterOptions {
             policy.compression,
             &crate::archive::session::write::WriteOptionFlags::from_create(&policy),
         )?;
-        if legacy {
-            policy.dict_size_bytes = None;
-        }
         Ok(policy)
     }
 

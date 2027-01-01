@@ -41,6 +41,10 @@ fn crash_child() {
     let dir = env::current_dir().unwrap();
     let parent = dir.as_path();
     match stage.as_str() {
+        "lock_created" | "lock_initialized" | "lock_published" | "lock_held" => {
+            let _guard = super::acquire_archive_lock(parent, BASE).unwrap();
+            crash_at("lock_held");
+        }
         "restored" | "backup_removed" | "journal_removed" => {
             recover_interrupted_commit(parent, BASE).unwrap();
         }
@@ -134,4 +138,39 @@ fn interrupted_committed_cleanup_keeps_the_new_set_and_explicit_park() {
     let mut expected = NEW.to_vec();
     expected.push(("three.bad", "old-3"));
     recover_twice(parent, &expected);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn interrupted_commit_lock_initialization_does_not_block_recovery() {
+    #[cfg(unix)]
+    let stages = [
+        "lock_created",
+        "lock_initialized",
+        "lock_published",
+        "lock_held",
+    ];
+    #[cfg(windows)]
+    let stages = ["lock_held"];
+    for stage in stages {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path();
+        let lock = super::lock::lock_path(parent, BASE);
+        // Force recovery through acquisition even if publication never ran.
+        let writing = super::journal::journal_writing_path(parent, BASE);
+        fs::write(&writing, b"partial").unwrap();
+        interrupt(parent, stage);
+        if cfg!(unix) && matches!(stage, "lock_published" | "lock_held") {
+            assert_eq!(fs::read(&lock).unwrap(), b"rar-rs commit lock v1\n");
+        } else {
+            assert!(!lock.try_exists().unwrap());
+        }
+        for _ in 0..2 {
+            recover_interrupted_commit(parent, BASE).unwrap();
+            assert!(!writing.try_exists().unwrap());
+            let guard = super::acquire_archive_lock(parent, BASE).unwrap();
+            std::thread::spawn(move || drop(guard)).join().unwrap();
+            assert!(!lock.try_exists().unwrap());
+        }
+    }
 }

@@ -1463,10 +1463,33 @@ fn commit_lock_never_replaces_an_unrelated_entry() {
     let dir = tempfile::tempdir().unwrap();
     let parent = dir.path();
     let path = super::lock::lock_path(parent, "set");
-    for bytes in [b"".as_slice(), b"unrelated"] {
+    for bytes in [
+        b"".as_slice(),
+        b"unrelated",
+        b"rar-rs commit lock v1",
+        b"rar-rs commit lock v2\n",
+        b"rar-rs commit lock v1\nextra",
+        #[cfg(not(unix))]
+        b"rar-rs commit lock v1\n",
+    ] {
         fs::write(&path, bytes).unwrap();
         assert!(super::with_commit_lock(parent, "set", || Ok(())).is_err());
         assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 1);
+    }
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(super::acquire_archive_lock(parent, "set").is_err());
+    assert!(path.is_dir());
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&path).unwrap();
+        let target = parent.join("target");
+        fs::write(&target, b"rar-rs commit lock v1\n").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(super::acquire_archive_lock(parent, "set").is_err());
+        assert_eq!(fs::read_link(&path).unwrap(), target);
+        assert_eq!(fs::read(&target).unwrap(), b"rar-rs commit lock v1\n");
     }
 }
 

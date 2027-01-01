@@ -1,9 +1,40 @@
-//! RAR5 create-side policy owned by the RAR5 format module: mapping the
+//! RAR5 capabilities and create-side policy: mapping the
 //! typed dictionary request onto the legacy create options. RAR7 (v70)
 //! selection rules live here so RAR5/RAR7 concerns stay out of the
 //! shared archive writer layer.
 
 use crate::options::DictionarySize;
+use crate::version::{
+    ContainerCapabilities,
+    OperationSupport::{NotApplicable, NotImplemented, Supported},
+};
+
+pub(crate) const CAPABILITIES: ContainerCapabilities = ContainerCapabilities {
+    append: Supported,
+    edit: Supported,
+    lock: Supported,
+    queue_comment: NotImplemented(
+        "RAR5 archive comments are attached after creation through \
+                     ArchiveEditor / EditPlan::set_comment (or set_volume_comment)",
+    ),
+    edit_member_comment: NotApplicable(
+        "per-member comments are only supported for RAR 1.5-4.x archives",
+    ),
+    replace_member: Supported,
+    file_version: Supported,
+    archive_origin: Supported,
+    quick_open: Supported,
+    blake2: Supported,
+    recovery_record: Supported,
+    recovery_sectors: NotApplicable(
+        "an exact recovery-sector count is a legacy RAR4 option; a RAR5 recovery record is sized by percent",
+    ),
+    recovery_volumes: Supported,
+    owner_and_streams: Supported,
+    dictionary: Supported,
+    rar4_dict_bits: NotApplicable("RAR4 dictionary bits are only supported for -ma4 archives"),
+    encrypt_headers: Supported,
+};
 
 /// Map a requested dictionary onto the legacy `(dict_size_log,
 /// dict_size_bytes)` create fields.

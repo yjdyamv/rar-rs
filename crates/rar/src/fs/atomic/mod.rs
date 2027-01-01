@@ -21,13 +21,14 @@ mod staged;
 #[allow(unused_imports)] // the suite reaches into `primitives` for the constants
 mod tests;
 
+pub(crate) use lock::ArchiveLock;
 pub use primitives::is_staging_name;
 pub(crate) use primitives::{
     VOLUME_TAIL, copy_prefix, create_dir_temp, create_staged_volume, create_temp, install_durable,
     parent_dir, read_write_create, replace_file, temp_name,
 };
-pub(crate) use set::with_archive_lock as with_commit_lock;
 pub(crate) use set::{StagedSet, commit_files, commit_files_locked, recover_interrupted_commit};
+pub(crate) use set::{acquire_archive_lock, with_archive_lock as with_commit_lock};
 pub use staged::StagedCopy;
 pub(crate) use staged::StagedFile;
 

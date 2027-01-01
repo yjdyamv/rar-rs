@@ -332,20 +332,20 @@ fn rar13_multivolume_large_member_streams_compressed() {
         let id = reader.unique_entry("big.txt").unwrap();
         reader.entry(id).unwrap().packed_size()
     };
-    let volume_size = (packed / 3).clamp(64 * 1024, 4 * 1024 * 1024);
-
-    let mut writer = ArchiveWriter::create_with(
-        &path,
-        writer_options().password("pw").volume_size(volume_size),
-    )
-    .unwrap();
+    // End the encrypted spill exactly at the second EOF. The buffered
+    // member must link back to the spill, not start an independent set.
+    let overhead = 7 + 21 + "big.txt".len() as u64;
+    let sizes = [overhead + packed / 3, overhead + packed - packed / 3, 1024];
+    let mut writer =
+        ArchiveWriter::create_with(&path, writer_options().password("pw").volume_sizes(sizes))
+            .unwrap();
     writer.add_path_with(&src, level(5)).unwrap();
+    writer.add_bytes("tail", b"after spill").unwrap();
     let report = writer.finish().unwrap();
-    assert!(
-        report.volume_paths().len() > 1,
-        "expected a volume set, got {}",
-        report.volume_paths().len()
-    );
+    assert_eq!(report.volume_paths().len(), 3);
+    for (volume, expected) in report.volume_paths()[..2].iter().zip(sizes) {
+        assert_eq!(std::fs::metadata(volume).unwrap().len(), expected);
+    }
 
     let mut reader = ArchiveReader::open_with(&path, OpenOptions::new().password("pw")).unwrap();
     let id = reader.unique_entry("big.txt").unwrap();
@@ -353,6 +353,8 @@ fn rar13_multivolume_large_member_streams_compressed() {
     assert_ne!(entry.method(), 0, "the split member must stay compressed");
     assert_eq!(entry.packed_size(), packed, "packed size across volumes");
     assert_eq!(reader.read_entry(id).unwrap(), payload);
+    let tail = reader.unique_entry("tail").unwrap();
+    assert_eq!(reader.read_entry(tail).unwrap(), b"after spill");
 }
 
 /// Compressed solid chains keep their window across volume boundaries, and
@@ -684,6 +686,56 @@ fn rar13_boundary_rolls_link_every_volume_and_append_leaves_set_unchanged() {
         ArchiveReader::open(&path),
         Err(RarError::MissingVolume { .. })
     ));
+}
+
+#[test]
+fn rar13_repeated_rolls_use_the_latest_tail_and_repeat_the_last_volume_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rolls.rar");
+    let mut writer = ArchiveWriter::create_with(
+        &path,
+        writer_options()
+            .volume_sizes([1024, 512, 128])
+            .password("pw"),
+    )
+    .unwrap();
+    // A one-byte name costs 22 bytes. The first two volumes carry `a`;
+    // each subsequent volume starts with a 22-byte empty continuation.
+    let a = pseudo_random(1024 + 512 - 2 * (7 + 22));
+    let b = pseudo_random(128 - 7 - 2 * 22);
+    let members = [("a", a.as_slice()), ("b", b.as_slice()), ("c", b"tail")];
+    for (name, data) in members {
+        writer.add_bytes_with(name, data, level(0)).unwrap();
+    }
+    let report = writer.finish().unwrap();
+    let volumes = report.volume_paths();
+    assert_eq!(volumes.len(), 4);
+    for (volume, size) in volumes.iter().zip([1024, 512, 128, 55]) {
+        assert_eq!(std::fs::metadata(volume).unwrap().len(), size);
+    }
+    let mut reader = ArchiveReader::open_with(&path, OpenOptions::new().password("pw")).unwrap();
+    assert_eq!(reader.confirmed_volume_paths(), volumes);
+    for (name, data) in members {
+        let id = reader.unique_entry(name).unwrap();
+        assert_eq!(reader.read_entry(id).unwrap(), data);
+    }
+}
+
+#[test]
+fn rar13_roll_rejects_a_smaller_volume_without_room_for_both_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("small.rar");
+    let mut writer =
+        ArchiveWriter::create_with(&path, writer_options().volume_sizes([1024, 51])).unwrap();
+    writer
+        .add_bytes_with("a", &pseudo_random(995), level(0))
+        .unwrap();
+    // 7 + 22 + 22 fits, but a nonempty member needs one payload byte too.
+    let err = writer.add_bytes("b", b"x").unwrap_err();
+    assert!(matches!(err, RarError::InvalidOption(_)), "{err:?}");
+    drop(writer);
+    assert!(!path.exists());
+    assert!(!path.with_extension("r00").exists());
 }
 
 #[test]

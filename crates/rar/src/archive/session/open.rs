@@ -105,10 +105,8 @@ impl RarArchive {
         self.archive_keys = None;
     }
 
-    /// Open an existing single-volume RAR5 (RAR50/RAR70) archive for
-    /// appending new members (like `rar a` on an existing archive). RAR4
-    /// archives are rejected with [`RarError::Unsupported`]: appending
-    /// requires the RAR5 container.
+    /// Open a RAR4 or RAR5 archive for appending new members. The
+    /// following describes the single-volume RAR5 path.
     ///
     /// Existing members are preserved verbatim: the trailing quick-open and
     /// recovery records are truncated, new members are written after the
@@ -141,10 +139,8 @@ impl RarArchive {
             ));
         }
         crate::options::validate_dictionary(dict_size_log, dict_size_bytes)?;
-        if self.is_rar15_to40() && dict_size_bytes.is_some() {
-            return Err(RarError::invalid_option(
-                "RAR4 does not support byte-sized RAR7 dictionaries",
-            ));
+        if dict_size_log.is_some() || dict_size_bytes.is_some() {
+            self.family.capabilities().dictionary.require_option()?;
         }
         let write = self.write_ctx_mut();
         write.compression.dict_size_log = dict_size_log;
@@ -227,7 +223,7 @@ impl RarArchive {
             })
             .and_then(|()| {
                 crate::archive::session::write::validate_append_settings(
-                    archive.container_version(),
+                    archive.family,
                     &settings,
                 )?;
                 archive.prepare_append()
@@ -257,11 +253,7 @@ impl RarArchive {
     /// the rebuilt quick-open record, and truncate the trailing end /
     /// quick-open / recovery blocks.
     pub(crate) fn prepare_append(&mut self) -> RarResult<()> {
-        if self.is_rar13() {
-            return Err(RarError::unsupported(
-                "appending to RAR 1.3/1.4 archives is not supported",
-            ));
-        }
+        self.family.capabilities().append.require()?;
         // The RAR5 path stages a rewrite: re-parse RAR5 block headers,
         // rebuild the quick-open record and patch the RAR5 main-header
         // locator. The RAR4 path (ADR 0005 stage B) has its own prelude

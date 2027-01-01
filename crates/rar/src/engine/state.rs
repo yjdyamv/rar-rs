@@ -462,6 +462,17 @@ pub(crate) struct LocatorState {
     pub rr_offset_field_pos: Option<u64>,
 }
 
+/// Only the final fragment on the current RAR 1.4 volume can still be
+/// linked to a successor. The empty continuation keeps the file checksum;
+/// the old header will need the cumulative on-disk checksum instead.
+pub(crate) struct Rar13TailPatch {
+    pub volume_index: usize,
+    pub header_offset: u64,
+    pub flags: u8,
+    pub packed_checksum: u16,
+    pub continuation_header: Vec<u8>,
+}
+
 /// Staged-commit and volume counters.
 #[derive(Default)]
 pub(crate) struct OutputState {
@@ -500,6 +511,7 @@ pub(crate) struct OutputState {
     /// header is deferred until the archive comment is known (first member
     /// or close).
     pub rar13_header_pending: bool,
+    pub rar13_tail_patch: Option<Rar13TailPatch>,
 }
 
 /// An NTFS alternate data stream ("STM" service record) attached to an

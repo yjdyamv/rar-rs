@@ -42,6 +42,16 @@ impl EditRequest<'_> {
     }
 }
 
+/// Release the installation lock only after the format rescan and source
+/// snapshot agree, including on early return or unwinding.
+struct PublicationScope<'a>(&'a mut ArchiveEditor);
+
+impl Drop for PublicationScope<'_> {
+    fn drop(&mut self) {
+        self.0.archive.edit_commit.end_publication();
+    }
+}
+
 impl ArchiveEditor {
     pub(super) fn run_edit(
         &mut self,
@@ -54,7 +64,12 @@ impl ArchiveEditor {
         let applied_ops = plan.len();
         self.with_edit_operation(options, |editor| {
             editor.archive.check_cancel()?;
-            editor.archive.edit_commit.check_sources()?;
+            editor.archive.edit_commit.verify_sources()?;
+            if mode == EditMode::Apply {
+                editor.archive.edit_commit.begin_publication();
+            }
+            let scope = PublicationScope(editor);
+            let editor = &mut *scope.0;
             let token = editor.archive.catalog_token();
             let summary = match editor.resolve_plan(plan, options)? {
                 ResolvedPlan::Legacy(edit) => rar4::edit_plan(&mut editor.archive, edit, mode)?,

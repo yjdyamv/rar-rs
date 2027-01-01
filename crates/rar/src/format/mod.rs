@@ -12,3 +12,13 @@ pub(crate) mod legacy_names;
 pub mod rar13;
 pub mod rar4;
 pub mod rar5;
+
+impl crate::version::ArchiveFamily {
+    pub(crate) const fn capabilities(self) -> &'static crate::version::ContainerCapabilities {
+        match self {
+            Self::Rar13To14 => &rar13::policy::CAPABILITIES,
+            Self::Rar15To40 => &rar4::policy::CAPABILITIES,
+            Self::Rar5Plus => &rar5::policy::CAPABILITIES,
+        }
+    }
+}

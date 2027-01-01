@@ -287,7 +287,7 @@ if let Err(failure) = editor.apply_detailed(plan, options) {
   `set_archive_origin` / `set_archive_origin_with_time`。
 - 归档来源（`-ams`）是编辑内容，优先用 `EditPlan::set_archive_origin` 或 `set_archive_origin_with_time`。兼容入口 `EditOptions::archive_origin` / `archive_origin_with_time` 不能与计划中的来源操作并用。RAR 1.5–4.x 不支持此操作。
 - `member_is_replaceable` 只检查结构限制，不代表已通过密码、锁定状态和组合操作校验。默认替换独立加密的 RAR5 条目需确认原密码。`EditOptions::allow_replacement_password_change(true)` 允许使用编辑器当前密码重新写入，未提供密码时可能写入明文；不开启则拒绝无法确认原密码的替换。
-- 用 `apply_with(...)?` 判断执行成功。`EditReport::count()` 和 `is_empty()` 只统计删除和显式改名；只改注释、版本或内容也可能返回空计数。`applied_ops()` 统计成功提交的计划操作数（含兼容入口追加的来源操作），重复操作分别计数，不等于发生变化的条目数。
+- 用 `apply_with(...)?` 判断执行成功。`EditReport::count()` 和 `is_empty()` 依据删除和改名计数；一般只计显式改名，但 RAR4 分卷只改头时按不同的匹配名称计数，包含目录改名隐式展开的后代。只改注释、版本或内容也可能返回空计数。`applied_ops()` 统计成功提交的计划操作数（含兼容入口追加的来源操作），重复操作分别计数，不等于发生变化的条目数。
 
 ## 元数据、时间与链接
 

@@ -449,22 +449,36 @@ fn rar13_unrar_follows_compressed_member_at_eof() {
     first(&probe, opts.clone()).finish().unwrap();
     let size = std::fs::metadata(&probe).unwrap().len();
     assert!(size < data.len() as u64);
-    let path = dir.path().join("boundary.rar");
-    let mut writer = first(&path, opts.volume_size(size));
-    writer.add_bytes("tail", &data[..512]).unwrap();
-    assert_eq!(writer.finish().unwrap().volume_paths().len(), 2);
-    let dest = dir.path().join("out");
-    std::fs::create_dir(&dest).unwrap();
-    let (ok, out) = unrar_extract(&path, &dest, Some("pw"));
-    assert!(ok, "{out}");
-    assert_eq!(std::fs::read(dest.join("first")).unwrap(), data);
-    assert_eq!(std::fs::read(dest.join("tail")).unwrap(), &data[..512]);
-    let volume = std::fs::read(path).unwrap();
-    assert_eq!(volume.len() as u64, size);
-    let start = usize::from(u16::from_le_bytes([volume[4], volume[5]]));
-    let packed = &volume[start + 21 + "first".len()..];
-    let sum = packed
-        .iter()
-        .fold(0u16, |s, b| s.wrapping_add(u16::from(*b)).rotate_left(1));
-    assert_eq!(&volume[start + 8..start + 10], &sum.to_le_bytes());
+    // Also split the first member itself, with a shorter second volume.
+    // The patched checksum must cover ciphertext from BOTH fragments.
+    let continuation = 7 + 21 + "first".len() as u64;
+    let split = size / 4;
+    for sizes in [vec![size], vec![size - split, continuation + split, 1024]] {
+        let path = dir.path().join(format!("boundary{}.rar", sizes.len()));
+        let mut writer = first(&path, opts.clone().volume_sizes(sizes.iter().copied()));
+        writer.add_bytes("tail", &data[..512]).unwrap();
+        let report = writer.finish().unwrap();
+        let volumes = report.volume_paths();
+        let fragments = if sizes.len() == 1 { 1 } else { 2 };
+        assert_eq!(volumes.len(), fragments + 1);
+        let (ok, out) = unrar_test(&path, Some("pw"));
+        assert!(ok, "{out}");
+        let dest = dir.path().join(format!("out{fragments}"));
+        std::fs::create_dir(&dest).unwrap();
+        let (ok, out) = unrar_extract(&path, &dest, Some("pw"));
+        assert!(ok, "{out}");
+        assert_eq!(std::fs::read(dest.join("first")).unwrap(), data);
+        assert_eq!(std::fs::read(dest.join("tail")).unwrap(), &data[..512]);
+        let mut sum = 0u16;
+        for (volume, expected) in volumes[..fragments].iter().zip(sizes) {
+            let bytes = std::fs::read(volume).unwrap();
+            assert_eq!(bytes.len() as u64, expected);
+            let start = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+            let packed = &bytes[start + 21 + "first".len()..];
+            sum = packed
+                .iter()
+                .fold(sum, |s, b| s.wrapping_add(u16::from(*b)).rotate_left(1));
+            assert_eq!(&bytes[start + 8..start + 10], &sum.to_le_bytes());
+        }
+    }
 }

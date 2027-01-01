@@ -3,12 +3,13 @@
 
 use std::fs::File;
 use std::hash::{DefaultHasher, Hasher};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::error::{RarError, RarResult};
 use crate::fs::volume::present_volume_paths;
+use crate::options::CancelToken;
 
 #[derive(Default)]
 pub(crate) struct EditSourceSnapshot {
@@ -21,36 +22,58 @@ struct SourceStamp {
     #[cfg(unix)]
     identity: (u64, u64),
     len: u64,
-    prefix: u64,
+    sample: u64,
     modified: Option<SystemTime>,
 }
 
 impl SourceStamp {
-    fn read(path: &Path) -> RarResult<Self> {
+    fn read(path: &Path) -> std::io::Result<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         let mut file = File::open(path)?;
         let meta = file.metadata()?;
+        // Bound the cost independently of payload size. Small archives are
+        // covered entirely; larger ones include the middle and trailer too.
         let mut buf = [0; 4096];
-        let n = meta.len().min(buf.len() as u64) as usize;
-        file.read_exact(&mut buf[..n])?;
         let mut hash = DefaultHasher::new();
-        hash.write(&buf[..n]);
+        let end = meta.len().saturating_sub(buf.len() as u64);
+        let mut position = 0;
+        for offset in [0, end / 2, end] {
+            let start = offset.max(position);
+            let stop = (offset + buf.len() as u64).min(meta.len());
+            if start >= stop {
+                continue;
+            }
+            if start != position {
+                file.seek(SeekFrom::Start(start))?;
+            }
+            let bytes = &mut buf[..(stop - start) as usize];
+            file.read_exact(bytes)?;
+            hash.write(bytes);
+            position = stop;
+        }
         Ok(Self {
             #[cfg(unix)]
             identity: (meta.dev(), meta.ino()),
             len: meta.len(),
-            prefix: hash.finish(),
+            sample: hash.finish(),
             modified: meta.modified().ok(),
         })
     }
 }
 
 impl EditSourceSnapshot {
-    pub(super) fn capture(paths: &[PathBuf]) -> RarResult<Self> {
+    pub(super) fn capture(paths: &[PathBuf], cancel: Option<&CancelToken>) -> RarResult<Self> {
         let sources = paths
             .iter()
-            .map(|path| Ok((path.clone(), SourceStamp::read(path)?)))
+            .map(|path| {
+                if cancel.is_some_and(CancelToken::is_cancelled) {
+                    return Err(RarError::Cancelled);
+                }
+                let stamp = SourceStamp::read(path)
+                    .map_err(|e| RarError::io_context_with("open", path, e))?;
+                Ok((path.clone(), stamp))
+            })
             .collect::<RarResult<Vec<_>>>()?;
         let siblings = Self::data_siblings(&sources);
         Ok(Self { sources, siblings })
@@ -75,24 +98,25 @@ impl EditSourceSnapshot {
         Ok(())
     }
 
-    pub(super) fn begin_attempt(&mut self) -> RarResult<()> {
-        self.check_siblings()?;
-        for (path, expected) in &mut self.sources {
-            let current = SourceStamp::read(path)?;
-            // A retry can restore the original bytes with a newer timestamp.
-            expected.modified = current.modified;
-            if *expected != current {
-                return Err(RarError::invalid_state(
-                    "archive changed since opening; reopen it",
-                ));
-            }
+    pub(super) fn verify_catalog(
+        &self,
+        paths: &[PathBuf],
+        cancel: Option<&CancelToken>,
+    ) -> RarResult<()> {
+        if !self.sources.iter().map(|(path, _)| path).eq(paths) {
+            return Err(RarError::invalid_state(
+                "archive paths changed while scanning; reopen it",
+            ));
         }
-        Ok(())
+        self.verify(cancel)
     }
 
-    pub(super) fn verify(&self) -> RarResult<()> {
+    pub(super) fn verify(&self, cancel: Option<&CancelToken>) -> RarResult<()> {
         self.check_siblings()?;
         for (path, expected) in &self.sources {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return Err(RarError::Cancelled);
+            }
             if SourceStamp::read(path)? != *expected {
                 return Err(RarError::invalid_state(
                     "archive changed during editing; reopen it",

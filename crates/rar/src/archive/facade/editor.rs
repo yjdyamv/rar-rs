@@ -162,6 +162,10 @@ impl ArchiveEditor {
                 "editing requires a full catalog scan",
             ));
         }
+        // Keep preflight usable on a read-only directory: compare snapshots
+        // around the scan rather than requiring creation of a lock file.
+        let inputs =
+            crate::archive::edit::outcome::EditCommit::before_scan(path.as_ref(), cancel.as_ref())?;
         let mut archive = RarArchive::open_capped(
             path,
             password.as_deref(),
@@ -169,7 +173,8 @@ impl ArchiveEditor {
             max_kdf_strength.unwrap_or(crate::MAX_KDF_STRENGTH),
             cancel,
         )?;
-        archive.edit_commit.refresh(&archive.volume_paths)?;
+        inputs.verify_catalog(&archive.volume_paths, archive.cancel.as_ref())?;
+        archive.edit_commit = inputs;
         Ok(Self {
             archive,
             requires_reopen: false,
@@ -247,7 +252,9 @@ impl ArchiveEditor {
     /// can still reject the plan. A foreign or stale ID returns an error.
     pub fn member_is_replaceable(&self, id: EntryId) -> RarResult<bool> {
         let idx = self.resolve_id(id)?;
-        Ok(self.is_rar50_plus() && !self.archive.entries[idx].is_dir())
+        Ok(self.archive.family.capabilities().replace_member
+            == crate::version::OperationSupport::Supported
+            && !self.archive.entries[idx].is_dir())
     }
 
     /// Whether this archive uses the RAR5/RAR7 container — the only family
@@ -638,15 +645,11 @@ impl ArchiveEditor {
     /// edits with [`RarError::ArchiveLocked`].
     pub fn lock(&mut self) -> RarResult<()> {
         self.ensure_usable()?;
-        if self.archive.is_rar13() {
-            return Err(RarError::unsupported(
-                "locking RAR 1.3/1.4 archives is not supported",
-            ));
-        }
+        self.archive.family.capabilities().lock.require()?;
         let parent = crate::fs::atomic::parent_dir(&self.archive.path);
         let base = crate::fs::volume::volume_base_of(&self.archive.path);
         crate::fs::atomic::with_commit_lock(&parent, &base, || {
-            self.archive.edit_commit.check_sources()?;
+            self.archive.edit_commit.verify_sources()?;
             if self.archive.is_rar15_to40() {
                 crate::archive::edit::rar4::lock_archive(&self.archive)?;
             } else {
