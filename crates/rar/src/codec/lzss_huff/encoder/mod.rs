@@ -285,7 +285,17 @@ pub struct EncoderState {
 /// have to sample the same way or they would screen different chunks.
 fn probe_repeats_history(lr: &match_finder::LongRange, chunk: &[u8]) -> bool {
     const SAMPLES: usize = 32;
-    let stride = (chunk.len() / SAMPLES).max(1);
+    // History indexes one position in every LONG_RANGE_STEP bytes. An even
+    // stride can miss that residue for an entire unaligned worker slice and
+    // send an exact copy down the literal-only path. An odd stride visits
+    // every residue of the power-of-two step within one sampling cycle.
+    const {
+        assert!(
+            match_finder::LONG_RANGE_STEP.is_power_of_two()
+                && match_finder::LONG_RANGE_STEP < SAMPLES
+        )
+    };
+    let stride = (chunk.len() / SAMPLES) | 1;
     let mut pos = 0usize;
     while pos + 4 <= chunk.len() {
         if lr.find(chunk, pos, 0, 8).is_some() {

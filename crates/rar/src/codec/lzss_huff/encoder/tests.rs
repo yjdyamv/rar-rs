@@ -376,6 +376,23 @@ fn pseudo_random(len: usize, seed: u64) -> Vec<u8> {
         .collect()
 }
 
+#[test]
+fn history_probe_detects_copies_at_every_slice_alignment() {
+    // A worker may start anywhere, even if its slice length is a power of two.
+    let len = 128 * 1024;
+    let step = match_finder::LONG_RANGE_STEP;
+    let data = pseudo_random(len + step, 42);
+    let mut history = match_finder::LongRange::new(2 * len);
+    history.push(&data);
+    for start in 0..step {
+        assert!(
+            probe_repeats_history(&history, &data[start..start + len]),
+            "missed a distant copy starting at offset {start}"
+        );
+    }
+    assert!(!probe_repeats_history(&history, &pseudo_random(len, 123)));
+}
+
 /// Long-range matches (WinRAR `-mcl` semantics): a repeated block far
 /// beyond the near window (tail + chunk) must still compress, and the
 /// stream must round-trip byte-identically.
