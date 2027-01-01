@@ -375,6 +375,77 @@ fn cli_find_honors_a_password_after_the_archive() {
     }
 }
 
+/// RAR 7.30 handles collisions on the actual output only. Both recovery
+/// paths skip without an error for `-o-`, even combined with `-y`.
+#[test]
+fn cli_repair_honors_overwrite_modes_on_fixed_and_rebuilt_outputs() {
+    use crate::support::run_rar;
+
+    for (prefix, unused) in [("fixed", "rebuilt"), ("rebuilt", "fixed")] {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        std::fs::write(cwd.join("data"), vec![b'a'; 32_000]).unwrap();
+        let mut args = vec!["a", "-ma5", "-m0"];
+        if prefix == "fixed" {
+            args.push("-rr10%");
+        }
+        args.extend(["a.rar", "data"]);
+        let create = run_rar(&args, cwd);
+        assert!(create.status.success(), "{create:?}");
+        let archive = cwd.join("a.rar");
+        if prefix == "fixed" {
+            let mut bytes = std::fs::read(&archive).unwrap();
+            bytes[1024] ^= 0xff;
+            std::fs::write(&archive, bytes).unwrap();
+        }
+        let other = cwd.join(format!("{unused}.a.rar"));
+        std::fs::write(&other, b"not the target").unwrap();
+        let target = cwd.join(format!("{prefix}.a.rar"));
+        let first = run_rar(&["r", "-o-", "a.rar"], cwd);
+        assert!(first.status.success(), "{first:?}");
+        let repaired = std::fs::read(&target).unwrap();
+        assert!(!repaired.is_empty());
+        std::fs::write(&target, b"keep").unwrap();
+        for args in [
+            &["r", "-o-", "a.rar"][..],
+            &["r", "-o+", "-o-", "-y", "a.rar"],
+        ] {
+            let out = run_rar(args, cwd);
+            assert!(out.status.success(), "{out:?}");
+            assert!(!String::from_utf8_lossy(&out.stdout).contains("Building"));
+            assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        }
+        let eof = run_rar(&["r", "-idq", "a.rar"], cwd);
+        assert_eq!(eof.status.code(), Some(12), "{eof:?}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        let reply = cwd.join("reply");
+        std::fs::write(&reply, b"n\n").unwrap();
+        let declined = std::process::Command::new(RAR_CLI)
+            .args(["r", "-o", "a.rar"])
+            .current_dir(cwd)
+            .stdin(std::fs::File::open(reply).unwrap())
+            .output()
+            .unwrap();
+        assert!(declined.status.success(), "{declined:?}");
+        assert!(String::from_utf8_lossy(&declined.stderr).contains("Overwrite"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        let renamed = run_rar(&["r", "-or", "a.rar"], cwd);
+        assert!(renamed.status.success(), "{renamed:?}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        assert_eq!(
+            std::fs::read(cwd.join(format!("{prefix}.a(1).rar"))).unwrap(),
+            repaired
+        );
+        for switch in ["-o+", "-y"] {
+            std::fs::write(&target, b"replace").unwrap();
+            let out = run_rar(&["r", switch, "a.rar"], cwd);
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(std::fs::read(&target).unwrap(), repaired);
+        }
+        assert_eq!(std::fs::read(&other).unwrap(), b"not the target");
+    }
+}
+
 /// A RAR5 archive with no inline recovery record has nothing to repair
 /// *with*, so the CLI reconstructs `rebuilt.<name>` from the members that
 /// still decode, like WinRAR: exit 0 and no `fixed.<name>`.
@@ -426,7 +497,7 @@ fn cli_repair_without_a_recovery_record_reconstructs() {
     // The messages name both the missing record and the rebuild, and never
     // the old doubled `repair: repair:` prefix.
     let noisy = std::process::Command::new(RAR_CLI)
-        .args(["r"])
+        .args(["r", "-o+"])
         .arg(&arc)
         .current_dir(dir.path())
         .output()

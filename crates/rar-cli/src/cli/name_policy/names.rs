@@ -9,29 +9,10 @@ impl NamePolicy {
         }
     }
 
-    /// For an explicitly named file, `-ep1` strips all parent directories.
-    pub(super) fn explicit_file_name(&self, rel: &str) -> String {
-        if self.basename_only || self.strip_base {
-            let basename = rel.rsplit('/').next().unwrap_or(rel);
-            match &self.path_prefix {
-                Some(prefix) => format!("{prefix}/{basename}"),
-                None => basename.to_string(),
-            }
-        } else {
-            self.stored_name(rel)
-        }
-    }
-
-    /// The stored archive name for a member with the relative name `rel`,
-    /// applying `-ep`, `-ep1`, `-ep4` and `-ap` in that order.
+    /// Apply the remaining name switches after traversal has removed the
+    /// argument-specific base for `-ep1`.
     pub(super) fn stored_name(&self, rel: &str) -> String {
         let mut name = rel.to_string();
-        if self.strip_base
-            && let Some((_, rest)) = name.split_once('/')
-            && !rest.is_empty()
-        {
-            name = rest.to_string();
-        }
         if self.basename_only {
             name = name.rsplit('/').next().unwrap_or(&name).to_string();
         }
@@ -46,25 +27,20 @@ impl NamePolicy {
                 name = name[with_slash.len()..].to_string();
             }
         }
-        if let Some(kind) = self.case {
-            name = match kind {
-                CaseKind::Lower => name.to_lowercase(),
-                CaseKind::Upper => name.to_uppercase(),
-            };
+        if let Some(prefix) = self.path_prefix.as_deref().and_then(normalize_path_prefix) {
+            name = format!("{prefix}/{name}");
         }
-        match &self.path_prefix {
-            Some(prefix) => match normalize_path_prefix(prefix) {
-                Some(prefix) => format!("{prefix}\\{name}"),
-                None => name,
-            },
+        match self.case {
+            Some(CaseKind::Lower) => name.to_lowercase(),
+            Some(CaseKind::Upper) => name.to_uppercase(),
             None => name,
         }
     }
 }
 
-/// Normalize `-ap` the way official stores it: separators collapsed to `\`,
-/// leading/trailing and repeated separators dropped, `.` components dropped,
-/// and on Windows `:` replaced by `_` (the archive would otherwise carry a
+/// Keep `-ap` in the same slash-separated form as the archive catalog:
+/// collapse separators to `/`, drop outer separators and `.` components,
+/// and on Windows replace `:` with `_` (the archive would otherwise carry a
 /// member name like `C:\win\a.txt` that only this platform can address).
 /// `..` is deliberately kept — official stores `-ap..\esc\\` as
 /// `..\esc\a.txt`, and the extractor clamps it away.
@@ -79,7 +55,7 @@ fn normalize_path_prefix(prefix: &str) -> Option<String> {
         #[cfg(not(windows))]
         out.push(component.to_string());
     }
-    (!out.is_empty()).then(|| out.join("\\"))
+    (!out.is_empty()).then(|| out.join("/"))
 }
 
 /// Normalize a path argument into an archive name: relative paths stay as
@@ -140,11 +116,10 @@ fn full_path_name(arg: &str, keep_drive: bool) -> String {
     }
     #[cfg(not(windows))]
     {
-        if keep_drive {
-            abs
-        } else {
-            abs.trim_start_matches('/').to_string()
-        }
+        // There is no drive to preserve on Unix. Both switches produce
+        // the same root-relative name as the archive writer.
+        let _ = keep_drive;
+        abs.trim_start_matches('/').to_string()
     }
 }
 

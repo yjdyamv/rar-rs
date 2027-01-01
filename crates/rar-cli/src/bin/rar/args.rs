@@ -79,7 +79,7 @@ pub(crate) enum Command {
     RecoveryVolumes(RecoveryVolumesArgs),
     /// Repair the archive with its recovery record
     #[command(visible_alias = "r")]
-    Repair(ArchiveArgs),
+    Repair(RepairArgs),
     /// Rebuild missing volumes from the .rev files
     #[command(visible_alias = "rc")]
     RebuildVolumes(ArchiveArgs),
@@ -144,6 +144,23 @@ pub(crate) struct ArchiveArgs {
     pub(crate) password: password::PasswordArgs,
     #[arg(value_name = "ARCHIVE")]
     pub(crate) archive: String,
+}
+
+#[derive(Args)]
+pub(crate) struct RepairArgs {
+    #[command(flatten)]
+    pub(crate) source: ArchiveArgs,
+    /// Overwrite existing fixed or rebuilt archives (like `-o+` / `-o-`)
+    #[arg(
+        long = "overwrite",
+        value_name = "MODE",
+        value_parser = ["always", "never", "ask"],
+        overrides_with = "auto_rename"
+    )]
+    pub(crate) overwrite: Option<String>,
+    /// Choose a numbered output name on collision (like `-or`)
+    #[arg(long = "auto-rename", overrides_with = "overwrite")]
+    pub(crate) auto_rename: bool,
 }
 
 /// Write the archive comment to stdout or a file (like `rar cw`).
@@ -395,6 +412,30 @@ pub(crate) struct FilesArgs {
     pub(crate) archive: String,
     #[arg(value_name = "FILES")]
     pub(crate) files: Vec<String>,
+    /// Store basename-only names (no directory entries)
+    #[arg(long = "basename-only")]
+    basename_only: bool,
+    /// Exclude the parent path of the argument (like `-ep1`)
+    #[arg(long = "exclude-base-dir")]
+    strip_base: bool,
+    /// Store full paths without the drive letter (like `-ep2`)
+    #[arg(long = "full-paths")]
+    full_paths: bool,
+    /// Store full paths including the drive letter (like `-ep3`)
+    #[arg(long = "full-paths-drive")]
+    full_paths_drive: bool,
+    /// Convert stored names to lowercase
+    #[arg(long = "lowercase", overrides_with = "uppercase")]
+    lowercase: bool,
+    /// Convert stored names to uppercase
+    #[arg(long = "uppercase", overrides_with = "lowercase")]
+    uppercase: bool,
+    /// Prefix for stored names
+    #[arg(long = "archive-path", value_name = "PATH")]
+    path_prefix: Option<String>,
+    /// Exclude this path prefix from stored names (like `-ep4<path>`)
+    #[arg(long = "exclude-prefix", value_name = "PATH")]
+    exclude_prefix: Option<String>,
     /// Overwrite mode for existing archive members (like `-o+` / `-o-`)
     #[arg(
         long = "overwrite",
@@ -464,6 +505,26 @@ pub(crate) struct FilesArgs {
     /// Advanced compression parameters (like `-mc<par>`)
     #[arg(long = "mc", value_name = "PAR")]
     pub(crate) mc_params: Option<String>,
+}
+
+impl FilesArgs {
+    pub(crate) fn name_policy(&self) -> crate::name_policy::NamePolicy {
+        use crate::name_policy::{CaseKind, NamePolicy};
+        NamePolicy {
+            basename_only: self.basename_only,
+            strip_base: self.strip_base,
+            full_paths: self.full_paths,
+            full_paths_drive: self.full_paths_drive,
+            path_prefix: self.path_prefix.clone(),
+            exclude_prefix: self.exclude_prefix.clone(),
+            case: match (self.lowercase, self.uppercase) {
+                (true, false) => Some(CaseKind::Lower),
+                (false, true) => Some(CaseKind::Upper),
+                _ => None,
+            },
+            ..Default::default()
+        }
+    }
 }
 
 /// Archive path plus the members to delete.
@@ -632,7 +693,7 @@ pub(crate) struct CreateArgs {
     /// Store basename-only names (no directory entries)
     #[arg(long = "basename-only")]
     pub(crate) basename_only: bool,
-    /// Exclude the base directory from names (wildcard paths)
+    /// Exclude the parent path of the argument (like `-ep1`)
     #[arg(long = "exclude-base-dir")]
     pub(crate) strip_base: bool,
     /// Store full paths without the drive letter (like `-ep2`)
@@ -998,6 +1059,14 @@ pub(crate) fn as_files_args(args: &CreateArgs) -> FilesArgs {
         password: args.password.clone(),
         archive: args.archive.clone(),
         files: args.files.clone(),
+        basename_only: args.basename_only,
+        strip_base: args.strip_base,
+        full_paths: args.full_paths,
+        full_paths_drive: args.full_paths_drive,
+        lowercase: args.lowercase,
+        uppercase: args.uppercase,
+        path_prefix: args.path_prefix.clone(),
+        exclude_prefix: args.exclude_prefix.clone(),
         overwrite: args.overwrite.clone(),
         level: args.level,
         solid: args.solid,
@@ -1054,16 +1123,16 @@ pub(crate) fn as_create_args(args: &FilesArgs) -> CreateArgs {
         recovery_sectors: None,
         recovery_volumes: None,
         threads: None,
-        basename_only: false,
-        strip_base: false,
-        full_paths: false,
-        full_paths_drive: false,
+        basename_only: args.basename_only,
+        strip_base: args.strip_base,
+        full_paths: args.full_paths,
+        full_paths_drive: args.full_paths_drive,
         no_recurse: false,
         recurse: false,
         recurse_zero: false,
-        lowercase: false,
-        uppercase: false,
-        path_prefix: None,
+        lowercase: args.lowercase,
+        uppercase: args.uppercase,
+        path_prefix: args.path_prefix.clone(),
         after: None,
         before: None,
         tn_filters: Vec::new(),
@@ -1077,7 +1146,7 @@ pub(crate) fn as_create_args(args: &FilesArgs) -> CreateArgs {
         no_empty_dirs1: false,
         no_comment: false,
         store_types: Vec::new(),
-        exclude_prefix: None,
+        exclude_prefix: args.exclude_prefix.clone(),
         sync_archive: false,
         solid_params: None,
         long_match: None,

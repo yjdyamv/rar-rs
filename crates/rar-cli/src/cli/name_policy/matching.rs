@@ -43,7 +43,7 @@ impl NamePolicy {
     /// Whether a directory entry should be written. Directories take part in
     /// the masks exactly like files -- official `a -n*` stores `t` and `t/sub`
     /// while `a -n*.txt` stores neither, because `*.txt` matches no directory
-    /// basename. `-ep`/`-ep1` still drop them.
+    /// basename. `-ep` still drops them.
     pub(super) fn dir_entry_kept(&self, rel: &str) -> bool {
         !self.basename_only && self.file_kept(rel)
     }

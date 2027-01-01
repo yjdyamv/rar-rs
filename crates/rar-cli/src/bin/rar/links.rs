@@ -16,6 +16,7 @@ use rar_rs::RedirectType;
 
 /// A redirect to append after the data members.
 pub(crate) struct LinkRedirect {
+    pub source_path: std::path::PathBuf,
     pub name: String,
     pub kind: RedirectType,
     pub target: String,
@@ -48,6 +49,7 @@ fn redirect(
 ) -> LinkRedirect {
     let (mtime, mtime_ns) = link_mtime(path);
     LinkRedirect {
+        source_path: path.to_path_buf(),
         name: name.to_string(),
         kind,
         target,

@@ -302,7 +302,7 @@ fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliRes
             recovery::cmd_rr(&args, ctx)
         }
         Command::RecoveryVolumes(args) => recovery::cmd_recovery_volumes(&args),
-        Command::Repair(args) => recovery::cmd_repair(&args, ctx),
+        Command::Repair(args) => recovery::cmd_repair(&args, cli.yes, ctx),
         Command::RebuildVolumes(args) => recovery::cmd_rebuild_volumes(&args, ctx),
         Command::Sfx(args) => sfx::cmd_sfx(&args, cli.yes),
         Command::SfxStrip(args) => sfx::cmd_sfx_strip(&args),

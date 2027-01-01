@@ -1,25 +1,61 @@
-//! Post-success cleanup: remove archived source directories (`-df`) or
+//! Post-success cleanup: remove archived sources (`-df`) or
 //! the extracted archive and its volumes (`-da`).
 
-/// Delete the source directories an archiving run took, deepest first.
-///
-/// WinRAR's `-df` removes the source directories too, not just the files it
-/// archived: `Rar.exe a -df arc.rar src` leaves nothing behind, and a
-/// directory that still holds files the archive did not take (an `-x`
-/// exclusion, say) prints `Cannot delete src\sub` / `Directory is not empty`
-/// and keeps exit 0. Only a failure to delete a *file* is an error.
-pub fn delete_empty_source_dirs<'a>(dirs: impl IntoIterator<Item = &'a std::path::Path>) {
-    let mut dirs: Vec<&std::path::Path> = dirs.into_iter().collect();
+use super::error::{CliError, CliResult, EXIT_DELETE};
+use super::name_policy::Collected;
+use std::path::PathBuf;
+
+/// Only remove committed sources. Redirects have their own paths, distinct
+/// from both the member names and the targets they point to.
+pub fn delete_sources(
+    members: &[Collected],
+    redirect_paths: impl IntoIterator<Item = PathBuf>,
+    recycle: bool,
+) -> CliResult<()> {
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for item in members {
+        if item.is_dir {
+            dirs.push(item.path.clone());
+        } else {
+            files.push(item.path.clone());
+        }
+    }
+    for path in redirect_paths {
+        // Windows unlinks directory symlinks and junctions with RemoveDirectory.
+        #[cfg(windows)]
+        if !recycle
+            && std::fs::symlink_metadata(&path).is_ok_and(|meta| {
+                use std::os::windows::fs::FileTypeExt;
+                meta.file_type().is_symlink_dir()
+            })
+        {
+            dirs.push(path);
+            continue;
+        }
+        files.push(path);
+    }
+    let mut failures = super::recycle::delete_files(&files, recycle);
     dirs.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
     dirs.dedup();
     for dir in dirs {
-        match std::fs::remove_dir(dir) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            // Not empty, or in use: WinRAR warns and carries on.
-            Err(_) => {}
+        // Never recursively delete excluded files left in a source directory.
+        if let Err(error) = std::fs::remove_dir(&dir)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            failures.push((dir, error));
         }
     }
+    for (path, error) in &failures {
+        eprintln!("rar: cannot delete {}: {error}", path.display());
+    }
+    if !failures.is_empty() {
+        return Err(CliError::with_code(
+            format!("-df: {} source(s) could not be deleted", failures.len()),
+            EXIT_DELETE,
+        ));
+    }
+    Ok(())
 }
 
 /// `-da`: remove the archive after extraction, WinRAR 7.30 style — the whole

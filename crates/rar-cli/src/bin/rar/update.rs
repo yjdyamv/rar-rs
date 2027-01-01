@@ -129,7 +129,7 @@ fn cmd_update_freshen(
         args.files.clone()
     };
     let collection = collect_inputs(
-        crate::name_policy::NamePolicy::default(),
+        args.name_policy(),
         &crate::listfile::expand(&source_specs, misc.list_files.as_deref())?,
         args.level,
         &resolved_archive,
@@ -158,16 +158,23 @@ fn cmd_update_freshen(
     let mut to_delete = Vec::new();
     let mut to_add = Vec::new();
     for item in &collected {
-        let source_mtime = std::fs::metadata(&item.path)
+        if misc.skip_links && crate::name_policy::is_link_like(&item.path) {
+            continue;
+        }
+        let metadata = if args.store_links {
+            std::fs::symlink_metadata(&item.path)
+        } else {
+            std::fs::metadata(&item.path)
+        };
+        let since = metadata
             .and_then(|metadata| metadata.modified())
             .map_err(|error| {
                 CliError::from(error)
                     .context(format!("read source metadata {}", item.path.display()))
             })?
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let source_mtime = u32::try_from(source_mtime).unwrap_or(u32::MAX);
+            .unwrap_or_default();
+        let source_mtime = u32::try_from(since.as_secs()).unwrap_or(u32::MAX);
         if let Some(entry) = archive.entries_named(&item.name).next() {
             // `-o-` never replaces an existing member (new members are still
             // added by `u`; `f` ignores them as usual).
@@ -190,12 +197,7 @@ fn cmd_update_freshen(
             // `…:00.900` → `Rar.exe u` updates; the second-only comparison
             // reported "no files" and kept the old member). `mtime_ns()` is
             // `None` when the archive stored one-second precision.
-            let source_ns = std::fs::metadata(&item.path)
-                .and_then(|metadata| metadata.modified())
-                .ok()
-                .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|since| since.subsec_nanos())
-                .unwrap_or(0);
+            let source_ns = since.subsec_nanos();
             let newer = match entry.raw_mtime_ns() {
                 Some(archived_ns) => {
                     source_mtime > entry.raw_mtime()
@@ -702,33 +704,13 @@ fn cmd_update_freshen(
             return Err(format!("test failed: {} member(s) failed", report.failed()).into());
         }
     }
-    // `-df`: delete the updated sources, then the source directories WinRAR
-    // removes as well (deepest first, ignoring a directory that still holds
-    // files the archive did not take); a file failure surfaces as a warning.
-    let mut undeleted = 0usize;
     if args.delete_after || args.recycle_bin {
         crate::recycle::require_windows_recycle_bin(args.recycle_bin)?;
-        let files: Vec<std::path::PathBuf> = to_add
-            .iter()
-            .filter(|item| !item.is_dir)
-            .map(|item| item.path.clone())
-            .collect();
-        for (path, error) in crate::recycle::delete_files(&files, args.recycle_bin) {
-            eprintln!("rar: cannot delete {}: {error}", path.display());
-            undeleted += 1;
-        }
-        crate::cleanup::delete_empty_source_dirs(
-            to_add
-                .iter()
-                .filter(|item| item.is_dir)
-                .map(|item| item.path.as_path()),
-        );
-    }
-    if undeleted > 0 {
-        return Err(crate::error::CliError::with_code(
-            format!("-df: {undeleted} source file(s) could not be deleted"),
-            crate::error::EXIT_DELETE,
-        ));
+        crate::cleanup::delete_sources(
+            &to_add,
+            redirects.into_iter().map(|redirect| redirect.source_path),
+            args.recycle_bin,
+        )?;
     }
 
     info!(

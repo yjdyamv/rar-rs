@@ -1,6 +1,6 @@
 //! Lock, recovery records, recovery volumes, repair and rebuild.
 
-use crate::args::{ArchiveArgs, RecoveryArgs, RecoveryVolumesArgs};
+use crate::args::{ArchiveArgs, RecoveryArgs, RecoveryVolumesArgs, RepairArgs};
 use crate::error;
 use crate::error::CliError;
 use crate::error::CliResult;
@@ -186,12 +186,112 @@ fn repair_failure(error: rar_rs::RarError) -> error::CliError {
     error::CliError::from(error).context("repair")
 }
 
+/// The library may commit a repair before we know whether the command needs
+/// `fixed.*`, `rebuilt.*`, or neither. Stage it first so only the destination
+/// actually produced participates in overwrite decisions and validation.
+struct RepairOutput {
+    staged: std::path::PathBuf,
+    mode: RepairMode,
+}
+
+enum RepairMode {
+    Skip,
+    Rename,
+    Overwrite,
+    Ask,
+}
+
+impl Drop for RepairOutput {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.staged);
+    }
+}
+
+impl RepairOutput {
+    fn new(args: &RepairArgs, yes: bool) -> CliResult<Self> {
+        let (staged, _) = crate::temp::create_in(std::path::Path::new("."), ".repair", "tmp")?;
+        let mode = match args.overwrite.as_deref() {
+            Some("never") => RepairMode::Skip,
+            _ if args.auto_rename => RepairMode::Rename,
+            Some("always") => RepairMode::Overwrite,
+            _ if yes => RepairMode::Overwrite,
+            _ => RepairMode::Ask,
+        };
+        Ok(Self { staged, mode })
+    }
+
+    fn destination(&self, name: String) -> CliResult<Option<String>> {
+        // A dangling symlink is an occupied name too.
+        let available = |path: &str| match std::fs::symlink_metadata(path) {
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(e) => Err(e),
+        };
+        if available(&name)? {
+            return Ok(Some(name));
+        }
+        match self.mode {
+            RepairMode::Skip => return Ok(None),
+            RepairMode::Overwrite => return Ok(Some(name)),
+            RepairMode::Rename => {
+                let (stem, extension) = name.split_at(name.rfind('.').unwrap_or(name.len()));
+                for index in 1.. {
+                    let candidate = format!("{stem}({index}){extension}");
+                    if available(&candidate)? {
+                        return Ok(Some(candidate));
+                    }
+                }
+            }
+            RepairMode::Ask => {}
+        }
+        loop {
+            if !output::silent() {
+                crate::conout::print_stderr(format_args!(
+                    "Overwrite {name}?\r\n[Y]es, [N]o, [A]ll, n[E]ver, [Q]uit "
+                ));
+            }
+            let mut answer = String::new();
+            if std::io::stdin().read_line(&mut answer).unwrap_or(0) == 0 {
+                crate::progress::program_aborted();
+                return Err(CliError::with_code(
+                    "Read error in the file stdin",
+                    error::EXIT_PASSWORD_REQUIRED,
+                ));
+            }
+            match answer.trim().to_ascii_lowercase().as_str() {
+                "y" | "yes" | "a" | "all" => return Ok(Some(name)),
+                "n" | "no" | "e" | "never" => return Ok(None),
+                "q" | "quit" => {
+                    crate::progress::program_aborted();
+                    return Err(CliError::silent(error::EXIT_USER_BREAK));
+                }
+                _ => continue,
+            }
+        }
+    }
+
+    fn install(&self, destination: &str) -> CliResult<()> {
+        // Never replace a name that appeared while reconstruction was running.
+        if matches!(self.mode, RepairMode::Skip | RepairMode::Rename) {
+            std::fs::hard_link(&self.staged, destination)
+        } else {
+            std::fs::rename(&self.staged, destination)
+        }
+        .map_err(|e| {
+            CliError::with_code(
+                format!("Cannot create {destination}: {e}"),
+                error::EXIT_CREATE,
+            )
+        })
+    }
+}
+
 /// Repair an archive with its inline recovery record (like `rar r`); when the
 /// archive carries no record, reconstruct a fresh archive from the members
 /// that still decode, like WinRAR. Writes `fixed.<name>` when damage was
 /// repaired and `rebuilt.<name>` when there was no record to repair with.
-pub(crate) fn cmd_repair(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {
-    let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
+pub(crate) fn cmd_repair(args: &RepairArgs, yes: bool, ctx: &CliContext) -> CliResult<()> {
+    let resolved_archive = crate::archive_ops::resolve_archive_path(&args.source.archive);
     let archive_path = &resolved_archive;
     if !std::path::Path::new(archive_path).exists() {
         return Err(crate::archive_ops::missing_archive_error(
@@ -217,11 +317,12 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> 
     // A `-hp` archive needs the password to read its headers; `-p-` (empty)
     // means "no password".
     let password = args
+        .source
         .password
         .password
         .as_deref()
         .filter(|pw| !pw.is_empty());
-    let fixed_path = format!("fixed.{name}");
+    let output = RepairOutput::new(args, yes)?;
     let mut options = rar_rs::RecoveryOptions::new();
     if let Some(password) = password {
         options = options.password(password);
@@ -229,7 +330,7 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> 
     if let Some(token) = ctx.cancel() {
         options = options.with_cancel(token.clone());
     }
-    let report = match rar_rs::repair_archive_with(archive_path, &fixed_path, options) {
+    let report = match rar_rs::repair_archive_with(archive_path, &output.staged, options) {
         Ok(report) => report,
         // Nothing to repair *with*: rebuild from the members that still
         // decode, the way WinRAR does.
@@ -239,6 +340,7 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> 
                 &name,
                 password,
                 Some("Data recovery record not found"),
+                &output,
                 ctx,
             );
         }
@@ -254,6 +356,10 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> 
     };
     match report.outcome {
         rar_rs::RepairOutcome::Repaired => {
+            let Some(fixed_path) = output.destination(format!("fixed.{name}"))? else {
+                info!("Done");
+                return Ok(());
+            };
             report_sectors(&report.damaged_sectors);
             // The official tool refuses an obviously truncated archive with a
             // clear error; validate the repaired bytes with our own reader. A
@@ -263,12 +369,12 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> 
             if let Some(pw) = password {
                 options = options.password(pw);
             }
-            if let Err(e) = rar_rs::ArchiveReader::open_with(&fixed_path, options) {
-                let _ = std::fs::remove_file(&fixed_path);
+            if let Err(e) = rar_rs::ArchiveReader::open_with(&output.staged, options) {
                 return Err(
                     error::CliError::from(e).context("repair produced an unreadable archive")
                 );
             }
+            output.install(&fixed_path)?;
             info!("Repaired {archive_path} -> {fixed_path}");
             Ok(())
         }
@@ -293,7 +399,7 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> 
             // WinRAR asks before rebuilding the structure, and rebuilds when it
             // cannot ask (`-idq`, no console). A declined or unreadable answer
             // leaves only the report.
-            let rebuild = if output::interactive() && !output::quiet() {
+            let rebuild = if !yes && output::interactive() && !output::quiet() {
                 output::confirm("Reconstruct archive structure ? [Y]es, [N]o ") == Some(true)
             } else {
                 true
@@ -304,6 +410,7 @@ pub(crate) fn cmd_repair(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> 
                     &name,
                     password,
                     None,
+                    &output,
                     ctx,
                 )?;
             }
@@ -345,12 +452,16 @@ fn reconstruct(
     name: &str,
     password: Option<&str>,
     reason: Option<&str>,
+    output: &RepairOutput,
     ctx: &CliContext,
 ) -> CliResult<()> {
-    let rebuilt = format!("rebuilt.{name}");
     if let Some(reason) = reason {
         info!("{reason}");
     }
+    let Some(rebuilt) = output.destination(format!("rebuilt.{name}"))? else {
+        info!("Done");
+        return Ok(());
+    };
     info!("Reconstructing {}", archive.display());
     info!("Building {rebuilt}");
     let mut options = rar_rs::RecoveryOptions::new();
@@ -360,8 +471,9 @@ fn reconstruct(
     if let Some(token) = ctx.cancel() {
         options = options.with_cancel(token.clone());
     }
-    let report = rar_rs::reconstruct_archive_with(archive, &rebuilt, options)
+    let report = rar_rs::reconstruct_archive_with(archive, &output.staged, options)
         .map_err(|e| error::CliError::from(e).context("reconstruct"))?;
+    output.install(&rebuilt)?;
     for member in report.recovered() {
         info!("Found  {member}");
     }
@@ -386,24 +498,27 @@ fn reconstruct(
 /// Rebuild missing volumes from the `.rev` recovery volumes (like `rar rc`).
 pub(crate) fn cmd_rebuild_volumes(args: &ArchiveArgs, ctx: &CliContext) -> CliResult<()> {
     let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
-    let first = &resolved_archive;
-    if !std::path::Path::new(first).exists() {
-        return Err(crate::archive_ops::missing_archive_error(
-            std::path::Path::new(first),
-        ));
+    let first = std::path::Path::new(&resolved_archive);
+    if !first.exists() {
+        return Err(crate::archive_ops::missing_archive_error(first));
     }
-    if !is_rar_archive_file(std::path::Path::new(first)) {
-        crate::edit::report_bad_archive_noop(std::path::Path::new(first))?;
+    // Recovery volumes have their own signature (REV5) or a legacy
+    // parity trailer, not an archive header. Let the codec validate them.
+    let is_rev = first
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rev"));
+    if !is_rev && !is_rar_archive_file(first) {
+        crate::edit::report_bad_archive_noop(first)?;
         return Ok(());
     }
     let mut options = rar_rs::RecoveryOptions::new();
     if let Some(token) = ctx.cancel() {
         options = options.with_cancel(token.clone());
     }
-    let rebuilt = match rar_rs::rebuild_missing_volumes_with(std::path::Path::new(first), options) {
+    let rebuilt = match rar_rs::rebuild_missing_volumes_with(first, options) {
         Ok(rebuilt) => rebuilt,
         // No `.rev` set next to the archive: WinRAR exits 0 without a message.
-        Err(error) if error.is_no_recovery_volumes() => return Ok(()),
+        Err(error) if !is_rev && error.is_no_recovery_volumes() => return Ok(()),
         Err(error) => return Err(CliError::from(error).context("rc")),
     };
     if rebuilt.is_empty() {

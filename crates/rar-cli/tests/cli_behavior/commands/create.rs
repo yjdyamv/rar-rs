@@ -2,7 +2,7 @@
 
 #[allow(unused_imports)]
 use crate::support::{
-    RAR_CLI, UNRAR_CLI, make_temp_dir, pseudo_random_bytes, sfx_stub, status_retrying_busy,
+    RAR_CLI, UNRAR_CLI, make_temp_dir, pseudo_random_bytes, run_rar, sfx_stub, status_retrying_busy,
 };
 // ── -ms / -df / -t / -ep4 / -as / -or and `rar a` replace (WinRAR 7.23) ──
 
@@ -210,9 +210,126 @@ fn cli_delete_after_reports_sources_it_could_not_delete() {
     std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// `-df` removes the source directories too, deepest first, and keeps the
-/// ones that still hold files the archive did not take (WinRAR prints
-/// `Cannot delete src\sub` and stays at exit 0).
+#[cfg(any(unix, windows))]
+#[test]
+fn cli_delete_after_df_removes_hardlink_aliases() {
+    for command in ["a", "u"] {
+        let dir = make_temp_dir();
+        let cwd = dir.path();
+        std::fs::write(cwd.join("keep"), b"body").unwrap();
+        if command == "u" {
+            assert!(run_rar(&["a", "set.rar", "keep"], cwd).status.success());
+        }
+        for name in ["first", "alias"] {
+            std::fs::hard_link(cwd.join("keep"), cwd.join(name)).unwrap();
+        }
+        let output = run_rar(&[command, "-df", "-oh", "set.rar", "first", "alias"], cwd);
+        assert!(output.status.success(), "{output:?}");
+        assert!(!cwd.join("first").exists());
+        assert!(!cwd.join("alias").exists());
+        assert_eq!(std::fs::read(cwd.join("keep")).unwrap(), b"body");
+        let archive = rar_rs::ArchiveReader::open(cwd.join("set.rar")).unwrap();
+        let alias = archive
+            .entry(archive.unique_entry("alias").unwrap())
+            .unwrap();
+        assert_eq!(alias.redirect().unwrap().target, "first");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_delete_after_df_removes_only_archived_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    for command in ["a", "u"] {
+        let dir = make_temp_dir();
+        let cwd = dir.path();
+        std::fs::write(cwd.join("target"), b"keep").unwrap();
+        if command == "u" {
+            assert!(run_rar(&["a", "set.rar", "target"], cwd).status.success());
+        }
+        symlink("target", cwd.join("link")).unwrap();
+        symlink("missing", cwd.join("dangling")).unwrap();
+        symlink("target", cwd.join("skip")).unwrap();
+        let output = run_rar(
+            &[
+                command, "-df", "-ol", "-xskip", "set.rar", "link", "dangling", "skip",
+            ],
+            cwd,
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert!(cwd.join("skip").is_symlink());
+        assert_eq!(std::fs::read(cwd.join("target")).unwrap(), b"keep");
+        let archive = rar_rs::ArchiveReader::open(cwd.join("set.rar")).unwrap();
+        for (name, target) in [("link", "target"), ("dangling", "missing")] {
+            assert!(!cwd.join(name).is_symlink());
+            let entry = archive.entry(archive.unique_entry(name).unwrap()).unwrap();
+            assert_eq!(entry.redirect().unwrap().target, target);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_freshen_df_uses_dangling_link_timestamp_unless_skipped() {
+    let dir = make_temp_dir();
+    let cwd = dir.path();
+    let item = cwd.join("item");
+    std::fs::write(&item, b"old").unwrap();
+    crate::support::set_mtime_ago(&item, 120);
+    assert!(run_rar(&["a", "set.rar", "item"], cwd).status.success());
+    let before = std::fs::read(cwd.join("set.rar")).unwrap();
+    std::fs::remove_file(&item).unwrap();
+    std::os::unix::fs::symlink("missing", &item).unwrap();
+
+    let skipped = run_rar(&["f", "-df", "-ol-", "set.rar", "item"], cwd);
+    assert_eq!(skipped.status.code(), Some(10), "{skipped:?}");
+    assert_eq!(std::fs::read(cwd.join("set.rar")).unwrap(), before);
+    assert!(item.is_symlink());
+
+    let output = run_rar(&["f", "-df", "-ol", "set.rar", "item"], cwd);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!item.is_symlink());
+    let archive = rar_rs::ArchiveReader::open(cwd.join("set.rar")).unwrap();
+    let entry = archive
+        .entry(archive.unique_entry("item").unwrap())
+        .unwrap();
+    assert_eq!(entry.redirect().unwrap().target, "missing");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_delete_after_df_sync_retains_replacement_redirect() {
+    let dir = make_temp_dir();
+    let cwd = dir.path();
+    std::fs::write(cwd.join("item"), b"old").unwrap();
+    assert!(run_rar(&["a", "set.rar", "item"], cwd).status.success());
+    std::fs::remove_file(cwd.join("item")).unwrap();
+    std::os::unix::fs::symlink("missing", cwd.join("item")).unwrap();
+    let output = run_rar(&["a", "-as", "-df", "-ol", "set.rar", "item"], cwd);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!cwd.join("item").is_symlink());
+    let archive = rar_rs::ArchiveReader::open(cwd.join("set.rar")).unwrap();
+    let entry = archive
+        .entry(archive.unique_entry("item").unwrap())
+        .unwrap();
+    assert_eq!(entry.redirect().unwrap().target, "missing");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_delete_after_df_rejects_dangling_output_as_source() {
+    let dir = make_temp_dir();
+    let cwd = dir.path();
+    std::os::unix::fs::symlink("missing", cwd.join("set.rar")).unwrap();
+    let output = run_rar(&["a", "-ol", "-df", "set.rar", "./set.rar"], cwd);
+    assert!(!output.status.success());
+    assert!(cwd.join("set.rar").is_symlink());
+    assert!(!cwd.join("missing").exists());
+}
+
+/// `-df` removes directories deepest first and reports exit 14 for directories
+/// that still hold excluded files.
 #[test]
 fn cli_delete_after_df_removes_empty_source_directories() {
     let dir = make_temp_dir();
@@ -225,14 +342,15 @@ fn cli_delete_after_df_removes_empty_source_directories() {
     std::fs::write(tree.join("sub/keep.log"), b"k").unwrap();
 
     let archive = dir.path().join("dfdirs.rar");
-    let status = std::process::Command::new(RAR_CLI)
-        .args(["a", "-df", "-idq", "-ma5", "-m0", "-x*.log"])
+    let output = std::process::Command::new(RAR_CLI)
+        .args(["a", "-df", "-idq", "-ma5", "-m0", "-xsrc/sub/keep.log"])
         .arg(&archive)
         .arg("src")
         .current_dir(dir.path())
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success());
+    assert_eq!(output.status.code(), Some(14), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot delete src"));
     // `src` and `src/sub` survive because they still hold excluded files;
     // the emptied `sub/deep` and `emptydir` do not.
     assert!(tree.join("sub/keep.log").exists());

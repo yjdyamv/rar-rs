@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::matching::{Seg, component_match, cross_match, has_wildcards, parse_segments};
 use super::names::join_rel;
-use super::{Collected, Collection, NamePolicy, arg_to_name};
+use super::{Collected, Collection, NamePolicy};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
@@ -50,6 +50,7 @@ pub fn collect(
         store_links,
         skip_links,
         mode: policy.recursion_mode(),
+        base_len: 0,
         ancestors: HashSet::new(),
     };
     for arg in args {
@@ -66,6 +67,9 @@ struct WalkCtx<'a> {
     store_links: bool,
     skip_links: bool,
     mode: Mode,
+    /// Byte length of the current argument's `-ep1` prefix, including `/`.
+    /// Only stored names lose it; input masks still see the entire path.
+    base_len: usize,
     /// Canonical identities of directories on the active descent path, so a
     /// symlink/junction back to an ancestor is skipped instead of recursed
     /// forever (or escaping the requested tree).
@@ -73,6 +77,10 @@ struct WalkCtx<'a> {
 }
 
 impl WalkCtx<'_> {
+    fn stored_name(&self, rel: &str) -> String {
+        self.policy.stored_name(&rel[self.base_len..])
+    }
+
     fn links_active(&self) -> bool {
         self.store_links || self.skip_links
     }
@@ -135,7 +143,7 @@ impl WalkCtx<'_> {
                 if self.policy.dir_entry_kept(&rel) {
                     let member = Collected {
                         path: child.path(),
-                        name: self.policy.stored_name(&rel),
+                        name: self.stored_name(&rel),
                         is_dir: true,
                         level,
                     };
@@ -147,7 +155,7 @@ impl WalkCtx<'_> {
             } else if self.policy.file_kept(&rel) {
                 let member = Collected {
                     path: child.path(),
-                    name: self.policy.stored_name(&rel),
+                    name: self.stored_name(&rel),
                     is_dir: false,
                     level,
                 };
@@ -172,7 +180,7 @@ impl WalkCtx<'_> {
         }
         self.push_collected(Collected {
             path: path.to_path_buf(),
-            name: self.policy.stored_name(rel),
+            name: self.stored_name(rel),
             is_dir,
             level: self.level,
         });
@@ -204,7 +212,8 @@ fn add_argument(ctx: &mut WalkCtx<'_>, arg: &str, base: Option<&Path>) -> Result
         Some(base) => base.join(arg),
         None => PathBuf::from(arg),
     };
-    if !path.exists() {
+    let link_leaf = ctx.links_active() && is_link_like(&path);
+    if !link_leaf && !path.exists() {
         // Official prints `Cannot open <name>` on stderr (and into `-ilog`)
         // and exits 10 even when other arguments added files (measured
         // against 7.30).
@@ -213,11 +222,15 @@ fn add_argument(ctx: &mut WalkCtx<'_>, arg: &str, base: Option<&Path>) -> Result
         return Ok(());
     }
     let rel = ctx.policy.plain_arg_name(arg);
+    // A literal argument keeps its last component, including when it is
+    // the directory at the root of a recursive walk.
+    if ctx.policy.strip_base {
+        ctx.base_len = rel.rfind('/').map_or(0, |i| i + 1);
+    }
     // With `-ol` / `-ol-` a directory symlink is a leaf: the link collector
     // stores it as a redirect or drops it, instead of walking the target.
-    let links_active = ctx.links_active();
-    if path.is_file() || (links_active && is_link_like(&path)) {
-        let name = ctx.policy.explicit_file_name(&rel);
+    if link_leaf || path.is_file() {
+        let name = ctx.stored_name(&rel);
         if ctx.policy.file_kept(&rel) {
             ctx.push_collected(Collected {
                 path,
@@ -228,15 +241,13 @@ fn add_argument(ctx: &mut WalkCtx<'_>, arg: &str, base: Option<&Path>) -> Result
         }
         return Ok(());
     }
-    // `-ep1` is ignored for plain directory arguments (the official tool
-    // applies it to wildcard paths only).
     if ctx.policy.dir_subtree_skipped(&rel) {
         return Ok(());
     }
     // A `.`/`./` argument names the current directory itself, which has no
     // stored name: skip its directory entry, only its children are stored.
     if !rel.is_empty() && ctx.policy.dir_entry_kept(&rel) {
-        let name = ctx.policy.stored_name(&rel);
+        let name = ctx.stored_name(&rel);
         ctx.push_collected(Collected {
             path: path.clone(),
             name,
@@ -278,18 +289,30 @@ fn add_wildcard_arg(
         // Official reports plain exit 10 for `nosuch/*` (no warning).
         return Ok(());
     }
-    let rel_base = if prefix_text.is_empty() {
-        String::new()
+    // `*` has the working directory as its base under `-ep2`/`-ep3`.
+    let prefix = if prefix_text.is_empty() {
+        "."
     } else {
-        arg_to_name(&prefix_text)
+        &prefix_text
     };
+    let rel_base = ctx.policy.plain_arg_name(prefix);
+    let rel_base = rel_base.trim_end_matches('/');
+    // For masks, `-ep1` drops all literal directories before the first
+    // wildcard. Every collected name starts with `rel_base/` if nonempty.
+    if ctx.policy.strip_base {
+        ctx.base_len = if rel_base.is_empty() {
+            0
+        } else {
+            rel_base.len() + 1
+        };
+    }
     let mut walk = MaskWalk {
         ctx,
         segs: &segs,
         wildcount,
         prefix_len,
     };
-    walk.walk(&start_dir, &rel_base, prefix_len, false, false)
+    walk.walk(&start_dir, rel_base, prefix_len, false, false)
 }
 
 struct MaskWalk<'a, 'b> {

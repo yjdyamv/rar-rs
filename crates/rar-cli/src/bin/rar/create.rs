@@ -507,6 +507,19 @@ pub(crate) fn cmd_create(
         args.store_hardlinks && !version.is_rar15_to40(),
         misc.skip_links,
     );
+    // A dangling output link cannot be canonicalized by collect_inputs.
+    // Do not write through it and then unlink the archive itself under -df.
+    let output = std::path::Path::new(archive_path);
+    if !existing && args.store_links && crate::name_policy::is_link_like(output) {
+        let parent = |path: &std::path::Path| std::fs::canonicalize(path.parent()?.join(".")).ok();
+        let output_parent = parent(output);
+        if redirects.iter().any(|redirect| {
+            redirect.source_path.file_name() == output.file_name()
+                && parent(&redirect.source_path) == output_parent
+        }) {
+            return Err("cannot archive the output link itself".into());
+        }
+    }
     // -oi: identical-file references. The listing modes (-oi3/-oi4) print
     // the groups and create no archive at all; the dedup modes store the
     // first file and redirect the rest (RAR4 has no redirect records, and
@@ -778,6 +791,7 @@ pub(crate) fn cmd_create(
         let incoming: HashSet<String> = collected
             .iter()
             .map(|c| c.name.clone())
+            .chain(redirects.iter().map(|redirect| redirect.name.clone()))
             .chain(args.stdin_name.iter().cloned())
             .collect();
         // `-ver` keeps the replaced member as an old version; the sort keeps
@@ -1199,37 +1213,6 @@ pub(crate) fn cmd_create(
             return Err(format!("test failed: {} member(s) failed", report.failed()).into());
         }
     }
-    // -df: delete the source files after archiving (the archive keeps them),
-    // then the source directories WinRAR also removes — deepest first, warning
-    // only when one still holds files the archive did not take. Failures to
-    // delete a file surface as a warning: a locked or read-only source must
-    // not look like a success.
-    let mut undeleted = 0usize;
-    // `-dr` implies deletion: WinRAR sends the sources to the Recycle Bin
-    // without requiring `-df`.
-    if args.delete_after || args.recycle_bin {
-        let files: Vec<std::path::PathBuf> = collected
-            .iter()
-            .filter(|c| !c.is_dir)
-            .map(|c| c.path.clone())
-            .collect();
-        for (path, error) in crate::recycle::delete_files(&files, args.recycle_bin) {
-            eprintln!("rar: cannot delete {}: {error}", path.display());
-            undeleted += 1;
-        }
-        crate::cleanup::delete_empty_source_dirs(
-            collected
-                .iter()
-                .filter(|c| c.is_dir)
-                .map(|c| c.path.as_path()),
-        );
-    }
-    if undeleted > 0 {
-        return Err(error::CliError::with_code(
-            format!("-df: {undeleted} source file(s) could not be deleted"),
-            error::EXIT_DELETE,
-        ));
-    }
     // -as: synchronize the archive contents — drop members that are not
     // part of the file list (only meaningful when appending to an
     // existing archive; a freshly created archive only holds the list).
@@ -1238,6 +1221,7 @@ pub(crate) fn cmd_create(
         let keep: HashSet<String> = collected
             .iter()
             .map(|c| c.name.clone())
+            .chain(redirects.iter().map(|redirect| redirect.name.clone()))
             .chain(args.stdin_name.iter().cloned())
             .collect();
         let mut editor = open_editor(archive_path, password.as_deref(), ctx)?;
@@ -1309,6 +1293,15 @@ pub(crate) fn cmd_create(
                 archive: final_first,
             },
             ctx,
+        )?;
+    }
+    // `-dr` implies deletion even without `-df`. Wait for synchronization
+    // and the other archive edits to succeed before removing any sources.
+    if args.delete_after || args.recycle_bin {
+        crate::cleanup::delete_sources(
+            &collected,
+            redirects.into_iter().map(|redirect| redirect.source_path),
+            args.recycle_bin,
         )?;
     }
     // A plain-path argument that named nothing still exits 10 after the

@@ -167,6 +167,137 @@ fn cli_update_df_implicit_wildcard_excludes_resolved_archive() {
 }
 
 #[test]
+fn cli_update_and_freshen_df_match_transformed_names() {
+    for (switch, stored) in [
+        ("-ep", "File.txt"),
+        ("-ep1", "File.txt"),
+        ("-ep4dir", "File.txt"),
+        ("-apfoo", "foo/dir/File.txt"),
+        ("-cl", "dir/file.txt"),
+        ("-cu", "DIR/FILE.TXT"),
+    ] {
+        let dir = make_temp_dir();
+        let cwd = dir.path();
+        let original = "dir/File.txt";
+        let source = cwd.join(original);
+        let archive = cwd.join("set.rar");
+        std::fs::create_dir(cwd.join("dir")).unwrap();
+        std::fs::write(&source, b"old").unwrap();
+        set_mtime_ago(&source, 240);
+        let created = run_rar(&["a", "set.rar", original], cwd);
+        assert!(created.status.success(), "{created:?}");
+        let before = std::fs::read(&archive).unwrap();
+        std::fs::write(&source, b"added").unwrap();
+        set_mtime_ago(&source, 120);
+
+        // The raw path exists in the archive, but the transformed name does not.
+        let freshen = run_rar(&["f", "-df", switch, "set.rar", original], cwd);
+        assert_eq!(freshen.status.code(), Some(10), "{switch}: {freshen:?}");
+        assert_eq!(std::fs::read(&source).unwrap(), b"added");
+        assert_eq!(std::fs::read(&archive).unwrap(), before);
+
+        let update = run_rar(&["u", "-df", switch, "set.rar", original], cwd);
+        assert!(update.status.success(), "{switch}: {update:?}");
+        assert!(!source.exists());
+        assert_eq!(names_in_order(&archive), [original, stored]);
+        {
+            let mut rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+            let id = rar.unique_entry(stored).unwrap();
+            assert_eq!(rar.read_entry(id).unwrap(), b"added");
+        }
+
+        // Once present, only the transformed member may be refreshed.
+        std::fs::write(&source, b"fresh").unwrap();
+        let freshen = run_rar(&["f", "-df", switch, "set.rar", original], cwd);
+        assert!(freshen.status.success(), "{switch}: {freshen:?}");
+        assert!(!source.exists());
+        let mut rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+        let id = rar.unique_entry(original).unwrap();
+        assert_eq!(rar.read_entry(id).unwrap(), b"old");
+        let id = rar.unique_entry(stored).unwrap();
+        assert_eq!(rar.read_entry(id).unwrap(), b"fresh");
+    }
+}
+
+#[test]
+fn cli_update_delegation_preserves_transformed_names() {
+    let dir = make_temp_dir();
+    let cwd = dir.path();
+    std::fs::create_dir(cwd.join("dir")).unwrap();
+    let source = cwd.join("dir/File.txt");
+    let archive = cwd.join("set.rar");
+    for (command, age, content) in [
+        (vec!["u"], 240, "created"),
+        (vec!["a", "-f"], 120, "freshened"),
+        (vec!["a", "-u"], 60, "updated"),
+    ] {
+        std::fs::write(&source, content).unwrap();
+        set_mtime_ago(&source, age);
+        let mut args = command;
+        args.extend(["-apFoo/BAR/", "-ep", "-cl", "set.rar", "dir/File.txt"]);
+        let out = run_rar(&args, cwd);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        assert_eq!(names_in_order(&archive), ["foo/bar/file.txt"]);
+        let mut rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+        let id = rar.unique_entry("foo/bar/file.txt").unwrap();
+        assert_eq!(rar.read_entry(id).unwrap(), content.as_bytes());
+    }
+}
+
+#[test]
+fn cli_freshen_full_path_wildcards_match_explicit_names() {
+    for switch in ["-ep2", "-ep3"] {
+        let dir = make_temp_dir();
+        let cwd = dir.path();
+        std::fs::create_dir(cwd.join("dir")).unwrap();
+        let files = ["root.txt", "dir/file.txt"];
+        for name in files {
+            std::fs::write(cwd.join(name), b"old").unwrap();
+            set_mtime_ago(&cwd.join(name), 120);
+        }
+        let created = run_rar(&["a", switch, "set.rar", files[0], files[1]], cwd);
+        assert!(created.status.success(), "{created:?}");
+        let archive = cwd.join("set.rar");
+        let stored = names_in_order(&archive);
+        assert_eq!(stored.len(), 2);
+        for name in files {
+            assert!(stored.iter().any(|n| n.ends_with(&format!("/{name}"))));
+            std::fs::write(cwd.join(name), b"new").unwrap();
+        }
+        let out = run_rar(&["f", "-df", switch, "set.rar", "*.txt", "dir/*"], cwd);
+        assert!(out.status.success(), "{switch}: {out:?}");
+        assert!(files.iter().all(|name| !cwd.join(name).exists()));
+        let mut rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+        for name in stored {
+            let id = rar.unique_entry(&name).unwrap();
+            assert_eq!(rar.read_entry(id).unwrap(), b"new");
+        }
+    }
+}
+
+#[test]
+fn cli_ep1_preserves_explicit_directory_tree() {
+    let dir = make_temp_dir();
+    let cwd = dir.path();
+    std::fs::create_dir_all(cwd.join("dir/nested")).unwrap();
+    std::fs::write(cwd.join("dir/a"), b"a").unwrap();
+    std::fs::write(cwd.join("dir/nested/b"), b"b").unwrap();
+    for (spec, expected) in [
+        ("dir", vec!["dir", "dir/a", "dir/nested", "dir/nested/b"]),
+        ("dir/nested", vec!["nested", "nested/b"]),
+        ("dir/nested/*", vec!["b"]),
+    ] {
+        let created = run_rar(&["a", "-ep1", "set.rar", spec], cwd);
+        assert!(created.status.success(), "{spec}: {created:?}");
+        let archive = cwd.join("set.rar");
+        let mut names = names_in_order(&archive);
+        names.sort();
+        assert_eq!(names, expected, "{spec}");
+        std::fs::remove_file(archive).unwrap();
+    }
+}
+
+#[test]
 fn cli_update_and_freshen_df_respect_source_lists_and_masks() {
     for (command, include, exclude) in [
         ("u", "-n*.txt", "-xskip.txt"),
