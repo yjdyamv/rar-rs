@@ -99,7 +99,7 @@ pub fn encode(data: &[u8], opts: EncodeOptions<'_>) -> RarResult<Vec<u8>> {
 /// callers that would otherwise pay for full match finding plus literal
 /// entropy coding only to STORE the member anyway get it for the price of
 /// four small sample encodes. The probe runs only when nothing precedes
-/// `data`: with a live window ([`EncoderState`]) skipping the encode would
+/// `data`: with a live encoder window (`EncoderState`) skipping the encode would
 /// discard members that could have matched into it, and mid-member chunks
 /// are excluded for the same reason. Callers that already probed the member
 /// (the archive write path does, on the file rather than in memory) set

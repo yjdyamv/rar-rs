@@ -569,7 +569,7 @@ fn delete_all_members_erases_archive() {
 }
 
 #[test]
-fn delete_rejects_missing_members_and_multivolume() {
+fn delete_selection_rejects_missing_member_without_modifying_archive() {
     let dir = make_temp_dir();
     let path = dir.path().join("del-err.rar");
     {
@@ -584,7 +584,7 @@ fn delete_rejects_missing_members_and_multivolume() {
         Err(rar_rs::RarError::MemberNotFound { name }) => assert_eq!(name, "nope.txt"),
         other => panic!("expected MemberNotFound, got {other:?}"),
     }
-    // Archive unchanged after a failed delete.
+    // Resolving the selection failed before any rewrite.
     let rar = ArchiveReader::open(&path).unwrap();
     assert_eq!(
         rar.entries()
@@ -592,7 +592,11 @@ fn delete_rejects_missing_members_and_multivolume() {
             .collect::<Vec<_>>(),
         ["f1.txt"]
     );
+}
 
+#[test]
+fn delete_resplits_rar5_multivolume_archive() {
+    let dir = make_temp_dir();
     // The official `rar` CLI refuses to modify multi-volume archives
     // ("Cannot modify volume"); rar-rs re-splits the volumes instead.
     let vol = dir.path().join("del-vol.rar");

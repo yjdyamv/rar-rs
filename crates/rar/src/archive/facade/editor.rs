@@ -1,20 +1,6 @@
-//! Typed, mutation-capable archive API built on the legacy `RarArchive`
-//! facade and its index-based rewrite core.
-//!
-//! [`ArchiveEditor`] exposes a duplicate-safe entry catalog (the same ID
-//! scheme as the read-only role) plus structural edits — delete and rename —
-//! addressed by catalog ID instead of member name.
-//!
-//! Transaction model: every edit performs one atomic rewrite of the archive
-//! file (staged in a sibling file, moved over the original only on success),
-//! exactly like the legacy name-based operations. A failed rewrite leaves
-//! the original untouched. After a *successful* edit the catalog is
-//! re-scanned and its generation changes, so every ID issued before the
-//! edit becomes stale ([`crate::RarError::StaleEntryId`]).
-//!
-//! An [`EditPlan`] combines several delete/rename/comment/recovery changes
-//! in one rewrite; the single-op convenience methods (`delete_entries`,
-//! `rename_entries`) are thin wrappers around it.
+//! Catalog-based archive editing. An [`EditPlan`] groups member and archive
+//! operations into one rewrite. See [`ArchiveEditor::apply`] for commit,
+//! error and entry ID semantics.
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -32,10 +18,9 @@ type EditProgressSlot = CallbackSlot<ProgressFn>;
 
 /// Options for [`ArchiveEditor::apply_with`].
 ///
-/// The default [`ArchiveEditor::apply`] path uses these defaults: no extra
-/// per-run cancellation (an [`OpenOptions::with_cancel`] token installed at
-/// open time still applies), no progress callback and no archive-origin
-/// update.
+/// By default the editor retains its open-time cancellation token, has no
+/// progress callback and requires encrypted replacements to keep their
+/// password. Put archive-origin changes on the [`EditPlan`].
 #[derive(Clone, Default)]
 pub struct EditOptions {
     pub(crate) cancel: Option<CancelToken>,
@@ -81,15 +66,16 @@ impl EditOptions {
         self
     }
 
-    /// Save the archive's original name and creation time (`-ams`) on this
-    /// rewrite, or drop the existing record when `enabled` is false.
+    /// Compatibility shortcut for [`EditPlan::set_archive_origin`]. Prefer
+    /// the plan method; using both in the same edit is an error.
     #[must_use]
     pub fn archive_origin(mut self, enabled: bool) -> Self {
         self.archive_origin = Some((enabled, None));
         self
     }
 
-    /// Like [`Self::archive_origin`], storing an explicit creation time.
+    /// Compatibility shortcut for [`EditPlan::set_archive_origin_with_time`].
+    /// Do not combine it with an archive-origin operation on the plan.
     #[must_use]
     pub fn archive_origin_with_time(mut self, enabled: bool, time: SystemTime) -> Self {
         self.archive_origin = Some((enabled, Some(time)));
@@ -112,7 +98,8 @@ impl std::fmt::Debug for EditOptions {
 }
 
 impl EditOptions {
-    /// Whether `other` carries the same edit policy as `self`.
+    /// Compare origin and replacement password policy, ignoring cancellation
+    /// tokens and progress callbacks.
     pub fn same_policy_as(&self, other: &Self) -> bool {
         self == other
     }
@@ -127,13 +114,10 @@ impl PartialEq for EditOptions {
 
 impl Eq for EditOptions {}
 
-/// Mutable archive role with duplicate-safe entry identities.
-///
-/// This type wraps the existing `RarArchive` implementation but exposes
-/// only catalog listing and ID-based structural edits. Open the archive,
-/// resolve members to [`EntryId`]s through the catalog, then delete or
-/// rename them; IDs issued before an edit fail with
-/// [`RarError::StaleEntryId`] afterwards.
+/// Edit archive members by [`EntryId`] and archive metadata by [`EditPlan`].
+/// IDs identify individual entries, even with duplicate names, and belong
+/// to one editor and catalog generation. Resolve them again after a
+/// successful [`Self::apply`] or [`Self::apply_with`].
 pub struct ArchiveEditor {
     archive: RarArchive,
 }
@@ -202,10 +186,8 @@ impl ArchiveEditor {
         Entries::new(self.archive.catalog_token(), &self.archive.entries)
     }
 
-    /// The container family when the scan stopped before the archive's
-    /// declared end, i.e. the file is cut. `d`/`rn` still rewrite the
-    /// archive — the result is valid — but official reports the truncation
-    /// and exits 1, so the CLI needs the family to word the notice.
+    /// The container family if the scan stopped before the declared end of
+    /// the archive. Editing a truncated archive may omit unread members.
     pub fn truncated_family(&self) -> Option<crate::detect::ArchiveFamily> {
         self.archive
             .read_ctx()
@@ -216,7 +198,7 @@ impl ArchiveEditor {
     /// Resolve an entry ID to metadata.
     ///
     /// Returns [`RarError::StaleEntryId`] when the ID came from another
-    /// reader/editor, or was issued before the last successful edit.
+    /// reader/editor, or was issued before the last successful plan application.
     pub fn entry(&self, id: EntryId) -> RarResult<Entry<'_>> {
         let index = self.resolve_id(id)?;
         Ok(Entry::new(id, &self.archive.entries[index]))
@@ -244,10 +226,12 @@ impl ArchiveEditor {
         self.entries_named(name).unique()
     }
 
-    /// Whether member `id` can be replaced in place (see [`EditPlan::replace`]):
-    /// false for a directory member or a non-RAR5 archive. A solid chain
-    /// member is replaceable (its chain is repacked in place); multi-volume
-    /// archives are rejected by the rewrite itself.
+    /// Whether `id` identifies a non-directory member in a RAR5/RAR7 container.
+    ///
+    /// This structural check is not a preflight for [`EditPlan::replace`].
+    /// A `true` result does not check volume count, locks, passwords, solid
+    /// chain repacking or conflicts with other operations. [`Self::apply`]
+    /// can still reject the plan. A foreign or stale ID returns an error.
     pub fn member_is_replaceable(&self, id: EntryId) -> RarResult<bool> {
         let idx = self.resolve_id(id)?;
         Ok(self.is_rar50_plus() && !self.archive.entries[idx].is_dir())
@@ -265,7 +249,7 @@ impl ArchiveEditor {
     }
 }
 
-/// One structural edit in an [`EditPlan`].
+/// One operation in an [`EditPlan`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditOp {
     /// Delete the member identified by the ID (like `rar d`).
@@ -281,20 +265,15 @@ pub enum EditOp {
         /// New archive member name.
         new_name: String,
     },
-    /// Mark the member identified by the ID as an old file version (WinRAR
-    /// `-ver`): its RAR5 header gets a VERSION extra record with this number.
-    /// RAR 1.5–4.x has no such record and rejects the op.
+    /// Mark an old file version. Requires a single-volume RAR5/RAR7 archive.
     SetFileVersion {
         /// Member to mark.
         id: EntryId,
         /// Version number stored in the VERSION extra record.
         version: u64,
     },
-    /// Replace the member's content in place (`Vec<u8>` plaintext, mtime
-    /// seconds, mtime nanoseconds), like WinRAR's `u`/`f`: the member keeps
-    /// its slot and name and its header is rebuilt with the new size and
-    /// CRC. RAR5 only and single-volume; a member of a solid chain is
-    /// repacked together with its chain.
+    /// Replace plaintext and modification time, keeping the member's slot
+    /// and name. See [`EditPlan::replace`] for restrictions.
     Replace {
         /// Member to replace.
         id: EntryId,
@@ -305,42 +284,33 @@ pub enum EditOp {
         /// Modification time nanoseconds.
         mtime_ns: u64,
     },
-    /// Replace the archive comment (like `rar c`); empty bytes remove the
-    /// existing comment. Only valid on single-volume archives.
+    /// Replace the archive comment; empty bytes remove it. On volume sets
+    /// the comment belongs to the first volume.
     SetComment {
         /// New comment bytes; empty removes the existing comment.
         comment: Vec<u8>,
     },
-    /// Set or clear the per-member (file) comment of the member identified by
-    /// the ID (like `rar cf`). Empty bytes remove the member's existing
-    /// comment. RAR 3.x/4.x only: the comment is a `CMT` sub-block carrying
-    /// the member bit in its attributes, placed after the member data (RAR
-    /// 1.5–2.9 nested it in the header instead).
+    /// Set a RAR 3.x/4.x member comment; empty bytes remove it.
     SetMemberComment {
         /// Member whose comment changes.
         id: EntryId,
         /// New comment bytes; empty removes the existing comment.
         comment: Vec<u8>,
     },
-    /// Rebuild the inline recovery record protecting this percent of the
-    /// archive (like `rar rr`; on RAR5 the strength is capped at 100). Only
-    /// valid on single-volume archives. Without this op the record is rebuilt
-    /// at its original percentage when the archive had one.
+    /// Rebuild the inline recovery record, or remove it with zero percent.
+    /// RAR5 volume sets carry a separate record on each volume.
     SetRecovery {
-        /// Percentage of the protected prefix covered by parity (1–100).
+        /// Percentage of the protected prefix covered by parity.
         percent: u8,
     },
-    /// Rebuild the inline recovery record with exactly this many parity
-    /// sectors (like a legacy RAR4 `-rr<N>`; the record's native unit).
-    /// Mutually exclusive with [`EditOp::SetRecovery`], and rejected for the
-    /// formats whose record is sized by percent only (RAR5).
+    /// Rebuild a RAR4 recovery record by sector count instead of percentage.
+    /// Mutually exclusive with [`EditOp::SetRecovery`].
     SetRecoverySectors {
         /// Number of 512-byte parity sectors.
         count: u32,
     },
-    /// Save the archive's original name and creation time (`-ams`) in the
-    /// main header, or drop the existing record when `enabled` is false.
-    /// Supported for RAR5 archives; RAR 1.5–4.x rejects it explicitly.
+    /// Save the archive's original name and creation time, or remove the
+    /// record when `enabled` is false. Requires a RAR5/RAR7 archive.
     SetArchiveOrigin {
         /// Whether to write the record (`false` strips any existing one).
         enabled: bool,
@@ -349,14 +319,10 @@ pub enum EditOp {
     },
 }
 
-/// A sequence of structural edits applied to an [`ArchiveEditor`] in one
-/// atomic rewrite transaction.
-///
-/// Ops are validated against the catalog before anything is written: stale
-/// IDs and conflicting changes are rejected up front. In RAR5 a rename or
-/// file-version change cannot target a replaced member or any member of a
-/// solid chain being repacked. A failed [`ArchiveEditor::apply`] leaves
-/// every original file untouched.
+/// Operations to apply together in one rewrite. All IDs refer to the
+/// original catalog. In RAR5 a rename or version change cannot target a
+/// replaced member or a member of a solid chain being repacked. See
+/// [`ArchiveEditor::apply`] for failure and catalog refresh semantics.
 #[derive(Clone, Debug, Default)]
 pub struct EditPlan {
     ops: Vec<EditOp>,
@@ -385,23 +351,17 @@ impl EditPlan {
         self
     }
 
-    /// Queue an old-version marking of the member identified by `id`
-    /// (WinRAR `-ver`): its RAR5 header records this version number. RAR
-    /// 1.5–4.x keeps versions in the member name instead, so the legacy
-    /// editor rejects the op.
+    /// Mark `id` as an old file version in a single-volume RAR5/RAR7 archive.
     #[must_use]
     pub fn set_file_version(mut self, id: EntryId, version: u64) -> Self {
         self.ops.push(EditOp::SetFileVersion { id, version });
         self
     }
 
-    /// Queue an in-place content replacement of the member identified by
-    /// `id` (like WinRAR's `u`/`f`): the member keeps its slot and name, its
-    /// header is rebuilt from the new `data`, the `mtime` stamp, and a fresh
-    /// CRC. RAR5 single-volume only; a solid-chain member is repacked with its
-    /// chain (see [`ArchiveEditor::member_is_replaceable`]). Encrypted members
-    /// require their original password unless the caller explicitly opts into
-    /// [`EditOptions::allow_replacement_password_change`].
+    /// Replace `id`'s content and modification time, keeping its name and slot.
+    /// Requires a single-volume RAR5/RAR7 archive. A solid member is repacked
+    /// with its chain. Encrypted members require their original password
+    /// unless the caller opts into [`EditOptions::allow_replacement_password_change`].
     ///
     /// `mtime` is a [`SystemTime`], the common case; use
     /// [`Self::replace_raw`] when raw RAR timestamp fields are already at hand.
@@ -412,7 +372,7 @@ impl EditPlan {
     }
 
     /// Queue an in-place content replacement with raw Unix seconds and
-    /// nanoseconds (the exact fields stored in the RAR5 header).
+    /// nanoseconds. The restrictions of [`Self::replace`] apply.
     #[must_use]
     pub fn replace_raw(
         mut self,
@@ -441,7 +401,7 @@ impl EditPlan {
     }
 
     /// Queue a per-member comment change for the member identified by `id`
-    /// (like `rar cf`); empty bytes remove the member's comment.
+    /// (RAR 3.x/4.x); empty bytes remove the member's comment.
     #[must_use]
     pub fn set_member_comment(mut self, id: EntryId, comment: impl Into<Vec<u8>>) -> Self {
         self.ops.push(EditOp::SetMemberComment {
@@ -469,8 +429,9 @@ impl EditPlan {
         self
     }
 
-    /// Queue an archive-origin (`-ams`) update: save the archive's original
-    /// name and creation time, or remove the record when `enabled` is false.
+    /// Save the original name and creation time of a RAR5/RAR7 archive,
+    /// or remove the record when `enabled` is false. Only one origin update
+    /// is allowed per plan, including updates supplied via [`EditOptions`].
     #[must_use]
     pub fn set_archive_origin(mut self, enabled: bool) -> Self {
         self.ops.push(EditOp::SetArchiveOrigin {
@@ -506,70 +467,82 @@ impl EditPlan {
     }
 }
 
-/// Outcome of one applied [`EditPlan`].
+/// Counts from a successfully applied [`EditPlan`]. Check the `Result` of
+/// [`ArchiveEditor::apply`] for success, not the counts or [`Self::is_ok`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EditReport {
     deleted: usize,
     renamed: usize,
+    applied_ops: usize,
 }
 
 impl EditReport {
+    /// Number of operations in the successfully applied plan, including an
+    /// archive-origin operation supplied through [`EditOptions`]. Repeated
+    /// operations count separately even when merged during the rewrite;
+    /// implicit effects such as renaming descendants do not add operations.
+    /// This is not a count of changed members or a comparison of contents.
+    pub const fn applied_ops(&self) -> usize {
+        self.applied_ops
+    }
+
     /// Number of members deleted.
     pub const fn deleted(&self) -> usize {
         self.deleted
     }
 
-    /// Number of members renamed (explicit rename ops; directory-expanded
-    /// descendants are not counted).
+    /// Explicit rename count, excluding implicit descendant renames. For
+    /// header-only edits of RAR4 volume sets, this instead counts distinct
+    /// matched names, including expanded descendants.
     pub const fn renamed(&self) -> usize {
         self.renamed
     }
 
-    /// Whether the plan deleted or renamed no members. Comment, recovery,
-    /// replacement and file-version operations do not affect this count.
+    /// Whether [`Self::count`] is zero. Other operations, such as replacement
+    /// or comment changes, can still contribute to [`Self::applied_ops`].
     pub const fn is_empty(&self) -> bool {
         self.deleted == 0 && self.renamed == 0
     }
 
-    /// Total members affected by delete/rename operations in this report.
+    /// Sum of [`Self::deleted`] and [`Self::renamed`], not a plan length.
     pub const fn count(&self) -> usize {
         self.deleted + self.renamed
     }
 
-    /// Whether the apply completed with no failure (an `EditReport` is only
-    /// returned on a successful rewrite).
+    /// Always `true`, including on a default report. Retained for compatibility;
+    /// use the `Result` returned by [`ArchiveEditor::apply`] or
+    /// [`ArchiveEditor::apply_with`] to detect failure.
     pub const fn is_ok(&self) -> bool {
         true
     }
 }
 
 impl ArchiveEditor {
-    /// Apply an [`EditPlan`] as one atomic rewrite transaction.
+    /// Apply the plan in one rewrite. On success the catalog reflects the
+    /// result and **all** previous IDs are stale, even for metadata-only
+    /// plans. Deleting every member removes the archive and clears the catalog.
     ///
-    /// All operations share a single staged rewrite that replaces the
-    /// original only when every part succeeds, so a failed plan (a stale
-    /// ID, a member both deleted and renamed, or a solid-chain conflict)
-    /// leaves every original file — and the catalog generation — untouched.
-    /// On success the catalog is re-scanned and the generation changes,
-    /// making every previously issued ID stale.
+    /// # Errors
     ///
-    /// Locked archives fail with [`RarError::ArchiveLocked`] (any rewrite
-    /// rewrites the main header, which refuses locked archives). RAR4
-    /// archives route to the legacy-container editor (ADR 0005), which
-    /// implements deletes (non-solid, plus solid chains through a
-    /// whole-archive repack), renames, archive/member comments and recovery
-    /// changes.
+    /// - Validation and staging errors before commit leave the original files
+    ///   and IDs intact. Locked archives reject edits with [`RarError::ArchiveLocked`].
+    /// - If a multi-file commit fails, rollback can itself fail, leaving a
+    ///   journal for recovery.
+    /// - After commit, refreshing the catalog or rebuilding recovery volumes
+    ///   can still fail. Such an error does **not** undo the installed changes.
+    ///
+    /// Errors are not tagged by phase. If commit may have started,
+    /// discard the editor and its IDs, inspect the files and reopen the archive
+    /// if present before deciding whether to retry.
     pub fn apply(&mut self, plan: EditPlan) -> RarResult<EditReport> {
         self.apply_with(plan, EditOptions::default())
     }
 
-    /// Apply an [`EditPlan`] with explicit cancellation, progress and
-    /// archive-origin options.
-    ///
-    /// If `options` carries an archive-origin update, it is appended to the
-    /// plan as [`EditOp::SetArchiveOrigin`]; a plan already containing that
-    /// operation is rejected as ambiguous (`InvalidOption`).
+    /// Like [`Self::apply`], with per-run options and the same commit, error
+    /// and ID semantics. An archive-origin update in [`EditOptions`] is
+    /// appended as one [`EditOp::SetArchiveOrigin`] for compatibility. If the
+    /// plan already has one, this returns [`RarError::InvalidOption`].
     pub fn apply_with(
         &mut self,
         mut plan: EditPlan,
@@ -623,6 +596,7 @@ impl ArchiveEditor {
                 "editing RAR 1.3/1.4 archives is not supported",
             ));
         }
+        let applied_ops = plan.len();
         let mut edit = self.resolve_rar5(plan)?;
         edit.allow_replacement_password_change = options.allow_replacement_password_change;
         let summary = self.archive.edit_plan(edit)?;
@@ -630,6 +604,7 @@ impl ArchiveEditor {
         Ok(EditReport {
             deleted: summary.deleted,
             renamed: summary.renamed,
+            applied_ops,
         })
     }
 
@@ -706,12 +681,7 @@ impl ArchiveEditor {
         Ok(edit)
     }
 
-    /// Apply an [`EditPlan`] to a RAR 1.5–4.x archive (ADR 0005).
-    ///
-    /// Member deletes (`rar d`; solid chains through a whole-archive repack),
-    /// renames (`rar rn` / `rar ch`), archive- and member-comment changes
-    /// (`rar c` / `rar cf`) and recovery-record changes (`rar rr`) are
-    /// implemented. A failed plan never touches the file.
+    /// Apply an [`EditPlan`] to a RAR 1.5–4.x archive.
     fn apply_rar4(&mut self, plan: &EditPlan) -> RarResult<EditReport> {
         let mut force_rr: Option<u8> = None;
         let mut force_sectors: Option<u32> = None;
@@ -792,8 +762,6 @@ impl ArchiveEditor {
         {
             return Err(RarError::format("no members to edit"));
         }
-        // One atomic rewrite carries every delete, rename, comment change
-        // and recovery change.
         let summary = crate::archive::edit::rar4::edit_rar4(
             &mut self.archive,
             &deletes,
@@ -807,26 +775,14 @@ impl ArchiveEditor {
         Ok(EditReport {
             deleted: summary.deleted,
             renamed: summary.renamed,
+            applied_ops: plan.len(),
         })
     }
 
-    /// Delete the members identified by `ids` (like `rar d`); returns the
-    /// number deleted.
-    ///
-    /// Exactly the listed members are removed — a directory member does not
-    /// pull in its children. Deleting every member erases the archive file,
-    /// matching `rar d`/the legacy delete. On success every previously
-    /// issued ID becomes stale; on failure the archive and the catalog
-    /// generation are untouched. Locked archives fail with
-    /// [`RarError::ArchiveLocked`].
-    ///
-    /// RAR4 (legacy-container) archives are supported on non-solid
-    /// archives (ADR 0005 stage B): the member's FILE_HEAD + payload are
-    /// dropped verbatim and the trailing NEWSUB recovery record is rebuilt
-    /// over the new prefix. Deleting members of a solid RAR4 archive
-    /// repacks the whole archive. Multi-volume and locked archives are
-    /// refused; `-hp` archives are edited under the same header encryption
-    /// (the password is required).
+    /// Delete exactly the listed members and return the number deleted.
+    /// Deleting a directory does not delete its children. Deleting every
+    /// member removes the archive. See [`Self::apply`] for error and ID
+    /// semantics.
     pub fn delete_entries(&mut self, ids: &[EntryId]) -> RarResult<usize> {
         let mut plan = EditPlan::new();
         for &id in ids {
@@ -835,20 +791,9 @@ impl ArchiveEditor {
         Ok(self.apply(plan)?.deleted)
     }
 
-    /// Rename the members identified by `ids` (like `rar rn`); returns the
-    /// number renamed.
-    ///
-    /// A directory rename is expanded to its descendants, exactly like the
-    /// legacy name-based rename. Renaming a member onto a name that another
-    /// member already has is allowed (duplicate names are first-class). On
-    /// success every previously issued ID becomes stale.
-    ///
-    /// RAR4 (legacy-container) archives are supported (ADR 0005 stage A):
-    /// the FILE_HEAD is rebuilt with the new encoded name and its CRC16
-    /// recomputed; member data is never recompressed. Renaming on a `-hp`
-    /// archive rewrites the encrypted header with the archive password.
-    /// Multi-volume sets are rewritten volume by volume; locked archives are
-    /// refused.
+    /// Rename members and return [`EditReport::renamed`]. Directory renames
+    /// extend to descendants. Duplicate destination names are allowed. See
+    /// [`Self::apply`] for error and ID semantics.
     pub fn rename_entries(&mut self, renames: &[(EntryId, String)]) -> RarResult<usize> {
         let mut plan = EditPlan::new();
         for (id, new_name) in renames {
@@ -862,12 +807,10 @@ impl ArchiveEditor {
         self.archive.is_locked()
     }
 
-    /// Lock the archive (like `rar k`): sets the `LOCKED` flag in the main
-    /// archive header, making the archive read-only. Locking is
-    /// irreversible. Multi-volume archives are refused with
-    /// [`RarError::Unsupported`] (lock the first volume instead), matching
-    /// the legacy method. Editing an already-locked archive fails with
-    /// [`RarError::ArchiveLocked`] on the next [`Self::apply`].
+    /// Set the archive lock flag. This is irreversible and does not issue a
+    /// new catalog generation. RAR4 volume sets lock the first volume; RAR5
+    /// volume sets return [`RarError::Unsupported`]. Locked archives reject
+    /// edits with [`RarError::ArchiveLocked`].
     pub fn lock(&mut self) -> RarResult<()> {
         if self.archive.is_rar15_to40() {
             // RAR4 lock: patch the fixed-width main header (ADR 0005 stage A).

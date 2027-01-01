@@ -779,6 +779,7 @@ fn combined_edit_plan_applies_all_ops_in_one_rewrite() {
     let report = editor.apply(plan).unwrap();
     assert_eq!(report.deleted(), 1);
     assert_eq!(report.renamed(), 2);
+    assert_eq!(report.applied_ops(), 3, "exclude implicit renames");
     assert!(!report.is_empty());
 
     // Everything landed in one pass: dir rename expanded to its child, the
@@ -824,6 +825,8 @@ fn combined_plan_normalizes_repeated_member_operations() {
         )
         .unwrap();
     assert_eq!((report.deleted(), report.renamed()), (1, 2));
+    assert_eq!(report.count(), 3);
+    assert_eq!(report.applied_ops(), 9, "count the plan before merging ops");
     let mut reader = ArchiveReader::open(&path).unwrap();
     let kept = reader.unique_entry("same.txt").unwrap();
     assert_eq!(reader.read_entry(kept).unwrap(), b"new");
@@ -949,6 +952,7 @@ fn version_marking_is_not_counted_as_rename() {
         .unwrap();
     assert_eq!((report.deleted(), report.renamed()), (0, 0));
     assert!(report.is_empty(), "no member was deleted or renamed");
+    assert_eq!(report.applied_ops(), 1);
 
     let reader = ArchiveReader::open(&path).unwrap();
     let version = reader
@@ -968,6 +972,8 @@ fn replacement_rejects_conflicting_header_edits_atomically() {
     let mut editor = ArchiveEditor::open(&path).unwrap();
     let parent = editor.unique_entry("d").unwrap();
     let child = editor.unique_entry("d/x.txt").unwrap();
+    assert!(!editor.member_is_replaceable(parent).unwrap());
+    assert!(editor.member_is_replaceable(child).unwrap());
     let replace = EditPlan::new().replace_raw(child, b"new", 1_700_000_000, 0);
     for plan in [
         replace.clone().rename(child, "y.txt"),
@@ -1005,15 +1011,33 @@ fn archive_origin_can_be_set_and_cleared_without_member_edits() {
         .apply(EditPlan::new().set_archive_origin_with_time(true, pinned))
         .unwrap();
     assert!(report.is_empty());
+    assert_eq!(report.count(), 0);
+    assert_eq!(report.applied_ops(), 1);
     assert!(matches!(editor.entry(id), Err(RarError::StaleEntryId)));
     let origin = editor.archive_origin().unwrap().unwrap();
     assert_eq!(origin.name, "origin.rar");
     assert_eq!(origin.time, pinned);
 
-    editor
-        .apply_with(EditPlan::new(), EditOptions::new().archive_origin(false))
-        .unwrap();
+    let id = editor.unique_entry("other.txt").unwrap();
+    let options = EditOptions::new().archive_origin(false);
+    assert!(matches!(
+        editor.apply_with(EditPlan::new().set_archive_origin(false), options.clone()),
+        Err(RarError::InvalidOption(_))
+    ));
+    assert_eq!(editor.entry(id).unwrap().name(), "other.txt");
+    assert_eq!(editor.archive_origin().unwrap().unwrap().time, pinned);
+
+    let report = editor.apply_with(EditPlan::new(), options).unwrap();
+    assert_eq!(report.applied_ops(), 1);
+    assert!(matches!(editor.entry(id), Err(RarError::StaleEntryId)));
     assert!(editor.archive_origin().unwrap().is_none());
+
+    // Removing already absent metadata is still an operation in the plan.
+    let report = editor
+        .apply(EditPlan::new().set_archive_origin(false))
+        .unwrap();
+    assert_eq!(report.applied_ops(), 1);
+    assert!(report.is_empty());
     assert_eq!(names(&path), before);
 }
 
@@ -1395,6 +1419,7 @@ fn rar4_recovery_record_adds_replaces_and_survives_repair() {
     let names_before: Vec<String> = editor.entries().map(|e| e.name().to_string()).collect();
     let report = editor.apply(EditPlan::new().set_recovery(10)).unwrap();
     assert!(report.is_empty(), "rr changes no members");
+    assert_eq!(report.applied_ops(), 1);
 
     let with_rr = std::fs::read(&path).unwrap();
     assert_ne!(rar4_main_flags(&with_rr) & 0x0040, 0, "MHD_RECOVERY is set");

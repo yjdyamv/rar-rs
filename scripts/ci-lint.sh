@@ -157,6 +157,10 @@ step "cargo check (fuzz workspace, libFuzzer feature)"
 RUSTFLAGS="--cfg fuzzing" run cargo check --manifest-path fuzz/Cargo.toml \
   --all-targets --features fuzzing --locked
 
+step "public rustdoc, method signatures and guide examples"
+run python3 scripts/ci/checks/check-public-methods.py
+run python3 scripts/ci/checks/check-guide-examples.py
+
 step "rustdoc (-D warnings, private items)"
 RUSTDOCFLAGS="-D warnings --document-private-items" run cargo doc --workspace --no-deps --locked
 

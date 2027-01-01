@@ -94,6 +94,8 @@ fn rar14_lists_members_and_reports_v14() {
         .entries()
         .map(|entry| entry.name().to_string())
         .collect();
+    assert_eq!(reader.container_version(), ArchiveVersion::V14);
+    assert_eq!(reader.container_version().family(), reader.family());
     assert_eq!(names, vec!["HELLO.TXT".to_string(), "text.txt".to_string()]);
     for entry in reader.entries() {
         assert_eq!(entry.version(), ArchiveVersion::V14, "{}", entry.name());

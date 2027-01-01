@@ -244,10 +244,11 @@ impl ArchiveReader {
         })
     }
 
-    /// The container version a rewrite should target when re-emitting this
-    /// archive's members. Legacy RAR 1.5–4.x archives report their effective
-    /// member version (v15/v20/v29/v36); RAR5/RAR7 archives report `V50` or
-    /// `V70` according to the member codec generation.
+    /// Effective archive version, not a physical format identifier or a
+    /// guarantee that this version is writable. Use [`Self::family`] for
+    /// the container and [`crate::EntryMetadata::version`] for individual entries.
+    /// RAR 1.3/1.4 reports `V14`; RAR 1.5–4.x uses member versions and the
+    /// end header. `V50` and `V70` share the same RAR5 container.
     pub fn container_version(&self) -> crate::version::ArchiveVersion {
         self.archive.container_version()
     }

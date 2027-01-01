@@ -6,9 +6,9 @@ use crate::EntryInfo;
 use crate::error::to_napi_error;
 use crate::guard::run_guarded;
 
-/// Test the integrity of every member (like `rar t`); returns the
-/// `(checked, failed)` counts. A damaged member is reported, never
-/// thrown.
+/// Verify non-directory members and return only `[checked, failed]` counts.
+/// `checked` includes failures. The counts do not identify failed members.
+/// Archive-level errors reject the call.
 #[napi(ts_return_type = "Promise<Array<number>>")]
 pub fn test_archive(archive_path: String, password: Option<String>) -> AsyncTask<TestArchiveTask> {
   AsyncTask::new(TestArchiveTask {

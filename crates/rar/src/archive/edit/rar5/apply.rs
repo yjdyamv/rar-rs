@@ -55,6 +55,8 @@ impl RarArchive {
                 })?;
             }
         }
+        // The files are already committed. A rescan error propagates to the
+        // caller but cannot restore the old files or guarantee usable IDs.
         self.read_ctx_mut().solid_state = None;
         self.read_ctx_mut().solid_decoded_through = -1;
         if !self.entries.is_empty() {
@@ -64,8 +66,8 @@ impl RarArchive {
     }
 
     /// Shared emitters append to the catalog, but the staged output is not
-    /// the reader's catalog. On success only reopening the installed archive
-    /// publishes new entries; on failure the original IDs remain valid.
+    /// the reader's catalog. Discard those entries even on success: only
+    /// the post-commit scan can publish the installed catalog.
     fn with_staged_writer(
         &mut self,
         writer: WriteState,
@@ -98,8 +100,7 @@ impl RarArchive {
     /// Remove every file of an archive whose members are all being deleted:
     /// the discovered data volumes plus the `.rev` recovery volumes sharing
     /// their base (multi-volume sets). The whole set is retired as one
-    /// journaled commit, so a failure (a locked volume) rolls every removal
-    /// back and the archive is never left half-erased.
+    /// journaled commit. If rollback fails, the journal remains for recovery.
     fn erase_archive_files(&self) -> RarResult<()> {
         let base = crate::fs::volume::volume_base_of(&self.path);
         let parent = crate::fs::atomic::parent_dir(&self.path);

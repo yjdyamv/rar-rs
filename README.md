@@ -26,7 +26,9 @@ RAR 1.3/1.4/1.5/2.x/4.x archives with native Rust codecs — no external
   repair.
 - **Safe extraction** — path containment, WinRAR-style name sanitization, size
   limits, atomic staging, cooperative cancellation.
-- **Performance** — within 1.1× of WinRAR 7.23 on the reference corpus (`-m1`
+- **Interoperability** — RAR/UnRAR 7.30 is the current reference. Tests use
+  RAR 6.23 to produce legacy `-ma4` fixtures that 7.30 cannot create.
+- **Historical performance** — within 1.1× of WinRAR 7.23 on the reference corpus (`-m1`
   on the large binary is 1.5×; 7.23 benchmark snapshot); details in
   [PLAN.md](PLAN.md).
 
@@ -56,7 +58,7 @@ Full command and switch reference: [docs/CLI.md](docs/CLI.md).
 
 ### Library
 
-```rust
+```rust,no_run
 use rar_rs::{ArchiveReader, ArchiveWriter};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

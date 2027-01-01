@@ -14,6 +14,24 @@
 | [`PITFALLS.md`](PITFALLS.md)                     | 长期规则与地雷（本文件只写**为什么**这么分层，那条规则**是什么**在那边）                     |
 | [`../PLAN.md`](../PLAN.md)                       | 工程状态与下一步（功能矩阵与限制在那边，本文件不复制）                                       |
 
+## 术语和公开接口命名
+
+新接口遵循以下分工。已有公开名称保留兼容，不为统一拼写而重复提供整套别名。格式差异和支持范围见[能力矩阵](CAPABILITIES.md)。
+
+| 术语 | 使用边界 |
+| --- | --- |
+| Archive / Volume | 逻辑归档与组成它的单个物理卷。卷内恢复记录（RR，recovery record）和外部恢复卷（REV，`.rev`）不能互换。 |
+| Entry / Member | 面向目录的公开操作优先用 Entry，包括文件、目录、链接；讨论格式、编码和数据流时用 Member。既有 `MemberNotFound` 等名称不表示另一套 ID。 |
+| Block / Header | 格式块与块头；不要把整个块叫头部。快速打开记录称 Quick Open（QO）。 |
+| ArchiveFamily / ArchiveVersion / Codec | `family()` 给出容器家族；`container_version()` 是归档的有效版本，未必可写；`entry.version()` 给出该条目版本，`version.codec()` 给出编解码器。V50 和 V70 共用 RAR5 容器。 |
+
+公开名称优先完整拼写。格式代码和字段对照可保留标准缩写：SFX（自解压）、ACL（访问控制列表）、ADS（备用数据流）、KDF（密钥派生函数）。算法沿用 LZSS、PPMd 等惯用名称。
+
+- 普通配置用名词（`password`、`scan_strategy`），清除用 `without_*`，注入回调或共享控制对象用 `with_*`，显式放宽限制用 `allow_*`。操作的默认入口与带选项的 `*_with` 成对提供。
+- `is_*` / `has_*` 描述状态，`can_*` / `supports_*` 描述能力并注明检查范围。需要访问磁盘的查询应说明成本和不完整结果，不把结构检查称为完整预检。
+- `EditPlan` 用动词描述修改内容，`EditOptions` 指定执行策略，`EditReport` 描述结果。`Result` 表达调用成败；报告中的计数、部分恢复和校验失败分别说明，不能推导出归档字节是否改变。
+- `///` 优先写调用条件、错误、副作用和失败后可继续使用的状态。`//!` 说明模块职责及约束，`//` 解释实现选择和不变量，历史取舍放在 ADR。测试名描述断言，不沿用旧版限制。
+
 ## 1 · Workspace
 
 | 路径                | 作用                                                                               |

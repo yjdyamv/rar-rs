@@ -138,7 +138,7 @@ fn main() -> rar_rs::RarResult<()> {
 - `ArchiveReader::info()` 返回打开时一次填充的
   `ArchiveInfo`（`family`、`version`、`solid`、`volume_set`、`headers_encrypted`、`quick_open`、`health`），读取不做
   I/O。
-- 需要重读磁盘的详情才用 `comment()`、`archive_origin()`、`recovery_record()`。
+- `comment()`、`archive_origin()`、`recovery_record()` 会重读磁盘。`confirmed_volume_paths()` 为确认恢复卷归属可能读取全部卷；无法读取或归属不明的恢复卷会被省略。返回的是路径快照，不是完整性报告，也不能保证稍后路径仍指向同一文件。
 
 ### 抽取策略与成员选择
 
@@ -229,8 +229,7 @@ match result {
 
 ## 修改已有归档
 
-编辑按事务提交：`delete_entries` / `rename_entries`
-成功返回数量，失败时归档保持原样，之前发出的 `EntryId` 全部失效。
+`delete_entries` / `rename_entries` 成功返回数量。成功编辑后原 `EntryId` 全部失效，需重新查询；删除全部条目会移除归档本身。计划校验失败时原文件与 ID 不变。若发生 I/O 错误，回滚可能未完成，也可能是提交后重新打开失败。保留事务日志和备份，排除故障后重新打开并核对磁盘内容，不要盲目重放计划。
 
 ```rust,no_run
 use rar_rs::{ArchiveEditor, EditOptions, EditPlan};
@@ -244,10 +243,9 @@ let new_id = editor
     .next()
     .expect("renamed")
     .id();
-editor.delete_entries(&[new_id])?;
+assert_eq!(editor.entry(new_id)?.name(), "new-name.txt");
 
-// 批量/需要进度或取消时用 EditPlan + apply_with。
-let id = editor.entries().next().expect("non-empty").id();
+// 需要进度或取消时用 EditPlan + apply_with。
 let plan = EditPlan::new().set_comment(b"new comment".to_vec());
 editor.apply_with(
     plan,
@@ -263,10 +261,9 @@ editor.apply_with(
   `SystemTime`）/ `replace_raw`（原始秒/纳秒）/ `set_comment` /
   `set_member_comment` / `set_recovery` / `set_recovery_sectors` /
   `set_archive_origin` / `set_archive_origin_with_time`。
-- 归档来源（`-ams`）的写入是 plan 项：`set_archive_origin(true)`（或
-  `EditOptions::archive_origin` / `archive_origin_with_time`），不再有
-  `ArchiveEditor::save_archive_metadata` 这种调用后副作用；RAR 1.5–4.x
-  上会明确报 `Unsupported`。
+- 归档来源（`-ams`）是编辑内容，优先用 `EditPlan::set_archive_origin` 或 `set_archive_origin_with_time`。兼容入口 `EditOptions::archive_origin` / `archive_origin_with_time` 不能与计划中的来源操作并用。RAR 1.5–4.x 不支持此操作。
+- `member_is_replaceable` 只检查结构限制，不代表已通过密码、锁定状态和组合操作校验。默认替换独立加密的 RAR5 条目需确认原密码。`EditOptions::allow_replacement_password_change(true)` 允许使用编辑器当前密码重新写入，未提供密码时可能写入明文；不开启则拒绝无法确认原密码的替换。
+- 用 `apply_with(...)?` 判断执行成功。`EditReport::count()` 和 `is_empty()` 只统计删除和显式改名；只改注释、版本或内容也可能返回空计数。`applied_ops()` 统计成功提交的计划操作数（含兼容入口追加的来源操作），重复操作分别计数，不等于发生变化的条目数。
 
 ## 元数据、时间与链接
 
@@ -374,9 +371,8 @@ editor
   支持密码、取消与进度；例如
   `RecoveryOptions::new().password(pw).with_progress(...)`。
 - 内存里的 RAR5 字节修复用 `repair_archive_bytes(input)`。
-- 没有恢复记录时，`reconstruct_archive(src, dst)` /
-  `reconstruct_archive_with(src, dst, RecoveryOptions)`
-  解码并校验可读成员重建新档。
+- 没有恢复记录时，用 `reconstruct_archive(src, dst)` 或 `reconstruct_archive_with(src, dst, options)` 重建到不同路径。适合原块复制的 RAR5 归档可以保留压缩和加密；没有正确密码时，`recovered()` 中的加密块不代表明文已通过校验。需要时用正确密码打开新档并检查 `verify()` 返回的失败列表。
+- 无法原块复制时，STORE 策略保留目录并将可解码文件以未压缩方式重写。若存在加密头或加密成员，即使提供密码也会返回 `Unsupported`，不输出明文副本。`dropped()` 只列出已识别但丢弃的条目；另查 `skipped_damage()`，损坏的头可能让条目根本没有进入目录。
 - 分卷缺失时，`rebuild_missing_volumes(first_volume)` /
   `rebuild_missing_volumes_with(first_volume, RecoveryOptions)` 从 `.rev`
   恢复卷重建缺失卷；`discover_volumes(path)`

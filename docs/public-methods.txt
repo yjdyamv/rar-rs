@@ -1,0 +1,435 @@
+impl AppendOptions { pub fn archive_origin_base(self, name: Option<String>) -> Self; }
+impl AppendOptions { pub fn archive_origin_time(self, time: Option<SystemTime>) -> Self; }
+impl AppendOptions { pub fn blake2(self, enabled: bool) -> Self; }
+impl AppendOptions { pub fn dictionary_size(self, size: options::DictionarySize) -> Self; }
+impl AppendOptions { pub fn filters(self, filters: options::FilterOptions) -> Self; }
+impl AppendOptions { pub fn ignore_attributes(self, enabled: bool) -> Self; }
+impl AppendOptions { pub fn new() -> Self; }
+impl AppendOptions { pub fn password(self, password: impl Into<options::Password>) -> Self; }
+impl AppendOptions { pub fn same_policy_as(&self, other: &Self) -> bool; }
+impl AppendOptions { pub fn save_archive_origin(self, enabled: bool) -> Self; }
+impl AppendOptions { pub fn save_atime(self, enabled: bool) -> Self; }
+impl AppendOptions { pub fn save_ctime(self, enabled: bool) -> Self; }
+impl AppendOptions { pub fn save_mtime(self, enabled: bool) -> Self; }
+impl AppendOptions { pub fn save_owner(self, enabled: bool) -> Self; }
+impl AppendOptions { pub fn save_streams(self, enabled: bool) -> Self; }
+impl AppendOptions { pub fn thread_count(self, count: ThreadCount) -> Self; }
+impl AppendOptions { pub fn time_precision(self, precision: options::TimePrecision) -> Self; }
+impl AppendOptions { pub fn volume_size(self, bytes: u64) -> Self; }
+impl AppendOptions { pub fn with_cancel(self, cancel: impl Into<options::CancelToken>) -> Self; }
+impl AppendOptions { pub fn with_member_progress(self, progress: impl FnMut(usize, u64, u64) + Send + 'static) -> Self; }
+impl AppendOptions { pub fn with_progress(self, progress: impl FnMut(u64, u64) + Send + 'static) -> Self; }
+impl AppendOptions { pub fn with_progress_total(self, total: u64) -> Self; }
+impl AppendOptions { pub fn with_volume_start(self, prompt: impl FnMut(u64) -> bool + Send + 'static) -> Self; }
+impl AppendOptions { pub fn without_password(self) -> Self; }
+impl ArchiveEditor { pub fn apply(&mut self, plan: EditPlan) -> error::RarResult<EditReport>; }
+impl ArchiveEditor { pub fn apply_with(&mut self, plan: EditPlan, options: EditOptions) -> error::RarResult<EditReport>; }
+impl ArchiveEditor { pub fn archive_origin(&mut self) -> error::RarResult<Option<ArchiveOrigin>>; }
+impl ArchiveEditor { pub fn delete_entries(&mut self, ids: &[EntryId]) -> error::RarResult<usize>; }
+impl ArchiveEditor { pub fn entries(&self) -> Entries<'_>; }
+impl ArchiveEditor { pub fn entries_named<'editor, 'query>(&'editor self, name: &'query str) -> EntryMatches<'editor, 'query>; }
+impl ArchiveEditor { pub fn entry(&self, id: EntryId) -> error::RarResult<Entry<'_>>; }
+impl ArchiveEditor { pub fn info(&self) -> ArchiveInfo; }
+impl ArchiveEditor { pub fn is_locked(&mut self) -> error::RarResult<bool>; }
+impl ArchiveEditor { pub fn is_rar50_plus(&self) -> bool; }
+impl ArchiveEditor { pub fn lock(&mut self) -> error::RarResult<()>; }
+impl ArchiveEditor { pub fn member_is_replaceable(&self, id: EntryId) -> error::RarResult<bool>; }
+impl ArchiveEditor { pub fn open(path: impl AsRef<Path>) -> error::RarResult<Self>; }
+impl ArchiveEditor { pub fn open_with(path: impl AsRef<Path>, options: OpenOptions) -> error::RarResult<Self>; }
+impl ArchiveEditor { pub fn open_with_password(path: impl AsRef<Path>, password: impl Into<options::Password>) -> error::RarResult<Self>; }
+impl ArchiveEditor { pub fn path(&self) -> &Path; }
+impl ArchiveEditor { pub fn rename_entries(&mut self, renames: &[(EntryId, String)]) -> error::RarResult<usize>; }
+impl ArchiveEditor { pub fn truncated_family(&self) -> Option<version::ArchiveFamily>; }
+impl ArchiveEditor { pub fn unique_entry(&self, name: &str) -> error::RarResult<EntryId>; }
+impl ArchiveHealth { pub fn is_clean(&self) -> bool; }
+impl ArchiveReader { pub fn any_damaged(&self) -> bool; }
+impl ArchiveReader { pub fn archive_origin(&mut self) -> error::RarResult<Option<ArchiveOrigin>>; }
+impl ArchiveReader { pub fn catalog_truncated(&self) -> bool; }
+impl ArchiveReader { pub fn comment(&mut self) -> error::RarResult<Option<Vec<u8>>>; }
+impl ArchiveReader { pub fn confirmed_volume_paths(&self) -> Vec<PathBuf>; }
+impl ArchiveReader { pub fn container_version(&self) -> version::ArchiveVersion; }
+impl ArchiveReader { pub fn copy_entry_to(&mut self, id: EntryId, writer: &mut dyn Write) -> error::RarResult<u64>; }
+impl ArchiveReader { pub fn copy_entry_to_with(&mut self, id: EntryId, writer: &mut dyn Write, options: options::ReadOptions) -> error::RarResult<u64>; }
+impl ArchiveReader { pub fn end_header_damaged(&self) -> bool; }
+impl ArchiveReader { pub fn entries(&self) -> Entries<'_>; }
+impl ArchiveReader { pub fn entries_named<'reader, 'query>(&'reader self, name: &'query str) -> EntryMatches<'reader, 'query>; }
+impl ArchiveReader { pub fn entry(&self, id: EntryId) -> error::RarResult<Entry<'_>>; }
+impl ArchiveReader { pub fn extract_all(&mut self, destination: impl AsRef<Path>) -> error::RarResult<ExtractionReport>; }
+impl ArchiveReader { pub fn extract_all_with(&mut self, destination: impl AsRef<Path>, options: options::ExtractOptions) -> error::RarResult<ExtractionReport>; }
+impl ArchiveReader { pub fn extract_entry(&mut self, id: EntryId, destination: impl AsRef<Path>) -> error::RarResult<PathBuf>; }
+impl ArchiveReader { pub fn extract_entry_with(&mut self, id: EntryId, destination: impl AsRef<Path>, options: options::ExtractOptions) -> error::RarResult<PathBuf>; }
+impl ArchiveReader { pub fn extract_ids(&mut self, ids: &[EntryId], destination: impl AsRef<Path>) -> error::RarResult<ExtractionReport>; }
+impl ArchiveReader { pub fn extract_ids_with(&mut self, ids: &[EntryId], destination: impl AsRef<Path>, options: options::ExtractOptions) -> error::RarResult<ExtractionReport>; }
+impl ArchiveReader { pub fn extract_names<I, S>(&mut self, names: I, destination: impl AsRef<Path>) -> error::RarResult<ExtractionReport> where I: IntoIterator<Item = S>, S: AsRef<str>; }
+impl ArchiveReader { pub fn extract_names_with<I, S>(&mut self, names: I, destination: impl AsRef<Path>, options: options::ExtractOptions) -> error::RarResult<ExtractionReport> where I: IntoIterator<Item = S>, S: AsRef<str>; }
+impl ArchiveReader { pub fn family(&self) -> version::ArchiveFamily; }
+impl ArchiveReader { pub fn has_quick_open(&self) -> bool; }
+impl ArchiveReader { pub fn headers_encrypted(&self) -> bool; }
+impl ArchiveReader { pub fn info(&self) -> ArchiveInfo; }
+impl ArchiveReader { pub fn is_locked(&mut self) -> error::RarResult<bool>; }
+impl ArchiveReader { pub fn is_new_numbering(&self) -> bool; }
+impl ArchiveReader { pub fn is_solid(&self) -> bool; }
+impl ArchiveReader { pub fn is_volume_set(&self) -> bool; }
+impl ArchiveReader { pub fn main_header_damaged(&self) -> bool; }
+impl ArchiveReader { pub fn open(path: impl AsRef<Path>) -> error::RarResult<Self>; }
+impl ArchiveReader { pub fn open_salvage(path: impl AsRef<Path>) -> error::RarResult<Self>; }
+impl ArchiveReader { pub fn open_salvage_with(path: impl AsRef<Path>, options: SalvageOptions) -> error::RarResult<Self>; }
+impl ArchiveReader { pub fn open_salvage_with_password(path: impl AsRef<Path>, password: impl Into<options::Password>) -> error::RarResult<Self>; }
+impl ArchiveReader { pub fn open_with(path: impl AsRef<Path>, options: OpenOptions) -> error::RarResult<Self>; }
+impl ArchiveReader { pub fn open_with_password(path: impl AsRef<Path>, password: impl Into<options::Password>) -> error::RarResult<Self>; }
+impl ArchiveReader { pub fn path(&self) -> &Path; }
+impl ArchiveReader { pub fn read_entry(&mut self, id: EntryId) -> error::RarResult<Vec<u8>>; }
+impl ArchiveReader { pub fn read_entry_with(&mut self, id: EntryId, options: options::ReadOptions) -> error::RarResult<Vec<u8>>; }
+impl ArchiveReader { pub fn recovery_record(&mut self) -> error::RarResult<Option<RecoveryRecord>>; }
+impl ArchiveReader { pub fn salvage_damaged(&self) -> bool; }
+impl ArchiveReader { pub fn streams(&self) -> Vec<StreamInfo>; }
+impl ArchiveReader { pub fn trailing_header_damaged(&self) -> bool; }
+impl ArchiveReader { pub fn truncated_service(&self) -> Option<&str>; }
+impl ArchiveReader { pub fn unique_entry(&self, name: &str) -> error::RarResult<EntryId>; }
+impl ArchiveReader { pub fn verify(&mut self) -> error::RarResult<VerificationReport>; }
+impl ArchiveReader { pub fn verify_ids(&mut self, ids: &[EntryId]) -> error::RarResult<VerificationReport>; }
+impl ArchiveReader { pub fn verify_ids_with(&mut self, ids: &[EntryId], options: options::ReadOptions) -> error::RarResult<VerificationReport>; }
+impl ArchiveReader { pub fn verify_with(&mut self, options: options::ReadOptions) -> error::RarResult<VerificationReport>; }
+impl ArchiveWriter { pub fn add_batch(&mut self, entries: &[WriteEntry<'_>]) -> error::RarResult<()>; }
+impl ArchiveWriter { pub fn add_bytes(&mut self, name: &str, data: &[u8]) -> error::RarResult<()>; }
+impl ArchiveWriter { pub fn add_bytes_with(&mut self, name: &str, data: &[u8], options: EntryWriteOptions) -> error::RarResult<()>; }
+impl ArchiveWriter { pub fn add_directory(&mut self, path: impl AsRef<Path>) -> error::RarResult<()>; }
+impl ArchiveWriter { pub fn add_directory_as(&mut self, path: impl AsRef<Path>, name: &str) -> error::RarResult<()>; }
+impl ArchiveWriter { pub fn add_path(&mut self, path: impl AsRef<Path>) -> error::RarResult<()>; }
+impl ArchiveWriter { pub fn add_path_as(&mut self, path: impl AsRef<Path>, name: &str) -> error::RarResult<()>; }
+impl ArchiveWriter { pub fn add_path_as_with(&mut self, path: impl AsRef<Path>, name: &str, options: EntryWriteOptions) -> error::RarResult<()>; }
+impl ArchiveWriter { pub fn add_path_with(&mut self, path: impl AsRef<Path>, options: EntryWriteOptions) -> error::RarResult<()>; }
+impl ArchiveWriter { pub fn add_redirect(&mut self, member: RedirectMember<'_>) -> error::RarResult<()>; }
+impl ArchiveWriter { pub fn append(path: impl AsRef<Path>) -> error::RarResult<Self>; }
+impl ArchiveWriter { pub fn append_with(path: impl AsRef<Path>, options: AppendOptions) -> error::RarResult<Self>; }
+impl ArchiveWriter { pub fn clear_archive_comment(&mut self) -> error::RarResult<()>; }
+impl ArchiveWriter { pub fn create(path: impl AsRef<Path>) -> error::RarResult<Self>; }
+impl ArchiveWriter { pub fn create_with(path: impl AsRef<Path>, options: WriterOptions) -> error::RarResult<Self>; }
+impl ArchiveWriter { pub fn finish(self) -> error::RarResult<WriteReport>; }
+impl ArchiveWriter { pub fn path(&self) -> &Path; }
+impl ArchiveWriter { pub fn set_archive_comment(&mut self, comment: impl Into<Vec<u8>>) -> error::RarResult<()>; }
+impl CompressionLevel { pub const fn get(self) -> u8; }
+impl EditOptions { pub fn allow_replacement_password_change(self, allow: bool) -> Self; }
+impl EditOptions { pub fn archive_origin(self, enabled: bool) -> Self; }
+impl EditOptions { pub fn archive_origin_with_time(self, enabled: bool, time: SystemTime) -> Self; }
+impl EditOptions { pub fn new() -> Self; }
+impl EditOptions { pub fn same_policy_as(&self, other: &Self) -> bool; }
+impl EditOptions { pub fn with_cancel(self, cancel: impl Into<options::CancelToken>) -> Self; }
+impl EditOptions { pub fn with_progress(self, progress: impl FnMut(u64, u64) + Send + 'static) -> Self; }
+impl EditPlan { pub fn delete(self, id: EntryId) -> Self; }
+impl EditPlan { pub fn is_empty(&self) -> bool; }
+impl EditPlan { pub fn len(&self) -> usize; }
+impl EditPlan { pub fn new() -> Self; }
+impl EditPlan { pub fn ops(&self) -> &[EditOp]; }
+impl EditPlan { pub fn rename(self, id: EntryId, new_name: impl Into<String>) -> Self; }
+impl EditPlan { pub fn replace(self, id: EntryId, data: impl Into<Vec<u8>>, mtime: SystemTime) -> Self; }
+impl EditPlan { pub fn replace_raw(self, id: EntryId, data: impl Into<Vec<u8>>, mtime: u32, mtime_ns: u64) -> Self; }
+impl EditPlan { pub fn set_archive_origin(self, enabled: bool) -> Self; }
+impl EditPlan { pub fn set_archive_origin_with_time(self, enabled: bool, time: SystemTime) -> Self; }
+impl EditPlan { pub fn set_comment(self, comment: impl Into<Vec<u8>>) -> Self; }
+impl EditPlan { pub fn set_file_version(self, id: EntryId, version: u64) -> Self; }
+impl EditPlan { pub fn set_member_comment(self, id: EntryId, comment: impl Into<Vec<u8>>) -> Self; }
+impl EditPlan { pub fn set_recovery(self, percent: u8) -> Self; }
+impl EditPlan { pub fn set_recovery_sectors(self, count: u32) -> Self; }
+impl EditReport { pub const fn applied_ops(&self) -> usize; }
+impl EditReport { pub const fn count(&self) -> usize; }
+impl EditReport { pub const fn deleted(&self) -> usize; }
+impl EditReport { pub const fn is_empty(&self) -> bool; }
+impl EditReport { pub const fn is_ok(&self) -> bool; }
+impl EditReport { pub const fn renamed(&self) -> usize; }
+impl EntryMatches<'_, '_> { pub fn unique(self) -> error::RarResult<EntryId>; }
+impl EntryMetadata { pub fn accessed_time(&self) -> Option<SystemTime>; }
+impl EntryMetadata { pub fn attributes(&self) -> u64; }
+impl EntryMetadata { pub fn blake2sp_hash(&self) -> Option<[u8; 32]>; }
+impl EntryMetadata { pub fn checksum(&self) -> Option<Checksum>; }
+impl EntryMetadata { pub fn chunks(&self) -> &[wire::DataChunk]; }
+impl EntryMetadata { pub fn comment(&self) -> Option<&[u8]>; }
+impl EntryMetadata { pub fn comp_dict_size(&self) -> u8; }
+impl EntryMetadata { pub fn comp_solid(&self) -> bool; }
+impl EntryMetadata { pub fn comp_version(&self) -> u8; }
+impl EntryMetadata { pub fn compressed_size(&self) -> u64; }
+impl EntryMetadata { pub fn crc32(&self) -> Option<u32>; }
+impl EntryMetadata { pub fn created_time(&self) -> Option<SystemTime>; }
+impl EntryMetadata { pub fn damaged(&self) -> bool; }
+impl EntryMetadata { pub fn data_offset(&self) -> u64; }
+impl EntryMetadata { pub fn dict_size_bytes(&self) -> Option<u64>; }
+impl EntryMetadata { pub fn file_version(&self) -> Option<u64>; }
+impl EntryMetadata { pub fn group(&self) -> Option<&str>; }
+impl EntryMetadata { pub fn has_mtime(&self) -> bool; }
+impl EntryMetadata { pub fn host_os(&self) -> u64; }
+impl EntryMetadata { pub fn host_os_name(&self) -> &'static str; }
+impl EntryMetadata { pub fn host_os_raw(&self) -> u64; }
+impl EntryMetadata { pub fn is_dir(&self) -> bool; }
+impl EntryMetadata { pub fn is_encrypted(&self) -> bool; }
+impl EntryMetadata { pub fn is_redirect(&self) -> bool; }
+impl EntryMetadata { pub fn kind(&self) -> EntryKind; }
+impl EntryMetadata { pub fn method(&self) -> u8; }
+impl EntryMetadata { pub fn method_name(&self) -> &'static str; }
+impl EntryMetadata { pub fn modified_time(&self) -> Option<SystemTime>; }
+impl EntryMetadata { pub fn name(&self) -> &str; }
+impl EntryMetadata { pub fn owner(&self) -> Option<&str>; }
+impl EntryMetadata { pub fn packed_size(&self) -> u64; }
+impl EntryMetadata { pub fn raw_atime(&self) -> Option<(i64, u32)>; }
+impl EntryMetadata { pub fn raw_ctime(&self) -> Option<(i64, u32)>; }
+impl EntryMetadata { pub fn raw_mtime(&self) -> u32; }
+impl EntryMetadata { pub fn raw_mtime_ns(&self) -> Option<u32>; }
+impl EntryMetadata { pub fn raw_times(&self) -> RawTimes; }
+impl EntryMetadata { pub fn redirect(&self) -> Option<Redirect>; }
+impl EntryMetadata { pub fn size(&self) -> u64; }
+impl EntryMetadata { pub fn starts_in_earlier_volume(&self) -> bool; }
+impl EntryMetadata { pub fn unpacked_size(&self) -> u64; }
+impl EntryMetadata { pub fn version(&self) -> version::ArchiveVersion; }
+impl EntryWriteOptions { pub const fn level(self) -> CompressionLevel; }
+impl EntryWriteOptions { pub fn compression_level(self, level: CompressionLevel) -> Self; }
+impl EntryWriteOptions { pub fn new() -> Self; }
+impl ExtractionFailure { pub const fn error(&self) -> &error::RarError; }
+impl ExtractionFailure { pub const fn index(&self) -> usize; }
+impl ExtractionFailure { pub fn into_parts(self) -> (String, error::RarError); }
+impl ExtractionFailure { pub fn name(&self) -> &str; }
+impl ExtractionReport { pub fn corrected(&self) -> &[String]; }
+impl ExtractionReport { pub fn corrected_count(&self) -> usize; }
+impl ExtractionReport { pub fn create_corrected(&self) -> &[String]; }
+impl ExtractionReport { pub fn create_corrected_count(&self) -> usize; }
+impl ExtractionReport { pub fn create_refused(&self) -> &[PathBuf]; }
+impl ExtractionReport { pub fn create_refused_count(&self) -> usize; }
+impl ExtractionReport { pub fn failed_count(&self) -> usize; }
+impl ExtractionReport { pub fn failures(&self) -> &[ExtractionFailure]; }
+impl ExtractionReport { pub fn into_failures(self) -> Vec<ExtractionFailure>; }
+impl ExtractionReport { pub fn is_empty(&self) -> bool; }
+impl ExtractionReport { pub fn is_ok(&self) -> bool; }
+impl ExtractionReport { pub fn refused(&self) -> &[PathBuf]; }
+impl ExtractionReport { pub fn refused_count(&self) -> usize; }
+impl ExtractionReport { pub fn skipped(&self) -> &[PathBuf]; }
+impl ExtractionReport { pub fn skipped_count(&self) -> usize; }
+impl ExtractionReport { pub fn written(&self) -> &[PathBuf]; }
+impl ExtractionReport { pub fn written_count(&self) -> usize; }
+impl OpenOptions { pub fn max_kdf_strength(self, max: u8) -> Self; }
+impl OpenOptions { pub fn new() -> Self; }
+impl OpenOptions { pub fn password(self, password: impl Into<options::Password>) -> Self; }
+impl OpenOptions { pub fn same_policy_as(&self, other: &Self) -> bool; }
+impl OpenOptions { pub fn scan_strategy(self, strategy: ScanStrategy) -> Self; }
+impl OpenOptions { pub fn with_cancel(self, cancel: impl Into<options::CancelToken>) -> Self; }
+impl OpenOptions { pub fn without_password(self) -> Self; }
+impl ReconstructReport { pub fn dropped(&self) -> &[String]; }
+impl ReconstructReport { pub fn dropped_count(&self) -> usize; }
+impl ReconstructReport { pub fn is_empty(&self) -> bool; }
+impl ReconstructReport { pub fn is_ok(&self) -> bool; }
+impl ReconstructReport { pub fn legacy(&self) -> bool; }
+impl ReconstructReport { pub fn recovered(&self) -> &[String]; }
+impl ReconstructReport { pub fn recovered_count(&self) -> usize; }
+impl ReconstructReport { pub fn skipped_damage(&self) -> bool; }
+impl RecoveryOptions { pub fn new() -> Self; }
+impl RecoveryOptions { pub fn password(self, password: impl Into<options::Password>) -> Self; }
+impl RecoveryOptions { pub fn same_policy_as(&self, other: &Self) -> bool; }
+impl RecoveryOptions { pub fn with_cancel(self, cancel: impl Into<options::CancelToken>) -> Self; }
+impl RecoveryOptions { pub fn with_progress(self, progress: impl FnMut(u64, u64) + Send + 'static) -> Self; }
+impl RecoveryOptions { pub fn without_password(self) -> Self; }
+impl RedirectType { pub const fn code(self) -> u64; }
+impl RedirectType { pub const fn from_code(code: u64) -> Option<Self>; }
+impl RepairReport { pub fn is_intact(&self) -> bool; }
+impl RepairReport { pub fn is_repaired(&self) -> bool; }
+impl RepairReport { pub fn unrecovered(&self) -> Vec<DamagedSector>; }
+impl SalvageOptions { pub fn max_kdf_strength(self, max: u8) -> Self; }
+impl SalvageOptions { pub fn new() -> Self; }
+impl SalvageOptions { pub fn password(self, password: impl Into<options::Password>) -> Self; }
+impl SalvageOptions { pub fn same_policy_as(&self, other: &Self) -> bool; }
+impl SalvageOptions { pub fn with_cancel(self, cancel: impl Into<options::CancelToken>) -> Self; }
+impl SalvageOptions { pub fn without_password(self) -> Self; }
+impl ThreadCount { pub const fn get(self) -> usize; }
+impl VerificationFailure { pub const fn entry_id(&self) -> EntryId; }
+impl VerificationFailure { pub const fn error(&self) -> &error::RarError; }
+impl VerificationFailure { pub fn into_error(self) -> error::RarError; }
+impl VerificationReport { pub const fn checked(&self) -> usize; }
+impl VerificationReport { pub fn failed(&self) -> usize; }
+impl VerificationReport { pub fn failures(&self) -> &[VerificationFailure]; }
+impl VerificationReport { pub fn into_failures(self) -> Vec<VerificationFailure>; }
+impl VerificationReport { pub fn is_ok(&self) -> bool; }
+impl VerificationReport { pub fn passed(&self) -> usize; }
+impl WriteReport { pub fn count(&self) -> usize; }
+impl WriteReport { pub fn into_volume_paths(self) -> Vec<PathBuf>; }
+impl WriteReport { pub fn is_empty(&self) -> bool; }
+impl WriteReport { pub fn is_ok(&self) -> bool; }
+impl WriteReport { pub fn primary_path(&self) -> &Path; }
+impl WriteReport { pub fn volume_paths(&self) -> &[PathBuf]; }
+impl WriterOptions { pub fn archive_origin_base(self, name: Option<String>) -> Self; }
+impl WriterOptions { pub fn archive_origin_time(self, time: Option<SystemTime>) -> Self; }
+impl WriterOptions { pub fn blake2(self, enabled: bool) -> Self; }
+impl WriterOptions { pub fn compression(self, version: version::ArchiveVersion) -> Self; }
+impl WriterOptions { pub fn dictionary_size(self, size: options::DictionarySize) -> Self; }
+impl WriterOptions { pub fn encrypt_headers(self, enabled: bool) -> Self; }
+impl WriterOptions { pub fn estimated_size(self, bytes: u64) -> Self; }
+impl WriterOptions { pub fn filters(self, filters: options::FilterOptions) -> Self; }
+impl WriterOptions { pub fn ignore_attributes(self, enabled: bool) -> Self; }
+impl WriterOptions { pub fn kdf_strength(self, strength: u8) -> Self; }
+impl WriterOptions { pub fn new() -> Self; }
+impl WriterOptions { pub fn old_numbering(self, enabled: bool) -> Self; }
+impl WriterOptions { pub fn password(self, password: impl Into<options::Password>) -> Self; }
+impl WriterOptions { pub fn quick_open(self, enabled: bool) -> Self; }
+impl WriterOptions { pub fn quick_open_automatic(self, enabled: bool) -> Self; }
+impl WriterOptions { pub fn rar4_dictionary_bits(self, bits: u8) -> Self; }
+impl WriterOptions { pub fn recovery_percent(self, percent: u8) -> Self; }
+impl WriterOptions { pub fn recovery_sectors(self, sectors: u32) -> Self; }
+impl WriterOptions { pub fn recovery_volume_count(self, count: u32) -> Self; }
+impl WriterOptions { pub fn recovery_volumes_percent(self, percent: u8) -> Self; }
+impl WriterOptions { pub fn same_policy_as(&self, other: &Self) -> bool; }
+impl WriterOptions { pub fn save_archive_origin(self, enabled: bool) -> Self; }
+impl WriterOptions { pub fn save_atime(self, enabled: bool) -> Self; }
+impl WriterOptions { pub fn save_ctime(self, enabled: bool) -> Self; }
+impl WriterOptions { pub fn save_mtime(self, enabled: bool) -> Self; }
+impl WriterOptions { pub fn save_owner(self, enabled: bool) -> Self; }
+impl WriterOptions { pub fn save_streams(self, enabled: bool) -> Self; }
+impl WriterOptions { pub fn solid_mode(self, mode: SolidMode) -> Self; }
+impl WriterOptions { pub fn thread_count(self, count: ThreadCount) -> Self; }
+impl WriterOptions { pub fn time_precision(self, precision: options::TimePrecision) -> Self; }
+impl WriterOptions { pub fn volume_size(self, bytes: u64) -> Self; }
+impl WriterOptions { pub fn volume_sizes(self, sizes: impl IntoIterator<Item = u64>) -> Self; }
+impl WriterOptions { pub fn with_cancel(self, cancel: impl Into<options::CancelToken>) -> Self; }
+impl WriterOptions { pub fn with_member_progress(self, progress: impl FnMut(usize, u64, u64) + Send + 'static) -> Self; }
+impl WriterOptions { pub fn with_progress(self, progress: impl FnMut(u64, u64) + Send + 'static) -> Self; }
+impl WriterOptions { pub fn with_progress_total(self, total: u64) -> Self; }
+impl WriterOptions { pub fn with_volume_start(self, prompt: impl FnMut(u64) -> bool + Send + 'static) -> Self; }
+impl WriterOptions { pub fn without_estimated_size(self) -> Self; }
+impl WriterOptions { pub fn without_password(self) -> Self; }
+impl codec::lzss_huff::DecoderState { pub fn grow_window(&mut self, new_capacity: usize); }
+impl codec::lzss_huff::DecoderState { pub fn new(dict_size: usize) -> Self; }
+impl codec::lzss_huff::DecoderState { pub fn try_grow_window(&mut self, new_capacity: usize) -> error::RarResult<()>; }
+impl codec::lzss_huff::DecoderState { pub fn try_new(dict_size: usize) -> error::RarResult<Self>; }
+impl codec::lzss_huff::DecoderState { pub fn window_capacity(&self) -> usize; }
+impl error::ErrorCode { pub const fn as_str(self) -> &'static str; }
+impl error::RarError { pub const fn code(&self) -> error::ErrorCode; }
+impl error::RarError { pub fn ambiguous_member(name: impl Into<String>, matches: usize) -> Self; }
+impl error::RarError { pub fn context(context: impl Into<String>, source: error::RarError) -> Self; }
+impl error::RarError { pub fn crc(expected: u32, actual: u32, context: impl Into<String>) -> Self; }
+impl error::RarError { pub fn create(path: &Path, reason: impl Into<String>) -> Self; }
+impl error::RarError { pub fn disk_write_limit(&self) -> Option<(u64, u64)>; }
+impl error::RarError { pub fn disk_write_limit_exceeded(limit: u64, current: u64) -> Self; }
+impl error::RarError { pub fn encrypted(message: impl Into<String>) -> Self; }
+impl error::RarError { pub fn format(message: impl Into<String>) -> Self; }
+impl error::RarError { pub fn hash_mismatch(expected: [u8; 32], actual: [u8; 32], context: impl Into<String>) -> Self; }
+impl error::RarError { pub fn invalid_option(message: impl Into<String>) -> Self; }
+impl error::RarError { pub fn invalid_state(message: impl Into<String>) -> Self; }
+impl error::RarError { pub fn io_context(path: &Path, source: Error) -> Self; }
+impl error::RarError { pub fn io_context_with(operation: &str, path: &Path, source: Error) -> Self; }
+impl error::RarError { pub fn io_error(&self) -> Option<&Error>; }
+impl error::RarError { pub fn is_no_recovery_volumes(&self) -> bool; }
+impl error::RarError { pub fn is_not_rar_archive(&self) -> bool; }
+impl error::RarError { pub fn limit_exceeded(limit: u64, context: impl Into<String>) -> Self; }
+impl error::RarError { pub fn member_not_found(name: impl Into<String>) -> Self; }
+impl error::RarError { pub fn memory_usage_limit(&self) -> Option<(u64, u64)>; }
+impl error::RarError { pub fn memory_usage_limit_exceeded(limit: u64, current: u64) -> Self; }
+impl error::RarError { pub fn missing_volume(member: impl Into<String>, message: impl Into<String>) -> Self; }
+impl error::RarError { pub fn missing_volume_member(&self) -> Option<&str>; }
+impl error::RarError { pub fn no_recovery_record(message: impl Into<String>) -> Self; }
+impl error::RarError { pub fn security(message: impl Into<String>) -> Self; }
+impl error::RarError { pub fn unsupported(message: impl Into<String>) -> Self; }
+impl options::CancelToken { pub fn as_atomic(&self) -> &AtomicBool; }
+impl options::CancelToken { pub fn cancel(&self); }
+impl options::CancelToken { pub fn into_arc(self) -> Arc<AtomicBool>; }
+impl options::CancelToken { pub fn is_cancelled(&self) -> bool; }
+impl options::CancelToken { pub fn new() -> Self; }
+impl options::CancelToken { pub fn reset(&self); }
+impl options::DictionarySize { pub const fn bytes(self) -> u64; }
+impl options::DictionarySize { pub const fn rar5_log(self) -> Option<u8>; }
+impl options::DictionarySize { pub fn from_rar5_log(log: u8) -> error::RarResult<Self>; }
+impl options::DictionarySize { pub fn parse(spec: &str) -> Option<Self>; }
+impl options::DictionarySize { pub fn parse_bytes(spec: &str) -> Option<Self>; }
+impl options::ExtractOptions { pub fn allow_incompatible_names(self, enabled: bool) -> Self; }
+impl options::ExtractOptions { pub fn allow_unsafe_links(self, enabled: bool) -> Self; }
+impl options::ExtractOptions { pub fn error_policy(self, policy: options::ExtractErrorPolicy) -> Self; }
+impl options::ExtractOptions { pub fn existing_files(self, policy: options::ExistingFilePolicy) -> Self; }
+impl options::ExtractOptions { pub fn file_version_suffix(self, enabled: bool) -> Self; }
+impl options::ExtractOptions { pub fn ignore_attributes(self, enabled: bool) -> Self; }
+impl options::ExtractOptions { pub fn keep_broken(self, enabled: bool) -> Self; }
+impl options::ExtractOptions { pub fn mark_web(self, policy: Option<options::MarkOfTheWeb>) -> Self; }
+impl options::ExtractOptions { pub fn max_dict_size(self, limit: Option<u64>) -> Self; }
+impl options::ExtractOptions { pub fn max_disk_write_bytes(self, limit: Option<u64>) -> Self; }
+impl options::ExtractOptions { pub fn max_kdf_strength(self, max: u8) -> Self; }
+impl options::ExtractOptions { pub fn max_memory_bytes(self, limit: Option<u64>) -> Self; }
+impl options::ExtractOptions { pub fn max_metadata_bytes(self, limit: Option<u64>) -> Self; }
+impl options::ExtractOptions { pub fn max_total_unpacked_bytes(self, limit: Option<u64>) -> Self; }
+impl options::ExtractOptions { pub fn max_unpacked_bytes(self, limit: Option<u64>) -> Self; }
+impl options::ExtractOptions { pub fn new() -> Self; }
+impl options::ExtractOptions { pub fn path_layout(self, layout: options::PathLayout) -> Self; }
+impl options::ExtractOptions { pub fn safe_paths(self, enabled: bool) -> Self; }
+impl options::ExtractOptions { pub fn same_policy_as(&self, other: &Self) -> bool; }
+impl options::ExtractOptions { pub fn set_access_time(self, enabled: bool) -> Self; }
+impl options::ExtractOptions { pub fn set_creation_time(self, enabled: bool) -> Self; }
+impl options::ExtractOptions { pub fn set_mtime(self, enabled: bool) -> Self; }
+impl options::ExtractOptions { pub fn skip_links(self, enabled: bool) -> Self; }
+impl options::ExtractOptions { pub fn strip_path_prefix(self, prefix: Option<String>) -> Self; }
+impl options::ExtractOptions { pub fn thread_count(self, count: ThreadCount) -> Self; }
+impl options::ExtractOptions { pub fn unlimited_unpacked_bytes(self) -> Self; }
+impl options::ExtractOptions { pub fn with_cancel(self, flag: impl Into<options::CancelToken>) -> Self; }
+impl options::ExtractOptions { pub fn with_member_progress(self, progress: impl FnMut(usize, u64, u64) + Send + 'static) -> Self; }
+impl options::ExtractOptions { pub fn with_progress(self, progress: impl FnMut(u64, u64) + Send + 'static) -> Self; }
+impl options::ExtractOptions { pub fn without_thread_count(self) -> Self; }
+impl options::FilterOptions { pub fn new() -> Self; }
+impl options::MarkOfTheWeb { pub fn all_fields(self, all_fields: bool) -> Self; }
+impl options::MarkOfTheWeb { pub fn extensions<I, S>(self, extensions: I) -> Self where I: IntoIterator<Item = S>, S: AsRef<str>; }
+impl options::MarkOfTheWeb { pub fn new() -> Self; }
+impl options::Password { pub fn expose(&self) -> &str; }
+impl options::Password { pub fn is_empty(&self) -> bool; }
+impl options::ReadOptions { pub fn allow_truncated(self, enabled: bool) -> Self; }
+impl options::ReadOptions { pub fn max_dict_size(self, limit: Option<u64>) -> Self; }
+impl options::ReadOptions { pub fn max_kdf_strength(self, max: u8) -> Self; }
+impl options::ReadOptions { pub fn max_memory_bytes(self, limit: Option<u64>) -> Self; }
+impl options::ReadOptions { pub fn max_metadata_bytes(self, limit: Option<u64>) -> Self; }
+impl options::ReadOptions { pub fn max_total_unpacked_bytes(self, limit: Option<u64>) -> Self; }
+impl options::ReadOptions { pub fn max_unpacked_bytes(self, limit: Option<u64>) -> Self; }
+impl options::ReadOptions { pub fn new() -> Self; }
+impl options::ReadOptions { pub fn same_policy_as(&self, other: &Self) -> bool; }
+impl options::ReadOptions { pub fn thread_count(self, count: ThreadCount) -> Self; }
+impl options::ReadOptions { pub fn unlimited_unpacked_bytes(self) -> Self; }
+impl options::ReadOptions { pub fn with_cancel(self, cancel: impl Into<options::CancelToken>) -> Self; }
+impl options::ReadOptions { pub fn with_member_progress(self, progress: impl FnMut(usize, u64, u64) + Send + 'static) -> Self; }
+impl options::ReadOptions { pub fn with_progress(self, progress: impl FnMut(u64, u64) + Send + 'static) -> Self; }
+impl options::ReadOptions { pub fn without_thread_count(self) -> Self; }
+impl version::ArchiveFamily { pub const fn is_rar13(self) -> bool; }
+impl version::ArchiveFamily { pub const fn is_rar13_to40(self) -> bool; }
+impl version::ArchiveFamily { pub const fn is_rar15_to40(self) -> bool; }
+impl version::ArchiveFamily { pub const fn is_rar5_plus(self) -> bool; }
+impl version::ArchiveVersion { pub const fn as_str(self) -> &'static str; }
+impl version::ArchiveVersion { pub const fn codec(self) -> version::Codec; }
+impl version::ArchiveVersion { pub const fn embeds_archive_comment(self) -> bool; }
+impl version::ArchiveVersion { pub const fn family(self) -> version::ArchiveFamily; }
+impl version::ArchiveVersion { pub const fn from_unp_ver(unp_ver: u8) -> Option<Self>; }
+impl version::ArchiveVersion { pub const fn is_rar13(self) -> bool; }
+impl version::ArchiveVersion { pub const fn is_rar13_to40(self) -> bool; }
+impl version::ArchiveVersion { pub const fn is_rar15_to40(self) -> bool; }
+impl version::ArchiveVersion { pub const fn is_rar50_plus(self) -> bool; }
+impl version::ArchiveVersion { pub const fn is_writable(self) -> bool; }
+impl version::ArchiveVersion { pub const fn to_unp_ver(self) -> Option<u8>; }
+impl version::ArchiveVersion { pub const fn uses_rar7_distance_table(self) -> bool; }
+impl version::ArchiveVersion { pub const fn v50_or_v70(is_v70: bool) -> Self; }
+impl version::Codec { pub const fn as_str(self) -> &'static str; }
+impl wire::EncryptionParams { pub fn decrypt(&self, ciphertext: &[u8], password: &str) -> error::RarResult<Vec<u8>>; }
+impl wire::EncryptionParams { pub fn derive_and_verify(&self, password: &str) -> error::RarResult<Option<DerivedKeys>>; }
+impl wire::EncryptionParams { pub fn derive_and_verify_service(&self, password: &str) -> error::RarResult<Option<DerivedKeys>>; }
+impl wire::EncryptionParams { pub fn derive_keys(&self, password: &str) -> error::RarResult<DerivedKeys>; }
+impl wire::EncryptionParams { pub fn encrypt(&self, plaintext: &[u8], password: &str) -> error::RarResult<Vec<u8>>; }
+impl wire::EncryptionParams { pub fn from_extra_bytes(data: &[u8]) -> error::RarResult<Self>; }
+impl wire::EncryptionParams { pub fn generate_for_password(password: &str, strength: u8) -> Self; }
+impl wire::EncryptionParams { pub fn get_key(&self, password: &str) -> error::RarResult<[u8; 32]>; }
+impl wire::EncryptionParams { pub fn mac_crc32(&self, crc: u32, password: &str) -> error::RarResult<u32>; }
+impl wire::EncryptionParams { pub fn mac_hash32(&self, hash: [u8; 32], password: &str) -> error::RarResult<[u8; 32]>; }
+impl wire::EncryptionParams { pub fn to_extra_bytes(&self) -> Vec<u8>; }
+impl wire::EncryptionParams { pub fn uses_hash_mac(&self) -> bool; }
+impl wire::EncryptionParams { pub fn verify_password(&self, password: &str) -> bool; }
+impl wire::FileHeader { pub fn from_raw(raw: &wire::RawBlock, stream_pos: u64) -> error::RarResult<Self>; }
+impl wire::FileHeader { pub fn to_bytes(&self) -> Vec<u8>; }
+impl<'a> Entry<'a> { pub fn id(self) -> EntryId; }
+impl<'a> Entry<'a> { pub fn metadata(self) -> &'a EntryMetadata; }
+impl<'a> RedirectMember<'a> { pub const fn with_mtime(self, mtime: u32, mtime_ns: Option<u32>) -> Self; }
+impl<'a> RedirectMember<'a> { pub const fn with_size(self, size: u64) -> Self; }
+impl<'a> RedirectMember<'a> { pub fn new(name: &'a str, kind: RedirectType, target: &'a str) -> Self; }
+impl<'a> RedirectMember<'a> { pub fn with_modified_time(self, time: SystemTime) -> Self; }
+impl<'a> WriteEntry<'a> { pub fn bytes(name: &'a str, data: &'a [u8]) -> Self; }
+impl<'a> WriteEntry<'a> { pub fn bytes_with(name: &'a str, data: &'a [u8], options: EntryWriteOptions) -> Self; }
+impl<'a> WriteEntry<'a> { pub fn directory(path: &'a Path) -> Self; }
+impl<'a> WriteEntry<'a> { pub fn directory_as(path: &'a Path, name: &'a str) -> Self; }
+impl<'a> WriteEntry<'a> { pub fn path(path: &'a Path) -> Self; }
+impl<'a> WriteEntry<'a> { pub fn path_as(path: &'a Path, name: &'a str) -> Self; }
+impl<'a> WriteEntry<'a> { pub fn path_as_with(path: &'a Path, name: &'a str, options: EntryWriteOptions) -> Self; }
+impl<'a> WriteEntry<'a> { pub fn path_with(path: &'a Path, options: EntryWriteOptions) -> Self; }
+impl<'a> codec::lzss_huff::DecodeOptions<'a> { pub fn new(method: u8, unpacked_size: u64, dictionary: options::DictionarySize) -> Self; }
+impl<'a> codec::lzss_huff::EncodeOptions<'a> { pub fn new(method: u8, dict_size_log: u8) -> Self; }

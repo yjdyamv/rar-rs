@@ -47,7 +47,7 @@ const assertExact = <T, Expected>(_ok: Exact<T, Expected>): void => {}
 // The error class is what a rejection is, and its code is the closed union.
 assertExact<RarError['rarCode'], RarErrorCode>(true)
 assertExact<ExtractionResult['failures'], MemberFailure[]>(true)
-assertExact<Awaited<ReturnType<typeof testArchive>>, number[]>(true)
+assertExact<Awaited<ReturnType<typeof testArchive>>, [checked: number, failed: number]>(true)
 assertExact<Awaited<ReturnType<typeof listEntries>>, string[]>(true)
 assertExact<Awaited<ReturnType<typeof listEntriesDetailed>>, EntryInfo[]>(true)
 assertExact<Awaited<ReturnType<typeof listEntriesQuick>>, EntryInfo[]>(true)

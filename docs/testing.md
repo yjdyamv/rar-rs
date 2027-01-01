@@ -146,6 +146,37 @@ emulation or a build of `std` that is not worth reproducing by hand:
   The full serial console is printed untruncated and uploaded as the
   `hurd-serial-log` artifact, so a red test's assertion text is always visible.
 
+## Guide examples
+
+`python3 scripts/ci/checks/check-guide-examples.py` checks the root README, `docs/USAGE.md` and `docs/MIGRATION.md` against the workspace library. Rust fences marked `no_run` compile without executing filesystem examples. A guide without Rust fences contributes zero tests. The public documentation and examples run in the Linux checks job and `scripts/ci-lint.sh`, separately from the private workspace documentation build.
+
+## Public API snapshots
+
+Run both checks from the workspace root:
+
+```sh
+cargo test --locked -p rar-rs --test public_api
+python3 scripts/ci/checks/check-public-methods.py
+```
+
+The source test pins exported names in [`public-api.txt`](public-api.txt).
+The Python script runs stable `cargo doc` with warnings denied and all features in a fresh target
+directory, so removed types cannot survive as stale HTML. It records public
+inherent methods and associated functions, including macro-generated ones,
+in [`public-methods.txt`](public-methods.txt). It keeps the `impl` header,
+receiver, generics and `where` clauses, not source links, tooltips or line
+wrapping. Trait implementations, hidden items and APIs disabled on the host
+are outside this check. It compares rendered signatures, not semantic type
+equivalence; review any rustdoc formatting changes on toolchain upgrades.
+
+After an intentional API change, update only the affected snapshots and review
+`git diff -- docs/public-api.txt docs/public-methods.txt`:
+
+```sh
+UPDATE_PUBLIC_API=1 cargo test --locked -p rar-rs --test public_api
+python3 scripts/ci/checks/check-public-methods.py --update
+```
+
 ## Dependency gate
 
 **Scope.** `check` also runs `cargo deny --all-features --locked check` (the

@@ -56,7 +56,7 @@ const written = await extractMember('out.rar', 'hello.txt', 'dest')
 const report = await extractArchive('out.rar', { destPath: 'dest', collectErrors: true })
 // report.written / .skipped / .refused / .corrected / .failures
 
-// Verify integrity: [checked, failed]. A damaged member is reported, not thrown.
+// Verify non-directory members. The counts do not identify failed members.
 const [checked, failed] = await testArchive('out.rar')
 ```
 
@@ -101,9 +101,15 @@ await createArchive(opts, ({ done, total }) => {
 // elsewhere: ac.abort() — the call rejects with a cancellation error.
 ```
 
-Use `(event) => …` for new code. For compatibility, callbacks declaring at
-least two parameters (`onProgress.length >= 2`) receive `(null, event)`.
-Errors reject the operation's promise in either case.
+Use `(event) => …` for new code. Only callbacks with `onProgress.length >= 2`
+at runtime receive the legacy `(null, event)` arguments. JavaScript stops
+counting parameters at the first default and excludes rest parameters. For
+example, `(err, event = {}) => …` and `(...args) => …` both receive just the
+event. Wrappers and build tools can also change `length`.
+
+To migrate, drop the unused `err` parameter or pass
+`event => oldHandler(null, event)` if you cannot change the handler. Operation
+errors reject the promise in either case.
 
 `extractMember` takes a `signal` but no progress callback (a single member
 either lands or fails); use `extractArchive` when you need progress.
@@ -129,6 +135,20 @@ either lands or fails); use `extractArchive` when you need progress.
 | `lockArchive(path, password?)`                                | `void` — refuses further modification                                        |
 | `repairArchive(input, output, onProgress?, signal?)`          | `boolean` — `false` when already intact (nothing written)                    |
 | `rebuildMissingVolumes(firstVolume, onProgress?, signal?)`    | `string[]` — `.rev`-rebuilt volumes, in order                                |
+
+### Integrity checks and deletion
+
+`testArchive` returns `[checked, failed]`. `checked` counts all non-directory
+members tested, including those that failed. Archive-level errors reject the
+promise. The Node binding does not expose per-member verification results:
+combining the counts with `listEntriesDetailed` cannot tell you which members
+failed.
+
+`deleteEntries` supports multi-volume archives and may rebuild the archive or
+volume set. Repeated names select successive matches in archive order. A
+missing match or a locked archive rejects the call. **Deleting every member
+removes the archive itself**, including the data and `.rev` recovery volumes
+of a multi-volume set.
 
 ### Entries (`EntryInput`)
 

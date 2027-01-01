@@ -32,16 +32,13 @@ fn open_editor_with_cancel(
   rar_rs::ArchiveEditor::open_with(archive_path, options).map_err(to_napi_error)
 }
 
-/// Delete members from an archive without rebuilding it.
+/// Delete members and return the number deleted. The operation may rebuild
+/// the archive, including a multi-volume set, and recompress solid members.
+/// Deleting every member removes the archive itself, including the data and
+/// `.rev` recovery volumes of a multi-volume set.
 ///
-/// Non-solid archives are rewritten surgically: kept members are copied
-/// verbatim, never recompressed (like the official `rar d`). Solid chains
-/// that lose a member are recompressed from the chain start only. For
-/// multi-volume archives, kept payloads are re-split at the volume size
-/// limit and `.rev` recovery volumes are regenerated.
-///
-/// Fails when any requested name is not present, or when the archive is
-/// locked. Returns the number of deleted members.
+/// Repeated names select successive matches in archive order. A missing match
+/// or a locked archive rejects the call.
 #[napi(ts_return_type = "Promise<number>")]
 pub fn delete_entries(
   archive_path: String,

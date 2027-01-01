@@ -12,6 +12,9 @@ impl RarArchive {
     /// the modern container; anything else is the oldest member's era.
     pub(crate) fn container_version(&self) -> crate::version::ArchiveVersion {
         use crate::version::ArchiveVersion;
+        if self.is_rar13() {
+            return ArchiveVersion::V14;
+        }
         if !self.is_rar15_to40() {
             return if self
                 .entries

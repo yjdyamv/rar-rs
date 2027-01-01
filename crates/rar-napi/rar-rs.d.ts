@@ -115,7 +115,11 @@ export interface ProgressData {
 /** Preferred form: receive the progress event directly. */
 export type ProgressCallback = (progress: ProgressData) => void
 
-/** Compatibility form: declare both parameters (`callback.length >= 2`). */
+/**
+ * Compatibility only: `(null, event)` requires `callback.length >= 2` at runtime.
+ * Defaults, rest parameters and wrappers can reduce it. Use {@link ProgressCallback}
+ * for new code, or adapt an old handler with `event => handler(null, event)`.
+ */
 export type LegacyProgressCallback = (err: null, progress: ProgressData) => void
 
 /* ── Operations ─────────────────────────────────────────────────────────────
@@ -240,21 +244,24 @@ export declare function extractArchive(
 ): Promise<ExtractionResult>
 
 /**
- * Test every member's integrity.
+ * Verify non-directory members. `checked` includes the `failed` members.
  *
- * Resolves with `[checked, failed]` counts; a damaged member is reported, not
- * thrown. Use `listEntriesDetailed` plus this call to name the member.
+ * Member failures count toward `failed`; archive-level errors reject the call.
+ * Neither these counts nor {@link listEntriesDetailed} identify which members
+ * failed.
  */
 export declare function testArchive(
   archivePath: string,
   password?: string | null,
-): Promise<number[]>
+): Promise<[checked: number, failed: number]>
 
 /**
- * Delete members without rebuilding the archive.
+ * Delete members and return the number deleted. The operation may rebuild
+ * the archive, including a multi-volume set. Deleting every member removes
+ * the archive itself, including the set's data and recovery volumes.
  *
- * Resolves with the number deleted. Fails when any requested name is absent,
- * or when the archive is locked or multi-volume.
+ * Repeated names select successive matches in archive order. A missing match
+ * or a locked archive rejects the call.
  */
 export declare function deleteEntries(
   archivePath: string,

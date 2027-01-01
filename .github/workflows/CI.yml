@@ -272,6 +272,10 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           arguments: --all-features --locked
+      - name: Public Rustdoc, method signatures and guide examples
+        run: |
+          python3 scripts/ci/checks/check-public-methods.py
+          python3 scripts/ci/checks/check-guide-examples.py
       - name: Cargo doc (workspace)
         if: env.RUN_HEAVY == 'true'
         # `-D warnings` catches broken intra-doc links and malformed docs,
