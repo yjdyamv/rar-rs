@@ -124,7 +124,14 @@ emulation or a build of `std` that is not worth reproducing by hand:
   `CARGO_BIN_EXE_*` children a test spawns, which the x86_64 host cannot exec.
   To reproduce: `rustup target add powerpc-unknown-linux-gnu`, install a
   `gcc-powerpc-linux-gnu` cross toolchain and `qemu-user`, then set
-  `CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_{LINKER,RUNNER}`.
+  `CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_LINKER=powerpc-linux-gnu-gcc` and
+  `CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_RUNNER='qemu-ppc -L /usr/powerpc-linux-gnu'`.
+  Export `SA_TEST_RUNNER="$CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_RUNNER"`
+  too: Cargo wraps only the harness. The lock and interrupted-commit tests
+  re-execute it as a child, which needs the same runner and loader prefix.
+  Use the corresponding runner for other cross targets (e.g. `qemu-aarch64`
+  for static musl); leave `SA_TEST_RUNNER` unset for native tests. The value
+  is split on whitespace without shell evaluation.
 - **`check-hurd`** — `i686-unknown-hurd-gnu` (the Debian GNU/Hurd i386 port) is
   compile-only. Hurd is not Linux, so `qemu-user` cannot run its binaries; the
   job checks the same three suites `test-powerpc` runs (`rar-rs`, `rar-cli`,
@@ -300,9 +307,12 @@ wine skips instead of panicking at the first spawn: the 2.90 build reads the
 leading `/` of a POSIX path as a switch (exit 7), and `-os` produces no NTFS
 stream where the filesystem has none. Those print `warning:` with the tool's own
 message and the test returns early — the archive under test is not implicated.
-`SA_REQUIRE_WINRAR=1` / `SA_REQUIRE_OFFICIAL=1` turn every one of those into a
-hard failure, which is why the Windows jobs set them: that is the host where the
-tools run natively.
+`SA_REQUIRE_WINRAR=1` / `SA_REQUIRE_OFFICIAL=1` make missing required tools
+and unexpected command failures fatal. The generated corpus follows the host
+list in `fetch_winrar.py --check`: missing Windows-only 2.90 and 3.00 are
+skipped on non-Windows hosts, even in strict mode. An explicitly supplied
+legacy tool is still checked. The `-os` fixture requires Windows and NTFS;
+the Linux RAR executable has no such switch.
 
 **Version trap: pointing `SA_OFFICIAL_UNRAR` at 6.23 fails `v70::*` and
 `om_mark_of_the_web_matches_winrar`** — 6.23 predates RAR7 and its MOTW differs.
@@ -341,8 +351,8 @@ installers ship `Rar.exe` + `UnRAR.exe` + `Default.SFX`, the Linux tarballs
 `rar` + `unrar` + `default.sfx`, and both spellings are accepted. Override the
 root with `SA_WINRAR_CACHE`. Missing tool or failed generation prints `SKIP: …`
 and returns `None`, which the tests treat as "skip"; `SA_REQUIRE_WINRAR=1` turns
-both into a hard failure — use it to prove a run actually exercised the
-generated corpus.
+both into a hard failure for supported releases. Use `-- --show-output` to
+see skipped recipes within a passing test; they are not coverage.
 
 **Fetcher.** `scripts/dev/fetch_winrar.py` (Python 3, standard library only)
 fills the cache from rarlab and is the one place that maps a release to its

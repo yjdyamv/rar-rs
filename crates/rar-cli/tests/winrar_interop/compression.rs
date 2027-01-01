@@ -77,6 +77,9 @@ fn dictionary_size_md_interops_with_winrar() {
 #[test]
 #[ignore] // slow: 128 MiB source, compression + two extractions
 fn long_range_matches_winrar_compression_ratio() {
+    let Some(rar) = rar_bin() else {
+        return;
+    };
     let dir = temp_dir();
     let src = dir.path().join("pair.bin");
     let half = 64 * 1024 * 1024usize;
@@ -97,7 +100,7 @@ fn long_range_matches_winrar_compression_ratio() {
 
     // WinRAR reference archive (-md128m, long range search on by default).
     let win_arc = dir.path().join("win.rar");
-    let (ok, out) = run(Command::new(rar_bin().expect("rar"))
+    let (ok, out) = run(Command::new(rar)
         .args(["a", "-md128m", "-m3", "-idq"])
         .arg(&win_arc)
         .arg("pair.bin")

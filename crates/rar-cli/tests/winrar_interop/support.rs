@@ -15,8 +15,8 @@ use std::process::Command;
 /// the file is there but this host cannot execute it.
 fn skip_winrar(reason: &str) -> Option<PathBuf> {
     assert!(
-        std::env::var_os("SA_REQUIRE_WINRAR").is_none(),
-        "WinRAR is required (SA_REQUIRE_WINRAR is set): {reason}"
+        std::env::var("SA_REQUIRE_WINRAR").as_deref() != Ok("1"),
+        "WinRAR is required (SA_REQUIRE_WINRAR=1): {reason}"
     );
     eprintln!("SKIPPED ({reason})");
     None

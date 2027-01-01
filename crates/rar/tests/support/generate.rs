@@ -18,8 +18,9 @@
 //! same request served twice inside one test binary reuses the first result.
 //!
 //! When the cache is absent the helper returns `None` and the test returns
-//! early — except under `SA_REQUIRE_WINRAR=1`, where the missing tool is a hard
-//! failure so CI can prove the interop suite actually ran.
+//! early — except under `SA_REQUIRE_WINRAR=1`, where a missing host release
+//! is a hard failure. The 2.90 and 3.00 packages in `fetch_winrar.py` are
+//! Windows-only. Still use them if explicitly provided on another host.
 //!
 //! "Present" is not the same as "works here", and a tool that cannot do its job
 //! on this host says nothing about the archive under test: the DOS-era 2.90
@@ -184,15 +185,25 @@ fn skip_fail(version: &str, why: &str) {
     eprintln!("SKIP: {version} could not generate the requested archive: {why}");
 }
 
-fn skip(version: &str, why: &str) -> Option<Generated> {
-    if require_mode() {
+/// `fetch_winrar.py --check` cannot require a package it cannot install.
+/// Apply this exception only to absence, never to a failed command.
+pub fn required_on_host(version: &str) -> bool {
+    cfg!(windows) || !matches!(version, "2-90" | "3-00")
+}
+
+/// A missing binary must not count as a rejected command-line switch.
+pub fn recipe_tool(version: &str) -> Option<Tool> {
+    if let Some(found) = tool(version) {
+        return Some(found);
+    }
+    if require_mode() && required_on_host(version) {
         panic!(
-            "SA_REQUIRE_WINRAR=1 but the {version} tool is unusable ({why}); \
+            "SA_REQUIRE_WINRAR=1 but the {version} tool pair is missing; \
              populate {} or unset SA_REQUIRE_WINRAR",
             cache_root().display()
         );
     }
-    eprintln!("SKIP: no {version} in {} ({why})", cache_root().display());
+    eprintln!("SKIP: no {version} tool pair in {}", cache_root().display());
     None
 }
 
@@ -217,7 +228,7 @@ pub fn require_unrar_accepts(version: &str, archive: &Path, what: &str) {
     match unrar_test(version, archive) {
         None => {
             let why = format!("no {version} tool in {}", cache_root().display());
-            if require_mode() {
+            if require_mode() && required_on_host(version) {
                 panic!("SA_REQUIRE_WINRAR=1 but {why}; {what} could not be checked");
             }
             eprintln!("warning: {why}; official UnRAR has not checked {what}");
@@ -522,9 +533,7 @@ fn itanium(len: usize) -> Vec<u8> {
 /// `None` means "this checkout cannot generate that": the tool is missing, or
 /// the payloads do not exist. Callers return early.
 pub fn archive(version: &str, switches: &[&str], members: &[&str]) -> Option<Generated> {
-    let Some(tool) = tool(version) else {
-        return skip(version, "tool directory not present");
-    };
+    let tool = recipe_tool(version)?;
     match generate(&tool, switches, members, None, &[]) {
         Ok(made) => Some(made),
         Err(e) => {
@@ -543,9 +552,7 @@ pub fn archive_then(
     members: &[&str],
     post: &[&[&str]],
 ) -> Option<Generated> {
-    let Some(tool) = tool(version) else {
-        return skip(version, "tool directory not present");
-    };
+    let tool = recipe_tool(version)?;
     match generate(&tool, switches, members, None, post) {
         Ok(made) => Some(made),
         Err(e) => {
@@ -570,9 +577,7 @@ pub fn archive_with(
     members: &[&str],
     extra: &[&str],
 ) -> Option<Generated> {
-    let Some(tool) = tool(version) else {
-        return skip(version, "tool directory not present");
-    };
+    let tool = recipe_tool(version)?;
     match generate(&tool, switches, members, Some(extra), &[]) {
         Ok(made) => Some(made),
         Err(e) => {

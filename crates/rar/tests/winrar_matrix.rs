@@ -55,6 +55,17 @@ fn fetch_script_lists_every_release_a_recipe_pins() {
         generate::TOOL_RAR50,
         generate::TOOL_V20_COMPRESSED,
     ] {
+        if !cfg!(windows) {
+            let release = source
+                .lines()
+                .find(|line| line.trim_start().starts_with(&format!("\"{pinned}\": (")))
+                .expect("release in the fetch table");
+            assert_eq!(
+                generate::required_on_host(pinned),
+                !release.contains(", None)"),
+                "host availability of {pinned}"
+            );
+        }
         assert!(
             fetched.contains(&pinned),
             "a recipe pins {pinned}, but scripts/dev/fetch_winrar.py only downloads {fetched:?} \
@@ -118,14 +129,12 @@ fn every_cached_release_generates_an_archive_we_read() {
 
 #[test]
 fn rar5_switch_only_exists_from_5_00() {
-    if generate::tool("3-00").is_none() {
-        eprintln!("SKIP: no 3-00 tool");
-        return;
+    if generate::recipe_tool("3-00").is_some() {
+        assert!(
+            generate::attempt("3-00", &["-ma5"], &["tiny.txt"]).is_err(),
+            "3-00 accepted -ma5"
+        );
     }
-    assert!(
-        generate::attempt("3-00", &["-ma5"], &["tiny.txt"]).is_err(),
-        "3-00 accepted -ma5"
-    );
     if generate::tool("5-00").is_some() {
         let made = generate::attempt("5-00", &["-ma5"], &["tiny.txt"]).expect("5-00 -ma5");
         let reader = ArchiveReader::open(made.path()).unwrap();
@@ -164,11 +173,10 @@ fn rar4_output_ceiling_is_pinned() {
             assert!(!accepted, "{version} unexpectedly accepts -ma4");
         }
     }
-    let newest = dirs
-        .iter()
-        .filter(|v| v.starts_with("6-"))
-        .max()
-        .expect("no 6.x release in the cache");
+    let Some(newest) = dirs.iter().filter(|v| v.starts_with("6-")).max() else {
+        generate::recipe_tool(generate::TOOL_RAR29);
+        return;
+    };
     assert_eq!(
         newest,
         generate::TOOL_RAR29,
@@ -178,14 +186,15 @@ fn rar4_output_ceiling_is_pinned() {
 
 #[test]
 fn header_encryption_starts_at_3_00() {
-    if generate::tool("2-90").is_none() {
-        eprintln!("SKIP: no 2-90 tool");
+    if generate::recipe_tool("2-90").is_some() {
+        assert!(
+            generate::attempt("2-90", &["-hpsecret"], &["tiny.txt"]).is_err(),
+            "2-90 accepted -hp"
+        );
+    }
+    if generate::recipe_tool("3-00").is_none() {
         return;
     }
-    assert!(
-        generate::attempt("2-90", &["-hpsecret"], &["tiny.txt"]).is_err(),
-        "2-90 accepted -hp"
-    );
     let made = generate::attempt("3-00", &["-hpsecret", "-m3"], &["tiny.txt", "text.txt"])
         .expect("3-00 -hp");
     let mut reader =
@@ -251,54 +260,53 @@ fn every_legacy_archive_version_has_a_recipe() {
     // v20: the newest release that can still declare `unp_ver 20` does it with
     // store only (`-ma4 -m0`), so the compressed stream comes from the 2.x line
     // that could actually encode it.
-    let Some(v20_stored) = generate::archive(generate::TOOL_RAR20, &["-ma4", "-m0"], &["text.txt"])
-    else {
-        return;
-    };
-    let (got, data) = read_back(v20_stored.path(), "text.txt");
-    assert_eq!(got, ArchiveVersion::V20);
-    assert_eq!(data, generate::payload("text.txt"));
+    if let Some(v20_stored) =
+        generate::archive(generate::TOOL_RAR20, &["-ma4", "-m0"], &["text.txt"])
+    {
+        let (got, data) = read_back(v20_stored.path(), "text.txt");
+        assert_eq!(got, ArchiveVersion::V20);
+        assert_eq!(data, generate::payload("text.txt"));
+    }
 
-    let Some(v20) = generate::archive(
+    // A missing 2.90 must not suppress the independent 6.23 and 7.30 rows.
+    if let Some(v20) = generate::archive(
         generate::TOOL_V20_COMPRESSED,
         &["-m3"],
         &["text.txt", "noise.bin"],
-    ) else {
-        return;
-    };
-    let (got, data) = read_back(v20.path(), "text.txt");
-    assert_eq!(got, ArchiveVersion::V20);
-    assert_eq!(data, generate::payload("text.txt"));
+    ) {
+        let (got, data) = read_back(v20.path(), "text.txt");
+        assert_eq!(got, ArchiveVersion::V20);
+        assert_eq!(data, generate::payload("text.txt"));
 
-    // v26: same codec, declared version.
-    let dir = tempfile::tempdir().unwrap();
-    let v26 = dir.path().join("v26.rar");
-    std::fs::write(&v26, generate::patch_unp_ver(&v20.read(), 26)).unwrap();
-    assert_eq!(read_back(&v26, "text.txt").0, ArchiveVersion::V26);
+        // v26: same codec, declared version.
+        let dir = tempfile::tempdir().unwrap();
+        let v26 = dir.path().join("v26.rar");
+        std::fs::write(&v26, generate::patch_unp_ver(&v20.read(), 26)).unwrap();
+        assert_eq!(read_back(&v26, "text.txt").0, ArchiveVersion::V26);
+    }
 
     // v29: the newest release that still writes format 29 — 7.x dropped `-ma4`,
     // so this row is pinned to 6-23 and the coverage test above proves no newer
     // release can silently take over.
-    let Some(v29) = generate::archive(
+    if let Some(v29) = generate::archive(
         generate::TOOL_RAR29,
         &["-ma4", "-m3"],
         &["text.txt", "noise.bin"],
-    ) else {
-        return;
-    };
-    let (got, data) = read_back(v29.path(), "text.txt");
-    assert_eq!(
-        got,
-        ArchiveVersion::V29,
-        "`-ma4` must still write format 29"
-    );
-    assert_eq!(data, generate::payload("text.txt"));
+    ) {
+        let (got, data) = read_back(v29.path(), "text.txt");
+        assert_eq!(
+            got,
+            ArchiveVersion::V29,
+            "`-ma4` must still write format 29"
+        );
+        assert_eq!(data, generate::payload("text.txt"));
 
-    // v36: same codec as v29, declared version.
-    let dir = tempfile::tempdir().unwrap();
-    let v36 = dir.path().join("v36.rar");
-    std::fs::write(&v36, generate::patch_unp_ver(&v29.read(), 36)).unwrap();
-    assert_eq!(read_back(&v36, "text.txt").0, ArchiveVersion::V36);
+        // v36: same codec as v29, declared version.
+        let dir = tempfile::tempdir().unwrap();
+        let v36 = dir.path().join("v36.rar");
+        std::fs::write(&v36, generate::patch_unp_ver(&v29.read(), 36)).unwrap();
+        assert_eq!(read_back(&v36, "text.txt").0, ArchiveVersion::V36);
+    }
 
     // v50: the newest RAR5 writer.
     if let Some(made) = generate::archive(generate::TOOL_RAR50, &["-ma5", "-m3"], &["text.txt"]) {
@@ -310,7 +318,7 @@ fn every_legacy_archive_version_has_a_recipe() {
     // v70: no release writes it at test scale. A release only switches a member
     // to `comp_version 1` once its dictionary passes 4 GiB, and the dictionary
     // request is capped at twice the member size — so a v70 archive from WinRAR
-    // 7.23 needs a >2 GiB input. Our writer forces the flag, which is what the
+    // 7.30 needs a >2 GiB input. Our writer forces the flag, which is what the
     // reader is asked to accept.
     let dir = write_with_our_writer(ArchiveVersion::V70, "a70.txt");
     let (got, data) = read_back(&dir.path().join("out.rar"), "a70.txt");
