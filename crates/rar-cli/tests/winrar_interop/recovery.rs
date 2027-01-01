@@ -188,8 +188,76 @@ fn our_rv_then_winrar_rc_rebuilds_byte_identical() {
     );
 }
 
+/// Partial replacement first deletes the large file. The intermediate archive
+/// is just one tiny part; its size and REV ratio are not the original layout.
+#[test]
+fn winrar_recovers_after_partial_replacement_reexpands_a_set() {
+    let (Some(rar), Some(unrar)) = (rar_bin(), unrar_bin()) else {
+        eprintln!("skipped: WinRAR not found");
+        return;
+    };
+    for (version, extra) in [
+        ("-ma4", "-vn"),
+        ("-ma4", "-idq"),
+        ("-ma5", "-hpabc"),
+        ("-ma7", "-idq"),
+    ] {
+        let dir = temp_dir();
+        let root = dir.path();
+        let write = |args: &[&str]| {
+            let (ok, out) = run(Command::new(env!("CARGO_BIN_EXE_rar"))
+                .current_dir(root)
+                .args(args));
+            assert!(ok, "{version} {args:?}: {out}");
+        };
+        let keep = b"keep".repeat(500);
+        std::fs::write(root.join("keep"), &keep).unwrap();
+        std::fs::write(root.join("big"), vec![2; 68_000]).unwrap();
+        write(&[
+            "a", version, extra, "-m0", "-v32k", "-rv1", "-rr5", "set.rar", "big", "keep",
+        ]);
+        assert_eq!(rar_rs::discover_volumes(root.join("set.rar")).len(), 3);
+        let payload = vec![42; 158_000];
+        std::fs::write(root.join("big"), &payload).unwrap();
+        write(&["a", extra, "-m0", "-df", "-t", "set.rar", "big"]);
+        let volumes = rar_rs::discover_volumes(root.join("set.rar"));
+        assert!((5..=6).contains(&volumes.len()), "{version}: {volumes:?}");
+        assert_eq!(root.join("set.rar").exists(), extra == "-vn");
+        assert!(!root.join("big").exists());
+        let rows = std::fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "rev"))
+            .count();
+        assert_eq!(rows, 2);
+        let last = volumes.last().unwrap();
+        let bytes = std::fs::read(last).unwrap();
+        std::fs::remove_file(last).unwrap();
+        let (ok, out) = run(Command::new(&rar)
+            .args(["rc", "-idq", "-pabc"])
+            .arg(&volumes[0]));
+        assert!(ok, "{version}: {out}");
+        assert!(
+            std::fs::read(last).unwrap() == bytes,
+            "{version} repaired tail differs"
+        );
+        for (name, data) in [("keep", keep), ("big", payload)] {
+            let out = Command::new(&unrar)
+                .args(["p", "-inul", "-pabc"])
+                .arg(&volumes[0])
+                .arg(name)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success() && out.stdout == data,
+                "{version}: {name}"
+            );
+        }
+    }
+}
+
 /// A comment can change both the number and the padding of the volumes
-/// after the first writer has already produced parity. The official tool
+/// after the first writer closes. The official tool
 /// must restore the actual final bytes, including the per-part origin.
 #[test]
 fn winrar_recovers_after_comment_resplits_the_staged_set() {

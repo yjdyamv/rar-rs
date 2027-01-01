@@ -127,6 +127,9 @@ pub(crate) enum RecoveryVolumesChoice {
     /// No recovery volumes.
     #[default]
     None,
+    /// The staging transaction generates parity after the final metadata pass.
+    /// Validate the layout now, but don't generate rows in intermediate writers.
+    Deferred,
     /// Percentage of the data-volume count (`-rv<N>%`).
     Percent(u8),
     /// Exact number of recovery volumes.
@@ -496,12 +499,25 @@ pub(crate) fn validate_combinations(rules: CombinationRules<'_>) -> RarResult<()
     Ok(())
 }
 
+/// The encoding of an incoming CLI member. Kept members and ordinary
+/// editor calls retain their own encoding instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReplacementEncoding {
+    pub level: super::compression::CompressionLevel,
+    pub blake2: bool,
+    pub dict_size_log: Option<u8>,
+    pub dict_size_bytes: Option<u64>,
+    pub force_v70: bool,
+}
+
 /// Canonical internal append policy; `AppendOptions` is a thin builder over it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AppendSettings {
     pub password: Option<Password>,
     pub volume_size: Option<u64>,
     pub dictionary_size: Option<DictionarySize>,
+    pub force_v70: bool,
+    pub rar4_dict_bits: Option<u8>,
     pub save_archive_metadata: bool,
     pub archive_metadata_time: Option<std::time::SystemTime>,
     pub archive_metadata_base: Option<String>,

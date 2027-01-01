@@ -17,7 +17,8 @@ use crate::name_policy::Collected;
 use crate::runtime::CliContext;
 use crate::slots::{self, Replacement};
 use crate::transaction::Target;
-use rar_rs::{ArchiveReader, ArchiveVersion, EditPlan};
+use rar_rs::internal::staging::WriteFormat;
+use rar_rs::{ArchiveReader, ArchiveVersion, EditPlan, RecoveryRecord};
 
 pub(crate) use members::Members;
 use policy::Layout;
@@ -268,9 +269,20 @@ impl Batch<'_> {
         let module = policy.args.sfx_module.as_deref();
         let mut current = vec![staged.to_owned()];
         let mut outcome = slots::EditOutcome::default();
-        let mut version = policy.version;
+        let version = self.original.as_ref().map_or(policy.version, |o| o.version);
+        // Validate against the inspected container before deleting a slot or
+        // choosing between an edit, an append and a complete reconstruction.
+        let recovery = policy.recovery(version)?;
+        let options = policy.writer(
+            staged,
+            self.selection,
+            self.original.as_ref(),
+            self.protection,
+            self.members.estimate(),
+            recovery,
+        )?;
+        let format = WriteFormat::resolve(&options)?;
         let prefix = if let Some(original) = &self.original {
-            version = original.version;
             let prefix = crate::sfx::existing_prefix(staged)?;
             if prefix.is_some() && !original.sizes.is_empty() {
                 return Err("cannot update a multi-volume SFX archive".into());
@@ -283,6 +295,7 @@ impl Batch<'_> {
                     self.selection,
                     policy,
                     self.protection,
+                    &format,
                     !original.sizes.is_empty(),
                 )?;
                 // A repack may change the padding width even when it retains
@@ -311,17 +324,14 @@ impl Batch<'_> {
             current
         } else {
             let mut writer = if rebuild {
-                let options = policy.writer(
-                    staged,
-                    self.selection,
-                    self.original.as_ref(),
-                    self.protection,
-                    self.members.estimate(),
-                )?;
                 ctx.create_with_prefix(staged, options, prefix)?
             } else {
                 let first = current.first().ok_or("missing edited volume")?;
-                ctx.append_writer(first, policy.append(self.selection))
+                let layout = self
+                    .original
+                    .as_ref()
+                    .expect("append retains an existing archive");
+                ctx.append_writer(first, layout.append_options(&format))
                     .map_err(|e| CliError::from(e).context("open staged archive for append"))?
             };
             if rebuild
@@ -357,7 +367,7 @@ impl Batch<'_> {
                 }
             }
         }
-        self.finalize(&mut paths, comment, &outcome, ctx)?;
+        self.finalize(&mut paths, comment, &outcome, &format, recovery, ctx)?;
         Ok(paths)
     }
 
@@ -366,15 +376,22 @@ impl Batch<'_> {
         paths: &mut Vec<PathBuf>,
         comment: Option<Vec<u8>>,
         outcome: &slots::EditOutcome,
+        format: &WriteFormat,
+        recovery: Option<RecoveryRecord>,
         ctx: &mut CliContext,
     ) -> CliResult<()> {
         let password = self.policy.password.as_deref();
         let misc = self.policy.misc;
         let save_origin = misc.saves_archive_metadata();
         let refresh_single = paths.len() == 1 && self.original.is_some();
-        if comment.is_some() || refresh_single || save_origin {
+        let retained = self.original.is_some() && !outcome.erased;
+        if comment.is_some() || refresh_single || save_origin || retained {
             let mut editor = open_editor(&paths[0], password, ctx)?;
-            let mut plan = EditPlan::new();
+            let mut plan = match recovery.filter(|_| retained) {
+                Some(RecoveryRecord::Percent(p)) => EditPlan::new().set_recovery(p),
+                Some(RecoveryRecord::Sectors(n)) => EditPlan::new().set_recovery_sectors(n),
+                None => EditPlan::new(),
+            };
             if let Some(data) = comment {
                 plan = plan.set_comment(data);
             }
@@ -385,16 +402,19 @@ impl Batch<'_> {
                     plan = plan.set_archive_origin(false);
                 }
             }
-            if !plan.is_empty() {
+            if !plan.is_empty() || (retained && editor.is_rar50_plus()) {
                 editor
-                    .apply(plan)
+                    .apply_with(plan, format.metadata_options())
                     .map_err(|e| CliError::from(e).context("archive metadata"))?;
             }
             // The final name is known only after the writer closes and the
             // comment has been emitted: demotion or 9 -> 10 can rename every
             // volume. Restamp through the editor so parity is regenerated.
             if save_origin && editor.is_rar50_plus() && !origin_matches(&mut editor)? {
-                editor.apply(EditPlan::new().set_archive_origin(true))?;
+                editor.apply_with(
+                    EditPlan::new().set_archive_origin(true),
+                    format.metadata_options(),
+                )?;
                 if !origin_matches(&mut editor)? {
                     return Err("archive origin does not match the final volume name".into());
                 }
@@ -407,11 +427,30 @@ impl Batch<'_> {
                 .lock()
                 .map_err(|e| CliError::from(e).context("lock"))?;
         }
-        if self.policy.args.test_after || self.protection.payloads || self.sources.tracking() {
+        // Explicit REV counts and percentages refer to the *final* split,
+        // not the original set or the intermediate append before metadata.
+        let parity = self
+            .policy
+            .args
+            .recovery_volumes
+            .or_else(|| {
+                self.original
+                    .as_ref()?
+                    .inherited_parity(paths.len(), outcome.erased)
+            })
+            .filter(|request| paths.len() > 1 && request.enabled());
+        if self.policy.args.test_after
+            || self.protection.payloads
+            || self.sources.tracking()
+            || parity.is_some()
+        {
             let mut reader = ctx
                 .open(first, password, archive_ops::OpenPurpose::CreateSource)?
                 .reader;
             archive_ops::refuse_damaged(&reader)?;
+            if let Some(request) = parity {
+                policy::apply_parity(request, &reader, paths)?;
+            }
             if self.protection.payloads || self.sources.tracking() {
                 let positions =
                     outcome.positions(reader.entries().len(), self.members.names().count())?;

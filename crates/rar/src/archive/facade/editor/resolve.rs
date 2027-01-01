@@ -65,7 +65,8 @@ impl ArchiveEditor {
         if self.archive.is_rar15_to40() {
             return self.resolve_rar4(plan).map(ResolvedPlan::Legacy);
         }
-        let mut edit = self.resolve_rar5(plan)?;
+        let mut edit = self.resolve_rar5(plan, options)?;
+        edit.archive.quick_open = options.quick_open;
         edit.allow_replacement_password_change = options.allow_replacement_password_change;
         if options.encrypt_replacements && !edit.replacements.is_empty() {
             if self.archive.password.as_deref().is_none_or(str::is_empty) {
@@ -120,7 +121,7 @@ impl ArchiveEditor {
 
     /// Preserve rename order for directory expansion. Repeated versions and
     /// replacements keep their last value, unlike singleton archive changes.
-    fn resolve_rar5(&self, plan: EditPlan) -> RarResult<rar5::ResolvedEdit> {
+    fn resolve_rar5(&self, plan: EditPlan, options: &EditOptions) -> RarResult<rar5::ResolvedEdit> {
         let mut edit = rar5::ResolvedEdit::default();
         let caps = self.archive.family.capabilities();
         for op in plan.ops {
@@ -143,6 +144,7 @@ impl ArchiveEditor {
                         self.resolve_id(id)?,
                         Replacement {
                             encrypt: false,
+                            encoding: options.replacement_encoding.get(&id).copied(),
                             data,
                             mtime,
                             mtime_ns,

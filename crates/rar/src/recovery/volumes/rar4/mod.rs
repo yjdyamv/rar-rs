@@ -736,12 +736,26 @@ mod tests {
         assert!(!tmp.exists(), "the staged temp must be consumed");
     }
 
+    #[test]
+    fn rejects_legacy_parity_that_would_pad_a_missing_nonfinal_part() {
+        for sizes in [[1024, 900, 1100], [1024, 900, 700]] {
+            let dir = tempfile::tempdir().unwrap();
+            let volumes = write_fake_volumes(dir.path(), &sizes);
+            let error = build_recovery_volumes_for_set_chunked(&volumes, 2, 64).unwrap_err();
+            assert!(matches!(error, crate::RarError::InvalidOption(_)));
+            assert_eq!(
+                std::fs::read_dir(dir.path()).unwrap().count(),
+                volumes.len()
+            );
+        }
+    }
+
     /// Trailer-format builds append a valid trailer after the streamed
     /// payload, and the rebuild path ignores those seven non-parity bytes.
     #[test]
     fn streaming_trailer_build_writes_valid_trailer() {
         let dir = tempfile::tempdir().unwrap();
-        let volumes = write_fake_volumes(dir.path(), &[1024, 900, 1100]);
+        let volumes = write_fake_volumes(dir.path(), &[1100, 1100, 1100]);
         // Zero tails select the trailer layout (WinRAR's ENDARC padding).
         for path in &volumes {
             let mut bytes = std::fs::read(path).unwrap();

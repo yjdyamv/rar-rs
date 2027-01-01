@@ -77,6 +77,13 @@ fn build_parity_chunked(
 
     let (parent, layout, format, sizes) = recovery_name_layout(volume_paths)?;
     let shard_len = *sizes.iter().max().unwrap_or(&0);
+    // Legacy REV has no length table. Only the last part can be trimmed
+    // via ENDARC; RAR 7.30 otherwise reports success with a padded file.
+    if sizes[..nd - 1].iter().any(|&len| len != shard_len) {
+        return Err(RarError::invalid_option(
+            "RAR4 recovery volumes require equal-sized data parts except for a shorter final part",
+        ));
+    }
     if shard_len < (TRAILER_LEN + 1) as u64 {
         return Err(RarError::format(
             "volumes are too small for recovery volumes",

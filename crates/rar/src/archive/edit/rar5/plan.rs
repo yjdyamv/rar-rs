@@ -36,11 +36,17 @@ impl RarArchive {
         let ArchiveChanges {
             comment,
             force_rr,
+            quick_open,
             origin,
         } = changes;
         let file_len = reader.metadata()?.len();
         let (had_qo, _, extra) = split_main_extra(&main.parsed.extra_data)?;
-        let capture_qo = had_qo && !self.header_encryption;
+        use crate::options::QuickOpenPolicy;
+        let quick_open = quick_open.unwrap_or(if had_qo && !self.header_encryption {
+            QuickOpenPolicy::Always
+        } else {
+            QuickOpenPolicy::Off
+        });
         let extra = self.rewrite_main_extra(&extra, origin);
 
         let mut ops = Vec::new();
@@ -149,10 +155,16 @@ impl RarArchive {
                         };
                         ops.push(RewriteOp::CopyBlock {
                             rebuild_header,
-                            qo_header: if capture_qo {
-                                Some(header_bytes.clone())
-                            } else {
+                            qo_header: if !quick_open.reserves_locator() {
                                 None
+                            } else if self.header_encryption && !rebuild_header {
+                                // The cache contains plaintext headers inside a sealed
+                                // QO payload, not the source block's IV and ciphertext.
+                                Some(crate::format::rar5::headers::frame_block(
+                                    &meta.raw.header_data,
+                                ))
+                            } else {
+                                Some(header_bytes.clone())
                             },
                             header_bytes,
                             src_data: meta.data_offset,
@@ -198,7 +210,7 @@ impl RarArchive {
             encrypt_header: main.encrypt_header,
             flags: main.parsed.flags,
             extra,
-            quick_open: capture_qo,
+            quick_open,
             rr_percent: rr_percent.filter(|p| *p > 0),
             comment,
         })

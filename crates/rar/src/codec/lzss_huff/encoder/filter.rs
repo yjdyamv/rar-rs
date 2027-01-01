@@ -99,6 +99,17 @@ fn validate_filter_specs(data_len: usize, filters: &[FilterSpec]) -> RarResult<(
     Ok(())
 }
 
+// A reader must retain a whole filter region until it can undo the
+// transform. As with record emission, keep half the ring for lookahead;
+// the wire maximum alone is too large for 128 and 256 KiB dictionaries.
+fn filter_block_limit(dict_size_log: u8) -> u32 {
+    match dict_size_log {
+        0 => 64 * 1024,
+        1 => 128 * 1024,
+        _ => MAX_FILTER_BLOCK_LENGTH,
+    }
+}
+
 /// Split over-long regions into records a RARLAB reader accepts.
 ///
 /// A filter block above [`MAX_FILTER_BLOCK_LENGTH`] is rejected by the reader,
@@ -107,13 +118,14 @@ fn validate_filter_specs(data_len: usize, filters: &[FilterSpec]) -> RarResult<(
 /// byte-exact. Every encode path (sequential, solid-continuation, standalone
 /// MT) calls this one function, so the piece size and the offset arithmetic
 /// cannot drift between them.
-fn split_filter_specs(filters: &[FilterSpec]) -> Vec<FilterSpec> {
+fn split_filter_specs(filters: &[FilterSpec], dict_size_log: u8) -> Vec<FilterSpec> {
+    let limit = filter_block_limit(dict_size_log);
     let mut specs: Vec<FilterSpec> = Vec::new();
     for f in filters {
         let mut start = f.block_start;
         let mut remaining = f.block_length;
         while remaining > 0 {
-            let len = remaining.min(MAX_FILTER_BLOCK_LENGTH);
+            let len = remaining.min(limit);
             specs.push(FilterSpec::new(f.filter_type, f.channels, start, len));
             start = start.saturating_add(len);
             remaining = remaining.saturating_sub(len);
@@ -195,7 +207,7 @@ pub fn encode_with_filters_into(
 
     // Split over-long regions: RARLAB readers reject filter blocks above
     // MAX_FILTER_BLOCK_LENGTH (see `split_filter_specs`).
-    let specs = split_filter_specs(filters);
+    let specs = split_filter_specs(filters, dict_size_log);
     // 1. Forward-transform each region (shared with the MT path).
     let transformed = forward_transform(data, &specs, threads);
 
@@ -333,7 +345,7 @@ pub fn encode_with_filters_continue(
         if data.is_empty() {
             return Ok(encode_empty_block(variant));
         }
-        let specs = split_filter_specs(filters);
+        let specs = split_filter_specs(filters, dict_size_log);
         let transformed = forward_transform(data, &specs, threads);
         encode_chunked_mt_with_progress(
             &transformed,
@@ -420,7 +432,7 @@ pub fn encode_with_filters_mt(
                 threads,
             );
         }
-        let specs = split_filter_specs(filters);
+        let specs = split_filter_specs(filters, dict_size_log);
         let transformed = forward_transform(data, &specs, threads);
         let mut state = EncoderState::default();
         encode_chunked_mt_with_progress(
@@ -493,7 +505,7 @@ pub(crate) fn solid_filter_specs(
     if policy.delta == FilterMode::Auto
         && let Some(channels) = pick_delta_channel(data, method, dict_size_log, variant)?
         && filter_transform_wins(&probes, method, dict_size_log, variant, |bytes, offset| {
-            delta_stream_window(bytes, offset, channels).0
+            delta_stream_window(bytes, offset, channels, dict_size_log).0
         })?
         .is_some()
     {
@@ -708,7 +720,7 @@ fn forward_transform(data: &[u8], specs: &[FilterSpec], threads: usize) -> Vec<u
 /// Piecewise delta transform for one window of a streaming member.
 ///
 /// The member is cut into independent delta regions at
-/// [`MAX_FILTER_BLOCK_LENGTH`] on absolute member coordinates — the same
+/// the smaller of half a window and [`MAX_FILTER_BLOCK_LENGTH`] — the same
 /// split [`encode_with_filters`] applies, where each region's lanes start
 /// fresh — and each region is forward-transformed, reproducing the layout
 /// of a whole-member front-transform exactly. Returns the transformed
@@ -720,12 +732,14 @@ pub(crate) fn delta_stream_window(
     window: &[u8],
     base_offset: u64,
     channels: u8,
+    dict_size_log: u8,
 ) -> (Vec<u8>, Vec<FilterSpec>) {
-    let mut specs = Vec::with_capacity(window.len() / MAX_FILTER_BLOCK_LENGTH as usize + 1);
+    let limit = filter_block_limit(dict_size_log) as usize;
+    let mut specs = Vec::with_capacity(window.len().div_ceil(limit));
     let mut transformed = Vec::with_capacity(window.len());
     let mut off = 0usize;
     while off < window.len() {
-        let take = MAX_FILTER_BLOCK_LENGTH.min((window.len() - off) as u32) as usize;
+        let take = limit.min(window.len() - off);
         let piece = &window[off..off + take];
         let t = {
             let mut buf = piece.to_vec();
@@ -748,8 +762,7 @@ pub(crate) fn delta_stream_window(
 /// Piecewise x86 (E8/E8E9) transform for one window of a streaming member.
 ///
 /// The window's portion of each auto-detected region is itself split at
-/// [`MAX_FILTER_BLOCK_LENGTH`] boundaries (RARLAB readers reject longer
-/// filter records), reproducing the layout `encode_with_filters` applies —
+/// the same dictionary-dependent boundaries as `encode_with_filters` —
 /// each piece is an independent record whose E8/E8E9 inverse reads its own
 /// file-relative sign, so splitting is byte-exact. The `file_offset` passed
 /// to the encoder is each piece's absolute member offset, matching the
@@ -760,7 +773,9 @@ pub(crate) fn x86_stream_window(
     base_offset: u64,
     filter_type: u8,
     regions: &[std::ops::Range<usize>],
+    dict_size_log: u8,
 ) -> (Vec<u8>, Vec<FilterSpec>) {
+    let limit = u64::from(filter_block_limit(dict_size_log));
     let mut specs = Vec::new();
     let mut transformed = window.to_vec();
     for region in regions {
@@ -775,7 +790,7 @@ pub(crate) fn x86_stream_window(
         let clip_end = region_end.min(win_end);
         let mut piece_start = clip_start;
         while piece_start < clip_end {
-            let piece_end = (piece_start + MAX_FILTER_BLOCK_LENGTH as u64).min(clip_end);
+            let piece_end = (piece_start + limit).min(clip_end);
             let local_start = (piece_start - win_start) as usize;
             let local_end = (piece_end - win_start) as usize;
             let t = apply_filter_encode(
@@ -870,13 +885,19 @@ pub fn forced_combined_stream_window(
         let delta_len = trial(FilterSpec::new(FILTER_DELTA, delta_channels, 0, length));
         let x86_len = trial(FilterSpec::new(x86_type, 0, 0, length));
         if delta_len <= x86_len {
-            let (bytes, mut block_specs) = delta_stream_window(chunk, absolute, delta_channels);
+            let (bytes, mut block_specs) =
+                delta_stream_window(chunk, absolute, delta_channels, dict_size_log);
             transformed.extend_from_slice(&bytes);
             specs.append(&mut block_specs);
         } else {
             let region = 0..chunk.len();
-            let (bytes, mut block_specs) =
-                x86_stream_window(chunk, absolute, x86_type, std::slice::from_ref(&region));
+            let (bytes, mut block_specs) = x86_stream_window(
+                chunk,
+                absolute,
+                x86_type,
+                std::slice::from_ref(&region),
+                dict_size_log,
+            );
             transformed.extend_from_slice(&bytes);
             specs.append(&mut block_specs);
         }
@@ -1851,6 +1872,33 @@ mod tests {
 
     fn sample(len: usize) -> Vec<u8> {
         (0..len as u32).map(|i| ((i / 64) % 251) as u8).collect()
+    }
+
+    #[test]
+    fn streamed_and_buffered_filter_records_fit_the_decoder_window() {
+        let data = b"\xe8\x0a\0\0\0small window".repeat(20_000);
+        let region = 0..data.len();
+        for (log, limit) in [(0, 65536), (1, 131072), (2, MAX_FILTER_BLOCK_LENGTH)] {
+            for (kind, channels) in [(FILTER_DELTA, 2), (FILTER_E8E9, 0)] {
+                let full = FilterSpec::new(kind, channels, 0, data.len() as u32);
+                let buffered = split_filter_specs(&[full], log);
+                let (bytes, streamed) = if kind == FILTER_DELTA {
+                    delta_stream_window(&data, 0, channels, log)
+                } else {
+                    x86_stream_window(&data, 0, kind, std::slice::from_ref(&region), log)
+                };
+                assert_eq!(buffered[0].block_length, limit);
+                assert!(buffered.iter().all(|s| s.block_length <= limit));
+                assert_eq!(streamed.len(), buffered.len());
+                for (a, b) in streamed.iter().zip(&buffered) {
+                    assert_eq!(
+                        (a.block_start, a.block_length),
+                        (b.block_start, b.block_length)
+                    );
+                }
+                assert_eq!(bytes, forward_transform(&data, &buffered, 1));
+            }
+        }
     }
 
     /// `-mcd+ -mce+` must produce one non-overlapping record per 64 KiB block

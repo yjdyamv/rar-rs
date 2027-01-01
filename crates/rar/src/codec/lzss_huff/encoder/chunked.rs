@@ -283,7 +283,13 @@ fn encode_chunked_raw_inner(
     // `find_matches_optimal` indexes each chunk itself as it goes. Without the
     // feature nothing ever sets those fields, so there is nothing to fold.
     fold_pending(state, long_range);
-    let chunk_size = chunk_size.max(1);
+    // A filter record is relative to the chunk's start modulo the window.
+    // Bound serial streaming just like the parallel slices and buffered path.
+    let chunk_size = if records.is_empty() {
+        chunk_size.max(1)
+    } else {
+        chunk_size.max(1).min(dict_size / 2)
+    };
 
     let mut output = Vec::new();
     let mut chunk_start = 0usize;

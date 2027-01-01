@@ -216,6 +216,9 @@ pub fn normalize_switch(arg: &str) -> String {
         if rest.is_empty() {
             return "--recovery-percent=3".into();
         }
+        if rest == "-" {
+            return "--recovery-percent=0".into();
+        }
         return format!("--recovery-sectors={rest}");
     }
 
@@ -327,6 +330,7 @@ mod tests {
             ("-rr%", "--recovery-percent=3"),
             ("-rr10%", "--recovery-percent=10"),
             ("-rr10", "--recovery-sectors=10"),
+            ("-rr-", "--recovery-percent=0"),
             ("-ol-", "--skip-links"),
             ("-ola", "--unsafe-links"),
             ("-ol", "--links"),

@@ -53,7 +53,9 @@ fn solid_repack_version(archive: &RarArchive) -> RarResult<crate::version::Archi
             }
         }
     }
-    Ok(target.unwrap_or(LegacyCodec::Rar29).writable_version())
+    Ok(target
+        .unwrap_or_else(|| archive.legacy_write_codec())
+        .writable_version())
 }
 
 /// A validated deletion mask and expanded renames, or a deferred append.
@@ -179,6 +181,24 @@ fn write_members(
 ) -> RarResult<()> {
     use crate::format::rar4::write::add::add_rar4_data;
     let password = writer.password.clone();
+    // A later RR rewrite must not undo a dictionary cap already applied
+    // to an appended member. Preserve each independent window, or choose
+    // one common cap before the first compressed file of a solid run.
+    let requested = if additions.is_empty() {
+        None
+    } else {
+        archive.write_ctx().solid.rar4_dict_bits_cap
+    };
+    let solid = writer.write_ctx().solid.mode;
+    let chain_cap = solid
+        .then(|| {
+            kept.iter()
+                .filter(|m| m.level != 0)
+                .map(|m| archive.entries[m.index].header.comp_dict_size)
+                .chain(requested)
+                .min()
+        })
+        .flatten();
     for member in kept {
         archive.check_cancel()?;
         let index = member.index;
@@ -193,6 +213,11 @@ fn write_members(
             read_entry_at(archive, index, &crate::options::DecodeSpec::default())?
         };
         let header = &archive.entries[index].header;
+        writer.write_ctx_mut().solid.rar4_dict_bits_cap = if solid {
+            chain_cap
+        } else {
+            Some(header.comp_dict_size)
+        };
         add_rar4_data(
             writer,
             member.name,
@@ -207,6 +232,7 @@ fn write_members(
         )?;
     }
     writer.password = password;
+    writer.write_ctx_mut().solid.rar4_dict_bits_cap = chain_cap.or(requested);
     for entry in additions {
         archive.check_cancel()?;
         add_rar4_data(
@@ -347,7 +373,9 @@ fn set_repack_version(archive: &RarArchive) -> RarResult<crate::version::Archive
             target = Some(codec);
         }
     }
-    Ok(target.unwrap_or(LegacyCodec::Rar29).writable_version())
+    Ok(target
+        .unwrap_or_else(|| archive.legacy_write_codec())
+        .writable_version())
 }
 
 /// Delete members from a multi-volume RAR4 set (and optionally rename the
@@ -385,14 +413,18 @@ pub(crate) fn repack_multivolume_archive(
     // unless a size was requested (WinRAR `-v` on an existing archive, which
     // deliberately changes the set's shape then).
     let volume_size = match volume_size_override {
-        Some(requested) => requested,
-        None => archive
-            .volume_paths
-            .iter()
-            .filter_map(|path| fs::metadata(path).ok())
-            .map(|metadata| metadata.len())
-            .max()
-            .ok_or_else(|| RarError::format("repacking: cannot stat the set's volumes"))?,
+        Some(requested) => Some(requested),
+        // A complete one-part set has no full part from which to infer a
+        // limit. Its short tail may not even fit the next member header.
+        // Emit a standalone archive unless the caller retained the ceiling.
+        None if archive.volume_paths.len() == 1 => None,
+        None => Some(
+            archive
+                .volume_paths
+                .iter()
+                .map(|path| fs::metadata(path).map(|m| m.len()))
+                .try_fold(0, |size, next| next.map(|n| size.max(n)))?,
+        ),
     };
 
     // Recovery shape: an explicit request wins, otherwise each volume keeps a
@@ -430,8 +462,8 @@ pub(crate) fn repack_multivolume_archive(
                     },
                     password: password.clone(),
                     encrypt_headers: hp,
-                    volume_size: Some(volume_size),
-                    old_numbering,
+                    volume_size,
+                    old_numbering: old_numbering && volume_size.is_some(),
                     // Keep the set's `.partNN.rar` shape even if the edit
                     // shrinks it to one volume: this is an edit of an existing
                     // set, not a fresh `-v` create (matching the RAR5 edit

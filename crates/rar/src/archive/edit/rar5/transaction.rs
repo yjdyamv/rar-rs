@@ -16,13 +16,17 @@ pub(super) enum EditAction {
         members: MemberEdits,
         comment: Option<Vec<u8>>,
         recovery: Option<u8>,
+        quick_open: crate::options::QuickOpenPolicy,
         origin: Option<OriginChange>,
     },
 }
 
 impl ArchiveChanges {
     fn is_empty(&self) -> bool {
-        self.comment.is_none() && self.force_rr.is_none() && self.origin.is_none()
+        self.comment.is_none()
+            && self.force_rr.is_none()
+            && self.quick_open.is_none()
+            && self.origin.is_none()
     }
 }
 
@@ -103,6 +107,7 @@ impl RarArchive {
                 members,
                 comment,
                 recovery,
+                quick_open: changes.quick_open.unwrap_or_default(),
                 origin: changes.origin,
             }
         } else {

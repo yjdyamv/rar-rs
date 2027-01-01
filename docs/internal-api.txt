@@ -18,6 +18,7 @@ internal::staging::FileProof
 internal::staging::PreparedVolumeSet
 internal::staging::StagedCopy
 internal::staging::StagedVolumeSet
+internal::staging::WriteFormat
 internal::staging::create_prefixed
 internal::staging::edited_data_paths
 internal::staging::first_part
@@ -25,7 +26,6 @@ internal::staging::handle_identity
 internal::staging::is_private_stage
 internal::staging::payload_digest
 internal::staging::protected_volumes
-internal::staging::replacement_options
 internal::staging::restore_legacy_order
 internal::staging::track_extraction
 internal::staging::verify_extraction

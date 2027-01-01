@@ -26,6 +26,27 @@ impl RarArchive {
         prefix: Option<(std::fs::File, u64)>,
     ) -> RarResult<Self> {
         let path = path.to_path_buf();
+        // Legacy parity has no length table. It needs a readable ENDARC,
+        // and extending only the SFX volume would make official repair pad
+        // middle parts to its length. This applies to deferred parity too.
+        if opts.compression.is_rar15_to40()
+            && opts.recovery_volumes.is_some()
+            && let Some((_, len)) = &prefix
+        {
+            if opts.encrypt_headers || opts.compression.to_unp_ver().is_none_or(|v| v < 29) {
+                return Err(RarError::invalid_option(
+                    "legacy SFX recovery volumes require RAR4 with plaintext headers; use -p instead of -hp or select RAR5",
+                ));
+            }
+            if opts
+                .volume_size
+                .is_some_and(|limit| len.saturating_add(512) > limit)
+            {
+                return Err(RarError::invalid_option(
+                    "RAR4 recovery volumes require enough first-volume space for the SFX module and headers",
+                ));
+            }
+        }
         let mut archive = Self::new_with_options(path.clone(), opts)?;
         if let Err(error) = archive.open_write(prefix) {
             archive.abort();

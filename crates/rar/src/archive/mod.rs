@@ -31,6 +31,7 @@ pub(crate) use crate::fs::volume::{
 pub use crate::model::{Redirect, RedirectType};
 pub use edit::outcome::{EditCommitState, EditFailure};
 pub use edit::volume_comment::{set_volume_comment, set_volume_comment_with_password};
+pub use facade::writer::WriteFormat;
 pub use facade::{
     AppendOptions, ArchiveEditor, ArchiveHealth, ArchiveInfo, ArchiveOrigin, ArchiveReader,
     ArchiveWriter, CompressionLevel, EditOp, EditOptions, EditPlan, EditReport, Entries, Entry,

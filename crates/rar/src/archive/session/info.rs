@@ -47,6 +47,18 @@ impl RarArchive {
         ArchiveVersion::from_unp_ver(newest).unwrap_or(ArchiveVersion::V20)
     }
 
+    /// STORE in an ENDARC container can declare v20. Select the writable
+    /// codec from the container, including on a repack with no compressed files.
+    pub(crate) fn legacy_write_codec(&self) -> crate::version::LegacyCodec {
+        use crate::version::{ArchiveVersion, LegacyCodec};
+        debug_assert!(self.is_rar15_to40());
+        match self.container_version() {
+            ArchiveVersion::V15 => LegacyCodec::Rar15,
+            ArchiveVersion::V20 | ArchiveVersion::V26 => LegacyCodec::Rar20,
+            _ => LegacyCodec::Rar29,
+        }
+    }
+
     /// Whether any catalogued member came from a header whose checksum failed.
     pub(crate) fn any_member_damaged(&self) -> bool {
         self.entries.iter().any(EntryMetadata::damaged)

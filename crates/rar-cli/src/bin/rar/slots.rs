@@ -212,6 +212,7 @@ pub(crate) fn apply(
     selection: &crate::write::Selection,
     policy: &crate::write::Policy<'_>,
     protection: crate::write::Protection,
+    format: &rar_rs::internal::staging::WriteFormat,
     split: bool,
 ) -> CliResult<EditOutcome> {
     let files = &members.files;
@@ -309,7 +310,13 @@ pub(crate) fn apply(
         plan = plan.delete(id);
     }
     if !plan.is_empty() {
-        let opts = rar_rs::internal::staging::replacement_options(protection.payloads);
+        let levels = in_place
+            .into_iter()
+            .map(|(id, i)| {
+                rar_rs::CompressionLevel::try_from(files[i].level).map(|level| (id, level))
+            })
+            .collect::<rar_rs::RarResult<Vec<_>>>()?;
+        let opts = format.replacement_options(protection.payloads, levels);
         let report = editor.apply_with(plan, opts)?;
         outcome.erased = report.deleted() != 0 && editor.entries().len() == 0;
     }

@@ -473,7 +473,7 @@ impl WriterOptions {
         self
     }
 
-    fn validated_policy(&self) -> RarResult<CreateOptions> {
+    pub(crate) fn validated_policy(&self) -> RarResult<CreateOptions> {
         if let Some(message) = self.deferred_error {
             return Err(RarError::invalid_option(message));
         }

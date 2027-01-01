@@ -1,5 +1,5 @@
-//! The external reader must need the password for the actual output slots,
-//! not just for a different member in the same archive.
+//! The external reader checks the actual output slots, service records and
+//! payloads. A successful local verification alone is not sufficient.
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -14,6 +14,83 @@ fn write(dir: &Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(out.status.success(), "{args:?}: {out:?}");
+}
+
+#[test]
+fn unrar_sees_the_requested_format_after_replacement_and_append() {
+    let Some(unrar) = unrar_bin() else { return };
+    for (format, password) in [("-ma5", "-hpabc"), ("-ma7", "-pabc")] {
+        let tmp = temp_dir();
+        let dir = tmp.path();
+        fs::write(dir.join("keep"), b"unchanged".repeat(2000)).unwrap();
+        fs::write(dir.join("old"), b"old contents".repeat(2000)).unwrap();
+        set_mtime(&dir.join("old"), Duration::from_secs(1_600_000_000));
+        write(
+            dir,
+            &["a", format, password, "-qo-", "set.rar", "old", "keep"],
+        );
+        let changed = b"compressible data".repeat(20_000);
+        fs::write(dir.join("old"), &changed).unwrap();
+        write(
+            dir,
+            &[
+                "u", "-m0", password, "-qo+", "-rr5", "-htb", "set.rar", "old",
+            ],
+        );
+        let run = |args: &[&str]| {
+            let result = Command::new(&unrar)
+                .current_dir(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{format} {args:?}: {:?}",
+                result.stderr
+            );
+            result.stdout
+        };
+        let listing = || String::from_utf8_lossy(&run(&["vt", "-pabc", "set.rar"])).into_owned();
+        let vt = listing();
+        assert!(vt.contains("Name: QO") && vt.contains("Name: RR"), "{vt}");
+        // Both service blocks are STORE; their methods say nothing about old.
+        let slot = vt
+            .split("Name: ")
+            .find(|block| block.lines().next() == Some("old"))
+            .expect("old slot");
+        assert!(slot.contains("BLAKE2:") && slot.contains("-m0 "), "{vt}");
+        run(&["t", "-pabc", "set.rar"]);
+        assert!(run(&["p", "-inul", "-pabc", "set.rar", "old"]) == changed);
+        fs::write(dir.join("new"), b"appended").unwrap();
+        write(dir, &["a", password, "-qo-", "-rr-", "set.rar", "new"]);
+        let vt = listing();
+        assert!(!vt.contains("Name: QO") && !vt.contains("Name: RR"), "{vt}");
+        run(&["t", "-pabc", "set.rar"]);
+    }
+}
+
+#[test]
+fn unrar_decodes_filtered_members_larger_than_small_windows() {
+    let Some(unrar) = unrar_bin() else { return };
+    // A local round trip also succeeded when the filter record was too
+    // large for UnRAR's window. Check bytes, not just the archive listing.
+    let data = b"\xe8\x0a\0\0\0hello latest payload\n".repeat(45_000);
+    for (md, level, filter, threads) in [
+        ("-md128k", "-m1", "-mce+", "-mt1"),
+        ("-md256k", "-m2", "-mcd+", "-mt4"),
+    ] {
+        let tmp = temp_dir();
+        let dir = tmp.path();
+        fs::write(dir.join("data"), &data).unwrap();
+        write(dir, &["a", md, level, filter, threads, "set.rar", "data"]);
+        let out = Command::new(&unrar)
+            .current_dir(dir)
+            .args(["p", "-inul", "set.rar", "data"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{md} {filter}: {:?}", out.status);
+        assert!(out.stdout == data, "{md} {filter}: output mismatch");
+    }
 }
 
 #[test]

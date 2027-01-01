@@ -39,22 +39,39 @@ impl PreparedVolumeSet {
         let parent = parent_dir(dest);
         let base = volume_base_of(dest);
         let _guard = recover_and_lock(&parent, &base)?;
-        let paths = crate::discover_volumes(dest);
-        let candidate = if dest.try_exists().map_err(RarError::from)? {
-            dest.to_owned()
-        } else if paths.len() > 1 {
-            paths[0].clone()
-        } else {
-            return Ok((
+        let exists = dest.try_exists().map_err(RarError::from)?;
+        let vacant = || -> Result<_, E> {
+            Ok((
                 Self {
                     first: dest.to_owned(),
-                    base,
+                    base: base.clone(),
                     inputs: VolumeInputs::vacant(dest)?,
                 },
                 None,
-            ));
+            ))
         };
-        let reader = open(&candidate)?;
+        let reader = if exists {
+            open(dest)?
+        } else {
+            let paths = crate::discover_volumes(dest);
+            let first = &paths[0];
+            if first.file_name() == dest.file_name() || dest.is_symlink() {
+                // A directory scan may resolve a dangling `set.rar` as
+                // `./set.rar`. That isn't a discovered numbered volume.
+                return vacant();
+            }
+            // A rewrite may leave a complete set with only part 1. It is
+            // still the base's target. A standalone file merely named like
+            // a first part is not, even if a second neighbour also exists.
+            let reader = open(first)?;
+            if !reader.is_volume_set() {
+                return vacant();
+            }
+            if reader.archive.read_ctx().confirmed_volumes == 0 {
+                return Err(RarError::invalid_state("unconfirmed first volume").into());
+            }
+            reader
+        };
         let inputs = VolumeInputs::capture(&reader.archive)?;
         let first = inputs.paths()[0].clone();
         if parent_dir(&first) != parent || volume_base_of(&first) != base {
@@ -83,6 +100,18 @@ impl PreparedVolumeSet {
     /// Stage under the original leaf names. In particular, metadata writers
     /// never see a temporary filename, even for a single-file archive.
     pub fn stage(self) -> RarResult<StagedVolumeSet> {
+        let count = self.inputs().len();
+        self.stage_prefix(count)
+    }
+
+    /// Keep authority over the original parity rows, but don't copy them into
+    /// a multi-step rewrite. The caller regenerates parity on the final split.
+    pub fn stage_data(self) -> RarResult<StagedVolumeSet> {
+        let count = self.inputs().len() - self.recovery_count();
+        self.stage_prefix(count)
+    }
+
+    fn stage_prefix(self, count: usize) -> RarResult<StagedVolumeSet> {
         let parent = parent_dir(&self.first);
         let leaf = self
             .first
@@ -96,7 +125,7 @@ impl PreparedVolumeSet {
             base: self.base,
             inputs: self.inputs,
         };
-        for path in staged.inputs.paths() {
+        for path in &staged.inputs.paths()[..count] {
             let name = path
                 .file_name()
                 .ok_or_else(|| RarError::format("missing volume name"))?;

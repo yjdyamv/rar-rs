@@ -734,15 +734,33 @@ pub(crate) struct CreateArgs {
 #[derive(Clone, Copy)]
 pub(crate) enum RecoveryVolumes {
     Count(u32),
-    Percent(u8),
+    Percent(u16),
 }
 
-fn parse_recovery_volumes(s: &str) -> Result<RecoveryVolumes, String> {
+impl RecoveryVolumes {
+    pub fn enabled(self) -> bool {
+        !matches!(self, Self::Count(0) | Self::Percent(0))
+    }
+
+    /// RAR 7.30 rounds up and caps both forms at ten rows per data part.
+    pub fn rows(self, data: usize) -> usize {
+        let requested = match self {
+            Self::Count(n) => n as u64,
+            Self::Percent(percent) => (data as u64 * u64::from(percent)).div_ceil(100),
+        };
+        requested.min(10 * data as u64) as usize
+    }
+}
+
+pub(crate) fn parse_recovery_volumes(s: &str) -> Result<RecoveryVolumes, String> {
+    if s == "-" {
+        return Ok(RecoveryVolumes::Count(0));
+    }
     if let Some(pct) = s.strip_suffix('%') {
         let v = pct
-            .parse::<u8>()
+            .parse::<u32>()
             .map_err(|_| format!("invalid recovery percent: {s}"))?;
-        return Ok(RecoveryVolumes::Percent(v));
+        return Ok(RecoveryVolumes::Percent(v.min(1000) as u16));
     }
     let count = s
         .parse::<u32>()

@@ -243,8 +243,18 @@ checks inspect the stored flags; use `-t` for a full integrity test.
 | `-v`         | Bare `-v` takes no value. On a create/update it is WinRAR's volume-size autodetection: a fixed disk yields a single archive, which is what we write (a removable target is not probed). On `l`/`v`/`lb`/`lt` and their variants it lists every volume of the set starting from the named one, each volume scanned on its own exactly like WinRAR                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `-vn`        | RAR4 volume sets (`-ma4`) use the old `.rar`/`.rNN` names (and no `MHD_NEWNUMBERING`) instead of the default `.partNN.rar`; ignored by other formats (WinRAR's `-vn`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `-rr[N]`     | Inline recovery record; a bare `N` is the legacy RAR4 parity-sector count — clamped to the prefix's sector count, `-rr0` disables it — `N%` a percentage (rounded up to whole sectors), and bare `-rr` WinRAR's 3% default                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `-rv<N\|N%>` | Recovery volumes; a bare `-rv` asks for WinRAR's 10% default. At creation the count is capped at the data-volume count (the standalone `rv` command at 10×). RAR4 sets (`-ma4`) use the trailer `.rev` layout (`base.partNN.rev`; `-vn` → `baseN.rev`), since our volumes end in the 20-byte `ENDARC`'s zero tail; the legacy full-parity format (`base<data>_<rec>_<idx>.rev`) is still **read** for older sets; silently skipped when the archive ends up single-volume                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `-rv<N\|N%>` | Recovery volumes; a bare `-rv` asks for WinRAR's 10% default. The write commands and standalone `rv` cap the count at 10× the data-volume count, subject to format limits. Percentages round up. On a write, `-rv0`, `-rv0%` and `-rv-` remove existing recovery volumes. RAR4 sets (`-ma4`) use the trailer `.rev` layout (`base.partNN.rev`; `-vn` → `baseN.rev`), since our volumes end in the 20-byte `ENDARC`'s zero tail; the legacy full-parity format (`base<data>_<rec>_<idx>.rev`) is still **read** for older sets; silently skipped when the archive ends up single-volume                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `-qo[-\|+]`  | Quick-open record. Bare `-qo` spells out WinRAR's default _automatic_ rule: a record is written for a volume whose member data run exceeds 4096 bytes (measured: no record at 4096, one at 4097), which is also what we do by default. `-qo+` forces a record everywhere and `-qo-` disables it (no record, and the main header drops its locator entirely). A volume that earns nothing still reserves the locator with zeroed offsets, exactly like WinRAR. With `-v` **every volume** decides for itself (each record caches that volume's copies of the headers, before the inline `-rr` record), matching WinRAR's layout. Listing commands (`l`/`v`/`lt`/`lb`, and UnRAR's) read it when present and fall back to a full scan otherwise, like WinRAR. The record combines with `-hp`: its header and data area are sealed with the archive key (so nothing of the member list leaks), and both our reader and official 7.30 read it back |
+
+#### Format options on existing archives
+
+`a`, `m`, `mf`, `u` and `f` validate options against the existing container,
+even when the last old member will be replaced. `-m`, `-md` and `-htb` apply
+to the incoming members, not their retained solid neighbours. `-qo+` and
+`-qo-` apply to the final catalog on each RAR5/7 volume; bare `-qo` selects
+automatic mode. With encrypted headers, request `-qo` or `-qo+` explicitly.
+Without an explicit `-rr` the existing recovery strength is retained;
+`-rr0` and `-rr-` remove it.
 
 #### Recovery record details (`rr`)
 
@@ -289,13 +299,14 @@ checks inspect the stored flags; use `-t` for a full integrity test.
   archive (`u` replacing the last member, `a` replacing the only one) carries
   the record over; with legacy RAR4 sets the splitter's per-volume parity
   reserve makes an exact size replay roll an extra volume out, so that path
-  replays the first volume's size for every part instead. A rebuild that erases
-  the staged archive also replays the set's `.rev` recovery volumes: the count
-  of existing `{base}.partNN.rev` files is carried into the new writer, so a set
-  that could replace a lost volume keeps that ability. The old percent cannot be
-  recovered from the files, only the count; deleting the `.rev` files before the
-  rebuild opts the set out (WinRAR refuses to modify volume sets at all, so
-  there is no official behaviour to match)
+  replays the first volume's size for every part instead. Recovery volumes are
+  generated only after the final split and all metadata changes. Without an
+  explicit `-rv`, a full rebuild keeps the original number of recovery rows;
+  an append retaining old members scales the original ratio up to a whole row.
+  A final single part needs no recovery volumes. Legacy `-rv` writes require
+  RAR4 with unencrypted headers, equal nonfinal part lengths and a final part
+  no longer than those parts. Otherwise an official repair can report success
+  with extra padding in a restored part. Use RAR5/7 for unequal part sizes.
 
 #### Paths, time & misc
 

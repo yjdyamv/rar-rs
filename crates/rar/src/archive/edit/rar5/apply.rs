@@ -54,11 +54,12 @@ impl RarArchive {
                 members,
                 comment,
                 recovery,
+                quick_open,
                 origin,
             } => {
                 // Volume rollover uses the shared writer's header builder.
                 // Give it a transaction-owned writer, never the editor's policy.
-                let writer = WriteState {
+                let mut writer = WriteState {
                     meta: MetadataSettings {
                         save_archive_metadata: matches!(origin, Some(OriginChange::Save(_))),
                         archive_metadata_time: match origin {
@@ -69,6 +70,8 @@ impl RarArchive {
                     },
                     ..Default::default()
                 };
+                writer.locator.quick_open = quick_open.reserves_locator();
+                writer.locator.quick_open_auto = quick_open.is_automatic();
                 self.with_edit_context(writer, |archive| {
                     archive.recovery_percent = recovery;
                     archive.rewrite_multivolume(&members, comment.as_deref())

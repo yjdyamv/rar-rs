@@ -159,17 +159,9 @@ pub(crate) fn cmd_recovery_volumes(args: &RecoveryVolumesArgs) -> CliResult<()> 
         }
         return Ok(());
     }
-    let spec = args.count_spec.trim();
-    let rec_count = if let Some(pct) = spec.strip_suffix('%') {
-        let pct: u64 = pct
-            .parse()
-            .map_err(|_| error::CliError::from(format!("invalid recovery percent: {spec}")))?;
-        rar_rs::plan_recovery_volume_count(nd, pct)
-            .map_err(|e| error::CliError::from(e).context("rv"))?
-    } else {
-        spec.parse::<usize>()
-            .map_err(|_| error::CliError::from(format!("invalid recovery volume count: {spec}")))?
-    };
+    let rec_count = crate::args::parse_recovery_volumes(args.count_spec.trim())
+        .map_err(error::CliError::from)?
+        .rows(nd);
 
     let written = rar_rs::wire::build_recovery_volumes_for_set(&volumes, rec_count)
         .map_err(|e| error::CliError::from(e).context("rv"))?;

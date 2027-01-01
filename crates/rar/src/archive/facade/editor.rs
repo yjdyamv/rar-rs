@@ -32,6 +32,9 @@ pub struct EditOptions {
     allow_replacement_password_change: bool,
     // CLI write intent is distinct from supplying a read credential.
     pub(crate) encrypt_replacements: bool,
+    pub(crate) replacement_encoding:
+        std::collections::HashMap<EntryId, crate::options::ReplacementEncoding>,
+    pub(crate) quick_open: Option<crate::options::QuickOpenPolicy>,
 }
 
 impl EditOptions {
@@ -96,6 +99,8 @@ impl std::fmt::Debug for EditOptions {
                 "allow_replacement_password_change",
                 &self.allow_replacement_password_change,
             )
+            .field("replacement_encoding", &self.replacement_encoding)
+            .field("quick_open", &self.quick_open)
             .field("encrypt_replacements", &self.encrypt_replacements)
             .field("cancel", &self.cancel.is_some())
             .field("progress", &self.progress.is_installed())
@@ -116,6 +121,8 @@ impl PartialEq for EditOptions {
         self.archive_origin == other.archive_origin
             && self.allow_replacement_password_change == other.allow_replacement_password_change
             && self.encrypt_replacements == other.encrypt_replacements
+            && self.replacement_encoding == other.replacement_encoding
+            && self.quick_open == other.quick_open
     }
 }
 

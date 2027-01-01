@@ -88,29 +88,11 @@ impl RarArchive {
             // An oversized stub still needs room for a first fragment and
             // its envelope. Extend only that volume; subsequent parts keep
             // the requested schedule (as with official self-extracting sets).
-            // Legacy REV does not record individual part sizes. Extending
-            // only the first volume would cause official repair to pad the
-            // middle volumes to the length of the SFX.
-            let legacy_parity = self.is_rar15_to40()
-                && (self.recovery_volumes_count.is_some()
-                    || self.recovery_volumes_percent.is_some());
-            // A legacy REV has no length table. Without a readable ENDARC
-            // even an intact parity row can only reconstruct a padded tail.
-            if legacy_parity && (self.header_encryption || self.write_ctx().solid.rar4_unp_ver < 29)
-            {
-                return Err(RarError::invalid_option(
-                    "legacy SFX recovery volumes require RAR4 with plaintext headers; use -p instead of -hp or select RAR5",
-                ));
-            }
+            // Legacy parity restrictions were checked before opening the output.
             let output = &mut self.write_ctx_mut().output;
             if let Some(limit) = output.volume_size
                 && len.saturating_add(512) > limit
             {
-                if legacy_parity {
-                    return Err(RarError::invalid_option(
-                        "RAR4 recovery volumes require enough first-volume space for the SFX module and headers",
-                    ));
-                }
                 if output.volume_sizes.len() < 2 {
                     output.volume_sizes.resize(2, limit);
                 }
@@ -621,7 +603,7 @@ pub(crate) fn validate_append_settings(
         save_owner: settings.save_owner,
         save_streams: settings.save_streams,
         has_dictionary: settings.dictionary_size.is_some(),
-        rar4_dict_bits: None,
+        rar4_dict_bits: settings.rar4_dict_bits,
         encrypt_headers: false,
     }
     .validate(family.capabilities())
@@ -659,7 +641,7 @@ impl WriteOptionFlags {
         if self.recovery.sectors().is_some_and(|count| count > 0) {
             caps.recovery_sectors.require_option()?;
         }
-        if self.recovery_volumes.percent().is_some() || self.recovery_volumes.count().is_some() {
+        if self.recovery_volumes.is_some() {
             caps.recovery_volumes.require_option()?;
         }
         if self.save_owner || self.save_streams {

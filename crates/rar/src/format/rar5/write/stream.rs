@@ -965,7 +965,7 @@ pub(super) fn add_file_streaming(
         let variant = crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some());
         let probed =
             probe_filter_candidate(path, file_size, method, dsl, variant, |bytes, offset| {
-                lzss_huff::delta_stream_window(bytes, offset, channels).0
+                lzss_huff::delta_stream_window(bytes, offset, channels, dsl).0
             })?;
         if probed.is_none() {
             delta_channels = None;
@@ -1176,13 +1176,18 @@ pub(super) fn add_file_streaming(
                 } else {
                     if let Some(ch) = delta_channels {
                         let (transformed, specs) =
-                            lzss_huff::delta_stream_window(&work, member_offset, ch);
+                            lzss_huff::delta_stream_window(&work, member_offset, ch, dsl);
                         work = transformed;
                         window_specs = Some(specs);
                     }
                     if let Some(ft) = x86_filter_type {
-                        let (transformed, specs) =
-                            lzss_huff::x86_stream_window(&work, member_offset, ft, &x86_regions);
+                        let (transformed, specs) = lzss_huff::x86_stream_window(
+                            &work,
+                            member_offset,
+                            ft,
+                            &x86_regions,
+                            dsl,
+                        );
                         work = transformed;
                         if let Some(ref mut existing) = window_specs {
                             existing.extend(specs);
@@ -1445,7 +1450,7 @@ mod tests {
         let variant = crate::version::ArchiveVersion::V50;
         let channels = 2u8;
         let delta = probe_filter_candidate(&path, size, 1, 8, variant, |bytes, offset| {
-            crate::codec::lzss_huff::delta_stream_window(bytes, offset, channels).0
+            crate::codec::lzss_huff::delta_stream_window(bytes, offset, channels, 8).0
         })
         .unwrap();
         assert!(
@@ -1470,7 +1475,7 @@ mod tests {
         File::create(&walk_path).unwrap().write_all(&walk).unwrap();
         let accepted =
             probe_filter_candidate(&walk_path, walk_size, 1, 8, variant, |bytes, offset| {
-                crate::codec::lzss_huff::delta_stream_window(bytes, offset, channels).0
+                crate::codec::lzss_huff::delta_stream_window(bytes, offset, channels, 8).0
             })
             .unwrap();
         assert!(

@@ -67,7 +67,7 @@ impl Target {
         operation: impl FnOnce(&Path, &mut CliContext) -> CliResult<Vec<PathBuf>>,
     ) -> CliResult<Published> {
         let fresh = self.inputs().is_empty();
-        let staged = self.source.stage().map_err(|error| {
+        let staged = self.source.stage_data().map_err(|error| {
             if fresh {
                 CliError::with_fixed_code(
                     format!("Cannot create {}: {error}", self.path.display()),

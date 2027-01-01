@@ -2,7 +2,10 @@
 //! engine.
 
 mod entry;
+mod format;
 mod options;
+
+pub use format::WriteFormat;
 
 use std::path::{Path, PathBuf};
 
@@ -88,14 +91,14 @@ impl ArchiveWriter {
             thread_count,
             hooks,
         } = options;
-        let dictionary_size = policy.dictionary_size;
+        let dictionary = crate::archive::session::write::rar5_dictionary_fields(
+            policy.force_v70,
+            policy.dictionary_size,
+        );
         let mut archive = RarArchive::open_append_options(&path, policy)?;
         let configure = (|| {
-            if let Some(size) = dictionary_size {
-                archive.set_dictionary(
-                    size.rar5_log(),
-                    size.rar5_log().is_none().then_some(size.bytes()),
-                )?;
+            if dictionary != (None, None) {
+                archive.set_dictionary(dictionary.0, dictionary.1)?;
             }
             if let Some(count) = thread_count {
                 archive.set_compression_threads(Some(count.get()))?;

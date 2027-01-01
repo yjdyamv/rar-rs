@@ -9,4 +9,5 @@ mod publication;
 mod recovery;
 mod sfx;
 mod update;
+mod write_format;
 mod write_intent;

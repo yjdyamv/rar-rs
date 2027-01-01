@@ -167,20 +167,10 @@ impl RarArchive {
             let comment = self.write_ctx_mut().rar4.writer_comment.take();
             self.write_ctx_mut().rar4.solid_append = false;
             self.write_ctx_mut().rar4.multivolume_append = false;
-            // New numbering names volumes `.partNN.rar`; old numbering uses
-            // `.rar`/`.r00`. It is a property of an existing set's names, so a
-            // single-file source (a `-v` reshape) defaults to the modern names.
-            let old_numbering = self.volume_paths.len() > 1
-                && self.volume_paths.iter().skip(1).all(|path| {
-                    path.file_name()
-                        .map(|name| {
-                            !name
-                                .to_string_lossy()
-                                .to_ascii_lowercase()
-                                .contains(".part")
-                        })
-                        .unwrap_or(false)
-                });
+            // Read the original main header rather than guessing from the
+            // leaf. An intermediate edit can leave just `set.rar` of a -vn
+            // set, and a legacy base can itself contain `.part`.
+            let old_numbering = self.read_ctx().volume_set && !self.read_ctx().legacy.new_numbering;
             let plan = VolumeRepackPlan {
                 members: RepackPlan::append(self.entries.len(), additions, comment),
                 solid: self.archive_solid,

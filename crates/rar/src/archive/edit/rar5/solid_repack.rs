@@ -26,7 +26,9 @@ use crate::format::rar5::{EXTRA_FILE_ENCRYPTION, EXTRA_FILE_HASH, EXTRA_FILE_TIM
 pub(crate) struct SolidChainState {
     dec: DecoderState,
     enc: EncoderState,
-    enc_active: bool,
+    /// The active encoder's dictionary and codec. A replacement may start a
+    /// new run without resetting the decoder for the original chain.
+    encoded_window: Option<(u8, Option<u64>)>,
 }
 
 impl SolidChainState {
@@ -37,7 +39,7 @@ impl SolidChainState {
         Ok(Self {
             dec: DecoderState::try_new(window)?,
             enc: EncoderState::default(),
-            enc_active: false,
+            encoded_window: None,
         })
     }
 
@@ -147,10 +149,34 @@ impl SolidChainState {
         let hdr = archive.entries[idx].header.clone();
 
         let plain_crc = crc32fast::hash(data);
-        let plain_blake = hdr
-            .hash_value
-            .map(|_| crate::format::rar5::blake2sp::hash(data));
-        let variant = crate::version::ArchiveVersion::v50_or_v70(hdr.dict_size_bytes.is_some());
+        let encoding = replacement.and_then(|r| r.encoding);
+        let blake = encoding.map_or(hdr.hash_value.is_some(), |e| e.blake2);
+        let plain_blake = blake.then(|| crate::format::rar5::blake2sp::hash(data));
+        let (level, window) = if let Some(e) = encoding {
+            use crate::format::rar5::write::layout::{DICT_BASE_FLOOR, dict_params_for};
+            let level = e.level.get();
+            (
+                level,
+                dict_params_for(
+                    data.len(),
+                    e.dict_size_log,
+                    e.dict_size_bytes,
+                    level,
+                    e.force_v70,
+                    DICT_BASE_FLOOR,
+                ),
+            )
+        } else {
+            (
+                hdr.comp_method,
+                (encoder_dict_log(&hdr), hdr.dict_size_bytes),
+            )
+        };
+        if self.encoded_window.is_some_and(|old| old != window) {
+            self.enc.reset();
+            self.encoded_window = None;
+        }
+        let variant = crate::version::ArchiveVersion::v50_or_v70(window.1.is_some());
         let packed = compression::encode_chunked(
             data,
             compression::EncodeOptions {
@@ -158,27 +184,22 @@ impl SolidChainState {
                 state: Some(&mut self.enc),
                 is_final: true,
                 variant,
-                ..compression::EncodeOptions::new(hdr.comp_method, encoder_dict_log(&hdr))
+                ..compression::EncodeOptions::new(level, window.0)
             },
         )?;
 
         // The solid bit describes the window on entry, not the one this
         // member leaves for its successor. STORE uses neither window.
-        let has_predecessor = self.enc_active;
+        let has_predecessor = self.encoded_window.is_some();
         let (method, dict_size_log, dict_size_bytes, payload) = if packed.len() >= data.len() {
             // Compression is a net loss: STORE resets the chain, matching
             // the sequential add_file path.
             self.enc.reset();
-            self.enc_active = false;
+            self.encoded_window = None;
             (COMP_METHOD_STORE, 0u8, None, data.to_vec())
         } else {
-            self.enc_active = true;
-            (
-                hdr.comp_method,
-                hdr.comp_dict_size,
-                hdr.dict_size_bytes,
-                packed,
-            )
+            self.encoded_window = Some(window);
+            (level, window.0, window.1, packed)
         };
         // A read credential alone must not encrypt plain members. Only an
         // explicit write requirement overrides that rule, and only for the
@@ -235,7 +256,7 @@ impl SolidChainState {
                 extra_data,
                 attrs: hdr.attributes,
                 mtime: new_time.map_or(hdr.mtime, |(mtime, _)| mtime),
-                solid: has_predecessor && self.enc_active,
+                solid: has_predecessor && self.encoded_window.is_some(),
                 stored_hash,
             },
             &payload,

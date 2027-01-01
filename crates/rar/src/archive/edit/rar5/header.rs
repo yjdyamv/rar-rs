@@ -4,7 +4,6 @@ use std::io::{Seek, SeekFrom};
 
 use super::{OriginChange, RewritePlan};
 use crate::archive::RarArchive;
-use crate::detect::RAR5_SIGNATURE;
 use crate::error::RarResult;
 use crate::format::rar5::ARCHIVE_FLAG_RECOVERY;
 
@@ -34,7 +33,8 @@ impl RarArchive {
         &mut self,
         plan: &RewritePlan,
     ) -> RarResult<(u64, Option<usize>, Option<usize>, Vec<u8>)> {
-        self.write_ctx_mut().locator.quick_open = plan.quick_open;
+        self.write_ctx_mut().locator.quick_open = plan.quick_open.reserves_locator();
+        self.write_ctx_mut().locator.quick_open_auto = plan.quick_open.is_automatic();
         self.recovery_percent = plan.rr_percent;
         let mut flags = plan.flags & !ARCHIVE_FLAG_RECOVERY;
         if plan.rr_percent.is_some() {
@@ -44,7 +44,7 @@ impl RarArchive {
             crate::format::rar5::headers::locator::build_main_header(
                 flags,
                 &plan.extra,
-                plan.quick_open,
+                plan.quick_open.reserves_locator(),
                 plan.rr_percent.is_some(),
                 None,
                 crate::format::rar5::headers::locator::DEFAULT_OFFSET_WIDTH,
@@ -67,7 +67,9 @@ impl RarArchive {
         rr_field_pos: Option<usize>,
         main_hdr: &[u8],
     ) -> RarResult<()> {
-        let base = self.sfx_offset + RAR5_SIGNATURE.len() as u64;
+        // ENCR, when present, precedes the main header. Locator offsets
+        // start at the main block itself, just as in the creation writer.
+        let base = main_start;
         let mut hdr = main_hdr.to_vec();
         crate::format::rar5::headers::locator::patch_locator_fields(
             &mut hdr,

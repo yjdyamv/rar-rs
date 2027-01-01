@@ -172,7 +172,7 @@ pub(super) fn encode_with_filter_policy(
             method,
             dsl,
             variant,
-            |bytes, offset| lzss_huff::delta_stream_window(bytes, offset, channels).0,
+            |bytes, offset| lzss_huff::delta_stream_window(bytes, offset, channels, dsl).0,
         )?
         .is_some()
         && let Some(filtered) =

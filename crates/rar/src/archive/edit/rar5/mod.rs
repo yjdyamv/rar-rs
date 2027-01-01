@@ -44,6 +44,8 @@ pub(crate) struct ArchiveChanges {
     pub comment: Option<Vec<u8>>,
     /// Zero removes the record; absence carries its existing strength.
     pub force_rr: Option<u8>,
+    /// None preserves the editor's default; the CLI supplies the resolved mode.
+    pub quick_open: Option<crate::options::QuickOpenPolicy>,
     pub origin: Option<OriginChange>,
 }
 
@@ -105,6 +107,7 @@ enum ChainAction {
 pub(crate) struct Replacement {
     /// Require encryption even when the replaced slot was plaintext.
     pub encrypt: bool,
+    pub encoding: Option<crate::options::ReplacementEncoding>,
     pub data: Vec<u8>,
     pub mtime: u32,
     pub mtime_ns: u64,
@@ -119,7 +122,7 @@ struct RewritePlan {
     /// Main header fields after stripping the old locator and origin.
     flags: u64,
     extra: Vec<u8>,
-    quick_open: bool,
+    quick_open: crate::options::QuickOpenPolicy,
     /// Recovery percentage from the dropped RR record; the record is
     /// rebuilt over the rewritten archive.
     rr_percent: Option<u8>,

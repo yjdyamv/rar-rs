@@ -207,6 +207,8 @@ impl RarArchive {
             write.meta.ignore_attributes = settings.ignore_attributes;
             write.meta.blake2 = settings.blake2;
             write.compression.filters = settings.filters;
+            write.compression.force_v70 = settings.force_v70;
+            write.solid.rar4_dict_bits_cap = settings.rar4_dict_bits;
             write.append_volume_size = settings.volume_size;
         }
         // Recovery can replace the very headers used to plan an append.
@@ -230,17 +232,15 @@ impl RarArchive {
             archive.abort();
             return Err(with_io_path("append", &archive.path, error));
         }
-        // The write context is built from the caller's `CreateOptions`, whose
-        // version defaults to RAR5. An append to a legacy container must emit
-        // members with the archive's own `unp_ver` (otherwise they are stamped
-        // as RAR 2.0 headers and the ENDARC block is skipped).
-        if archive.is_rar15_to40() && archive.write_ctx().solid.rar4_unp_ver == 0 {
+        // STORE often carries unp_ver 20 even in a RAR 3/4 container.
+        // Conversely, the default write context is v29 even for pre-ENDARC
+        // archives. Select the codec from the whole scan, not the first file.
+        if archive.is_rar15_to40() {
             let unp_ver = archive
-                .entries
-                .first()
-                .map(|entry| entry.header.unp_ver)
-                .filter(|version| *version != 0)
-                .unwrap_or(29);
+                .legacy_write_codec()
+                .writable_version()
+                .to_unp_ver()
+                .expect("legacy codec has a wire version");
             archive.write_ctx_mut().solid.rar4_unp_ver = unp_ver;
         }
         Ok(archive)

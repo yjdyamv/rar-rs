@@ -8,6 +8,7 @@ use crate::error::{CliError, CliResult};
 use crate::parse::MiscSwitches;
 use crate::time::{self, TsSettings};
 use crate::transaction::Target;
+use rar_rs::internal::staging::WriteFormat;
 use rar_rs::{
     AppendOptions, ArchiveReader, ArchiveVersion, DictionarySize, Password, RecoveryRecord,
     SolidMode, TimePrecision, WriterOptions,
@@ -25,7 +26,12 @@ pub(super) struct Layout {
 
 impl Layout {
     pub fn capture(target: &Target, mut reader: ArchiveReader) -> CliResult<Self> {
-        let version = reader.container_version();
+        let version = match reader.container_version() {
+            // Read-only aliases use the same writers as their base codecs.
+            ArchiveVersion::V26 => ArchiveVersion::V20,
+            ArchiveVersion::V36 => ArchiveVersion::V29,
+            v => v,
+        };
         let mut sizes = Vec::new();
         if target.data().len() > 1 {
             for path in target.data() {
@@ -45,6 +51,38 @@ impl Layout {
         })
     }
 
+    /// Deleting the replaced member can temporarily reduce a set to one
+    /// tiny part. It is neither the final ceiling nor an independent archive.
+    pub fn append_options(&self, format: &WriteFormat) -> AppendOptions {
+        let options = format.append_options();
+        let Some((_, full)) = self.sizes.split_last() else {
+            return options;
+        };
+        let ceiling = if self.version.is_rar15_to40() {
+            self.sizes.iter().max()
+        } else {
+            full.iter().min()
+        };
+        match ceiling {
+            Some(&size) => options.volume_size(size),
+            None => options,
+        }
+    }
+
+    /// Retained-member appends inherit the input ratio, never the ratio of
+    /// the temporary set after deletion. A rebuild carries the original count.
+    pub fn inherited_parity(&self, volumes: usize, erased: bool) -> Option<RecoveryVolumes> {
+        if self.recovery_count == 0 || self.sizes.is_empty() {
+            return None;
+        }
+        let count = if erased {
+            self.recovery_count
+        } else {
+            (self.recovery_count as u64 * volumes as u64).div_ceil(self.sizes.len() as u64) as usize
+        };
+        Some(RecoveryVolumes::Count(count as u32))
+    }
+
     fn schedule(&self, selection: &Selection) -> Vec<u64> {
         let mut sizes = self.sizes.clone();
         if self.version.is_rar15_to40() && self.recovery.is_some() {
@@ -61,37 +99,42 @@ impl Layout {
     }
 }
 
+/// Generate parity once, after the last change to the private data volumes.
+/// An existing row here is unexpected: never delete or overwrite it.
+pub(super) fn apply_parity(
+    request: RecoveryVolumes,
+    reader: &ArchiveReader,
+    paths: &[std::path::PathBuf],
+) -> CliResult<()> {
+    let count = request.rows(paths.len());
+    let report = reader.volume_ownership_report();
+    if report.confirmed_data_paths() != paths
+        || !report.confirmed_recovery_paths().is_empty()
+        || !report.unconfirmed_recovery_paths().is_empty()
+        || !report.diagnostics().is_empty()
+    {
+        return Err("cannot confirm the staged volume set for -rv".into());
+    }
+    let rows = rar_rs::wire::build_recovery_volumes_for_set(paths, count)?;
+    if rows.len() != count {
+        return Err("incomplete recovery volume set".into());
+    }
+    Ok(())
+}
+
 pub(crate) struct Policy<'a> {
     pub args: &'a CreateArgs,
     pub misc: &'a MiscSwitches,
     pub password: Option<Password>,
     pub version: ArchiveVersion,
     pub ts: TsSettings,
-    dictionary: Option<DictionarySize>,
-    rar4_bits: Option<u8>,
 }
 
 impl<'a> Policy<'a> {
     pub fn parse(args: &'a CreateArgs, misc: &'a MiscSwitches) -> CliResult<Self> {
         crate::recycle::require_windows_recycle_bin(args.recycle_bin)?;
         let ma = args.archive_format.as_deref();
-        let md = args.dict_size.as_deref();
-        let (log, bytes) = match md {
-            Some(spec) => args::resolve_dict_switch(spec, ma)?,
-            None => (None, None),
-        };
-        let (version, modern) = args::archive_version(ma, log, bytes)?;
-        let rar4_bits = args::rar4_dict_bits(ma, md)?;
-        let dictionary = if version.is_rar50_plus() {
-            modern
-                .or(bytes)
-                .or_else(|| log.map(|n| (128u64 * 1024) << n))
-                .map(DictionarySize::try_from)
-                .transpose()
-                .map_err(|e| CliError::from(e).context("dictionary"))?
-        } else {
-            None
-        };
+        let (version, _) = args::archive_version(ma, None, None)?;
         let password = args
             .header_encrypt
             .as_deref()
@@ -105,8 +148,6 @@ impl<'a> Policy<'a> {
             password,
             version,
             ts,
-            dictionary,
-            rar4_bits,
         })
     }
 
@@ -154,33 +195,49 @@ impl<'a> Policy<'a> {
         }
     }
 
-    pub fn append(&self, selection: &Selection) -> AppendOptions {
-        let mut opts = AppendOptions::new()
-            .save_archive_origin(self.misc.saves_archive_metadata())
-            .save_ctime(self.ts.save_ctime)
-            .save_atime(self.ts.save_atime)
-            .save_mtime(self.ts.save_mtime)
-            .save_owner(self.misc.owner)
-            .save_streams(self.misc.save_streams)
-            .ignore_attributes(self.misc.ignore_attr)
-            .blake2(self.args.blake2)
-            .filters(self.filters())
-            .time_precision(self.precision());
-        if let Some(pw) = &self.password {
-            opts = opts.password(pw.clone());
+    /// Interpret -md only once the actual container is known. In particular,
+    /// an implicit RAR4 target must not silently clamp a modern request.
+    fn dictionary(&self, version: ArchiveVersion, opts: WriterOptions) -> CliResult<WriterOptions> {
+        let Some(md) = self.args.dict_size.as_deref() else {
+            return Ok(opts);
+        };
+        if version == ArchiveVersion::V29 {
+            if self.args.archive_format.as_deref() != Some("4")
+                && rar_rs::parse_dict_size_rar4(md).is_some_and(|n| n > 4 << 20)
+            {
+                return Err("RAR4 dictionaries cannot exceed 4 MiB; use -ma4 to clamp -md".into());
+            }
+            let bits =
+                args::rar4_dict_bits(Some("4"), Some(md))?.expect("explicit -ma4 dictionary");
+            return Ok(opts.rar4_dictionary_bits(bits));
         }
-        // Do not silently discard an explicit modern dictionary: the
-        // legacy append path must reject unsupported settings.
-        if let Some(size) = self.dictionary {
-            opts = opts.dictionary_size(size);
+        if !version.is_rar50_plus() {
+            return Err(format!("-md is not supported for {version:?} archives").into());
         }
-        if selection.progress() {
-            opts = opts.with_member_progress(crate::progress::member_progress);
-        }
-        if self.misc.pause_volumes {
-            opts = opts.with_volume_start(crate::progress::pause_before_volume);
-        }
-        opts
+        let ma = (version == ArchiveVersion::V70).then_some("7");
+        let (log, bytes) = args::resolve_dict_switch(md, ma)?;
+        let bytes = bytes
+            .or_else(|| log.map(|n| (128u64 * 1024) << n))
+            .ok_or("missing dictionary size")?;
+        let size =
+            DictionarySize::try_from(bytes).map_err(|e| CliError::from(e).context("dictionary"))?;
+        Ok(opts.dictionary_size(size))
+    }
+
+    /// Zero is a removal request, not the absence of a request. Legacy
+    /// sector counts are positive, so removal always uses percent zero.
+    pub(super) fn recovery(&self, version: ArchiveVersion) -> CliResult<Option<RecoveryRecord>> {
+        let a = self.args;
+        Ok(match (a.recovery_percent, a.recovery_sectors) {
+            (Some(_), Some(_)) => return Err("conflicting recovery-record sizes".into()),
+            (Some(p), _) => Some(RecoveryRecord::Percent(p)),
+            (_, Some(0)) => Some(RecoveryRecord::Percent(0)),
+            (_, Some(n)) if version.is_rar15_to40() => Some(RecoveryRecord::Sectors(n)),
+            (_, Some(n)) => Some(RecoveryRecord::Percent(
+                u8::try_from(n).map_err(|_| format!("invalid recovery percent: -rr{n}"))?,
+            )),
+            _ => None,
+        })
     }
 
     // Start with the anticipated first leaf. A final metadata pass handles
@@ -208,6 +265,7 @@ impl<'a> Policy<'a> {
         original: Option<&Layout>,
         protection: super::Protection,
         estimate: u64,
+        requested_recovery: Option<RecoveryRecord>,
     ) -> CliResult<WriterOptions> {
         let a = self.args;
         let version = original.map_or(self.version, |o| o.version);
@@ -225,32 +283,19 @@ impl<'a> Policy<'a> {
             .save_streams(self.misc.save_streams)
             .ignore_attributes(self.misc.ignore_attr)
             .save_archive_origin(self.misc.saves_archive_metadata());
-        // Preserve validation of explicitly unsupported switches on creation,
-        // but do not replay modern defaults into a legacy rebuild.
-        if original.is_none() || version.is_rar50_plus() {
-            let automatic =
-                !a.no_quick_open && !a.quick_open && !encrypted && version.is_rar50_plus();
-            opts = opts
-                .blake2(a.blake2)
-                .quick_open(a.quick_open && !a.no_quick_open)
-                .quick_open_automatic(a.quick_open_auto || automatic);
-            if original.is_some() && encrypted {
-                opts = opts.quick_open(false).quick_open_automatic(false);
-            }
-            if let Some(size) = self.dictionary {
-                opts = opts.dictionary_size(size);
-            }
-        }
+        let automatic = !a.no_quick_open
+            && !a.quick_open
+            && (a.quick_open_auto || (!encrypted && version.is_rar50_plus()));
+        opts = self
+            .dictionary(version, opts)?
+            .blake2(a.blake2)
+            .quick_open(a.quick_open && !a.no_quick_open)
+            .quick_open_automatic(automatic);
         if version.is_rar50_plus() {
             opts = opts.estimated_size(estimate.max(1));
             if self.misc.saves_archive_metadata() {
                 opts = opts.archive_origin_base(self.origin_name(staged, original));
             }
-        }
-        if let Some(bits) = self.rar4_bits
-            && version.is_rar15_to40()
-        {
-            opts = opts.rar4_dictionary_bits(bits);
         }
         if let Some(pw) = &self.password {
             opts = opts.password(pw.clone());
@@ -279,26 +324,29 @@ impl<'a> Policy<'a> {
         };
         // Explicit protection replaces the carried strength. Bare `-rrN`
         // means sectors for RAR4 but percent for modern archives.
-        let recovery = match (a.recovery_percent, a.recovery_sectors) {
-            (Some(p), _) => Some(RecoveryRecord::Percent(p)),
-            (_, Some(n)) if version.is_rar15_to40() => Some(RecoveryRecord::Sectors(n)),
-            (_, Some(n)) => Some(RecoveryRecord::Percent(
-                u8::try_from(n).map_err(|_| format!("invalid recovery percent: -rr{n}"))?,
-            )),
-            _ => original.and_then(|o| o.recovery),
-        };
+        let recovery = requested_recovery.or_else(|| original.and_then(|o| o.recovery));
         opts = match recovery {
             Some(RecoveryRecord::Percent(p)) => opts.recovery_percent(p),
             Some(RecoveryRecord::Sectors(n)) => opts.recovery_sectors(n),
             None => opts,
         };
-        Ok(match a.recovery_volumes {
-            Some(RecoveryVolumes::Count(n)) => opts.recovery_volume_count(n),
-            Some(RecoveryVolumes::Percent(p)) => opts.recovery_volumes_percent(p),
-            None => match original.map_or(0, |o| o.recovery_count) {
-                0 => opts,
-                n => opts.recovery_volume_count(u32::try_from(n).unwrap_or(u32::MAX)),
-            },
-        })
+        // Legacy full-parity rows carry no per-volume lengths. RAR 7.30
+        // pads a short pre-ENDARC tail on repair, and can mistake a lone
+        // full-parity row for an archive during `t`. Don't promise a usable
+        // set without a readable ENDARC. `-rv0` may still remove old rows.
+        let parity_requested = a.recovery_volumes.map_or_else(
+            || original.is_some_and(|o| o.recovery_count != 0),
+            RecoveryVolumes::enabled,
+        );
+        if parity_requested
+            && version.is_rar15_to40()
+            && (version != ArchiveVersion::V29 || encrypted)
+        {
+            return Err("legacy recovery volumes require -ma4 with plaintext headers; use -p or select RAR5".into());
+        }
+        if parity_requested {
+            opts = WriteFormat::defer_parity(opts);
+        }
+        Ok(opts)
     }
 }

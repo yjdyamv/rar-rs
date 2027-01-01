@@ -70,13 +70,7 @@ pub fn create_prefixed(
     crate::ArchiveWriter::create_prefixed(path, options, Some(prefix))
 }
 
-/// Apply the CLI output password policy to replacements, independently of
-/// the original slot's encryption. The public editor defaults are unchanged.
-pub fn replacement_options(encrypt: bool) -> crate::EditOptions {
-    let mut options = crate::EditOptions::new().allow_replacement_password_change(true);
-    options.encrypt_replacements = encrypt;
-    options
-}
+pub use crate::archive::WriteFormat;
 
 /// Length of the header-protected prefix of a fully scanned staged set.
 /// Compare against the writer's final data volume count, not a discovery guess.
