@@ -181,15 +181,8 @@ impl RarArchive {
                     let path = self.rar4_staged_volume_path(&parent, &tmp_base, n);
                     let _ = std::fs::remove_file(path);
                 }
-                if let Ok(entries) = std::fs::read_dir(parent) {
-                    for entry in entries.flatten() {
-                        let name = entry.file_name();
-                        let name = name.to_string_lossy();
-                        if name.starts_with(&tmp_base) && name.ends_with(".rev") {
-                            let _ = std::fs::remove_file(entry.path());
-                        }
-                    }
-                }
+                // Recovery files are owned separately by PendingInstall, only
+                // after the builder has returned their exact paths.
             }
         }
     }

@@ -3,7 +3,9 @@
 
 use super::{ArchiveEditor, ArchiveReader, EditOptions};
 use crate::archive::RarArchive;
+use crate::error::RarResult;
 use crate::hooks::{CancelToken, ProgressHandle};
+use crate::options::{DecodeSpec, ExtractOptions, ReadOptions};
 
 /// Keep the role available for catalog lookups while its hooks are scoped.
 pub(super) trait OperationTarget {
@@ -47,11 +49,23 @@ impl ArchiveReader {
     // through the session's write tracker.
     pub(super) fn with_read_operation<R>(
         &mut self,
-        cancel: Option<CancelToken>,
-        run: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        let scope = OperationScope::enter(self, cancel);
-        run(scope.role)
+        options: ReadOptions,
+        run: impl FnOnce(&mut Self, &DecodeSpec) -> RarResult<R>,
+    ) -> RarResult<R> {
+        options.validate()?;
+        let spec = DecodeSpec::from_read_options(&options);
+        let scope = OperationScope::enter(self, options.cancel_token());
+        run(scope.role, &spec)
+    }
+
+    pub(super) fn with_extract_operation<R>(
+        &mut self,
+        options: ExtractOptions,
+        run: impl FnOnce(&mut Self, ExtractOptions) -> RarResult<R>,
+    ) -> RarResult<R> {
+        options.validate()?;
+        let scope = OperationScope::enter(self, options.cancel_token());
+        run(scope.role, options)
     }
 }
 

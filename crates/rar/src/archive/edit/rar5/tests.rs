@@ -351,3 +351,101 @@ fn multivolume_comment_change_rewrites_the_set() {
         "the rewritten set must verify"
     );
 }
+
+// Public progress callbacks are panic-isolated. Inject an unwind immediately
+// outside that boundary, after the callback observes the first emitted entry.
+thread_local! {
+    static PANIC_AFTER_PROGRESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn after_rewrite_progress() {
+    if PANIC_AFTER_PROGRESS.replace(false) {
+        panic!("rewrite progress");
+    }
+}
+
+#[test]
+fn single_volume_edit_retries_after_unwind() {
+    check_edit_unwind(false);
+}
+
+#[test]
+fn multivolume_edit_retries_after_unwind() {
+    check_edit_unwind(true);
+}
+
+fn check_edit_unwind(multi: bool) {
+    use crate::{
+        ArchiveEditor, ArchiveReader, ArchiveWriter, CompressionLevel, EditOptions, EditPlan,
+        EntryWriteOptions, WriterOptions, discover_volumes,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("txn.rar");
+    let mut options = WriterOptions::new();
+    if multi {
+        options = options.volume_size(32 * 1024).recovery_volume_count(1);
+    }
+    let mut writer = ArchiveWriter::create_with(&base, options).unwrap();
+    let stored = EntryWriteOptions::new().compression_level(CompressionLevel::STORE);
+    let payload = vec![7; 48 * 1024];
+    writer
+        .add_bytes_with("first.bin", &payload, stored)
+        .unwrap();
+    // The first member spans two parts, but retry needs later parts too.
+    writer.add_bytes_with("keep.bin", &payload, stored).unwrap();
+    writer.finish().unwrap();
+    let path = if multi {
+        let volumes = discover_volumes(&base);
+        assert!(volumes.len() > 2);
+        volumes[0].clone()
+    } else {
+        base
+    };
+    let snapshot = || {
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| {
+                let file = entry.unwrap();
+                (file.file_name(), std::fs::read(file.path()).unwrap())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = snapshot();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let first = editor.unique_entry("first.bin").unwrap();
+    let keep = editor.unique_entry("keep.bin").unwrap();
+    let plan = if multi {
+        EditPlan::new().rename(first, "renamed.bin")
+    } else {
+        EditPlan::new().replace_raw(first, b"changed", 1_700_000_000, 0)
+    };
+    let options = EditOptions::new().with_progress(|done, total| {
+        if done > 0 && done < total {
+            PANIC_AFTER_PROGRESS.set(true);
+        }
+    });
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        editor.apply_with(plan.clone().set_recovery(3), options)
+    }))
+    .unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"rewrite progress"));
+    assert!(snapshot() == before, "unwind left staged or altered files");
+    assert_eq!(editor.path(), path);
+    assert_eq!(
+        editor.entries().map(|e| e.id()).collect::<Vec<_>>(),
+        [first, keep]
+    );
+
+    editor.apply(plan).unwrap();
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    let (name, expected) = if multi {
+        ("renamed.bin", payload.as_slice())
+    } else {
+        ("first.bin", b"changed".as_slice())
+    };
+    let id = reader.unique_entry(name).unwrap();
+    assert_eq!(reader.read_entry(id).unwrap(), expected);
+    let keep = reader.unique_entry("keep.bin").unwrap();
+    assert_eq!(reader.read_entry(keep).unwrap(), payload);
+}

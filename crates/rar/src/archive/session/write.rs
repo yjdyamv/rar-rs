@@ -165,8 +165,7 @@ impl RarArchive {
         // generated from the staged set and committed in the same
         // transaction, so a committed volume set always has its `.rev`
         // siblings (a failure before the commit leaves the previous set
-        // untouched). On failure the staged files are left for [`Drop`] to
-        // clean up.
+        // untouched). The installation guard removes staged files on failure.
         self.commit_pending()?;
         Ok(())
     }

@@ -111,6 +111,29 @@ impl Session {
     }
 }
 
+/// A reader only borrows a writer during a rewrite. Shared emitters append
+/// to its catalog, but only a post-commit rescan can publish new entries.
+struct EditContext<'a> {
+    archive: &'a mut RarArchive,
+    original_len: usize,
+    recovery: Option<u8>,
+    completed: bool,
+}
+
+impl Drop for EditContext<'_> {
+    fn drop(&mut self) {
+        if let Session::Read { staged, .. } = &mut self.archive.session {
+            *staged = None;
+        }
+        self.archive
+            .entries
+            .discard_emitted_since(self.original_len);
+        if !self.completed {
+            self.archive.recovery_percent = self.recovery;
+        }
+    }
+}
+
 impl RarArchive {
     pub(crate) fn is_reader(&self) -> bool {
         matches!(self.session, Session::Read { .. })
@@ -128,10 +151,14 @@ impl RarArchive {
             return Err(RarError::invalid_state("edit already in progress"));
         }
         *staged = Some(Box::new(writer));
-        let result = run(self);
-        if let Session::Read { staged, .. } = &mut self.session {
-            *staged = None;
-        }
+        let mut context = EditContext {
+            original_len: self.entries.len(),
+            recovery: self.recovery_percent,
+            archive: self,
+            completed: false,
+        };
+        let result = run(context.archive);
+        context.completed = result.is_ok();
         result
     }
 

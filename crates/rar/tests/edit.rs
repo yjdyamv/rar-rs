@@ -865,6 +865,33 @@ fn add_recovery_record_to_existing_archive() {
     }
 }
 
+#[test]
+fn rar5_edit_isolates_panicking_progress_callback() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = make_temp_dir();
+    let path = dir.path().join("txn.rar");
+    let mut writer = ArchiveWriter::create(&path).unwrap();
+    writer.add_bytes("first.txt", b"first").unwrap();
+    writer.finish().unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let first = editor.unique_entry("first.txt").unwrap();
+    let called = Arc::new(AtomicBool::new(false));
+    let flag = called.clone();
+    let options = rar_rs::EditOptions::new().with_progress(move |_, _| {
+        flag.store(true, Ordering::Relaxed);
+        panic!("display callback");
+    });
+    let plan = rar_rs::EditPlan::new().rename(first, "renamed.txt");
+    editor.apply_with(plan, options).unwrap();
+    assert!(called.load(Ordering::Relaxed));
+    let renamed = editor.unique_entry("renamed.txt").unwrap();
+    editor
+        .rename_entries(&[(renamed, "again.txt".into())])
+        .unwrap();
+}
+
 fn check_multivolume_edit_retry(abort: impl FnOnce(&mut ArchiveEditor, rar_rs::EditPlan)) {
     let dir = make_temp_dir();
     let base = dir.path().join("txn.rar");

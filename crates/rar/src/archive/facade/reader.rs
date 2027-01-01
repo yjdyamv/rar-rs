@@ -512,13 +512,9 @@ impl ArchiveReader {
 
     /// Read one member into memory with explicit read options.
     pub fn read_entry_with(&mut self, id: EntryId, options: ReadOptions) -> RarResult<Vec<u8>> {
-        options.validate()?;
-        let cancel = options.cancel_token();
-        let spec = DecodeSpec::from_read_options(&options);
-        self.with_read_operation(cancel, move |reader| {
-            reader
-                .resolve_id(id)
-                .and_then(|index| reader.archive.read_entry_at(index, &spec))
+        self.with_read_operation(options, |reader, spec| {
+            let index = reader.resolve_id(id)?;
+            reader.archive.read_entry_at(index, spec)
         })
     }
 
@@ -534,13 +530,9 @@ impl ArchiveReader {
         writer: &mut dyn Write,
         options: ReadOptions,
     ) -> RarResult<u64> {
-        options.validate()?;
-        let cancel = options.cancel_token();
-        let spec = DecodeSpec::from_read_options(&options);
-        self.with_read_operation(cancel, move |reader| {
-            reader
-                .resolve_id(id)
-                .and_then(|index| reader.archive.copy_entry_to_index(index, writer, &spec))
+        self.with_read_operation(options, |reader, spec| {
+            let index = reader.resolve_id(id)?;
+            reader.archive.copy_entry_to_index(index, writer, spec)
         })
     }
 
@@ -562,12 +554,9 @@ impl ArchiveReader {
         destination: impl AsRef<Path>,
         options: ExtractOptions,
     ) -> RarResult<PathBuf> {
-        options.validate()?;
-        let cancel = options.cancel_token();
-        self.with_read_operation(cancel, move |reader| {
-            reader
-                .resolve_id(id)
-                .and_then(|index| reader.archive.extract_entry_at(index, destination, options))
+        self.with_extract_operation(options, |reader, options| {
+            let index = reader.resolve_id(id)?;
+            reader.archive.extract_entry_at(index, destination, options)
         })
     }
 
@@ -582,18 +571,7 @@ impl ArchiveReader {
 
     /// Verify every non-directory member using explicit read options.
     pub fn verify_with(&mut self, options: ReadOptions) -> RarResult<VerificationReport> {
-        options.validate()?;
-        let mut ids = Vec::new();
-        let mut budget = UnpackedSizeBudget::new(options.limits.max_total_unpacked_bytes);
-        for entry in self.entries().filter(|entry| !entry.is_dir()) {
-            budget.charge(
-                entry.unpacked_size(),
-                entry.name(),
-                UnpackedLimitPhase::Verifying,
-            )?;
-            ids.push(entry.id());
-        }
-        self.verify_ids_with(&ids, options)
+        self.with_read_operation(options, |reader, spec| reader.verify_selection(None, spec))
     }
 
     /// Verify only the listed member IDs with safe default limits.
@@ -607,19 +585,39 @@ impl ArchiveReader {
         ids: &[EntryId],
         options: ReadOptions,
     ) -> RarResult<VerificationReport> {
-        options.validate()?;
-        let cancel = options.cancel_token();
-        let mut budget = UnpackedSizeBudget::new(options.limits.max_total_unpacked_bytes);
-        for &id in ids {
-            let entry = self.entry(id)?;
+        self.with_read_operation(options, |reader, spec| {
+            reader.verify_selection(Some(ids), spec)
+        })
+    }
+
+    fn verify_selection(
+        &mut self,
+        selected: Option<&[EntryId]>,
+        spec: &DecodeSpec,
+    ) -> RarResult<VerificationReport> {
+        // Preflight before decoding. Explicit IDs count in caller order, including
+        // repeats; only whole-archive verification filters out directories.
+        let mut budget = UnpackedSizeBudget::new(spec.limits.max_total_unpacked_bytes);
+        let mut charge = |entry: Entry<'_>| {
             budget.charge(
                 entry.unpacked_size(),
                 entry.name(),
                 UnpackedLimitPhase::Verifying,
-            )?;
+            )
+        };
+        if let Some(ids) = selected {
+            for &id in ids {
+                charge(self.entry(id)?)?;
+            }
+            return self.verify_ids_inner(ids, spec);
         }
-        let spec = DecodeSpec::from_read_options(&options);
-        self.with_read_operation(cancel, |reader| reader.verify_ids_inner(ids, &spec))
+
+        let mut ids = Vec::new();
+        for entry in self.entries().filter(|entry| !entry.is_dir()) {
+            charge(entry)?;
+            ids.push(entry.id());
+        }
+        self.verify_ids_inner(&ids, spec)
     }
 
     fn verify_ids_inner(
@@ -718,8 +716,7 @@ impl ArchiveReader {
 
     /// Extract all archive entries with safe default options.
     pub fn extract_all(&mut self, destination: impl AsRef<Path>) -> RarResult<ExtractionReport> {
-        self.archive
-            .extract_all(destination, ExtractOptions::default())
+        self.extract_all_with(destination, ExtractOptions::default())
     }
 
     /// Extract all archive entries with explicit options, returning what was
@@ -729,9 +726,7 @@ impl ArchiveReader {
         destination: impl AsRef<Path>,
         options: ExtractOptions,
     ) -> RarResult<ExtractionReport> {
-        options.validate()?;
-        let cancel = options.cancel_token();
-        self.with_read_operation(cancel, move |reader| {
+        self.with_extract_operation(options, |reader, options| {
             reader.archive.extract_all(destination, options)
         })
     }
@@ -765,9 +760,7 @@ impl ArchiveReader {
         destination: impl AsRef<Path>,
         options: ExtractOptions,
     ) -> RarResult<ExtractionReport> {
-        options.validate()?;
-        let cancel = options.cancel_token();
-        self.with_read_operation(cancel, |reader| {
+        self.with_extract_operation(options, |reader, options| {
             reader.extract_ids_inner(ids, destination, options)
         })
     }

@@ -29,6 +29,14 @@ pub(crate) fn edit_plan(
     Ok(summary)
 }
 
+struct StagedStream<'a>(&'a mut RarArchive);
+
+impl Drop for StagedStream<'_> {
+    fn drop(&mut self) {
+        self.0.stream = None;
+    }
+}
+
 impl RarArchive {
     fn apply_action(&mut self, action: EditAction) -> RarResult<()> {
         match action {
@@ -38,7 +46,7 @@ impl RarArchive {
                 self.entries.clear_entries_preserving_ids();
             }
             EditAction::Single(plan) => {
-                self.with_staged_writer(WriteState::default(), |archive| {
+                self.with_edit_context(WriteState::default(), |archive| {
                     archive.rewrite_single(&plan)
                 })?;
             }
@@ -61,7 +69,7 @@ impl RarArchive {
                     },
                     ..Default::default()
                 };
-                self.with_staged_writer(writer, |archive| {
+                self.with_edit_context(writer, |archive| {
                     archive.recovery_percent = recovery;
                     archive.rewrite_multivolume(&members, comment.as_deref())
                 })?;
@@ -77,32 +85,16 @@ impl RarArchive {
         Ok(())
     }
 
-    /// Shared emitters append to the catalog, but the staged output is not
-    /// the reader's catalog. Discard those entries even on success: only
-    /// the post-commit scan can publish the installed catalog.
-    fn with_staged_writer(
-        &mut self,
-        writer: WriteState,
-        rewrite: impl FnOnce(&mut Self) -> RarResult<()>,
-    ) -> RarResult<()> {
-        let original_len = self.entries.len();
-        let recovery = self.recovery_percent;
-        let result = self.with_edit_context(writer, rewrite);
-        self.entries.discard_emitted_since(original_len);
-        if result.is_err() {
-            self.recovery_percent = recovery;
-        }
-        result
-    }
-
     fn rewrite_single(&mut self, plan: &RewritePlan) -> RarResult<()> {
         let src_path = self.path.clone();
         let (staged, file) = crate::fs::atomic::StagedFile::create(&src_path)?;
-        self.stream = Some(Box::new(file));
-        let result = self.execute_rewrite(plan, &src_path, staged.path());
-        // Release the write handle before installing or discarding the file.
-        self.stream = None;
-        result?;
+        // Windows requires the handle to close before StagedFile installs
+        // or removes its file, including when the rewrite unwinds.
+        {
+            self.stream = Some(Box::new(file));
+            let output = StagedStream(self);
+            output.0.execute_rewrite(plan, &src_path, staged.path())?;
+        }
         self.check_cancel()?;
         self.edit_commit.install(|| staged.commit())
     }

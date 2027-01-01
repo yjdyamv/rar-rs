@@ -88,7 +88,7 @@ Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选�
 - `archive/facade/reader.rs` / `writer.rs` / `editor.rs` — 读 / 写 /
   改三个角色门面（共用 `EntryId::resolve` 身份约定与单一 catalog token）。
 - `archive/facade/editor/resolve.rs` — 将兼容选项合入计划，再按格式把公开 `EditOp` 解析为使用目录索引的 `ResolvedEdit`。只做 ID、操作类型和单值配置检查；实际布局、锁与成员关系由格式引擎检查。
-- `archive/facade/editor/run.rs` — `EditRequest` 区分借用预检与消耗计划的执行；`EditScope` 在退出时恢复原取消令牌和进度回调。两个引擎均使用 `edit_plan(archive, edit, mode)`，`EditMode::Validate` 不进入暂存，只有 `Apply` 成功后才轮换目录 ID。
+- `archive/facade/editor/run.rs` — `EditRequest` 区分借用预检与消耗计划的执行；`OperationScope` 在退出时恢复原取消令牌和进度回调。两个引擎均使用 `edit_plan(archive, edit, mode)`，`EditMode::Validate` 不进入暂存，只有 `Apply` 成功后才轮换目录 ID。
 - `archive/edit/outcome.rs` — 仅围绕主归档安装或移除记录状态，不能把暂存写入、恢复卷更新或目录刷新当成主归档提交。
 - `archive/mod.rs` — 薄的重导出 seam：子模块声明 + 门面/状态类型导出。
 - `archive/session/mod.rs` — `RarArchive` 共享状态、`stage_file` 与
@@ -99,8 +99,8 @@ Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选�
   实现转发的**固有行为**方法（`write_block_header`、`on_disk_header_len`、`handle_archive_encrypt_header`、`start_next_volume[_rar13]`、`reset_catalog_token`、`check_cancel`、`report_rewrite_progress`、`effective_threads`、`is_rar15_to40`/`is_rar13`/`is_rar13_to40`/`is_rar50_plus`
   等）；`archive/session/engine_impl.rs` 是它的 trait 侧接口，两者都只是接缝。
 - `archive/session/lifecycle.rs` — 会话角色直接持有上下文：读取器持有读状态和编辑专用的临时写槽，创建器只持有写状态，追加器同时持有读写状态。读状态必须装箱以限制 Windows 栈占用。格式层的 `Parts` 只能借用读状态，不能替换其所有者。编辑时不授予新增成员或自动收尾权限。
-- 暂存安装按借用执行：单文件替换和分卷日志提交共用一个结果边界，任何准备或安装错误都须保留清理责任。中止和析构先关闭流，再消费尚未安装的输出；提交成功后不能再清理已安装的文件。
-- `archive/facade/operation.rs` — 读取和编辑门面通过 `OperationScope` 临时覆盖会话取消令牌，退出时恢复原值。编辑进度按次隔离，读取进度随解码选项传递，写入器回调覆盖整个写入会话。
+- `archive/session/write/finalize.rs` — `PendingInstall` 在安装成功前让会话保留数据文件的 `pending`，并接管恢复卷生成器返回的确切路径。错误或 panic 展开时立即清理，不扫描同前缀的 `.rev`；安装成功后解除清理责任，再更新会话中的最终卷路径。
+- `archive/facade/operation.rs` — 读取和编辑门面通过 `OperationScope` 临时覆盖会话取消令牌，退出时恢复原值。读取和校验共用 `with_read_operation`，每次操作只构造一份 `DecodeSpec`。校验在解码前按所选成员累计预算，显式重复 ID 重复计费。提取通过 `with_extract_operation` 保留完整的提取策略。编辑进度按次隔离，读取进度随解码选项传递，写入器回调覆盖整个写入会话。
 - `archive/session/lifecycle.rs` — `Session` 区分读取、创建和追加。只有创建和追加持有 `WritePhase`；只有 `Active` 允许新增成员和在 `Drop` 时自动收尾。首次写尾部记录前进入 `Attempted`，失败后也不能重试；`Aborted` 禁止提交。结束写入不会把会话变成读取器。编辑器借用暂存写上下文时仍是读取会话。
 - `archive/session/write.rs` — 执行各格式收尾，关闭流后提交暂存输出。
 - `archive/session/format_ops.rs` — **方法形接缝**：角色门面与 crate
@@ -417,10 +417,7 @@ RAR4/RAR5），内存里只持有恢复数据（不是整个归档），因此�
 committed 标记，进程在 rename 序列中途被 kill
 时，下次写打开会回滚未完成的提交或收尾已完成的提交（`atomic::recover_interrupted_commit`；**只在写路径触发**，读打开不动盘）。
 
-**失败即 abort（写路径）。** `ArchiveWriter` 与 `ArchiveEditor` 在任一 `?`
-早退时都不得提交半成品：多卷重写把挂载段拆成
-`write_staged_volume_set`，失败时在其外恢复 path/volume 状态、摘除 `pending`
-并清除暂存文件。契约由 `multivolume_edit_recovers_state_after_an_abort` 钉住。
+**提交前失败不发布半成品。** RAR5 编辑由 `EditContext` 卸载临时写入器并撤销临时目录项。单卷的 `StagedStream` 先关闭句柄再允许暂存文件析构；分卷的 `StagedVolumeRewrite` 在失败时解除 `pending`、清除临时卷并恢复原路径。普通进度回调的 panic 仍由回调层隔离；重写内部发生展开时也执行上述清理。提交后目录刷新失败不代表磁盘已回滚。
 
 **目录记录是可选的，语义由 CLI 决定。** `-ed`
 一个目录记录都不写（属性靠成员路径重建、时间丢失），`-ed1`

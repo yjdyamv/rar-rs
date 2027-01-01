@@ -5,6 +5,54 @@
 
 use super::*;
 
+/// The writer retains the data paths until installation succeeds. Recovery
+/// builders manage their own transaction, then transfer the exact staged paths.
+struct PendingInstall<'a> {
+    archive: &'a mut RarArchive,
+    recovery: Vec<PathBuf>,
+}
+
+impl Drop for PendingInstall<'_> {
+    fn drop(&mut self) {
+        for path in &self.recovery {
+            let _ = std::fs::remove_file(path);
+        }
+        if self
+            .archive
+            .session
+            .write()
+            .is_some_and(|w| w.output.pending.is_some())
+        {
+            self.archive.discard_pending();
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn unwinding_install_releases_data_and_recovery_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("existing.rar");
+    std::fs::write(&dest, b"original").unwrap();
+    let mut archive = RarArchive::create_with_options(&dest, Default::default()).unwrap();
+    archive.add_bytes("member", b"new", 0).unwrap();
+    archive.finish_writing().unwrap();
+    archive.stream = None;
+    let recovery = dir.path().join("staged.part1.rev");
+    std::fs::write(&recovery, b"staged").unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _install = PendingInstall {
+            archive: &mut archive,
+            recovery: vec![recovery],
+        };
+        panic!("before journal commit");
+    }));
+    assert!(result.is_err());
+    assert!(archive.write_ctx().output.pending.is_none());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"original");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 impl RarArchive {
     /// Compute the RAR5 recovery record over the archive written so far
     /// and append the `"RR"` service header. The main header locator was
@@ -208,29 +256,42 @@ impl RarArchive {
         locator.quick_open && (!locator.quick_open_auto || packed_run > QUICK_OPEN_AUTO_THRESHOLD)
     }
 
-    /// Move the staged write files over their final paths. Called on
-    /// successful close only; on failure the staged files are left in
-    /// place for [`Drop`] to clean up.
+    /// Close has already released the stream. On error or unwind, discard
+    /// staged files immediately rather than waiting for the writer to drop.
     pub(crate) fn commit_pending(&mut self) -> RarResult<()> {
-        let Some(pending) = self
+        let mut install = PendingInstall {
+            archive: self,
+            recovery: Vec::new(),
+        };
+        let archive = &mut *install.archive;
+        let Some(pending) = archive
             .session
-            .write_mut()
-            .and_then(|w| w.output.pending.take())
+            .write()
+            .and_then(|w| w.output.pending.as_ref())
         else {
             return Ok(());
         };
-        // Every fallible preparation step, including single-volume demotion,
-        // must return through this boundary so abort/Drop can reclaim the set.
-        let result = self.install_pending(&pending);
-        if result.is_err() {
-            self.write_ctx_mut().output.pending = Some(pending);
+        let installed = archive.install_pending(pending, &mut install.recovery)?;
+        archive.write_ctx_mut().output.pending = None;
+        install.recovery.clear();
+        if let Some(paths) = installed {
+            // Deferred append may have changed the volume number padding.
+            archive.path = paths[0].clone();
+            archive.volume_paths = paths;
+            archive.recovery_volumes_percent = None;
+            archive.recovery_volumes_count = None;
+            archive.write_ctx_mut().output.recovery_ratio = None;
         }
-        result
+        Ok(())
     }
 
-    fn install_pending(&mut self, pending: &PendingCommit) -> RarResult<()> {
+    fn install_pending(
+        &self,
+        pending: &PendingCommit,
+        recovery: &mut Vec<PathBuf>,
+    ) -> RarResult<Option<Vec<PathBuf>>> {
         match pending {
-            PendingCommit::Single(tmp) => install_durable(tmp, &self.path),
+            PendingCommit::Single(tmp) => install_durable(tmp, &self.path).map(|()| None),
             PendingCommit::Volumes {
                 parent,
                 tmp_base,
@@ -277,8 +338,8 @@ impl RarArchive {
                 // volumes and installed by the same journaled commit, so a
                 // committed set always carries matching `.rev` files and a
                 // failure before the commit leaves the previous set intact.
-                let revs = self.stage_recovery_volumes(parent, tmp_base, nd)?;
-                let rev_install = recovery_install_paths(parent, final_base, &revs, width)?;
+                *recovery = self.stage_recovery_volumes(parent, tmp_base, nd)?;
+                let rev_install = recovery_install_paths(parent, final_base, recovery, width)?;
                 install.extend(rev_install);
                 // A shorter overwrite must not leave parts of the previous,
                 // longer set behind: retire every existing volume the new
@@ -294,19 +355,8 @@ impl RarArchive {
                     &keep,
                     &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
                 );
-                let result = commit_files(parent, final_base, &install, &retire);
-                if result.is_ok() {
-                    // A deferred append rewrote the set from a temporary base;
-                    // follow the (possibly re-padded) installed first volume.
-                    self.path = data_paths[0].clone();
-                    self.volume_paths = data_paths;
-                    // The .rev generation is one-shot: never re-run it on a
-                    // later close (the data volumes are already installed).
-                    self.recovery_volumes_percent = None;
-                    self.recovery_volumes_count = None;
-                    self.write_ctx_mut().output.recovery_ratio = None;
-                }
-                result
+                commit_files(parent, final_base, &install, &retire)?;
+                Ok(Some(data_paths))
             }
         }
     }

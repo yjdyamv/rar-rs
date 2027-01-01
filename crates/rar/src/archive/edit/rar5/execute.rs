@@ -28,7 +28,20 @@ struct CopyJob {
 #[cfg(feature = "parallel")]
 struct CopyPipeline {
     rx: std::sync::mpsc::Receiver<Result<Vec<u8>, RarError>>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    // Drop the receiver first to unblock a producer waiting on a full queue.
+    _worker: CopyWorker,
+}
+
+#[cfg(feature = "parallel")]
+struct CopyWorker(Option<std::thread::JoinHandle<()>>);
+
+#[cfg(feature = "parallel")]
+impl Drop for CopyWorker {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 #[cfg(feature = "parallel")]
@@ -70,7 +83,7 @@ impl CopyPipeline {
         });
         CopyPipeline {
             rx,
-            handle: Some(handle),
+            _worker: CopyWorker(Some(handle)),
         }
     }
 
@@ -80,12 +93,6 @@ impl CopyPipeline {
             Ok(Ok(buf)) => Ok(Some(buf)),
             Ok(Err(e)) => Err(e),
             Err(_) => Ok(None),
-        }
-    }
-
-    fn finish(mut self) {
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
         }
     }
 }
@@ -187,6 +194,8 @@ impl RarArchive {
             self.check_cancel()?;
             if self.progress.is_some() {
                 self.report_rewrite_progress(processed, total_bytes);
+                #[cfg(test)]
+                super::tests::after_rewrite_progress();
             }
             match op {
                 RewriteOp::CopyBlock {
@@ -286,9 +295,7 @@ impl RarArchive {
             }
         }
         #[cfg(feature = "parallel")]
-        if let Some(pipe) = pipeline {
-            pipe.finish();
-        }
+        drop(pipeline);
 
         if self.progress.is_some() {
             self.report_rewrite_progress(processed, total_bytes);

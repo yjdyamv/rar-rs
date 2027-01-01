@@ -101,6 +101,29 @@ struct VolumeRewritePlan<'a> {
     tmp_base: String,
 }
 
+struct StagedVolumeRewrite<'a, 'plan> {
+    archive: &'a mut RarArchive,
+    plan: VolumeRewritePlan<'plan>,
+    completed: bool,
+}
+
+impl Drop for StagedVolumeRewrite<'_, '_> {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        // Never let close install a partial append. Release the write handle
+        // before sweeping all staged data and recovery volumes.
+        self.archive.stream = None;
+        let output = &mut self.archive.write_ctx_mut().output;
+        output.pending = None;
+        output.volume_size = None;
+        self.plan.remove_staged_volume_set();
+        self.archive.path = std::mem::take(&mut self.plan.original_path);
+        self.archive.volume_paths = std::mem::take(&mut self.plan.original_volumes);
+    }
+}
+
 impl<'a> VolumeRewritePlan<'a> {
     fn prepare(
         archive: &RarArchive,
@@ -284,18 +307,14 @@ impl RarArchive {
         // must not remove another writer's staged set.
         let first = volume_path(&plan.parent, &plan.tmp_base, 1);
         self.stream = Some(Box::new(read_write_create(&first)?));
-        let result = self.write_staged_volume_set(&plan);
-        if result.is_err() {
-            // Drop calls close: never let it install a partial set. Release
-            // the handle before sweeping staged data and recovery volumes.
-            self.stream = None;
-            self.write_ctx_mut().output.pending = None;
-            self.write_ctx_mut().output.volume_size = None;
-            plan.remove_staged_volume_set();
-            self.path = plan.original_path;
-            self.volume_paths = plan.original_volumes;
-        }
-        result
+        let mut staged = StagedVolumeRewrite {
+            archive: self,
+            plan,
+            completed: false,
+        };
+        staged.archive.write_staged_volume_set(&staged.plan)?;
+        staged.completed = true;
+        Ok(())
     }
 
     fn write_staged_volume_set(&mut self, plan: &VolumeRewritePlan<'_>) -> RarResult<()> {
@@ -369,6 +388,8 @@ impl RarArchive {
             self.check_cancel()?;
             if self.progress.is_some() {
                 self.report_rewrite_progress(processed, total_bytes);
+                #[cfg(test)]
+                super::tests::after_rewrite_progress();
             }
             if !in_chain
                 && let Some(&(s, e)) = chains.get(chain_cursor)

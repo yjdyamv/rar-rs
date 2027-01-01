@@ -299,17 +299,121 @@ fn entry_ids_are_reader_scoped_and_unique_lookup_detects_duplicates() {
 fn verification_enforces_the_total_unpacked_limit() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("verification-limit.rar");
-    create_duplicate_archive(&path);
+    create_numbered_archive(&path);
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    let first = reader.unique_entry("f0.bin").unwrap();
+    let options = ReadOptions::new().max_total_unpacked_bytes(Some(700));
 
-    let mut reader = ArchiveReader::open(&path).expect("open reader");
+    let error = reader.verify_with(options.clone()).unwrap_err();
+    assert!(
+        matches!(error, RarError::LimitExceeded { limit: 700, context }
+        if context == "total unpacked size 1100 exceeds limit while verifying f1.bin")
+    );
+    assert!(
+        reader
+            .verify_ids_with(&[first], options.clone())
+            .unwrap()
+            .is_ok()
+    );
     let error = reader
-        .verify_with({
-            rar_rs::ReadOptions::new()
-                .max_unpacked_bytes(Some(20))
-                .max_total_unpacked_bytes(Some(20))
-        })
-        .expect_err("aggregate limit must reject the archive");
-    assert!(matches!(error, RarError::LimitExceeded { limit: 20, .. }));
+        .verify_ids_with(&[first, first], options)
+        .unwrap_err();
+    assert!(
+        matches!(error, RarError::LimitExceeded { limit: 700, context }
+        if context == "total unpacked size 800 exceeds limit while verifying f0.bin")
+    );
+}
+
+#[test]
+fn member_limits_fail_reads_and_extraction_but_are_reported_by_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member-limit.rar");
+    create_numbered_archive(&path);
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    let id = reader.unique_entry("f2.bin").unwrap();
+    let options = ReadOptions::new().max_unpacked_bytes(Some(700));
+    let mut output = Vec::new();
+    let report = reader.verify_with(options.clone()).unwrap();
+    assert_eq!(report.passed(), 2);
+    assert_eq!(report.failed(), 1);
+    assert_eq!(report.failures()[0].entry_id(), id);
+    let errors = [
+        reader.read_entry_with(id, options.clone()).unwrap_err(),
+        reader
+            .copy_entry_to_with(id, &mut output, options)
+            .unwrap_err(),
+        reader
+            .extract_entry_with(
+                id,
+                dir.path(),
+                ExtractOptions::new().max_unpacked_bytes(Some(700)),
+            )
+            .unwrap_err(),
+        report.into_failures().pop().unwrap().into_error(),
+    ];
+    for error in errors {
+        assert!(
+            matches!(error, RarError::LimitExceeded { limit: 700, context }
+            if context == "f2.bin: unpacked size 900 exceeds limit")
+        );
+    }
+    assert!(output.is_empty());
+    assert!(!dir.path().join("f2.bin").exists());
+}
+
+#[test]
+fn invalid_limits_are_rejected_before_id_lookup_or_output_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invalid-limits.rar");
+    create_numbered_archive(&path);
+    let stale = ArchiveReader::open(&path)
+        .unwrap()
+        .unique_entry("f0.bin")
+        .unwrap();
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    let options = ReadOptions::new().max_total_unpacked_bytes(Some(0));
+    for error in [
+        reader.read_entry_with(stale, options.clone()).unwrap_err(),
+        reader.verify_ids_with(&[stale], options).unwrap_err(),
+    ] {
+        assert_eq!(error.code(), ErrorCode::InvalidOption);
+    }
+    let output = dir.path().join("out");
+    let options = ExtractOptions::new().max_disk_write_bytes(Some(0));
+    let error = reader
+        .extract_ids_with(&[stale], &output, options)
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::InvalidOption);
+    assert!(!output.exists());
+}
+
+#[test]
+fn selected_extraction_preflights_the_total_while_serial_extraction_charges_as_it_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("extraction-limit.rar");
+    create_numbered_archive(&path);
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    let ids = [
+        reader.unique_entry("f0.bin").unwrap(),
+        reader.unique_entry("f1.bin").unwrap(),
+    ];
+    let options = ExtractOptions::new().max_total_unpacked_bytes(Some(700));
+    let selected = dir.path().join("selected");
+    let all = dir.path().join("all");
+    for error in [
+        reader
+            .extract_ids_with(&ids, &selected, options.clone())
+            .unwrap_err(),
+        reader.extract_all_with(&all, options).unwrap_err(),
+    ] {
+        assert!(
+            matches!(error, RarError::LimitExceeded { limit: 700, context }
+            if context == "total unpacked size 1100 exceeds limit while extracting f1.bin")
+        );
+    }
+    assert!(!selected.join("f0.bin").exists());
+    assert!(all.join("f0.bin").is_file());
+    assert!(!all.join("f1.bin").exists());
 }
 
 #[test]

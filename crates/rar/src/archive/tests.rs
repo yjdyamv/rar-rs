@@ -1532,7 +1532,7 @@ fn dropped_write_is_finalized_and_committed() {
 }
 
 #[test]
-fn failed_demotion_keeps_the_staged_volume_owned_until_drop() {
+fn failed_demotion_discards_staged_volume_immediately() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.rar");
     std::fs::write(&path, b"original").unwrap();
@@ -1552,9 +1552,39 @@ fn failed_demotion_keeps_the_staged_volume_owned_until_drop() {
     // Fail the header patch before the journaled installation starts.
     std::fs::write(dir.path().join(&staged[0]), b"").unwrap();
     assert!(ar.commit_pending().is_err());
+    assert!(temp_leftovers(dir.path()).is_empty());
     drop(ar);
     assert!(temp_leftovers(dir.path()).is_empty());
     assert_eq!(std::fs::read(path).unwrap(), b"original");
+}
+
+#[test]
+fn failed_volume_install_removes_only_owned_recovery_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ar = RarArchive::create_with_options(
+        dir.path().join("set.part1.rar"),
+        crate::options::CreateOptions {
+            volume_size: Some(32768),
+            recovery_volumes: crate::options::RecoveryVolumesChoice::Count(2),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    ar.add_bytes("data", &vec![1; 80000], 0).unwrap();
+    let Some(PendingCommit::Volumes { tmp_base, .. }) = &ar.write_ctx().output.pending else {
+        panic!("expected staged volumes");
+    };
+    let sibling = dir.path().join(format!("{tmp_base}-other.rev"));
+    std::fs::write(&sibling, b"unrelated").unwrap();
+    // Block the outer transaction, not the builder's temporary-base journal.
+    let conflict = dir.path().join(".set.commit.j.tmp");
+    std::fs::create_dir(&conflict).unwrap();
+    assert!(ar.close().is_err());
+    std::fs::remove_dir(conflict).unwrap();
+    assert_eq!(std::fs::read(&sibling).unwrap(), b"unrelated");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    drop(ar);
+    assert!(sibling.exists());
 }
 
 #[test]

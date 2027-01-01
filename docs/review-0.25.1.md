@@ -112,9 +112,15 @@
 ## 6ef998d4 会话与事务设计跟进
 
 - [x] 61 P1：`Session` 按角色拥有装箱的读写上下文，移除 `RarArchive` 上独立的 `read`、`write` 字段。读取会话只在 RAR5 编辑期间临时持有写上下文；`Parts` 不再暴露读状态的所有权槽。
-- [x] 62 P1：`commit_pending` 统一处理安装失败，`abort` 和 `Drop` 共用 `discard_pending`。修复 RAR5 分卷降为单卷时改头失败遗留临时卷，以及 RAR4 `-vn` 中止按错误卷名清理的问题。回归：`failed_demotion_keeps_the_staged_volume_owned_until_drop`、`abort_removes_old_numbered_rar4_volumes`。
+- [x] 62 P1：`commit_pending` 统一处理安装失败，`abort` 和 `Drop` 共用 `discard_pending`。修复 RAR5 分卷降为单卷时改头失败遗留临时卷，以及 RAR4 `-vn` 中止按错误卷名清理的问题。回归：`failed_demotion_discards_staged_volume_immediately`、`abort_removes_old_numbered_rar4_volumes`。
 - [x] 63 P1：RAR4 显式扇区数或百分比优先于继承，修复 Solid 重压忽略指定扇区数。百分比为零时移除记录并清除 `MHD_RECOVERY`，零扇区仍为 `InvalidOption`。未指定时结构编辑沿用扇区数，Solid 重压按比例继承，分卷重排沿用首卷扇区数。
-- [ ] 64 P2：已用 `OperationScope` 隔离单次读取、校验和编辑的取消令牌及编辑进度，覆盖错误返回与 panic 展开。后续按实际共享范围迁移资源限制与诊断，保留写入器会话级回调。
+- [x] 64 P2：`OperationScope` 隔离单次读取、校验和编辑的取消令牌及编辑进度，覆盖错误返回与 panic 展开。资源限制与诊断按 #67 分层处理，保留写入器会话级回调。
+
+## f154226b 事务与操作边界跟进
+
+- [x] 65 P1：`PendingInstall` 在错误或展开时立即清理未安装的输出。修复按前缀删除无关 `.rev` 的问题：仅清理生成器移交的恢复卷。回归：`failed_volume_install_removes_only_owned_recovery_paths`、`unwinding_install_releases_data_and_recovery_paths`。
+- [x] 66 P1：公共进度回调已有 panic 隔离，维持原契约。另在 RAR5 重写内部注入展开，复现并修复临时写状态、目录及卷路径未恢复的问题。单卷和分卷均验证提交前磁盘逐字节不变、原成员 ID 可用、同一编辑器可重试。不把提交后错误视为回滚。
+- [x] 67 P2：读取与校验共用选项校验和解码配置，消除全包校验的重复预算遍历。保留成员限额在校验报告与直接读取之间的差异、指定 ID 的重复计费，以及选中提取预检与全量串行提取逐项计费的差异。
 
 ## 定向验证入口
 
