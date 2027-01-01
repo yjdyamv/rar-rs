@@ -13,19 +13,16 @@ use super::repair::{CHUNK, endarc_end};
 use super::rs8::{MAX_CODEWORD, Rsc8};
 use super::trailer::{Format, Meta, TRAILER_LEN};
 
-/// Build `.rev` recovery volumes for an existing RAR 1.5–4.x volume set,
-/// matching WinRAR's `rv` output byte-for-byte. Each file is built under a
-/// temporary sibling and installed only once the whole set is complete, so
-/// a failure leaves existing `.rev` files untouched; the final paths are
-/// returned.
-pub(crate) fn build_recovery_volumes_for_set(
+/// Generate parity next to private staged data volumes. The outer archive
+/// transaction owns the returned files and installs them with the data.
+pub(crate) fn stage_recovery_volumes_for_set(
     volume_paths: &[PathBuf],
     rec_count: usize,
 ) -> RarResult<Vec<PathBuf>> {
     build_parity(
         volume_paths,
         rec_count,
-        crate::recovery::parity::ParityTarget::Install,
+        crate::recovery::parity::ParityTarget::Stage,
     )
 }
 
@@ -38,7 +35,7 @@ pub(crate) fn build_parity(
 }
 
 #[cfg(test)]
-/// [`build_recovery_volumes_for_set`] with an explicit stripe size (tests
+/// Standalone parity installation with an explicit stripe size (tests
 /// lower it to exercise multi-stripe runs on small volume sets).
 pub(super) fn build_recovery_volumes_for_set_chunked(
     volume_paths: &[PathBuf],
@@ -93,10 +90,8 @@ fn build_parity_chunked(
         readers.push(fs::File::open(path)?);
     }
 
-    // Create the `.rev` files as temporary siblings and fill them stripe
-    // by stripe; the trailer (when the layout has one) is appended after
-    // the last stripe. The set installs them as one transaction, so a
-    // failure leaves existing `.rev` files untouched and no temps behind.
+    // Fill staged files stripe by stripe; append trailers after the last
+    // stripe. ParitySet owns partial outputs until the entire set is ready.
     let mut set = crate::recovery::parity::ParitySet::new(&parent, &layout.base, target)?;
     struct RevOutput {
         file: fs::File,
@@ -174,10 +169,8 @@ fn build_parity_chunked(
     })();
     result?;
 
-    // The whole parity set is built: close the staged files and install the
-    // set as one transaction (ParitySet refuses a non-file final and sweeps
-    // the temps on failure), so a failure cannot leave a half-replaced
-    // parity set.
+    // Close every output before standalone installation or handoff to the
+    // archive transaction.
     for output in outputs {
         drop(output.file);
     }

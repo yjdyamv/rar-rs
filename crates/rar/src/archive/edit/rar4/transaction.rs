@@ -12,9 +12,9 @@
 //! without shifting every later member and the `.rev` parity grid).
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::headers::{file_header_name, rebuild_rar4_header, rename_file_header};
 use super::layout::{
@@ -24,6 +24,7 @@ use super::layout::{
 use super::repack::{
     RepackPlan, VolumeRepackPlan, repack_multivolume_archive, repack_solid_archive,
 };
+use super::volumes::{VolumeEdit, VolumeStage};
 use super::{RECOVERY_HEAD_SIZE, RecoveryChange, ResolvedEdit};
 use crate::archive::RarArchive;
 use crate::archive::edit::{EditMode, EditSummary};
@@ -36,7 +37,7 @@ use crate::format::rar4::{
     COMM_HEAD, ENDARC_HEAD, EnvelopePolicy, FILE_HEAD, MAIN_HEAD, MHD_LOCK, MHD_NEWNUMBERING,
     MHD_PASSWORD, MHD_RECOVERY, MHD_SOLID, MHD_VOLUME, NEWSUB_HEAD, read_block,
 };
-use crate::fs::atomic::{StagedFile, StagedSet, commit_files, create_temp, parent_dir};
+use crate::fs::atomic::{StagedFile, commit_files, read_write_create};
 use crate::fs::volume::{stale_volume_paths, volume_base_of};
 use crate::recovery::legacy_rr::{build_legacy_recovery_block, recovery_sector_count};
 
@@ -68,13 +69,12 @@ pub(crate) fn apply_multivolume_edits(
     let password = header_password(archive);
     let first_path = first_volume(archive);
     let mut matched: HashSet<String> = HashSet::new();
-    let parent = parent_dir(&archive.path);
-    let base = volume_base_of(&archive.path);
-    let mut staged = StagedSet::new(&parent, &base)?;
+    let staging = VolumeStage::new(first_path)?;
+    let mut staged_volumes = Vec::with_capacity(archive.volume_paths.len());
     for volume in &archive.volume_paths {
         let is_first = volume == first_path;
-        let (tmp, mut out) = create_temp(volume)?;
-        staged.track(tmp.clone(), volume);
+        let tmp = staging.volume_path(volume)?;
+        let mut out = read_write_create(&tmp)?;
         {
             let mut src = File::open(volume).map_err(RarError::Io)?;
             // The first volume may carry an SFX stub; every later volume
@@ -175,53 +175,9 @@ pub(crate) fn apply_multivolume_edits(
             }
         }
         out.sync_all()?;
+        staged_volumes.push(tmp);
     }
-    // A legacy `.rev` is parity over the volume bytes, so a rebuilt header
-    // (rename) invalidates it: collect the set's parity files before the
-    // volumes are replaced and rebuild them from the new ones below. The data
-    // volumes are kept out of the list, so only `.rev` files are collected.
-    let existing_revs = stale_volume_paths(
-        &parent,
-        &base,
-        true,
-        &archive.volume_paths,
-        &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
-    );
-    archive.edit_commit.install(|| staged.commit())?;
-    if !existing_revs.is_empty() {
-        match crate::recovery::volumes::rar4::build_recovery_volumes_for_set(
-            &archive.volume_paths,
-            existing_revs.len(),
-        ) {
-            Ok(written) => {
-                // Parity files whose name shape or counts changed are retired
-                // in the same step, so no stale sibling is left behind (the
-                // data volumes are not candidates: only the parity set is
-                // compared here).
-                let retire: Vec<PathBuf> = existing_revs
-                    .iter()
-                    .filter(|path| {
-                        !written
-                            .iter()
-                            .any(|new| new.file_name() == path.file_name())
-                    })
-                    .cloned()
-                    .collect();
-                if !retire.is_empty() {
-                    commit_files(&parent, &base, &[], &retire)?;
-                }
-            }
-            Err(error) => {
-                // The volumes are already installed, so the old parity can
-                // never match them again: drop it rather than leave a `.rev`
-                // that a later `rc` would rebuild a wrong volume from.
-                for path in &existing_revs {
-                    let _ = fs::remove_file(path);
-                }
-                return Err(error);
-            }
-        }
-    }
+    staging.commit(archive, staged_volumes, VolumeEdit::Headers)?;
     Ok(EditSummary {
         deleted: 0,
         renamed: matched.len(),

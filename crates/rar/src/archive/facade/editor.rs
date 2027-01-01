@@ -121,6 +121,10 @@ impl Eq for EditOptions {}
 /// IDs identify individual entries, even with duplicate names, and belong
 /// to one editor and catalog generation. Resolve them again after a
 /// successful [`Self::apply`] or [`Self::apply_with`].
+///
+/// Serialize writers externally. The editor checks known volumes for changes
+/// before editing and installation, but does not lock files or compare all
+/// payload bytes. Reopen after any external modification.
 pub struct ArchiveEditor {
     archive: RarArchive,
     requires_reopen: bool,
@@ -158,13 +162,14 @@ impl ArchiveEditor {
                 "editing requires a full catalog scan",
             ));
         }
-        let archive = RarArchive::open_capped(
+        let mut archive = RarArchive::open_capped(
             path,
             password.as_deref(),
             scan_strategy,
             max_kdf_strength.unwrap_or(crate::MAX_KDF_STRENGTH),
             cancel,
         )?;
+        archive.edit_commit.refresh(&archive.volume_paths)?;
         Ok(Self {
             archive,
             requires_reopen: false,
@@ -568,10 +573,10 @@ impl ArchiveEditor {
         plan: EditPlan,
         options: EditOptions,
     ) -> Result<EditReport, EditFailure> {
-        self.archive.edit_commit = EditCommitState::NotStarted;
+        self.archive.edit_commit.state = EditCommitState::NotStarted;
         self.run_edit(EditRequest::Apply(plan), &options)
             .map_err(|error| {
-                let state = self.archive.edit_commit;
+                let state = self.archive.edit_commit.state;
                 if state != EditCommitState::NotStarted {
                     // Neither the old catalog nor a partial rescan is safe to
                     // publish. Invalidation must work even if ID allocation failed.
@@ -633,16 +638,18 @@ impl ArchiveEditor {
     /// edits with [`RarError::ArchiveLocked`].
     pub fn lock(&mut self) -> RarResult<()> {
         self.ensure_usable()?;
+        self.archive.edit_commit.check_sources()?;
         if self.archive.is_rar15_to40() {
             // RAR4 lock: patch the fixed-width main header (ADR 0005 stage A).
-            return crate::archive::edit::rar4::lock_archive(&self.archive);
-        }
-        if self.archive.is_rar13() {
+            crate::archive::edit::rar4::lock_archive(&self.archive)?;
+        } else if self.archive.is_rar13() {
             return Err(RarError::unsupported(
                 "locking RAR 1.3/1.4 archives is not supported",
             ));
+        } else {
+            self.archive.lock()?;
         }
-        self.archive.lock()
+        self.archive.edit_commit.refresh(&self.archive.volume_paths)
     }
 
     fn ensure_usable(&self) -> RarResult<()> {

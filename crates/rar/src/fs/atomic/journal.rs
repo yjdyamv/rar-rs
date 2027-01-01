@@ -4,7 +4,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::RarResult;
@@ -313,7 +313,12 @@ pub(super) fn write_commit_journal(
     }
     let path = journal_path(parent, base);
     let tmp = journal_writing_path(parent, base);
-    fs::write(&tmp, text.as_bytes())?;
+    // Persist both the complete plan and its published name before the
+    // first park. Syncing only after installation can strand the backups.
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
     fs::rename(&tmp, &path)?;
-    Ok(())
+    super::primitives::sync_parent_dir(parent)
 }

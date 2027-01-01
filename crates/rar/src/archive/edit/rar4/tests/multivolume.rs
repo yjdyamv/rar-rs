@@ -820,6 +820,82 @@ fn multivolume_rr_change_rescales_recovery_volumes() {
         after.len(),
         "the .rev set must keep covering every data volume"
     );
+    let installed = std::fs::read(&after[1]).unwrap();
+    std::fs::remove_file(&after[1]).unwrap();
+    crate::rebuild_missing_volumes(&after[0]).unwrap();
+    assert_eq!(std::fs::read(&after[1]).unwrap(), installed);
+}
+
+#[test]
+fn multivolume_repack_to_one_part_retires_recovery_volumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("shrink.rar");
+    let mut archive = RarArchive::create_with_options(
+        &base,
+        crate::options::CreateOptions {
+            compression: ArchiveVersion::V29,
+            volume_size: Some(32 * 1024),
+            recovery_volumes: crate::options::RecoveryVolumesChoice::Percent(100),
+            old_numbering: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    archive
+        .add_bytes("large", &patterned(100_000, 251), 0)
+        .unwrap();
+    archive.add_bytes("small", b"keep", 0).unwrap();
+    archive.close().unwrap();
+    let volumes = discover_volumes(&base);
+    assert!(volumes.len() > 1);
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        volumes.len() * 2
+    );
+    let mut editor = ArchiveEditor::open(&volumes[0]).unwrap();
+    let large = editor.unique_entry("large").unwrap();
+    editor.apply(EditPlan::new().delete(large)).unwrap();
+    assert!(editor.unique_entry("small").is_ok());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert!(base.is_file());
+}
+
+#[test]
+fn multivolume_parity_generation_failure_allows_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let volumes = build_set(dir.path());
+    let before = snapshot(&volumes);
+    // All destinations are writable, but together the data and parity exceed
+    // the 255-volume RAR4 codeword limit when the builder runs.
+    let revs: Vec<_> = (1..=255)
+        .map(|i| dir.path().join(format!("plain-mv.part{i}.rev")))
+        .collect();
+    for rev in &revs {
+        std::fs::write(rev, b"old").unwrap();
+    }
+    let mut editor = ArchiveEditor::open(&volumes[0]).unwrap();
+    let a = editor.unique_entry("a.bin").unwrap();
+    let plan = || EditPlan::new().rename(a, "c.bin");
+    let failure = editor
+        .apply_detailed(plan(), crate::EditOptions::new())
+        .unwrap_err();
+    assert_eq!(failure.state(), crate::EditCommitState::NotStarted);
+    assert!(
+        matches!(failure.error(), crate::RarError::InvalidOption(msg) if msg.contains("data + recovery volumes"))
+    );
+    assert_eq!(snapshot(&volumes), before);
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        volumes.len() + revs.len()
+    );
+    for rev in &revs {
+        assert_eq!(std::fs::read(rev).unwrap(), b"old");
+    }
+    for rev in &revs[1..] {
+        std::fs::remove_file(rev).unwrap();
+    }
+    editor.apply(plan()).unwrap();
+    assert!(editor.unique_entry("c.bin").is_ok());
 }
 
 #[test]
@@ -828,15 +904,15 @@ fn later_volume_stage_creation_failure_cleans_earlier_rewrites() {
     let volumes = build_set(dir.path());
     let before = snapshot(&volumes);
     let mut archive = RarArchive::open(&volumes[0]).unwrap();
-    // Fail create_temp itself on the second volume, not the subsequent read.
-    archive.volume_paths[1] = dir.path().join("missing/part2.rar");
+    // Force an exclusive-create collision on the second staged leaf.
+    archive.volume_paths[1] = volumes[0].clone();
     let result = super::super::apply_multivolume_edits(
         &mut archive,
         &Default::default(),
         Some(b"new comment"),
     );
     assert!(
-        matches!(result, Err(crate::RarError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound)
+        matches!(result, Err(crate::RarError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists)
     );
     assert_eq!(snapshot(&volumes), before);
     assert_eq!(

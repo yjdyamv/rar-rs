@@ -13,6 +13,7 @@ use std::fs;
 
 use super::comment::read_comment;
 use super::layout::{archive_is_header_encrypted, first_volume, header_password};
+use super::volumes::{VolumeEdit, VolumeStage};
 use super::{RecoveryChange, ResolvedEdit, edit_plan};
 use crate::archive::RarArchive;
 use crate::archive::edit::EditMode;
@@ -344,15 +345,6 @@ fn set_repack_version(archive: &RarArchive) -> RarResult<crate::version::Archive
     Ok(target.unwrap_or(LegacyCodec::Rar29).writable_version())
 }
 
-/// Own the private directory, including any volumes left by a partial repack.
-struct RepackDir(std::path::PathBuf);
-
-impl Drop for RepackDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// Delete members from a multi-volume RAR4 set (and optionally rename the
 /// survivors, replace the comment, change the recovery record or rewrite a
 /// member comment) by repacking the whole set: every kept member is decoded
@@ -401,8 +393,6 @@ pub(crate) fn repack_multivolume_archive(
     };
     let final_comment = members.final_comment(archive)?;
     let first = first_volume(archive).to_path_buf();
-    let parent = crate::fs::atomic::parent_dir(&first);
-    let base = crate::fs::volume::volume_base_of(&first);
 
     // Same volume ceiling as the original set (the largest existing volume),
     // unless a size was requested (WinRAR `-v` on an existing archive, which
@@ -438,9 +428,9 @@ pub(crate) fn repack_multivolume_archive(
     };
 
     let kept = members.kept_members(archive);
-    let staging = RepackDir(crate::fs::atomic::create_dir_temp(&parent, &base)?);
+    let staging = VolumeStage::new(&first)?;
     {
-        let staged_path = staging.0.join(format!("{base}.rar"));
+        let staged_path = staging.writer_path();
         {
             let mut writer = crate::archive::RarArchive::create_with_options(
                 &staged_path,
@@ -535,78 +525,7 @@ pub(crate) fn repack_multivolume_archive(
             }
         }
 
-        let finals: Vec<std::path::PathBuf> = staged_volumes
-            .iter()
-            .map(|path| {
-                parent.join(
-                    path.file_name()
-                        .expect("a discovered volume always has a file name"),
-                )
-            })
-            .collect();
-        let install: Vec<(std::path::PathBuf, std::path::PathBuf)> = staged_volumes
-            .iter()
-            .cloned()
-            .zip(finals.iter().cloned())
-            .collect();
-        let old_volume_count = archive.volume_paths.len();
-        let existing_revs = crate::fs::volume::stale_volume_paths(
-            &parent,
-            &base,
-            true,
-            &archive.volume_paths,
-            &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
-        );
-        // Keep the set's recovery *ratio*: a set with one `.rev` per data
-        // volume stays fully protected after the repack, while a sparser set
-        // scales its redundancy with the new volume count. Reusing the old
-        // count would leave the extra volumes of a grown set unprotected.
-        let recovery_count = if existing_revs.is_empty() {
-            0
-        } else if existing_revs.len() >= old_volume_count.max(1) {
-            finals.len()
-        } else {
-            (existing_revs.len() * finals.len())
-                .div_ceil(old_volume_count.max(1))
-                .max(1)
-        };
-        let retire = crate::fs::volume::stale_volume_paths(
-            &parent,
-            &base,
-            true,
-            &finals,
-            &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
-        );
-        archive
-            .edit_commit
-            .install(|| crate::fs::atomic::commit_files(&parent, &base, &install, &retire))?;
-        if !existing_revs.is_empty() {
-            match crate::recovery::volumes::rar4::build_recovery_volumes_for_set(
-                &finals,
-                recovery_count,
-            ) {
-                Ok(written) => {
-                    let retire: Vec<std::path::PathBuf> = existing_revs
-                        .iter()
-                        .filter(|path| {
-                            !written
-                                .iter()
-                                .any(|new| new.file_name() == path.file_name())
-                        })
-                        .cloned()
-                        .collect();
-                    if !retire.is_empty() {
-                        crate::fs::atomic::commit_files(&parent, &base, &[], &retire)?;
-                    }
-                }
-                Err(error) => {
-                    for path in &existing_revs {
-                        let _ = fs::remove_file(path);
-                    }
-                    return Err(error);
-                }
-            }
-        }
+        let finals = staging.commit(archive, staged_volumes, VolumeEdit::Repack)?;
         archive.path = finals[0].clone();
         archive.volume_paths = finals;
     }

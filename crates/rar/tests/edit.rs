@@ -866,6 +866,67 @@ fn add_recovery_record_to_existing_archive() {
 }
 
 #[test]
+fn stale_editor_cannot_overwrite_an_equal_length_rename() {
+    use rar_rs::{EditCommitState, EditOptions, EditPlan, RarError};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.rar");
+    let mut writer = ArchiveWriter::create(&path).unwrap();
+    writer.add_bytes("old", b"payload").unwrap();
+    writer.finish().unwrap();
+    let mut first = ArchiveEditor::open(&path).unwrap();
+    let mut second = ArchiveEditor::open(&path).unwrap();
+    let plan = EditPlan::new().rename(second.unique_entry("old").unwrap(), "bad");
+    let len = path.metadata().unwrap().len();
+    first
+        .apply(EditPlan::new().rename(first.unique_entry("old").unwrap(), "new"))
+        .unwrap();
+    let current = std::fs::read(&path).unwrap();
+    assert_eq!(current.len() as u64, len);
+    let failure = second
+        .apply_detailed(plan.clone(), EditOptions::new())
+        .unwrap_err();
+    assert_eq!(failure.state(), EditCommitState::NotStarted);
+    assert!(matches!(failure.error(), RarError::InvalidState(_)));
+    assert!(second.validate(&plan).is_err());
+    assert!(second.lock().is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), current);
+    first
+        .validate(&EditPlan::new().delete(first.unique_entry("new").unwrap()))
+        .unwrap();
+}
+
+#[test]
+fn editor_refuses_source_growth_during_rewrite() {
+    use rar_rs::{EditCommitState, EditOptions, EditPlan, RarError};
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("growth.rar");
+    let mut writer = ArchiveWriter::create(&path).unwrap();
+    writer.add_bytes("old", b"payload").unwrap();
+    writer.finish().unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let mut expected = std::fs::read(&path).unwrap();
+    let mut file = Some(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap(),
+    );
+    let options = EditOptions::new().with_progress(move |_, _| {
+        if let Some(mut file) = file.take() {
+            file.write_all(b"extra").unwrap();
+        }
+    });
+    let plan = EditPlan::new().rename(editor.unique_entry("old").unwrap(), "new");
+    let failure = editor.apply_detailed(plan, options).unwrap_err();
+    assert_eq!(failure.state(), EditCommitState::NotStarted);
+    assert!(matches!(failure.error(), RarError::InvalidState(_)));
+    expected.extend_from_slice(b"extra");
+    assert_eq!(std::fs::read(&path).unwrap(), expected);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn rar5_edit_isolates_panicking_progress_callback() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1086,6 +1147,22 @@ fn check_multivolume_edit_retry(abort: impl FnOnce(&mut ArchiveEditor, rar_rs::E
         let id = reader.unique_entry(name).unwrap();
         assert_eq!(reader.read_entry(id).unwrap(), expected);
     }
+}
+
+#[test]
+fn rar5_multivolume_edit_preserves_new_siblings() {
+    check_multivolume_edit_retry(|editor, plan| {
+        let extra = editor.path().with_file_name("txn.part99.rar");
+        let sibling = extra.clone();
+        let options = rar_rs::EditOptions::new().with_progress(move |_, _| {
+            std::fs::write(&sibling, b"external").unwrap();
+        });
+        let error = editor.apply_detailed(plan, options).unwrap_err();
+        assert_eq!(error.state(), rar_rs::EditCommitState::NotStarted);
+        assert!(matches!(error.error(), rar_rs::RarError::InvalidState(_)));
+        assert_eq!(std::fs::read(&extra).unwrap(), b"external");
+        std::fs::remove_file(extra).unwrap();
+    });
 }
 
 #[test]

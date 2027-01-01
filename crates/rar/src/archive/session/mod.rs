@@ -48,7 +48,7 @@ fn with_io_path(label: &str, path: &Path, error: RarError) -> RarError {
 /// though it stays `pub` for in-crate tests and the facade delegation.
 pub struct RarArchive {
     pub(crate) path: PathBuf,
-    pub(crate) edit_commit: EditCommitState,
+    pub(crate) edit_commit: super::edit::outcome::EditCommit,
     session: Session,
     pub(crate) entries: crate::engine::Catalog,
     /// The archive stream: a file, or any caller-provided seekable

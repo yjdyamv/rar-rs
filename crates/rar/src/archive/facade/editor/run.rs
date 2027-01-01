@@ -54,6 +54,7 @@ impl ArchiveEditor {
         let applied_ops = plan.len();
         self.with_edit_operation(options, |editor| {
             editor.archive.check_cancel()?;
+            editor.archive.edit_commit.check_sources()?;
             let token = editor.archive.catalog_token();
             let summary = match editor.resolve_plan(plan, options)? {
                 ResolvedPlan::Legacy(edit) => rar4::edit_plan(&mut editor.archive, edit, mode)?,
@@ -61,8 +62,18 @@ impl ArchiveEditor {
             };
             // A full rescan already rotated the token. Erasure and other
             // paths without a rescan still need to retire the old IDs.
-            if mode == EditMode::Apply && editor.archive.catalog_token() == token {
-                editor.archive.reset_catalog_token()?;
+            if mode == EditMode::Apply {
+                if editor.archive.catalog_token() == token {
+                    editor.archive.reset_catalog_token()?;
+                }
+                if editor.archive.entries.is_empty() && summary.deleted != 0 {
+                    editor.archive.edit_commit.refresh(&[])?;
+                } else {
+                    editor
+                        .archive
+                        .edit_commit
+                        .refresh(&editor.archive.volume_paths)?;
+                }
             }
             Ok(EditReport {
                 deleted: summary.deleted,

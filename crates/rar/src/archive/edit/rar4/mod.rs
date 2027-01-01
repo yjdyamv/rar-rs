@@ -45,6 +45,7 @@ mod repack;
 #[cfg(test)]
 mod tests;
 mod transaction;
+mod volumes;
 
 pub(crate) use comment::read_comment;
 pub(crate) use layout::{archive_is_locked, lock_archive};

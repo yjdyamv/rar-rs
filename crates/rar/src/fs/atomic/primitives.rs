@@ -330,6 +330,10 @@ pub(crate) fn parent_dir(path: &Path) -> PathBuf {
 /// its replace APIs order metadata), so this is a no-op off Unix.
 #[cfg(unix)]
 pub(super) fn sync_parent_dir(parent: &Path) -> RarResult<()> {
+    #[cfg(test)]
+    if super::tests::FAIL_PARENT_SYNC.replace(false) {
+        return Err(io::Error::other("injected parent sync failure").into());
+    }
     let parent = if parent.as_os_str().is_empty() {
         Path::new(".")
     } else {

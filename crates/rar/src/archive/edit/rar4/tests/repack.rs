@@ -582,7 +582,7 @@ fn solid_repack_failed_install_cleans_staged_archive() {
         delete_second(&mut archive),
         Err(crate::RarError::Io(_))
     ));
-    assert_eq!(archive.edit_commit, EditCommitState::Uncertain);
+    assert_eq!(archive.edit_commit.state, EditCommitState::Uncertain);
     assert!(path.is_dir());
     assert_eq!(fs::read(path.with_extension("original")).unwrap(), before);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
@@ -633,7 +633,7 @@ fn multivolume_repack_unwind_removes_staging_directory() {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| delete_second(&mut archive)))
             .expect_err("the source reader must be reached");
     assert_eq!(panic.downcast_ref::<&str>(), Some(&"injected read panic"));
-    assert_eq!(archive.edit_commit, EditCommitState::NotStarted);
+    assert_eq!(archive.edit_commit.state, EditCommitState::NotStarted);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), paths.len());
 }
 
@@ -650,7 +650,7 @@ fn assert_corrupt_solid_repack_rejected(volume_size: Option<u64>) {
     assert!(archive.archive_solid);
     let error = delete_second(&mut archive).unwrap_err();
     assert!(matches!(error, crate::RarError::Crc { .. }), "{error:?}");
-    assert_eq!(archive.edit_commit, EditCommitState::NotStarted);
+    assert_eq!(archive.edit_commit.state, EditCommitState::NotStarted);
     for (path, bytes) in paths.iter().zip(before) {
         assert_eq!(fs::read(path).unwrap(), bytes);
     }

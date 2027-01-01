@@ -138,6 +138,9 @@ fn is_commit_marker(marker: &Path) -> io::Result<bool> {
 
 fn clear_stale_marker(parent: &Path, marker: &Path) -> RarResult<()> {
     if is_commit_marker(marker)? {
+        // Even on retry, make the journal's removal durable first: the
+        // previous process could have died immediately after unlinking it.
+        sync_parent_dir(parent)?;
         fs::remove_file(marker)?;
         sync_parent_dir(parent)?;
     }
@@ -155,7 +158,6 @@ fn finish_committed(
     }
     // Never leave a journal without its commit decision after dropping backups.
     fs::remove_file(journal)?;
-    sync_parent_dir(parent)?;
     clear_stale_marker(parent, marker)
 }
 
@@ -225,6 +227,9 @@ pub(crate) fn recover_interrupted_commit(parent: &Path, base: &str) -> RarResult
             _ => malformed = true,
         }
     }
+    // The writer may have died just after creating or removing the marker.
+    // Persist that decision before consuming either side of the swap.
+    sync_parent_dir(parent)?;
     if is_commit_marker(&marker)? {
         if !malformed {
             finish_committed(parent, &journal, &marker, &backups)?;
@@ -352,6 +357,11 @@ fn commit_files_impl(
             fs::rename(final_path, parked)?;
             undo.push((parked, final_path));
         }
+        if !undo.is_empty() && !install.is_empty() {
+            // Make the originals reachable under their backup names before
+            // a replacement can become durable at the same final name.
+            sync_parent_dir(parent)?;
+        }
         for (staged, final_path) in install {
             sync_file(staged)?;
             replace_file(staged, final_path)?;
@@ -367,9 +377,10 @@ fn commit_files_impl(
     })();
     if let Err(error) = result {
         if marker_created && is_commit_marker(&marker)? {
-            // A directory sync failure may be what brought us here. Undo
-            // the moves before retrying that sync, with the journal intact.
+            // Never let a crash resurrect a commit decision over a partly
+            // undone set. On sync failure leave both sets for recovery.
             if_present(fs::remove_file(&marker))?;
+            sync_parent_dir(parent)?;
         }
         for (from, to) in undo.into_iter().rev() {
             fs::rename(from, to)?;

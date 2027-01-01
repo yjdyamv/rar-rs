@@ -140,9 +140,7 @@ pub(crate) fn volume_path_padded(
 /// Both naming families are covered: `{base}.partN.rar` (WinRAR's default)
 /// and the RAR 1.5–4.x `{base}.rar` / `{base}.rNN` scheme.
 fn volume_part_number(name: &str, base: &str) -> Option<u64> {
-    if let Some((candidate, _width)) = extract_volume_base(name)
-        && candidate == base
-    {
+    if part_volume_base(name) == Some(base) {
         let lower = name.to_ascii_lowercase();
         let tail = lower.rsplit_once(".part")?.1;
         let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
@@ -309,6 +307,17 @@ mod tests {
     /// The RAR5 cases below never consult the injected legacy `.rev` verdict.
     fn no_legacy_rev(_: &Path, _: &str, _: &str) -> bool {
         false
+    }
+
+    #[test]
+    fn data_volumes_exclude_recovery_files_even_across_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            ["set.part1.rar", "set.part3.rar", "set.part1.REV"].map(|name| dir.path().join(name));
+        for path in &paths {
+            std::fs::write(path, b"x").unwrap();
+        }
+        assert_eq!(super::present_volume_paths(&paths[0]), paths[..2]);
     }
 
     #[test]

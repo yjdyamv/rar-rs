@@ -2347,18 +2347,34 @@ fn rar4_validate_multivolume_header_repack_and_erase_leave_all_parts_intact() {
         volumes.len()
     );
 
-    // A legacy header rewrite commits the data set before regenerating REV.
-    // Obstruct the first parity destination, not the primary installation.
-    std::fs::create_dir(dir.path().join("parts.part1.rev")).unwrap();
-    std::fs::write(dir.path().join("parts.part2.rev"), b"stale").unwrap();
-    let failure = editor
-        .apply_detailed(EditPlan::new().rename(a, "c"), EditOptions::new())
-        .unwrap_err();
-    assert_eq!(failure.state(), rar_rs::EditCommitState::Committed);
-    let installed = snapshot();
-    assert_editor_requires_reopen(&mut editor, a, "a");
-    assert!(matches!(editor.entry(b), Err(RarError::StaleEntryId)));
-    assert_eq!(snapshot(), installed);
-    let reopened = ArchiveEditor::open(&volumes[0]).unwrap();
-    assert!(reopened.unique_entry("c").is_ok());
+    // Neither edit path may install data before it can install and retire REV.
+    let blocked = dir.path().join("parts.part1.rev");
+    let stale = dir.path().join("parts.part2.rev");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(&stale, b"stale").unwrap();
+    for plan in [EditPlan::new().rename(a, "c"), EditPlan::new().delete(a)] {
+        let failure = editor.apply_detailed(plan, EditOptions::new()).unwrap_err();
+        assert_eq!(failure.state(), rar_rs::EditCommitState::NotStarted);
+        assert_eq!(snapshot(), before);
+        assert!(blocked.is_dir());
+        assert_eq!(std::fs::read(&stale).unwrap(), b"stale");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            volumes.len() + 2
+        );
+        assert_eq!(editor.unique_entry("a").unwrap(), a);
+        assert_eq!(editor.unique_entry("b").unwrap(), b);
+    }
+    std::fs::remove_dir(&blocked).unwrap();
+    editor.apply(EditPlan::new().rename(a, "c")).unwrap();
+    assert!(editor.unique_entry("c").is_ok());
+    drop(editor);
+    assert!(!stale.exists());
+    // The second part carries a split header for the renamed member. The
+    // installed parity must restore the new bytes, not the pre-edit header.
+    let installed = std::fs::read(&volumes[1]).unwrap();
+    assert_ne!(installed, before[1]);
+    std::fs::remove_file(&volumes[1]).unwrap();
+    rar_rs::rebuild_missing_volumes(&volumes[0]).unwrap();
+    assert_eq!(std::fs::read(&volumes[1]).unwrap(), installed);
 }
