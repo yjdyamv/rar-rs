@@ -8,8 +8,9 @@ use std::time::SystemTime;
 use super::entries::{Entries, Entry, EntryId, EntryMatches};
 use super::info::ArchiveInfo;
 use super::open_options::{OpenOptions, ScanStrategy};
-use crate::archive::RarArchive;
+use crate::archive::edit::EditSummary;
 use crate::archive::edit::rar5::{OriginChange, Replacement, ResolvedEdit};
+use crate::archive::{EditCommitState, EditFailure, RarArchive};
 use crate::error::{RarError, RarResult};
 use crate::hooks::{CallbackSlot, ProgressFn, ProgressHandle};
 use crate::options::CancelToken;
@@ -532,7 +533,8 @@ impl ArchiveEditor {
     /// - After commit, refreshing the catalog or rebuilding recovery volumes
     ///   can still fail. Such an error does **not** undo the installed changes.
     ///
-    /// Errors are not tagged by phase. If commit may have started,
+    /// Use [`Self::apply_detailed`] to distinguish installation states.
+    /// If commit may have started,
     /// discard the editor and its IDs, inspect the files and reopen the archive
     /// if present before deciding whether to retry.
     pub fn apply(&mut self, plan: EditPlan) -> RarResult<EditReport> {
@@ -543,10 +545,66 @@ impl ArchiveEditor {
     /// and ID semantics. An archive-origin update in [`EditOptions`] is
     /// appended as one [`EditOp::SetArchiveOrigin`] for compatibility. If the
     /// plan already has one, this returns [`RarError::InvalidOption`].
-    pub fn apply_with(
+    pub fn apply_with(&mut self, plan: EditPlan, options: EditOptions) -> RarResult<EditReport> {
+        self.apply_detailed(plan, options)
+            .map_err(EditFailure::into_error)
+    }
+
+    /// Apply once and retain the primary archive's installation state on error.
+    /// After an uncertain or committed failure discard this editor and its IDs;
+    /// inspect the archive before reopening. Never blindly replay the plan.
+    pub fn apply_detailed(
+        &mut self,
+        plan: EditPlan,
+        options: EditOptions,
+    ) -> Result<EditReport, EditFailure> {
+        self.archive.edit_commit = EditCommitState::NotStarted;
+        self.run_edit(plan, &options, false)
+            .map_err(|error| EditFailure {
+                state: self.archive.edit_commit,
+                error,
+            })
+    }
+
+    /// Check the plan with default options without staging, committing or
+    /// invalidating IDs. See [`Self::validate_with`] for limits.
+    pub fn validate(&mut self, plan: &EditPlan) -> RarResult<()> {
+        self.validate_with(plan, &EditOptions::default())
+    }
+
+    /// Resolve IDs and run format-specific planning checks (including locks,
+    /// operation conflicts and RAR5 replacement password policy). May read
+    /// headers and derive keys. Does not decode all payloads, test output
+    /// access, reserve files or guarantee success. Apply checks again.
+    pub fn validate_with(&mut self, plan: &EditPlan, options: &EditOptions) -> RarResult<()> {
+        // Planning needs replacement membership and timestamps, never the
+        // plaintext bytes. Do not duplicate large replacement buffers.
+        let ops = plan
+            .ops
+            .iter()
+            .map(|op| match op {
+                EditOp::Replace {
+                    id,
+                    mtime,
+                    mtime_ns,
+                    ..
+                } => EditOp::Replace {
+                    id: *id,
+                    mtime: *mtime,
+                    mtime_ns: *mtime_ns,
+                    data: Vec::new(),
+                },
+                other => other.clone(),
+            })
+            .collect();
+        self.run_edit(EditPlan { ops }, options, true).map(|_| ())
+    }
+
+    fn run_edit(
         &mut self,
         mut plan: EditPlan,
-        options: EditOptions,
+        options: &EditOptions,
+        validate_only: bool,
     ) -> RarResult<EditReport> {
         if options.archive_origin.is_some()
             && plan
@@ -576,18 +634,35 @@ impl ArchiveEditor {
                     slot.with(|callback| callback(done, total));
                 }))));
         }
-        let result = self.apply_inner(plan, &options);
+        let applied_ops = plan.len();
+        let result = self
+            .archive
+            .check_cancel()
+            .and_then(|()| self.apply_inner(plan, options, validate_only));
         self.archive.progress = previous_progress;
         self.archive.progress_member = previous_progress_member;
         if let Some(previous) = previous_cancel {
             self.archive.cancel = previous;
         }
-        result
+        let summary = result?;
+        if !validate_only {
+            self.archive.reset_catalog_token()?;
+        }
+        Ok(EditReport {
+            deleted: summary.deleted,
+            renamed: summary.renamed,
+            applied_ops,
+        })
     }
 
-    fn apply_inner(&mut self, plan: EditPlan, options: &EditOptions) -> RarResult<EditReport> {
+    fn apply_inner(
+        &mut self,
+        plan: EditPlan,
+        options: &EditOptions,
+        validate_only: bool,
+    ) -> RarResult<EditSummary> {
         if self.archive.is_rar15_to40() {
-            return self.apply_rar4(&plan);
+            return self.apply_rar4(&plan, validate_only);
         }
         if self.archive.is_rar13() {
             // RAR 1.3/1.4 has no editor: the fixed-width headers are not
@@ -596,16 +671,9 @@ impl ArchiveEditor {
                 "editing RAR 1.3/1.4 archives is not supported",
             ));
         }
-        let applied_ops = plan.len();
         let mut edit = self.resolve_rar5(plan)?;
         edit.allow_replacement_password_change = options.allow_replacement_password_change;
-        let summary = self.archive.edit_plan(edit)?;
-        self.archive.reset_catalog_token()?;
-        Ok(EditReport {
-            deleted: summary.deleted,
-            renamed: summary.renamed,
-            applied_ops,
-        })
+        self.archive.edit_plan(edit, validate_only)
     }
 
     /// Resolve every ID before I/O. Renames stay ordered for directory
@@ -682,7 +750,7 @@ impl ArchiveEditor {
     }
 
     /// Apply an [`EditPlan`] to a RAR 1.5–4.x archive.
-    fn apply_rar4(&mut self, plan: &EditPlan) -> RarResult<EditReport> {
+    fn apply_rar4(&mut self, plan: &EditPlan, validate_only: bool) -> RarResult<EditSummary> {
         let mut force_rr: Option<u8> = None;
         let mut force_sectors: Option<u32> = None;
         let mut comment: Option<Vec<u8>> = None;
@@ -762,7 +830,7 @@ impl ArchiveEditor {
         {
             return Err(RarError::format("no members to edit"));
         }
-        let summary = crate::archive::edit::rar4::edit_rar4(
+        crate::archive::edit::rar4::edit_rar4_with_mode(
             &mut self.archive,
             &deletes,
             &renames,
@@ -770,13 +838,8 @@ impl ArchiveEditor {
             force_rr,
             force_sectors,
             &member_comments,
-        )?;
-        self.archive.reset_catalog_token()?;
-        Ok(EditReport {
-            deleted: summary.deleted,
-            renamed: summary.renamed,
-            applied_ops: plan.len(),
-        })
+            validate_only,
+        )
     }
 
     /// Delete exactly the listed members and return the number deleted.

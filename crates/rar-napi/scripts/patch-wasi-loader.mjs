@@ -177,6 +177,15 @@ module.exports.testArchive = function __wasiTestArchiveWrapper(
     ...__wasiPathMap.mapListArgs(archivePath, password),
   )
 }`
+const LOADER_EXPORTS_VERIFY_ARCHIVE_NEW = `const __wasiVerifyArchive = __napiModule.exports.verifyArchive
+module.exports.verifyArchive = function __wasiVerifyArchiveWrapper(
+  archivePath,
+  password,
+) {
+  return __wasiVerifyArchive(
+    ...__wasiPathMap.mapListArgs(archivePath, password),
+  )
+}`
 const LOADER_EXPORTS_EXTRACT_MEMBER_NEW = `const __wasiExtractMember = __napiModule.exports.extractMember
 module.exports.extractMember = function __wasiExtractMemberWrapper(
   archivePath,
@@ -292,6 +301,7 @@ const LOADER_WRAPPERS = {
   setMemberComment: LOADER_EXPORTS_SET_MEMBER_COMMENT_NEW,
   setRecovery: LOADER_EXPORTS_SET_RECOVERY_NEW,
   testArchive: LOADER_EXPORTS_TEST_ARCHIVE_NEW,
+  verifyArchive: LOADER_EXPORTS_VERIFY_ARCHIVE_NEW,
 }
 
 const EXPORT_LINE_PATTERN = /^module\.exports\.(\w+) = __napiModule\.exports\.\1$/gm

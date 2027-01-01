@@ -583,7 +583,8 @@ impl RarArchive {
                 &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
             );
             self.check_cancel()?;
-            crate::fs::atomic::commit_files(parent, base, &install, &retire)?;
+            self.edit_commit
+                .install(|| crate::fs::atomic::commit_files(parent, base, &install, &retire))?;
             self.volume_paths = final_volumes;
             // Canonical padding can differ from the original name (an
             // unpadded set that grew past nine volumes); reopen from the

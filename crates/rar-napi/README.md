@@ -26,7 +26,7 @@ npm install @yjdyamv/rar-rs
 ```js
 import {
   createArchive, listEntries, listEntriesDetailed, readMember,
-  extractMember, extractArchive, testArchive,
+  extractMember, extractArchive, testArchive, verifyArchive,
 } from '@yjdyamv/rar-rs'
 // CommonJS: const rar = require('@yjdyamv/rar-rs')
 
@@ -56,8 +56,12 @@ const written = await extractMember('out.rar', 'hello.txt', 'dest')
 const report = await extractArchive('out.rar', { destPath: 'dest', collectErrors: true })
 // report.written / .skipped / .refused / .corrected / .failures
 
-// Verify non-directory members. The counts do not identify failed members.
+// Use testArchive for counts only, or verifyArchive for member details.
 const [checked, failed] = await testArchive('out.rar')
+const verification = await verifyArchive('out.rar')
+for (const { index, name, code } of verification.failures) {
+  console.error(index, name, code)
+}
 ```
 
 ## Errors
@@ -127,6 +131,7 @@ either lands or fails); use `extractArchive` when you need progress.
 | `extractMember(path, name, destDir, password?, signal?, opts?)` | `string` — resolved output path                                            |
 | `extractArchive(path, opts, onProgress?, signal?)`            | `ExtractionResult`                                                           |
 | `testArchive(path, password?)`                                | `[checked, failed]`                                                          |
+| `verifyArchive(path, password?)`                              | `VerificationReport` — `{ checked, passed, failed, failures }`               |
 | `deleteEntries(path, names, password?, onProgress?, signal?)` | `number` deleted                                                             |
 | `renameEntries(path, renames, password?, signal?)`            | `number` renamed                                                             |
 | `setComment(path, comment?, password?)`                       | `void` — `null`/`undefined` clears it                                        |
@@ -138,11 +143,16 @@ either lands or fails); use `extractArchive` when you need progress.
 
 ### Integrity checks and deletion
 
-`testArchive` returns `[checked, failed]`. `checked` counts all non-directory
-members tested, including those that failed. Archive-level errors reject the
-promise. The Node binding does not expose per-member verification results:
-combining the counts with `listEntriesDetailed` cannot tell you which members
-failed.
+`testArchive` returns `[checked, failed]`. `verifyArchive` runs the same check
+and returns `{ checked, passed, failed, failures }`. Both count non-directory
+members only (`checked = passed + failed`). Member failures resolve as part of
+the result; archive-level errors reject the promise with a `RarError`.
+
+`failures` contains one `{ index, name, code }` per failed member in archive
+order, or `[]` on success. `index` is the zero-based position in the full
+`listEntries` result, including directories, so duplicate names are unambiguous.
+`name` is the stored member name. `code` is a stable `RarErrorCode` such as
+`'crc_mismatch'`, like `err.rarCode` rather than the N-API status `err.code`.
 
 `deleteEntries` supports multi-volume archives and may rebuild the archive or
 volume set. Repeated names select successive matches in archive order. A

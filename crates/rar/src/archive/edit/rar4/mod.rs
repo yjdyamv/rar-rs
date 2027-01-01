@@ -55,7 +55,9 @@ mod transaction;
 pub(crate) use comment::read_comment;
 pub(crate) use layout::{archive_is_locked, lock_archive};
 pub(crate) use repack::{repack_multivolume_archive, repack_solid_archive};
-pub(crate) use transaction::{append_prelude, apply_multivolume_edits, edit_rar4};
+pub(crate) use transaction::{
+    append_prelude, apply_multivolume_edits, edit_rar4, edit_rar4_with_mode,
+};
 
 /// Header byte count of the NEWSUB `RR` recovery record built by
 /// `build_legacy_recovery_block` (32 fixed + 2-byte name + 20-byte tail);

@@ -54,10 +54,13 @@ pub(super) fn map_coder(error: rs8::Rs8Error) -> RarError {
 pub(crate) fn matching_recovery_volumes(
     paths: &[std::path::PathBuf],
     cancel: Option<&std::sync::atomic::AtomicBool>,
+    scan: &mut super::RecoveryScan,
 ) -> crate::error::RarResult<Vec<std::path::PathBuf>> {
     use trailer::{Format, TRAILER_LEN};
     let (parent, layout, format, sizes) = layout::recovery_name_layout(paths)?;
-    let set = layout::collect_recovery_volumes(&parent, &layout.base)?;
+    let Some(set) = layout::scan_recovery_volumes(&parent, &layout.base, Some(scan))? else {
+        return Ok(Vec::new());
+    };
     let meta = set.meta;
     if meta.data_count != paths.len() || set.format != format {
         return Ok(Vec::new());

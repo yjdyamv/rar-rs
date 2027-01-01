@@ -24,7 +24,7 @@ use super::layout::{
 };
 use super::repack::{repack_multivolume_archive, repack_solid_archive};
 use crate::archive::RarArchive;
-use crate::archive::edit::rar5::EditSummary;
+use crate::archive::edit::EditSummary;
 use crate::error::{RarError, RarResult};
 use crate::format::rar4::comment::{
     build_comment_block, comment_block_is_member, comment_block_name_is_cmt, encode_comment_text,
@@ -198,7 +198,10 @@ pub(crate) fn apply_multivolume_edits(
         &archive.volume_paths,
         &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
     );
-    if let Err(error) = commit_files(&parent, &base, &install, &[]) {
+    if let Err(error) = archive
+        .edit_commit
+        .install(|| commit_files(&parent, &base, &install, &[]))
+    {
         for (tmp, _) in &install {
             let _ = fs::remove_file(tmp);
         }
@@ -354,7 +357,11 @@ pub(crate) fn append_prelude(archive: &RarArchive) -> RarResult<AppendPrelude> {
 /// recovery volumes for the same base. The journaled commit parks each file
 /// first, so a failure restores the whole set and the operation never leaves
 /// orphan volumes behind or reports success after a partial removal.
-fn erase_rar4_archive(archive: &mut RarArchive, deleted: usize) -> RarResult<EditSummary> {
+fn erase_rar4_archive(
+    archive: &mut RarArchive,
+    deleted: usize,
+    validate_only: bool,
+) -> RarResult<EditSummary> {
     let parent = archive
         .path
         .parent()
@@ -385,8 +392,12 @@ fn erase_rar4_archive(archive: &mut RarArchive, deleted: usize) -> RarResult<Edi
             format!("{}: refusing to erase a non-file entry", conflict.display()),
         )));
     }
-    commit_files(&parent, &base, &[], &retire)?;
-    archive.entries.clear_entries_preserving_ids();
+    if !validate_only {
+        archive
+            .edit_commit
+            .install(|| commit_files(&parent, &base, &[], &retire))?;
+        archive.entries.clear_entries_preserving_ids();
+    }
     Ok(EditSummary {
         deleted,
         renamed: 0,
@@ -396,11 +407,8 @@ fn erase_rar4_archive(archive: &mut RarArchive, deleted: usize) -> RarResult<Edi
 /// Apply one combined RAR4 edit transaction: delete members, rename
 /// members, set/remove the archive comment, and/or add or rebuild the
 /// recovery record, then atomically replace the archive and re-scan it.
-/// All edits share one staged rewrite, so a failure leaves the original
-/// file untouched.
-///
-/// Deleting members of a solid archive is refused (that needs the
-/// decode->re-encode repack of stage C); non-solid archives drop the whole
+/// Deleting members of a solid archive requires a decode->re-encode
+/// repack; non-solid single-volume archives drop the whole
 /// FILE_HEAD + payload verbatim. Deleting every member erases the archive
 /// file (every volume of a set), matching `rar d`. `comment` mirrors the
 /// RAR5 engine's semantics: `None` keeps the existing comment untouched,
@@ -413,6 +421,31 @@ pub(crate) fn edit_rar4(
     force_rr: Option<u8>,
     force_sectors: Option<u32>,
     member_comments: &[(usize, Option<Vec<u8>>)],
+) -> RarResult<EditSummary> {
+    edit_rar4_with_mode(
+        archive,
+        deletes,
+        renames,
+        comment,
+        force_rr,
+        force_sectors,
+        member_comments,
+        false,
+    )
+}
+
+/// Preflight shares plan and layout checks with apply, but stops before
+/// staging, decoding members for a repack, or changing the catalog.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn edit_rar4_with_mode(
+    archive: &mut RarArchive,
+    deletes: &[usize],
+    renames: &[(usize, String)],
+    comment: Option<&[u8]>,
+    force_rr: Option<u8>,
+    force_sectors: Option<u32>,
+    member_comments: &[(usize, Option<Vec<u8>>)],
+    validate_only: bool,
 ) -> RarResult<EditSummary> {
     if force_sectors == Some(0) {
         return Err(RarError::invalid_option(
@@ -452,15 +485,6 @@ pub(crate) fn edit_rar4(
             ));
         }
     }
-    // `-hp`: the password that decrypts the layout also re-encrypts every
-    // block this rewrite rebuilds or inserts.
-    let hp = if layout.header_encrypted {
-        header_password(archive)
-    } else {
-        None
-    };
-    let hp_bytes = hp.map(str::as_bytes);
-
     // Delete mask: duplicates are harmless; indexes past the catalog are
     // stale. Deleting members of a solid archive needs the whole-archive
     // repack of stage C (decode -> re-encode), matching WinRAR 7.21+.
@@ -480,30 +504,68 @@ pub(crate) fn edit_rar4(
     // they are refused too, exactly like the RAR5 engine. This applies to
     // solid archives as well (no repack needed when nothing survives) and
     // to multi-volume sets (every volume is removed).
-    if deleted_count == archive.entries.len() {
+    for &(idx, _) in member_comments {
+        if *deleted.get(idx).ok_or(RarError::StaleEntryId)? {
+            return Err(RarError::invalid_option(
+                "cannot change the comment of a member that the same edit deletes",
+            ));
+        }
+    }
+    if deleted_count > 0 && deleted_count == archive.entries.len() {
         if force_rr.is_some() || force_sectors.is_some() || comment.is_some() || !renames.is_empty()
         {
             return Err(RarError::invalid_option(
                 "cannot combine comment, recovery-record or rename changes with deleting every member",
             ));
         }
-        return erase_rar4_archive(archive, deleted_count);
+        return erase_rar4_archive(archive, deleted_count, validate_only);
     }
 
-    // Multi-volume sets: official `rar` supports the header-level edits on a
-    // volume set (rewriting each volume without rebalancing) but refuses
-    // member delete/append ("Cannot modify volume"). Ours mirrors that for
-    // renames and the archive comment, which stay byte-surgical per volume;
-    // anything that changes member data or the per-volume record strength
-    // (delete, member comment, explicit `-rr`) repacks the whole set.
-    if archive.volume_paths.len() > 1 || layout.main_flags & MHD_VOLUME != 0 {
-        let whole_set = deleted_count > 0
+    let (rename_map, renamed) =
+        crate::archive::edit::rename::build_rename_map(&archive.entries, renames)?;
+    let multivolume = archive.volume_paths.len() > 1 || layout.main_flags & MHD_VOLUME != 0;
+    let is_solid = layout.main_flags & MHD_SOLID != 0;
+    let repack = if multivolume {
+        deleted_count > 0
             || force_rr.is_some()
             || force_sectors.is_some()
-            || !member_comments.is_empty();
-        if whole_set {
-            let (rename_map, renamed) =
-                crate::archive::edit::rename::build_rename_map(&archive.entries, renames)?;
+            || !member_comments.is_empty()
+    } else {
+        deleted_count > 0 && is_solid
+    };
+    // Repacks also reject deleted descendants of renamed directories;
+    // header-only rewrites skip those descendants and check explicit IDs.
+    let rename_conflict = if repack {
+        rename_map.keys().any(|idx| deleted[*idx])
+    } else {
+        renames.iter().any(|(idx, _)| deleted[*idx])
+    };
+    if rename_conflict {
+        return Err(RarError::invalid_option(
+            "cannot rename a member that the same edit deletes",
+        ));
+    }
+    if !multivolume && !repack {
+        if layout.files.len() != archive.entries.len() {
+            return Err(RarError::format(
+                "RAR4: member layout does not match the scan (unsupported archive shape)",
+            ));
+        }
+        if layout.files.is_empty()
+            && (deleted_count > 0 || rename_map.keys().next().is_some() || force_rr.is_some())
+        {
+            return Err(RarError::format("RAR4: archive has no members to edit"));
+        }
+    }
+    if validate_only {
+        return Ok(EditSummary {
+            deleted: deleted_count,
+            renamed,
+        });
+    }
+
+    if multivolume {
+        if repack {
             return repack_multivolume_archive(
                 archive,
                 &deleted,
@@ -514,20 +576,14 @@ pub(crate) fn edit_rar4(
                 renamed,
                 &[],
                 member_comments,
-                layout.main_flags & MHD_SOLID != 0,
+                is_solid,
                 layout.main_flags & MHD_NEWNUMBERING == 0,
                 None,
             );
         }
-        let (rename_map, _) =
-            crate::archive::edit::rename::build_rename_map(&archive.entries, renames)?;
         return apply_multivolume_edits(archive, &rename_map, comment, true);
     }
-
-    let is_solid = layout.main_flags & MHD_SOLID != 0;
-    if deleted_count > 0 && is_solid {
-        let (rename_map, renamed) =
-            crate::archive::edit::rename::build_rename_map(&archive.entries, renames)?;
+    if repack {
         return repack_solid_archive(
             archive,
             &deleted,
@@ -541,25 +597,14 @@ pub(crate) fn edit_rar4(
         );
     }
 
-    let (rename_map, renamed) =
-        crate::archive::edit::rename::build_rename_map(&archive.entries, renames)?;
-    for (idx, _) in renames {
-        if deleted[*idx] {
-            return Err(RarError::invalid_option(
-                "cannot rename a member that the same edit deletes",
-            ));
-        }
-    }
-    if layout.files.len() != archive.entries.len() {
-        return Err(RarError::format(
-            "RAR4: member layout does not match the scan (unsupported archive shape)",
-        ));
-    }
-    if layout.files.is_empty()
-        && (deleted_count > 0 || rename_map.keys().next().is_some() || force_rr.is_some())
-    {
-        return Err(RarError::format("RAR4: archive has no members to edit"));
-    }
+    // `-hp`: the password that decrypts the layout also re-encrypts every
+    // block this rewrite rebuilds or inserts.
+    let hp = if layout.header_encrypted {
+        header_password(archive)
+    } else {
+        None
+    };
+    let hp_bytes = hp.map(str::as_bytes);
 
     // Decide the recovery-record action. Both record shapes are rebuilt as a
     // NEWSUB record over the rewritten prefix: one that sits before ENDARC is
@@ -809,7 +854,10 @@ pub(crate) fn edit_rar4(
         let _ = fs::remove_file(&tmp_path);
         return Err(error);
     }
-    if let Err(error) = install_durable(&tmp_path, &archive.path) {
+    if let Err(error) = archive
+        .edit_commit
+        .install(|| install_durable(&tmp_path, &archive.path))
+    {
         let _ = fs::remove_file(&tmp_path);
         return Err(error);
     }

@@ -114,6 +114,7 @@ impl RarArchive {
         let archive = RarArchive {
             path,
             mode: Mode::Write,
+            edit_commit: Default::default(),
             finalize_started: false,
             entries: crate::engine::Catalog::new(),
             sfx_offset: 0,

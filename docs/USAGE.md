@@ -139,6 +139,7 @@ fn main() -> rar_rs::RarResult<()> {
   `ArchiveInfo`（`family`、`version`、`solid`、`volume_set`、`headers_encrypted`、`quick_open`、`health`），读取不做
   I/O。
 - `comment()`、`archive_origin()`、`recovery_record()` 会重读磁盘。`confirmed_volume_paths()` 为确认恢复卷归属可能读取全部卷；无法读取或归属不明的恢复卷会被省略。返回的是路径快照，不是完整性报告，也不能保证稍后路径仍指向同一文件。
+- 若需了解哪些候选被省略，调用一次 `volume_ownership_report()`。从同一报告读取 `confirmed_paths()`、`unconfirmed_data_paths()`、`unconfirmed_recovery_paths()` 和 `diagnostics()`，避免二次扫描。`recovery_check_attempted()` 表示曾尝试发现恢复卷，不代表检查成功。卷号断档可能阻止发现后续卷，不能根据空诊断断言整套卷齐全。
 
 ### 抽取策略与成员选择
 
@@ -256,6 +257,29 @@ editor.apply_with(
 # Ok(())
 # }
 ```
+
+需要在确认操作前展示错误时，可调用 `validate(&plan)` 或 `validate_with(&plan, &options)`。预检复用正式执行的计划检查，可能读取文件头和派生密钥，但不写盘、不轮换 ID、不复制替换内容。预检不验证所有数据能否解码、目标是否可写或恢复卷能否重建。执行时会重新检查；不需要预览时可直接执行。
+
+```rust,no_run
+use rar_rs::{ArchiveEditor, EditCommitState, EditOptions, EditPlan};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let mut editor = ArchiveEditor::open("a.rar")?;
+let plan = EditPlan::new().rename(editor.unique_entry("a.txt")?, "b.txt");
+let options = EditOptions::new();
+editor.validate_with(&plan, &options)?;
+if let Err(failure) = editor.apply_detailed(plan, options) {
+    match failure.state() {
+        EditCommitState::NotStarted => eprintln!("本次未开始安装，可排查计划和暂存错误"),
+        EditCommitState::Committed => eprintln!("主归档已变更，重新打开并检查恢复卷"),
+        _ => eprintln!("提交结果不确定，保留日志和备份，先检查磁盘"),
+    }
+    return Err(failure.into());
+}
+# Ok(())
+# }
+```
+
+`Uncertain` 包括安装报错但回滚成功的情况，不等于一定需要修复。`Committed` 也包括成功移除归档。两种情况都应丢弃编辑器及已有 ID。`apply` 和 `apply_with` 保持原有 `RarError` 返回类型，不携带提交状态。
 
 - `EditPlan` 支持 `delete` / `rename` / `set_file_version` / `replace`（接
   `SystemTime`）/ `replace_raw`（原始秒/纳秒）/ `set_comment` /

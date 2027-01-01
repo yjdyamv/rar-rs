@@ -288,16 +288,38 @@ struct VolumeParts {
     recovery: Vec<(usize, PathBuf)>,
 }
 
+fn volume_parts(entry: &Path, base: &str, width: usize, direct: bool) -> RarResult<VolumeParts> {
+    let mut parts = scan_volume_parts(entry, base, width, None)?;
+    if direct {
+        parts
+            .recovery
+            .sort_by_key(|(_, path)| path.file_name() != entry.file_name());
+    }
+    if parts.recovery.is_empty() || (direct && parts.recovery[0].1.file_name() != entry.file_name())
+    {
+        return Err(RarError::format(format!(
+            "{}: no recovery volumes found",
+            entry.display()
+        )));
+    }
+    Ok(parts)
+}
+
 /// Keep the actual spelling of each data volume and the entry's padding so
 /// similarly named sets cannot supply each other's data or parity.
-fn volume_parts(entry: &Path, base: &str, width: usize, direct: bool) -> RarResult<VolumeParts> {
+fn scan_volume_parts(
+    entry: &Path,
+    base: &str,
+    width: usize,
+    mut scan: Option<&mut super::RecoveryScan>,
+) -> RarResult<VolumeParts> {
     let mut data = BTreeMap::new();
     let mut recovery = BTreeMap::new();
     for item in fs::read_dir(crate::fs::atomic::parent_dir(entry))? {
         let path = item?.path();
-        let parts = match path.extension() {
-            Some(ext) if ext.eq_ignore_ascii_case("rev") => &mut recovery,
-            Some(ext) if ext.eq_ignore_ascii_case("rar") => &mut data,
+        let is_recovery = match path.extension() {
+            Some(ext) if ext.eq_ignore_ascii_case("rev") => true,
+            Some(ext) if ext.eq_ignore_ascii_case("rar") => false,
             _ => continue,
         };
         let Some(suffix) = path
@@ -316,26 +338,27 @@ fn volume_parts(entry: &Path, base: &str, width: usize, direct: bool) -> RarResu
         let Ok(part) = digits.parse::<u16>() else {
             continue;
         };
-        if part != 0
-            && digits == format!("{part:0width$}")
-            && parts.insert(usize::from(part) - 1, path).is_some()
-        {
+        if part == 0 || digits != format!("{part:0width$}") {
+            continue;
+        }
+        let parts = if is_recovery {
+            if let Some(scan) = &mut scan {
+                scan.candidates.insert(path.clone());
+            }
+            &mut recovery
+        } else {
+            &mut data
+        };
+        if parts.insert(usize::from(part) - 1, path).is_some() {
             return Err(RarError::format(format!(
                 "ambiguous volume name for {base}.part{part:0width$}"
             )));
         }
     }
-    let mut recovery: Vec<_> = recovery.into_iter().collect();
-    if direct {
-        recovery.sort_by_key(|(_, path)| path.file_name() != entry.file_name());
-    }
-    if recovery.is_empty() || (direct && recovery[0].1.file_name() != entry.file_name()) {
-        return Err(RarError::format(format!(
-            "{}: no recovery volumes found",
-            entry.display()
-        )));
-    }
-    Ok(VolumeParts { data, recovery })
+    Ok(VolumeParts {
+        data,
+        recovery: recovery.into_iter().collect(),
+    })
 }
 
 struct RevStream {
@@ -694,20 +717,31 @@ fn rebuild_missing_volumes_chunked(
 pub(crate) fn matching_recovery_volumes(
     paths: &[PathBuf],
     check_cancel: impl Fn() -> RarResult<()>,
+    scan: &mut super::RecoveryScan,
 ) -> RarResult<Vec<PathBuf>> {
     let base = crate::fs::volume::volume_base_of(&paths[0]);
     let width = crate::fs::volume::volume_part_width(&paths[0]);
-    let parts = volume_parts(&paths[0], &base, width, false)?;
+    let parts = scan_volume_parts(&paths[0], &base, width, Some(scan))?;
+    if parts.recovery.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut buf = vec![0; CHUNK as usize];
     let mut sizes = Vec::new();
     let mut crcs = Vec::new();
     let mut matched = Vec::new();
     for (index, path) in parts.recovery {
         let mut row = std::iter::once((index, path.clone()));
-        let Ok(Some((header, _))) = next_recovery_part(&mut row, None, &mut buf, &check_cancel)
-        else {
-            check_cancel()?;
-            continue;
+        let checked = next_recovery_part(&mut row, None, &mut buf, &check_cancel).and_then(|row| {
+            row.ok_or_else(|| RarError::format("invalid recovery header or payload"))
+        });
+        let header = match checked {
+            Ok((header, _)) => header,
+            Err(error) => {
+                check_cancel()?;
+                scan.diagnostics
+                    .push(RarError::context(path.display().to_string(), error));
+                continue;
+            }
         };
         if header.data_count != paths.len() {
             continue;

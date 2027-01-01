@@ -1,6 +1,7 @@
 //! Read-only archive info and health projections for the private `RarArchive` session.
 
 use super::*;
+use crate::recovery::volumes::{RecoveryScan, rar4, rar5};
 
 impl RarArchive {
     /// The writer version that reproduces this archive's container when its
@@ -75,38 +76,50 @@ impl RarArchive {
         }
     }
 
-    pub(crate) fn confirmed_volume_paths(&self) -> Vec<PathBuf> {
+    pub(crate) fn volume_ownership_report(&self) -> VolumeOwnershipReport {
         let count = self.read_ctx().confirmed_volumes;
-        let mut paths: Vec<_> = self
-            .volume_paths
-            .iter()
-            .take(count.max(1))
-            .cloned()
-            .collect();
+        let mut data_len = count.max(1).min(self.volume_paths.len());
         // A requested suffix can have an unrelated, independently readable
         // prefix. Never attribute that prefix to an unconfirmed suffix.
-        if self.volume_paths[paths.len()..].contains(&self.path) {
-            return Vec::new();
+        if self.volume_paths[data_len..].contains(&self.path) {
+            data_len = 0;
         }
-        if count == 0 || paths.is_empty() || self.is_rar13() {
-            return paths;
+        let (data, unconfirmed_data) = self.volume_paths.split_at(data_len);
+        let mut confirmed = data.to_vec();
+        let mut scan = RecoveryScan::default();
+        let recovery_check_attempted = count != 0 && !data.is_empty() && !self.is_rar13();
+        if recovery_check_attempted {
+            let recovery = if self.is_rar15_to40() {
+                rar4::matching_recovery_volumes(
+                    data,
+                    self.cancel
+                        .as_ref()
+                        .map(crate::hooks::CancelToken::as_atomic),
+                    &mut scan,
+                )
+            } else {
+                rar5::matching_recovery_volumes(data, || self.check_cancel(), &mut scan)
+            };
+            // Only publish rows once the family check succeeds. On failure all
+            // observed candidates stay unconfirmed, even if some rows passed.
+            match recovery {
+                Ok(paths) => {
+                    for path in paths {
+                        scan.candidates.remove(&path);
+                        confirmed.push(path);
+                    }
+                }
+                Err(error) => scan.diagnostics.push(error),
+            }
         }
-        let recovery = if self.is_rar15_to40() {
-            crate::recovery::volumes::rar4::matching_recovery_volumes(
-                &paths,
-                self.cancel
-                    .as_ref()
-                    .map(crate::hooks::CancelToken::as_atomic),
-            )
-        } else {
-            crate::recovery::volumes::rar5::matching_recovery_volumes(&paths, || {
-                self.check_cancel()
-            })
-        };
-        if let Ok(confirmed) = recovery {
-            paths.extend(confirmed);
+        VolumeOwnershipReport {
+            confirmed,
+            data_len,
+            unconfirmed_data: unconfirmed_data.to_vec(),
+            unconfirmed_recovery: scan.candidates.into_iter().collect(),
+            recovery_check_attempted,
+            diagnostics: scan.diagnostics,
         }
-        paths
     }
 
     /// Original archive name and creation time saved by `-ams`, if the

@@ -29,6 +29,7 @@ import {
   setMemberComment,
   setRecovery,
   testArchive,
+  verifyArchive,
   type CreateResult,
   type EntryInfo,
   type ExtractMemberOptions,
@@ -38,6 +39,8 @@ import {
   type ProgressCallback,
   type ProgressData,
   type RarErrorCode,
+  type VerificationFailure,
+  type VerificationReport,
 } from '../rar-rs.js'
 
 /** Fails the build when `T` is not exactly `Expected`. */
@@ -48,6 +51,14 @@ const assertExact = <T, Expected>(_ok: Exact<T, Expected>): void => {}
 assertExact<RarError['rarCode'], RarErrorCode>(true)
 assertExact<ExtractionResult['failures'], MemberFailure[]>(true)
 assertExact<Awaited<ReturnType<typeof testArchive>>, [checked: number, failed: number]>(true)
+assertExact<ReturnType<typeof verifyArchive>, Promise<VerificationReport>>(true)
+assertExact<VerificationReport, {
+  checked: number
+  passed: number
+  failed: number
+  failures: VerificationFailure[]
+}>(true)
+assertExact<VerificationFailure, { index: number; name: string; code: RarErrorCode }>(true)
 assertExact<Awaited<ReturnType<typeof listEntries>>, string[]>(true)
 assertExact<Awaited<ReturnType<typeof listEntriesDetailed>>, EntryInfo[]>(true)
 assertExact<Awaited<ReturnType<typeof listEntriesQuick>>, EntryInfo[]>(true)
@@ -82,6 +93,8 @@ export async function typeSurface(): Promise<void> {
   await listEntries('a.rar', 'password')
   await listEntriesDetailed('a.rar')
   await listEntriesQuick('a.rar', null)
+  await verifyArchive('a.rar')
+  await verifyArchive('a.rar', 'password')
 
   const data: Buffer = await readMember('a.rar', 'a')
   assertExact<typeof data, Buffer>(true)

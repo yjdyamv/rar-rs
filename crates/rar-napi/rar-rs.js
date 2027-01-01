@@ -200,6 +200,7 @@ const OPERATION_EXPORTS = [
   'setMemberComment',
   'setRecovery',
   'testArchive',
+  'verifyArchive',
 ]
 
 /** Wraps every operation and copies it onto `module.exports` by name. */
@@ -258,6 +259,7 @@ module.exports.setComment = wrapped.setComment
 module.exports.setMemberComment = wrapped.setMemberComment
 module.exports.setRecovery = wrapped.setRecovery
 module.exports.testArchive = wrapped.testArchive
+module.exports.verifyArchive = wrapped.verifyArchive
 module.exports.RarError = RarError
 module.exports.RAR_ERROR_CODES = RAR_ERROR_CODES
 module.exports.isRarError = isRarError

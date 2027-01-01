@@ -2,9 +2,18 @@ use napi::bindgen_prelude::{AsyncTask, Buffer, Env, Result, Task};
 use napi_derive::napi;
 
 use super::{count_to_u32, open_reader};
-use crate::EntryInfo;
 use crate::error::to_napi_error;
 use crate::guard::run_guarded;
+use crate::{EntryInfo, VerificationFailure, VerificationReport};
+
+fn verify_members(
+  archive_path: &str,
+  password: Option<&str>,
+) -> Result<(rar_rs::ArchiveReader, rar_rs::VerificationReport)> {
+  let mut archive = open_reader(archive_path, password, rar_rs::OpenOptions::new())?;
+  let report = archive.verify().map_err(to_napi_error)?;
+  Ok((archive, report))
+}
 
 /// Verify non-directory members and return only `[checked, failed]` counts.
 /// `checked` includes failures. The counts do not identify failed members.
@@ -29,16 +38,65 @@ impl Task for TestArchiveTask {
 
   fn compute(&mut self) -> Result<Self::Output> {
     run_guarded(|| {
-      let mut archive = open_reader(
-        &self.archive_path,
-        self.password.as_deref(),
-        rar_rs::OpenOptions::new(),
-      )?;
-      let report = archive.verify().map_err(to_napi_error)?;
+      let (_, report) = verify_members(&self.archive_path, self.password.as_deref())?;
       Ok(vec![
         count_to_u32(report.checked(), "checked")?,
         count_to_u32(report.failed(), "failed")?,
       ])
+    })
+  }
+
+  fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+    Ok(output)
+  }
+}
+
+/// Verify non-directory members and identify failures in archive order.
+/// Archive-level errors reject the call.
+#[napi(ts_return_type = "Promise<VerificationReport>")]
+pub fn verify_archive(
+  archive_path: String,
+  password: Option<String>,
+) -> AsyncTask<VerifyArchiveTask> {
+  AsyncTask::new(VerifyArchiveTask {
+    archive_path,
+    password: password.map(rar_rs::Password::from),
+  })
+}
+
+pub struct VerifyArchiveTask {
+  archive_path: String,
+  password: Option<rar_rs::Password>,
+}
+
+#[napi]
+impl Task for VerifyArchiveTask {
+  type Output = VerificationReport;
+  type JsValue = VerificationReport;
+
+  fn compute(&mut self) -> Result<Self::Output> {
+    run_guarded(|| {
+      let (archive, report) = verify_members(&self.archive_path, self.password.as_deref())?;
+      // Failures are in catalog order. Walk it once, matching opaque IDs
+      // rather than names so duplicate members retain their own positions.
+      let mut entries = archive.entries().enumerate();
+      let mut failures = Vec::with_capacity(report.failed());
+      for failure in report.failures() {
+        let (index, entry) = entries
+          .find(|(_, entry)| entry.id() == failure.entry_id())
+          .ok_or_else(|| to_napi_error(rar_rs::RarError::StaleEntryId))?;
+        failures.push(VerificationFailure {
+          index: index as f64,
+          name: entry.name().to_string(),
+          code: failure.error().code().as_str().to_string(),
+        });
+      }
+      Ok(VerificationReport {
+        checked: count_to_u32(report.checked(), "checked")?,
+        passed: count_to_u32(report.passed(), "passed")?,
+        failed: count_to_u32(report.failed(), "failed")?,
+        failures,
+      })
     })
   }
 

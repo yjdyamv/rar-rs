@@ -21,6 +21,7 @@ pub use edit::{
 pub use extract::{extract_archive, extract_member};
 pub use read::{
   list_entries, list_entries_detailed, list_entries_quick, read_member, test_archive,
+  verify_archive,
 };
 pub use recovery::{rebuild_missing_volumes, repair_archive};
 pub use write::{append_entries, create_archive};

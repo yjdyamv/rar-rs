@@ -23,6 +23,7 @@ impl AppendOptions { pub fn with_progress_total(self, total: u64) -> Self; }
 impl AppendOptions { pub fn with_volume_start(self, prompt: impl FnMut(u64) -> bool + Send + 'static) -> Self; }
 impl AppendOptions { pub fn without_password(self) -> Self; }
 impl ArchiveEditor { pub fn apply(&mut self, plan: EditPlan) -> error::RarResult<EditReport>; }
+impl ArchiveEditor { pub fn apply_detailed(&mut self, plan: EditPlan, options: EditOptions) -> Result<EditReport, EditFailure>; }
 impl ArchiveEditor { pub fn apply_with(&mut self, plan: EditPlan, options: EditOptions) -> error::RarResult<EditReport>; }
 impl ArchiveEditor { pub fn archive_origin(&mut self) -> error::RarResult<Option<ArchiveOrigin>>; }
 impl ArchiveEditor { pub fn delete_entries(&mut self, ids: &[EntryId]) -> error::RarResult<usize>; }
@@ -41,6 +42,8 @@ impl ArchiveEditor { pub fn path(&self) -> &Path; }
 impl ArchiveEditor { pub fn rename_entries(&mut self, renames: &[(EntryId, String)]) -> error::RarResult<usize>; }
 impl ArchiveEditor { pub fn truncated_family(&self) -> Option<version::ArchiveFamily>; }
 impl ArchiveEditor { pub fn unique_entry(&self, name: &str) -> error::RarResult<EntryId>; }
+impl ArchiveEditor { pub fn validate(&mut self, plan: &EditPlan) -> error::RarResult<()>; }
+impl ArchiveEditor { pub fn validate_with(&mut self, plan: &EditPlan, options: &EditOptions) -> error::RarResult<()>; }
 impl ArchiveHealth { pub fn is_clean(&self) -> bool; }
 impl ArchiveReader { pub fn any_damaged(&self) -> bool; }
 impl ArchiveReader { pub fn archive_origin(&mut self) -> error::RarResult<Option<ArchiveOrigin>>; }
@@ -90,6 +93,7 @@ impl ArchiveReader { pub fn verify(&mut self) -> error::RarResult<VerificationRe
 impl ArchiveReader { pub fn verify_ids(&mut self, ids: &[EntryId]) -> error::RarResult<VerificationReport>; }
 impl ArchiveReader { pub fn verify_ids_with(&mut self, ids: &[EntryId], options: options::ReadOptions) -> error::RarResult<VerificationReport>; }
 impl ArchiveReader { pub fn verify_with(&mut self, options: options::ReadOptions) -> error::RarResult<VerificationReport>; }
+impl ArchiveReader { pub fn volume_ownership_report(&self) -> VolumeOwnershipReport; }
 impl ArchiveWriter { pub fn add_batch(&mut self, entries: &[WriteEntry<'_>]) -> error::RarResult<()>; }
 impl ArchiveWriter { pub fn add_bytes(&mut self, name: &str, data: &[u8]) -> error::RarResult<()>; }
 impl ArchiveWriter { pub fn add_bytes_with(&mut self, name: &str, data: &[u8], options: EntryWriteOptions) -> error::RarResult<()>; }
@@ -109,6 +113,9 @@ impl ArchiveWriter { pub fn finish(self) -> error::RarResult<WriteReport>; }
 impl ArchiveWriter { pub fn path(&self) -> &Path; }
 impl ArchiveWriter { pub fn set_archive_comment(&mut self, comment: impl Into<Vec<u8>>) -> error::RarResult<()>; }
 impl CompressionLevel { pub const fn get(self) -> u8; }
+impl EditFailure { pub fn error(&self) -> &error::RarError; }
+impl EditFailure { pub fn into_error(self) -> error::RarError; }
+impl EditFailure { pub fn state(&self) -> EditCommitState; }
 impl EditOptions { pub fn allow_replacement_password_change(self, allow: bool) -> Self; }
 impl EditOptions { pub fn archive_origin(self, enabled: bool) -> Self; }
 impl EditOptions { pub fn archive_origin_with_time(self, enabled: bool, time: SystemTime) -> Self; }
@@ -245,6 +252,13 @@ impl VerificationReport { pub fn failures(&self) -> &[VerificationFailure]; }
 impl VerificationReport { pub fn into_failures(self) -> Vec<VerificationFailure>; }
 impl VerificationReport { pub fn is_ok(&self) -> bool; }
 impl VerificationReport { pub fn passed(&self) -> usize; }
+impl VolumeOwnershipReport { pub const fn recovery_check_attempted(&self) -> bool; }
+impl VolumeOwnershipReport { pub fn confirmed_data_paths(&self) -> &[PathBuf]; }
+impl VolumeOwnershipReport { pub fn confirmed_paths(&self) -> &[PathBuf]; }
+impl VolumeOwnershipReport { pub fn confirmed_recovery_paths(&self) -> &[PathBuf]; }
+impl VolumeOwnershipReport { pub fn diagnostics(&self) -> &[error::RarError]; }
+impl VolumeOwnershipReport { pub fn unconfirmed_data_paths(&self) -> &[PathBuf]; }
+impl VolumeOwnershipReport { pub fn unconfirmed_recovery_paths(&self) -> &[PathBuf]; }
 impl WriteReport { pub fn count(&self) -> usize; }
 impl WriteReport { pub fn into_volume_paths(self) -> Vec<PathBuf>; }
 impl WriteReport { pub fn is_empty(&self) -> bool; }

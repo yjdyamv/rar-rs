@@ -103,6 +103,12 @@
 - [x] 59 P2：为 Markdown 中的 Rust 示例建立编译门禁，区分编译和运行验证。
 - [x] 60 P3：区分当前互操作基准、历史性能测量与旧格式生成工具。
 
+## 18869d9f 后续接口重构
+
+- 39、48：`ArchiveEditor::validate_with` 与执行路径共享计划检查。`apply_detailed` 将原始 `RarError` 与主归档安装状态一起返回；不通过错误码猜测阶段。临时归档改写不算主归档安装，安装后刷新目录或生成旧格式恢复卷也不应重置状态。回归覆盖过期 ID、加密替换、删除提交标记冲突与 RAR4 安装后恢复卷写入失败。
+- 49：`VolumeOwnershipReport` 区分已确认数据卷、恢复卷、未确认候选和扫描诊断。只处理实际发现的路径，不能从结果推断缺失卷总数。
+- 51：Node `verifyArchive` 返回通过和失败计数及按目录顺序排列的 `{ index, name, code }`。索引从零开始、包含目录，不能用名称代替；旧 `testArchive` 保留计数元组。
+
 ## 定向验证入口
 
 - `crates/rar-cli/tests/cli_behavior/commands/update.rs`：归档路径、筛选、源文件删除。

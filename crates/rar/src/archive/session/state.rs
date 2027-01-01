@@ -18,6 +18,7 @@ impl RarArchive {
         RarArchive {
             path,
             mode,
+            edit_commit: Default::default(),
             finalize_started: false,
             entries: crate::engine::Catalog::new(),
             sfx_offset: 0,

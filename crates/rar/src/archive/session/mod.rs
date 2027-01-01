@@ -48,6 +48,7 @@ fn with_io_path(label: &str, path: &Path, error: RarError) -> RarError {
 /// though it stays `pub` for in-crate tests and the facade delegation.
 pub struct RarArchive {
     pub(crate) path: PathBuf,
+    pub(crate) edit_commit: EditCommitState,
     pub(crate) mode: Mode,
     /// Set before the first trailing write of `RarArchive::finish_writing`.
     /// Once finalization has been attempted, a failed/partial result must

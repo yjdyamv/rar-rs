@@ -21,6 +21,7 @@ pub use tasks::{
   append_entries, create_archive, delete_entries, extract_archive, extract_member, list_entries,
   list_entries_detailed, list_entries_quick, lock_archive, read_member, rebuild_missing_volumes,
   rename_entries, repair_archive, set_comment, set_member_comment, set_recovery, test_archive,
+  verify_archive,
 };
 
 #[napi(object)]
@@ -302,6 +303,27 @@ pub struct ExtractMemberOptions {
   /// Maximum total uncompressed size for this extraction, in bytes. Unset
   /// keeps the 32 GiB default; pass 0 for no limit.
   pub max_total_unpacked_bytes: Option<f64>,
+}
+
+/// One non-directory member that failed verification.
+#[napi(object)]
+pub struct VerificationFailure {
+  /// Zero-based position in the full catalog, including directories.
+  pub index: f64,
+  /// Stored member name, which need not be unique.
+  pub name: String,
+  /// Stable library error category, e.g. `crc_mismatch`.
+  pub code: String,
+}
+
+#[napi(object)]
+pub struct VerificationReport {
+  /// All non-directory members checked, including failures.
+  pub checked: u32,
+  pub passed: u32,
+  pub failed: u32,
+  /// Failed members in archive order.
+  pub failures: Vec<VerificationFailure>,
 }
 
 /// One member an extraction could not produce.

@@ -21,6 +21,8 @@ import type {
   ExtractMemberOptions,
   ExtractionResult,
   RenameEntry,
+  VerificationFailure as BindingVerificationFailure,
+  VerificationReport as BindingVerificationReport,
 } from './binding.js'
 
 export type {
@@ -247,13 +249,28 @@ export declare function extractArchive(
  * Verify non-directory members. `checked` includes the `failed` members.
  *
  * Member failures count toward `failed`; archive-level errors reject the call.
- * Neither these counts nor {@link listEntriesDetailed} identify which members
- * failed.
+ * Use {@link verifyArchive} to identify failed members.
  */
 export declare function testArchive(
   archivePath: string,
   password?: string | null,
 ): Promise<[checked: number, failed: number]>
+
+export interface VerificationFailure extends BindingVerificationFailure {
+  /** Stable library category, not an N-API status. */
+  code: RarErrorCode
+}
+
+export interface VerificationReport extends BindingVerificationReport {
+  /** Failed members in archive order, indexed from zero including directories. */
+  failures: VerificationFailure[]
+}
+
+/** Verify non-directory members. Only archive-level errors reject the call. */
+export declare function verifyArchive(
+  archivePath: string,
+  password?: string | null,
+): Promise<VerificationReport>
 
 /**
  * Delete members and return the number deleted. The operation may rebuild

@@ -18,6 +18,65 @@ use crate::options::{
     DecodeSpec, ExtractOptions, ReadOptions, UnpackedLimitPhase, UnpackedSizeBudget,
 };
 
+/// Ownership evidence for the paths seen at open and during one recovery check.
+///
+/// This is not an integrity or completeness check. Discovery can stop at a gap,
+/// and a scan need not have seen the last volume. Even an empty candidate list
+/// and no diagnostics do not establish that every volume is present. Paths may
+/// change after the snapshot was taken.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct VolumeOwnershipReport {
+    pub(in crate::archive) confirmed: Vec<PathBuf>,
+    pub(in crate::archive) data_len: usize,
+    pub(in crate::archive) unconfirmed_data: Vec<PathBuf>,
+    pub(in crate::archive) unconfirmed_recovery: Vec<PathBuf>,
+    pub(in crate::archive) recovery_check_attempted: bool,
+    pub(in crate::archive) diagnostics: Vec<RarError>,
+}
+
+impl VolumeOwnershipReport {
+    /// The same conservative projection as [`ArchiveReader::confirmed_volume_paths`],
+    /// without another filesystem scan. Data paths precede recovery paths.
+    pub fn confirmed_paths(&self) -> &[PathBuf] {
+        &self.confirmed
+    }
+
+    /// The opened primary and the data prefix linked by scanned headers.
+    /// Empty if the requested path was in an unconfirmed suffix.
+    pub fn confirmed_data_paths(&self) -> &[PathBuf] {
+        &self.confirmed[..self.data_len]
+    }
+
+    /// Recovery files matched to the data prefix by checksums or parity.
+    pub fn confirmed_recovery_paths(&self) -> &[PathBuf] {
+        &self.confirmed[self.data_len..]
+    }
+
+    /// Data paths discovered at open but not attributable to the requested archive.
+    pub fn unconfirmed_data_paths(&self) -> &[PathBuf] {
+        &self.unconfirmed_data
+    }
+
+    /// Recovery candidates encountered but not confirmed, including skipped,
+    /// ambiguous and unreadable files. These paths may belong to another set.
+    pub fn unconfirmed_recovery_paths(&self) -> &[PathBuf] {
+        &self.unconfirmed_recovery
+    }
+
+    /// Whether recovery discovery was attempted, not whether it succeeded.
+    /// Standalone files, unlinked sets and RAR 1.3/1.4 skip this step.
+    pub const fn recovery_check_attempted(&self) -> bool {
+        self.recovery_check_attempted
+    }
+
+    /// Errors encountered while checking recovery files. A candidate that
+    /// simply did not match need not have an associated error.
+    pub fn diagnostics(&self) -> &[RarError] {
+        &self.diagnostics
+    }
+}
+
 /// One member that failed archive verification.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -311,7 +370,14 @@ impl ArchiveReader {
     /// This may read all volumes to verify parity; unreadable or ambiguous
     /// recovery files are omitted. The returned paths are a snapshot only.
     pub fn confirmed_volume_paths(&self) -> Vec<PathBuf> {
-        self.archive.confirmed_volume_paths()
+        self.volume_ownership_report().confirmed
+    }
+
+    /// Report confirmed paths, unconfirmed candidates and recovery diagnostics.
+    /// Uses the existing data scan and may read all volumes to check recovery
+    /// files. Use the report's accessors to reuse the result without more I/O.
+    pub fn volume_ownership_report(&self) -> VolumeOwnershipReport {
+        self.archive.volume_ownership_report()
     }
 
     /// Whether a legacy volume set used the newer `.partN.rar` numbering

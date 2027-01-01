@@ -124,10 +124,4 @@ struct RewritePlan {
     comment: Option<Vec<u8>>,
 }
 
-/// Result of one combined structural edit: how many members were
-/// deleted and how many were renamed (explicit rename pairs only;
-/// directory-expanded descendants are not counted).
-pub(crate) struct EditSummary {
-    pub deleted: usize,
-    pub renamed: usize,
-}
+use super::EditSummary;

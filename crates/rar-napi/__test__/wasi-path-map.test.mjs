@@ -370,8 +370,7 @@ test('WASI patch templates keep async operation contracts', () => {
     source,
     /rebuildMissingVolumes[\s\S]*?\.then\(\(paths\) => __wasiPathMap\.mapPathsToHost\(paths\)\)/,
   )
-  // The editor-op + member-extract exports added since the loader patch
-  // was first written must keep their own path mapping wrappers.
+  // These operations must keep their own path mapping wrappers.
   assert.match(
     source,
     /mapExtractMemberArgs[\s\S]*?destDir,[\s\S]*?password,[\s\S]*?signal,[\s\S]*?\)[\s\S]*?\.then\(\(path\) => __wasiPathMap\.toHostPath\(path\)\)/,
@@ -382,6 +381,7 @@ test('WASI patch templates keep async operation contracts', () => {
     'setMemberComment',
     'setRecovery',
     'lockArchive',
+    'verifyArchive',
   ]) {
     assert.match(
       source,

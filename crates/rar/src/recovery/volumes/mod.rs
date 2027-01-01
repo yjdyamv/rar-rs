@@ -7,7 +7,15 @@ pub(crate) mod rar5;
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::StagedSet;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Recorded during the matcher’s existing directory walk, before filtering
+/// malformed rows or selecting a legacy group. Survives early errors.
+#[derive(Default)]
+pub(crate) struct RecoveryScan {
+    pub(crate) candidates: std::collections::BTreeSet<PathBuf>,
+    pub(crate) diagnostics: Vec<RarError>,
+}
 
 /// Keep damaged originals in the same journaled commit as their replacements.
 /// Never replace a newly occupied missing slot, a symlink or an earlier backup.

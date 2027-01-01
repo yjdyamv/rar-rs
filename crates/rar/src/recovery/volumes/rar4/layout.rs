@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::error::{RarError, RarResult};
 use crate::fs::volume::{legacy_volume_base, volume_part_width, volume_path_rar4};
 
+use super::super::RecoveryScan;
 use super::name::{NameKind, RevName, part_width_candidates, rev_name_candidates};
 use super::rs8::MAX_CODEWORD;
 use super::trailer::{Format, Meta, TRAILER_LEN, parse_trailer_file, parse_trailer_reader};
@@ -133,6 +134,19 @@ pub(super) struct RecoverySet {
 /// describe and only the best-scoring group is used, while files of other
 /// groups are skipped instead of aborting recovery.
 pub(super) fn collect_recovery_volumes(parent: &Path, base: &str) -> RarResult<RecoverySet> {
+    scan_recovery_volumes(parent, base, None)?.ok_or_else(|| {
+        RarError::format(format!(
+            "{}: no recovery volumes found",
+            parent.join(base).display()
+        ))
+    })
+}
+
+pub(super) fn scan_recovery_volumes(
+    parent: &Path,
+    base: &str,
+    mut scan: Option<&mut RecoveryScan>,
+) -> RarResult<Option<RecoverySet>> {
     /// One same-base `.rev` file resolved to its best name parse.
     struct RevFile {
         path: PathBuf,
@@ -160,8 +174,17 @@ pub(super) fn collect_recovery_volumes(parent: &Path, base: &str) -> RarResult<R
         parent
     };
     let mut files: Vec<RevFile> = Vec::new();
-    for entry in fs::read_dir(dir)?.flatten() {
-        let path = entry.path();
+    for entry in fs::read_dir(dir)? {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(error) => {
+                if let Some(scan) = &mut scan {
+                    scan.diagnostics
+                        .push(RarError::io_context_with("read directory", dir, error));
+                }
+                continue;
+            }
+        };
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
@@ -175,11 +198,25 @@ pub(super) fn collect_recovery_volumes(parent: &Path, base: &str) -> RarResult<R
         {
             continue;
         }
+        if let Some(scan) = &mut scan {
+            scan.candidates.insert(path.clone());
+        }
+        let mut record_error = |error| {
+            if let Some(scan) = &mut scan {
+                scan.diagnostics
+                    .push(RarError::context(path.display().to_string(), error));
+            }
+        };
         // Do not open a device or block on a named pipe while looking for parity.
-        let Ok(metadata) = fs::metadata(&path) else {
-            continue;
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                record_error(error.into());
+                continue;
+            }
         };
         if !metadata.is_file() {
+            record_error(RarError::format("not a regular recovery volume"));
             continue;
         }
         let len = metadata.len();
@@ -189,9 +226,23 @@ pub(super) fn collect_recovery_volumes(parent: &Path, base: &str) -> RarResult<R
             candidate.base.eq_ignore_ascii_case(base) && candidate.kind.format() == Format::Trailer
         });
         let trailer = if needs_trailer {
-            match fs::File::open(&path) {
-                Ok(mut file) => parse_trailer_reader(&mut file).ok().flatten(),
-                Err(_) => continue,
+            let mut file = match fs::File::open(&path) {
+                Ok(file) => file,
+                Err(error) => {
+                    record_error(error.into());
+                    continue;
+                }
+            };
+            match parse_trailer_reader(&mut file) {
+                Ok(Some(meta)) => Some(meta),
+                Ok(None) => {
+                    record_error(RarError::format("invalid recovery trailer"));
+                    None
+                }
+                Err(error) => {
+                    record_error(error.into());
+                    None
+                }
             }
         } else {
             None
@@ -280,10 +331,7 @@ pub(super) fn collect_recovery_volumes(parent: &Path, base: &str) -> RarResult<R
         }
     }
     let Some(chosen) = chosen else {
-        return Err(RarError::format(format!(
-            "{}: no recovery volumes found",
-            parent.join(base).display()
-        )));
+        return Ok(None);
     };
 
     // Name rebuilt/repaired volumes after the data set's own base, not the
@@ -321,7 +369,7 @@ pub(super) fn collect_recovery_volumes(parent: &Path, base: &str) -> RarResult<R
             ));
         }
     }
-    Ok(RecoverySet {
+    Ok(Some(RecoverySet {
         layout,
         meta: Meta {
             data_count: chosen.data_count,
@@ -330,7 +378,7 @@ pub(super) fn collect_recovery_volumes(parent: &Path, base: &str) -> RarResult<R
         },
         format: chosen.format,
         payloads,
-    })
+    }))
 }
 
 /// Recognise which naming family a data-volume or `.rev` path belongs to.

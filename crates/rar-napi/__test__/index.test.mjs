@@ -1244,6 +1244,74 @@ test('core errors expose stable napi codes and archive testing is async', async 
   }
 })
 
+test('verifyArchive identifies corrupt duplicates by full catalog index', async () => {
+  const dir = tempDir()
+  try {
+    const { listEntries, testArchive, verifyArchive } = await import('../rar-rs.js')
+    const out = join(dir, 'duplicates.rar')
+    const folder = join(dir, 'folder')
+    mkdirSync(folder)
+    const payloads = ['intact member', 'second payload', 'third payload']
+    await createArchive({
+      outPath: out,
+      level: 0,
+      entries: [
+        { kind: 'dir', path: folder, name: 'folder' },
+        ...payloads.map((data) => ({ kind: 'bytes', name: 'same.txt', data: Buffer.from(data) })),
+      ],
+    })
+    assert.deepEqual(await listEntries(out), ['folder', 'same.txt', 'same.txt', 'same.txt'])
+    const pending = verifyArchive(out)
+    assert.equal(typeof pending.then, 'function')
+    assert.deepEqual(await pending, { checked: 3, passed: 3, failed: 0, failures: [] })
+
+    // Damage only the stored payloads, leaving the catalog and checksums intact.
+    const bytes = readFileSync(out)
+    for (const payload of payloads.slice(1)) {
+      const offset = bytes.indexOf(payload)
+      assert.notEqual(offset, -1)
+      bytes[offset] ^= 1
+    }
+    writeFileSync(out, bytes)
+    assert.deepEqual(await verifyArchive(out), {
+      checked: 3,
+      passed: 1,
+      failed: 2,
+      failures: [
+        { index: 2, name: 'same.txt', code: 'crc_mismatch' },
+        { index: 3, name: 'same.txt', code: 'crc_mismatch' },
+      ],
+    })
+    assert.deepEqual(await testArchive(out), [3, 2])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('verifyArchive accepts a password and rejects archive-level errors like testArchive', async () => {
+  const dir = tempDir()
+  try {
+    const { RarError, testArchive, verifyArchive } = await import('../rar-rs.js')
+    const out = join(dir, 'encrypted.rar')
+    await createArchive({
+      outPath: out,
+      password: 'correct',
+      encryptHeaders: true,
+      entries: [{ kind: 'bytes', name: 'secret.txt', data: Buffer.from('secret') }],
+    })
+    assert.deepEqual(await verifyArchive(out, 'correct'), {
+      checked: 1, passed: 1, failed: 0, failures: [],
+    })
+    for (const verify of [testArchive, verifyArchive]) {
+      await assert.rejects(verify(out, 'wrong'), (error) =>
+        error instanceof RarError && error.rarCode === 'wrong_password',
+      )
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('listEntriesQuick falls back on an archive without quickOpen', async () => {
   const dir = tempDir()
   try {

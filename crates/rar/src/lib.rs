@@ -122,12 +122,13 @@ pub mod wire;
 
 pub use archive::{
     AppendOptions, ArchiveEditor, ArchiveHealth, ArchiveInfo, ArchiveOrigin, ArchiveReader,
-    ArchiveWriter, Checksum, CompressionLevel, EditOp, EditOptions, EditPlan, EditReport, Entries,
-    Entry, EntryId, EntryKind, EntryMatches, EntryMetadata, EntryWriteOptions, ExtractionFailure,
-    ExtractionReport, OpenOptions, RawTimes, ReconstructReport, RecoveryRecord, Redirect,
-    RedirectMember, RedirectType, SalvageOptions, ScanStrategy, SolidMode, StreamInfo, ThreadCount,
-    VerificationFailure, VerificationReport, WriteEntry, WriteReport, WriterOptions,
-    discover_volumes, reconstruct_archive, reconstruct_archive_with,
+    ArchiveWriter, Checksum, CompressionLevel, EditCommitState, EditFailure, EditOp, EditOptions,
+    EditPlan, EditReport, Entries, Entry, EntryId, EntryKind, EntryMatches, EntryMetadata,
+    EntryWriteOptions, ExtractionFailure, ExtractionReport, OpenOptions, RawTimes,
+    ReconstructReport, RecoveryRecord, Redirect, RedirectMember, RedirectType, SalvageOptions,
+    ScanStrategy, SolidMode, StreamInfo, ThreadCount, VerificationFailure, VerificationReport,
+    VolumeOwnershipReport, WriteEntry, WriteReport, WriterOptions, discover_volumes,
+    reconstruct_archive, reconstruct_archive_with,
 };
 // Root re-exports of the supported codec surface: pack one member, unpack one
 // member, the options that choose how, and the two format limits callers plan

@@ -1955,6 +1955,40 @@ fn editor_replaces_a_member_in_place() {
 }
 
 #[test]
+fn validate_then_apply_tracks_installation_and_rechecks_ids() {
+    use rar_rs::EditCommitState;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("phase.rar");
+    let mut writer = ArchiveWriter::create(&path).unwrap();
+    writer.add_bytes("first", b"first").unwrap();
+    writer.finish().unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let id = editor.unique_entry("first").unwrap();
+    let plan = EditPlan::new().rename(id, "second");
+    let original = std::fs::read(&path).unwrap();
+    editor.validate(&plan).unwrap();
+    assert_eq!(editor.unique_entry("first").unwrap(), id);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    editor
+        .apply_detailed(plan.clone(), EditOptions::new())
+        .unwrap();
+    assert!(editor.validate(&plan).is_err());
+    let stale = editor.apply_detailed(plan, EditOptions::new()).unwrap_err();
+    assert_eq!(stale.state(), EditCommitState::NotStarted);
+    assert_eq!(stale.error().code(), stale.into_error().code());
+
+    let current = std::fs::read(&path).unwrap();
+    let erase = EditPlan::new().delete(editor.unique_entry("second").unwrap());
+    editor.validate(&erase).unwrap();
+    std::fs::create_dir(dir.path().join(".phase.commit.done")).unwrap();
+    let failed = editor
+        .apply_detailed(erase, EditOptions::new())
+        .unwrap_err();
+    assert_eq!(failed.state(), EditCommitState::Uncertain);
+    assert_eq!(std::fs::read(&path).unwrap(), current);
+}
+
+#[test]
 fn encrypted_replacement_checks_each_member_before_rewriting() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mixed.rar");
@@ -1973,7 +2007,9 @@ fn encrypted_replacement_checks_each_member_before_rewriting() {
     };
     for password in ["", "wrong"] {
         let mut editor = ArchiveEditor::open_with_password(&path, password).unwrap();
+        let validation = editor.validate(&plan(&editor)).unwrap_err();
         let err = editor.apply(plan(&editor)).unwrap_err();
+        assert_eq!(validation.code(), err.code());
         if password.is_empty() {
             assert!(matches!(err, RarError::Encrypted(_)));
         } else {
@@ -2006,6 +2042,7 @@ fn encrypted_replacement_checks_each_member_before_rewriting() {
     let options = EditOptions::new().allow_replacement_password_change(true);
     assert!(!options.same_policy_as(&EditOptions::new()));
     let mut editor = ArchiveEditor::open_with_password(&path, "new password").unwrap();
+    editor.validate_with(&plan(&editor), &options).unwrap();
     editor.apply_with(plan(&editor), options).unwrap();
     drop(editor);
     let mut reader = ArchiveReader::open_with_password(&path, "new password").unwrap();
@@ -2089,4 +2126,128 @@ fn reader_password_shortcut_matches_open_with() {
         ArchiveReader::open_with_password(&path, rar_rs::Password::from("unused")).is_ok(),
         "a Password value is accepted directly"
     );
+}
+
+#[test]
+fn rar4_validate_checks_plans_without_rewriting_or_invalidating_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preflight.rar");
+    build_rar4(&path, dir.path());
+    let before = std::fs::read(&path).unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let a = editor.unique_entry("a.bin").unwrap();
+    let b = editor.unique_entry("b.txt").unwrap();
+    let plan = EditPlan::new().rename(a, "new.bin").set_recovery_sectors(2);
+    editor.validate(&plan).unwrap();
+    editor
+        .validate(&EditPlan::new().delete(a).delete(b))
+        .unwrap();
+    for invalid in [
+        EditPlan::new().set_recovery_sectors(0),
+        EditPlan::new().delete(a).rename(a, "gone"),
+        EditPlan::new().delete(a).set_member_comment(a, "gone"),
+        EditPlan::new()
+            .delete(a)
+            .delete(b)
+            .set_member_comment(b, "gone"),
+        EditPlan::new().delete(a).delete(b).set_recovery(5),
+    ] {
+        assert!(matches!(
+            editor.validate(&invalid),
+            Err(RarError::InvalidOption(_))
+        ));
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(editor.unique_entry("a.bin").unwrap(), a);
+    assert_eq!(editor.unique_entry("b.txt").unwrap(), b);
+
+    editor.apply(plan).unwrap();
+    assert!(matches!(
+        editor.validate(&EditPlan::new().delete(a)),
+        Err(RarError::StaleEntryId)
+    ));
+    editor.lock().unwrap();
+    assert!(matches!(
+        editor.validate(&EditPlan::new().set_recovery(5)),
+        Err(RarError::ArchiveLocked)
+    ));
+}
+
+#[test]
+fn rar4_validate_solid_delete_checks_conflicts_without_repacking() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("solid.rar");
+    let mut writer = ArchiveWriter::create_with(
+        &path,
+        WriterOptions::new()
+            .compression(ArchiveVersion::V29)
+            .solid_mode(SolidMode::Continuous),
+    )
+    .unwrap();
+    writer.add_bytes_with("a", &[1; 4096], level(3)).unwrap();
+    writer.add_bytes_with("b", &[2; 4096], level(3)).unwrap();
+    writer.finish().unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let a = editor.unique_entry("a").unwrap();
+    assert!(matches!(
+        editor.validate(&EditPlan::new().delete(a).rename(a, "gone")),
+        Err(RarError::InvalidOption(_))
+    ));
+    editor.validate(&EditPlan::new().delete(a)).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(editor.unique_entry("a").unwrap(), a);
+}
+
+#[test]
+fn rar4_validate_multivolume_header_repack_and_erase_leave_all_parts_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("parts.rar");
+    let mut writer = ArchiveWriter::create_with(
+        &base,
+        WriterOptions::new()
+            .compression(ArchiveVersion::V29)
+            .volume_size(64 * 1024),
+    )
+    .unwrap();
+    writer
+        .add_bytes_with("a", &vec![1; 100 * 1024], stored())
+        .unwrap();
+    writer
+        .add_bytes_with("b", &vec![2; 100 * 1024], stored())
+        .unwrap();
+    writer.finish().unwrap();
+    let volumes = rar_rs::discover_volumes(&base);
+    assert!(volumes.len() > 1);
+    let snapshot = || {
+        volumes
+            .iter()
+            .map(|path| std::fs::read(path).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot();
+    let mut editor = ArchiveEditor::open(&volumes[0]).unwrap();
+    let a = editor.unique_entry("a").unwrap();
+    let b = editor.unique_entry("b").unwrap();
+    editor.validate(&EditPlan::new().rename(a, "new")).unwrap();
+    editor.validate(&EditPlan::new().delete(a)).unwrap();
+    editor
+        .validate(&EditPlan::new().delete(a).delete(b))
+        .unwrap();
+    assert_eq!(snapshot(), before);
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        volumes.len()
+    );
+
+    // A legacy header rewrite commits the data set before regenerating REV.
+    // Obstruct the first parity destination, not the primary installation.
+    std::fs::create_dir(dir.path().join("parts.part1.rev")).unwrap();
+    std::fs::write(dir.path().join("parts.part2.rev"), b"stale").unwrap();
+    let failure = editor
+        .apply_detailed(EditPlan::new().rename(a, "c"), EditOptions::new())
+        .unwrap_err();
+    assert_eq!(failure.state(), rar_rs::EditCommitState::Committed);
+    let reopened = ArchiveEditor::open(&volumes[0]).unwrap();
+    assert!(reopened.unique_entry("c").is_ok());
 }

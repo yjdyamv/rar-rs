@@ -12,10 +12,10 @@ use std::collections::HashMap;
 use std::fs;
 
 use super::comment::read_comment;
+use super::edit_rar4;
 use super::layout::{archive_is_header_encrypted, first_volume, header_password};
-use super::transaction::edit_rar4;
 use crate::archive::RarArchive;
-use crate::archive::edit::rar5::EditSummary;
+use crate::archive::edit::EditSummary;
 use crate::engine::SolidAppendEntry;
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::{create_temp, install_durable};
@@ -101,13 +101,6 @@ pub(crate) fn repack_solid_archive(
     additions: &[SolidAppendEntry],
     member_comments: &[(usize, Option<Vec<u8>>)],
 ) -> RarResult<EditSummary> {
-    for idx in rename_map.keys() {
-        if deleted[*idx] {
-            return Err(RarError::invalid_option(
-                "cannot rename a member that the same edit deletes",
-            ));
-        }
-    }
     let deleted_count = deleted.iter().filter(|d| **d).count();
     // The fresh archive is written with the source's member generation so
     // the matching legacy encoder reproduces the chain (RAR 1.5 adaptive
@@ -325,7 +318,9 @@ pub(crate) fn repack_solid_archive(
 
     match repack {
         Ok(mut summary) => {
-            install_durable(&tmp_path, &archive.path)?;
+            archive
+                .edit_commit
+                .install(|| install_durable(&tmp_path, &archive.path))?;
             summary.deleted = deleted_count;
             summary.renamed = renamed;
             crate::format::dispatch::read::open::open_read(archive)?;
@@ -395,13 +390,6 @@ pub(crate) fn repack_multivolume_archive(
     old_numbering: bool,
     volume_size_override: Option<u64>,
 ) -> RarResult<EditSummary> {
-    for idx in rename_map.keys() {
-        if deleted[*idx] {
-            return Err(RarError::invalid_option(
-                "cannot rename a member that the same edit deletes",
-            ));
-        }
-    }
     if archive.sfx_offset != 0 {
         return Err(RarError::unsupported(
             "repacking a multi-volume self-extracting RAR4 set is not supported",
@@ -664,7 +652,9 @@ pub(crate) fn repack_multivolume_archive(
             &finals,
             &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
         );
-        crate::fs::atomic::commit_files(&parent, &base, &install, &retire)?;
+        archive
+            .edit_commit
+            .install(|| crate::fs::atomic::commit_files(&parent, &base, &install, &retire))?;
         if !existing_revs.is_empty() {
             match crate::recovery::volumes::rar4::build_recovery_volumes_for_set(
                 &finals,

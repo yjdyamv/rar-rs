@@ -17,8 +17,15 @@ use crate::format::rar5::headers::{
 use crate::format::rar5::{ARCHIVE_FLAG_LOCKED, BLOCK_TYPE_END_ARCHIVE, BLOCK_TYPE_SERVICE_HEADER};
 
 impl RarArchive {
-    pub(crate) fn edit_plan(&mut self, edit: ResolvedEdit) -> RarResult<EditSummary> {
+    pub(crate) fn edit_plan(
+        &mut self,
+        edit: ResolvedEdit,
+        validate_only: bool,
+    ) -> RarResult<EditSummary> {
         let (action, summary) = self.prepare_edit(edit)?;
+        if validate_only {
+            return Ok(summary);
+        }
         match action {
             EditAction::Erase => {
                 self.erase_archive_files()?;
@@ -94,14 +101,14 @@ impl RarArchive {
         self.stream = None;
         result?;
         self.check_cancel()?;
-        staged.commit()
+        self.edit_commit.install(|| staged.commit())
     }
 
     /// Remove every file of an archive whose members are all being deleted:
     /// the discovered data volumes plus the `.rev` recovery volumes sharing
     /// their base (multi-volume sets). The whole set is retired as one
     /// journaled commit. If rollback fails, the journal remains for recovery.
-    fn erase_archive_files(&self) -> RarResult<()> {
+    fn erase_archive_files(&mut self) -> RarResult<()> {
         let base = crate::fs::volume::volume_base_of(&self.path);
         let parent = crate::fs::atomic::parent_dir(&self.path);
         let mut victims = self.volume_paths.clone();
@@ -124,7 +131,8 @@ impl RarArchive {
             )));
         }
         self.check_cancel()?;
-        crate::fs::atomic::commit_files(&parent, &base, &[], &victims)
+        self.edit_commit
+            .install(|| crate::fs::atomic::commit_files(&parent, &base, &[], &victims))
     }
 
     /// Set `recovery_percent` for a multi-volume rewrite: an explicit `-rr`

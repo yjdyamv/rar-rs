@@ -651,3 +651,136 @@ fn salvage_with_honours_the_kdf_ceiling() {
         "expected a limit error, got {error:?}"
     );
 }
+
+mod volume_ownership {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    fn write_set(dir: &Path, version: ArchiveVersion, recovery: u32) -> Vec<PathBuf> {
+        let mut writer = ArchiveWriter::create_with(
+            dir.join("set.rar"),
+            WriterOptions::new()
+                .compression(version)
+                .volume_size(30_000)
+                .recovery_volume_count(recovery),
+        )
+        .unwrap();
+        writer
+            .add_bytes_with(
+                "data",
+                &[42; 75_000],
+                EntryWriteOptions::new()
+                    .compression_level(CompressionLevel::try_from(0u8).unwrap()),
+            )
+            .unwrap();
+        let data = writer.finish().unwrap().into_volume_paths();
+        assert!(data.len() > 1);
+        data
+    }
+
+    #[test]
+    fn recovery_candidates_share_one_snapshot() {
+        for version in [ArchiveVersion::V29, ArchiveVersion::V50] {
+            let dir = tempfile::tempdir().unwrap();
+            let data = write_set(dir.path(), version, 2);
+            let valid = dir.path().join("set.part1.rev");
+            let damaged = dir.path().join("set.part2.rev");
+            assert!(valid.exists() && damaged.exists());
+            std::fs::write(&damaged, b"bad").unwrap();
+            std::fs::write(dir.path().join("unrelated.part3.rev"), b"bad").unwrap();
+            let reader = ArchiveReader::open(data.last().unwrap()).unwrap();
+            let report = reader.volume_ownership_report();
+            assert!(report.recovery_check_attempted());
+            assert_eq!(report.confirmed_data_paths(), data);
+            assert_eq!(
+                report.confirmed_recovery_paths(),
+                std::slice::from_ref(&valid)
+            );
+            assert_eq!(report.diagnostics().len(), 1, "{report:?}");
+            assert!(
+                report.diagnostics()[0]
+                    .to_string()
+                    .contains("set.part2.rev")
+            );
+            assert_eq!(report.unconfirmed_recovery_paths(), [damaged]);
+            assert!(report.unconfirmed_data_paths().is_empty());
+            assert_eq!(report.confirmed_paths(), reader.confirmed_volume_paths());
+            std::fs::remove_file(&valid).unwrap();
+            assert_eq!(report.confirmed_recovery_paths(), [valid]);
+        }
+    }
+
+    #[test]
+    fn recovery_candidates_with_valid_headers_but_stale_parity_are_not_owned() {
+        for version in [ArchiveVersion::V29, ArchiveVersion::V50] {
+            let dir = tempfile::tempdir().unwrap();
+            let data = write_set(dir.path(), version, 1);
+            let reader = ArchiveReader::open(&data[0]).unwrap();
+            // Leave the headers, lengths, zero tails and .rev files intact.
+            let mut file = FsOpenOptions::new().write(true).open(&data[1]).unwrap();
+            file.seek(SeekFrom::Start(15_000)).unwrap();
+            file.write_all(&[0]).unwrap();
+            drop(file);
+            let report = reader.volume_ownership_report();
+            assert_eq!(report.confirmed_paths(), data);
+            assert_eq!(
+                report.unconfirmed_recovery_paths(),
+                [dir.path().join("set.part1.rev")]
+            );
+            assert_eq!(reader.confirmed_volume_paths(), data);
+        }
+    }
+
+    #[test]
+    fn cancellation_keeps_data_but_never_promotes_unchecked_recovery() {
+        for version in [ArchiveVersion::V29, ArchiveVersion::V50] {
+            let dir = tempfile::tempdir().unwrap();
+            let data = write_set(dir.path(), version, 1);
+            let cancel = rar_rs::CancelToken::new();
+            let reader =
+                ArchiveReader::open_with(&data[0], OpenOptions::new().with_cancel(cancel.clone()))
+                    .unwrap();
+            cancel.cancel();
+            let report = reader.volume_ownership_report();
+            assert_eq!(report.confirmed_paths(), data);
+            assert_eq!(
+                report.unconfirmed_recovery_paths(),
+                [dir.path().join("set.part1.rev")]
+            );
+            assert!(
+                matches!(report.diagnostics(), [RarError::Cancelled]),
+                "{report:?}"
+            );
+            assert_eq!(reader.confirmed_volume_paths(), data);
+        }
+    }
+
+    #[test]
+    fn unrelated_suffix_cannot_claim_a_readable_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = write_set(dir.path(), ArchiveVersion::V50, 0);
+        let suffix = dir.path().join(format!("set.part{}.rar", data.len() + 1));
+        let standalone = dir.path().join("standalone.rar");
+        create_duplicate_archive(&standalone);
+        std::fs::rename(standalone, &suffix).unwrap();
+        let prefix = ArchiveReader::open(&data[0])
+            .unwrap()
+            .volume_ownership_report();
+        assert_eq!(prefix.confirmed_paths(), data);
+        assert_eq!(
+            prefix.unconfirmed_data_paths(),
+            std::slice::from_ref(&suffix)
+        );
+        assert!(prefix.recovery_check_attempted());
+        assert!(prefix.diagnostics().is_empty());
+        let reader = ArchiveReader::open(&suffix).unwrap();
+        let report = reader.volume_ownership_report();
+        assert!(report.confirmed_paths().is_empty());
+        assert!(reader.confirmed_volume_paths().is_empty());
+        assert_eq!(
+            report.unconfirmed_data_paths(),
+            [data, vec![suffix]].concat()
+        );
+        assert!(!report.recovery_check_attempted());
+    }
+}

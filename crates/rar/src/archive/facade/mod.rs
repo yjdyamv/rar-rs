@@ -13,7 +13,7 @@ pub use editor::{ArchiveEditor, EditOp, EditOptions, EditPlan, EditReport};
 pub use entries::{Entries, Entry, EntryId, EntryMatches};
 pub use info::{ArchiveHealth, ArchiveInfo, ArchiveOrigin};
 pub use open_options::{OpenOptions, RecoveryRecord, SalvageOptions, ScanStrategy};
-pub use reader::{ArchiveReader, VerificationFailure, VerificationReport};
+pub use reader::{ArchiveReader, VerificationFailure, VerificationReport, VolumeOwnershipReport};
 pub use writer::{
     AppendOptions, ArchiveWriter, CompressionLevel, EntryWriteOptions, RedirectMember, SolidMode,
     ThreadCount, WriteEntry, WriteReport, WriterOptions,
