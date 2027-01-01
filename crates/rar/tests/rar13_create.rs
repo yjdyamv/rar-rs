@@ -647,3 +647,105 @@ fn rar13_streamed_compressed_checksum_follows_a_source_rewritten_mid_write() {
         report.failures()
     );
 }
+
+#[test]
+fn rar13_boundary_rolls_link_every_volume_and_append_leaves_set_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("boundary.rar");
+    // 7-byte main header + 22-byte fragment header + 995 bytes per volume.
+    let data = pseudo_random(2 * 995);
+    let mut writer = ArchiveWriter::create_with(&path, writer_options().volume_size(1024)).unwrap();
+    writer.add_bytes_with("a", &data, level(0)).unwrap();
+    writer.add_bytes_with("empty", b"", level(0)).unwrap();
+    let report = writer.finish().unwrap();
+    let volumes = report.volume_paths();
+    assert_eq!(volumes.len(), 3);
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    assert_eq!(reader.confirmed_volume_paths(), volumes);
+    let id = reader.unique_entry("a").unwrap();
+    assert_eq!(reader.read_entry(id).unwrap(), data);
+    let id = reader.unique_entry("empty").unwrap();
+    assert!(reader.read_entry(id).unwrap().is_empty());
+    drop(reader);
+    let snapshot = || {
+        volumes
+            .iter()
+            .map(|p| std::fs::read(p).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot();
+    for volume in volumes {
+        let err = ArchiveWriter::append(volume).unwrap_err();
+        assert!(matches!(err, RarError::Unsupported(_)), "{err:?}");
+        assert_eq!(snapshot(), before);
+    }
+    std::fs::remove_file(&volumes[2]).unwrap();
+    assert!(matches!(
+        ArchiveReader::open(&path),
+        Err(RarError::MissingVolume { .. })
+    ));
+}
+
+#[test]
+fn rar13_standalone_does_not_import_a_neighboring_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("single.rar");
+    for (extension, name) in [("rar", "first"), ("r00", "unrelated")] {
+        let mut writer =
+            ArchiveWriter::create_with(path.with_extension(extension), writer_options()).unwrap();
+        writer.add_bytes(name, b"data").unwrap();
+        writer.finish().unwrap();
+    }
+    let reader = ArchiveReader::open(&path).unwrap();
+    assert!(!reader.is_volume_set());
+    assert_eq!(reader.entries().count(), 1);
+    reader.unique_entry("first").unwrap();
+    drop(reader);
+    // A marked volume set must not absorb a standalone archive either.
+    let set = dir.path().join("set.rar");
+    let mut writer = ArchiveWriter::create_with(&set, writer_options().volume_size(1024)).unwrap();
+    writer
+        .add_bytes_with("split", &pseudo_random(1500), level(0))
+        .unwrap();
+    writer.finish().unwrap();
+    std::fs::copy(&path, set.with_extension("r01")).unwrap();
+    let reader = ArchiveReader::open(&set).unwrap();
+    assert_eq!(reader.confirmed_volume_paths().len(), 2);
+    assert_eq!(reader.entries().count(), 1);
+    reader.unique_entry("split").unwrap();
+}
+
+#[test]
+fn rar13_rejects_directory_payload_and_oversized_empty_volume_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invalid.rar");
+    let mut writer = ArchiveWriter::create_with(&path, writer_options()).unwrap();
+    assert!(matches!(
+        writer.add_bytes("dir/", b"not empty"),
+        Err(RarError::InvalidOption(_))
+    ));
+    assert!(!path.exists());
+    let src = dir.path().join("source");
+    std::fs::write(&src, b"file data").unwrap();
+    let mut writer = ArchiveWriter::create_with(&path, writer_options()).unwrap();
+    assert!(matches!(
+        writer.add_path_as(&src, "dir/"),
+        Err(RarError::InvalidOption(_))
+    ));
+    assert!(!path.exists());
+    let mut writer = ArchiveWriter::create_with(&path, writer_options().volume_size(8)).unwrap();
+    writer.set_archive_comment(b"too long".to_vec()).unwrap();
+    assert!(matches!(writer.finish(), Err(RarError::InvalidOption(_))));
+    assert!(!path.exists());
+}
+
+#[test]
+fn rar13_rejects_an_archive_comment_after_the_first_member() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("late.rar");
+    let mut writer = ArchiveWriter::create_with(&path, writer_options()).unwrap();
+    writer.add_bytes("a", b"data").unwrap();
+    writer.set_archive_comment(b"late".to_vec()).unwrap();
+    assert!(matches!(writer.finish(), Err(RarError::InvalidOption(_))));
+    assert!(!path.exists());
+}

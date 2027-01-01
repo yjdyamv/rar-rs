@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::archive::RarArchive;
 use crate::error::{RarError, RarResult};
-use crate::fs::atomic::{commit_files, create_dir_temp, parent_dir, recover_interrupted_commit};
+use crate::fs::atomic::{create_dir_temp, parent_dir, recover_interrupted_commit};
 use crate::fs::volume::{stale_volume_paths, volume_base_of};
 use crate::recovery::volumes::rar4::{rev_name_belongs_to_set, stage_recovery_volumes_for_set};
 
@@ -117,7 +117,7 @@ impl VolumeStage {
         archive.check_cancel()?;
         archive
             .edit_commit
-            .install(|| commit_files(&self.parent, &self.base, &install, &retire))?;
+            .install_set(&self.parent, &self.base, &install, &retire)?;
         Ok(data)
     }
 }

@@ -5,6 +5,7 @@ pub(crate) mod outcome;
 pub(crate) mod rar4;
 pub(crate) mod rar5;
 pub(crate) mod rename;
+mod source;
 pub(crate) mod volume_comment;
 
 /// Validation stops after planning, before any temporary output is created.

@@ -14,6 +14,7 @@ use super::journal::{
     backup_sibling_path, commit_done_path, journal_path, journal_writing_path, plain_journal_name,
     restore_file, unescape_journal_name, write_commit_journal,
 };
+use super::lock::{lock_path, with_commit_lock};
 use super::primitives::{replace_file, sync_file, sync_parent_dir};
 
 /// A set of staged files installed as one journaled commit.
@@ -76,7 +77,12 @@ impl StagedSet {
     /// set is rolled back and its staged files are kept (still uncommitted)
     /// until drop.
     pub(crate) fn commit(mut self) -> RarResult<()> {
-        let result = commit_files_impl(&self.parent, &self.base, &self.install, &[], &self.parks);
+        if self.install.is_empty() && self.parks.is_empty() {
+            return Ok(());
+        }
+        let result = with_commit_lock(&self.parent, &self.base, || {
+            commit_files_impl(&self.parent, &self.base, &self.install, &[], &self.parks)
+        });
         if result.is_ok() {
             self.committed = true;
         }
@@ -102,6 +108,20 @@ fn if_present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Hold the namespace across a catalog scan or final source check. A previous
+/// writer may have died *after* this caller staged a replacement. Never let
+/// even a single-file rename race the eventual rollback of that set.
+pub(crate) fn with_archive_lock<T>(
+    parent: &Path,
+    base: &str,
+    f: impl FnOnce() -> RarResult<T>,
+) -> RarResult<T> {
+    with_commit_lock(parent, base, || {
+        require_vacant(&journal_path(parent, base))?;
+        f()
+    })
 }
 
 fn require_vacant(path: &Path) -> io::Result<()> {
@@ -155,9 +175,13 @@ fn finish_committed(
 ) -> RarResult<()> {
     for (backup, _) in backups {
         if_present(fs::remove_file(backup))?;
+        #[cfg(test)]
+        super::crash_tests::crash_at("backup_removed");
     }
     // Never leave a journal without its commit decision after dropping backups.
     fs::remove_file(journal)?;
+    #[cfg(test)]
+    super::crash_tests::crash_at("journal_removed");
     clear_stale_marker(parent, marker)
 }
 
@@ -177,6 +201,22 @@ fn finish_committed(
 /// forgotten; a journal with an unknown version header is left untouched
 /// (recovery never guesses).
 pub(crate) fn recover_interrupted_commit(parent: &Path, base: &str) -> RarResult<()> {
+    // A clean directory needs no write access. This probe can only skip a
+    // no-op; never act on a snapshot taken before acquiring the lock.
+    for path in [
+        journal_path(parent, base),
+        journal_writing_path(parent, base),
+        commit_done_path(parent, base),
+        lock_path(parent, base),
+    ] {
+        if if_present(path.symlink_metadata())?.is_some() {
+            return with_commit_lock(parent, base, || recover_locked(parent, base));
+        }
+    }
+    Ok(())
+}
+
+fn recover_locked(parent: &Path, base: &str) -> RarResult<()> {
     let journal = journal_path(parent, base);
     // A crash between writing and renaming the journal leaves only this.
     let _ = fs::remove_file(journal_writing_path(parent, base));
@@ -253,6 +293,8 @@ pub(crate) fn recover_interrupted_commit(parent: &Path, base: &str) -> RarResult
     for (original, final_path) in backups.iter().chain(&parks) {
         if file_present(original)? {
             restore_file(original, final_path)?;
+            #[cfg(test)]
+            super::crash_tests::crash_at("restored");
         }
     }
     if !malformed {
@@ -282,6 +324,22 @@ pub(crate) fn recover_interrupted_commit(parent: &Path, base: &str) -> RarResult
 /// entry is flushed after the swap (Unix), so a power loss cannot persist a
 /// rename without its contents.
 pub(crate) fn commit_files(
+    parent: &Path,
+    base: &str,
+    install: &[(PathBuf, PathBuf)],
+    retire: &[PathBuf],
+) -> RarResult<()> {
+    if install.is_empty() && retire.is_empty() {
+        return Ok(());
+    }
+    with_commit_lock(parent, base, || {
+        commit_files_locked(parent, base, install, retire)
+    })
+}
+
+/// Like [`commit_files`], but the caller already holds [`with_commit_lock`]
+/// for this parent and base across validation and publication.
+pub(crate) fn commit_files_locked(
     parent: &Path,
     base: &str,
     install: &[(PathBuf, PathBuf)],
@@ -345,6 +403,8 @@ fn commit_files_impl(
     clear_stale_marker(parent, &marker)?;
     require_vacant(&marker)?;
     write_commit_journal(parent, base, &backups, install, parks)?;
+    #[cfg(test)]
+    super::crash_tests::crash_at("journaled");
 
     // Undo only renames that actually ran, in reverse order. In particular
     // a failed park must not be mistaken for a backup we own.
@@ -355,6 +415,8 @@ fn commit_files_impl(
             // Truncation or case folding can make two parking slots alias.
             require_vacant(parked)?;
             fs::rename(final_path, parked)?;
+            #[cfg(test)]
+            super::crash_tests::crash_at("parked");
             undo.push((parked, final_path));
         }
         if !undo.is_empty() && !install.is_empty() {
@@ -365,9 +427,13 @@ fn commit_files_impl(
         for (staged, final_path) in install {
             sync_file(staged)?;
             replace_file(staged, final_path)?;
+            #[cfg(test)]
+            super::crash_tests::crash_at("installed");
             undo.push((final_path, staged));
         }
         sync_parent_dir(parent)?;
+        #[cfg(test)]
+        super::crash_tests::crash_at("before_marker");
 
         // The decision must be durable before any original is discarded.
         let file = fs::File::create_new(&marker)?;
@@ -392,6 +458,8 @@ fn commit_files_impl(
 
     // Already committed: a cleanup failure cannot undo the decision. Leave
     // the journal and marker for recovery rather than reporting a failed swap.
+    #[cfg(test)]
+    super::crash_tests::crash_at("committed");
     let _ = finish_committed(parent, &journal, &marker, &backups);
     Ok(())
 }

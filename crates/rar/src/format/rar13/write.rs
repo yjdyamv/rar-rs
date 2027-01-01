@@ -23,7 +23,7 @@
 //! [`crate::engine`]), so this module never names the engine's type.
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, SeekFrom, Write};
 use std::path::Path;
 
 use super::{
@@ -187,6 +187,7 @@ struct MemberHeader<'a> {
 
 /// Build a 21-byte-base file header plus its name and header extension.
 fn build_file_header(header: &MemberHeader<'_>) -> RarResult<Vec<u8>> {
+    super::policy::ensure_member_size(header.packed_size)?;
     let name_bytes = header.name.as_bytes();
     if name_bytes.len() > u8::MAX as usize {
         return Err(RarError::invalid_option(format!(
@@ -221,14 +222,28 @@ fn build_file_header(header: &MemberHeader<'_>) -> RarResult<Vec<u8>> {
 /// RAR4 writer-comment queue (`set_rar4_writer_comment`) feeds it.
 pub(crate) fn emit_rar13_main_header(cx: &mut dyn WriteEngine) -> RarResult<()> {
     if !cx.write_ctx().output.rar13_header_pending {
+        if cx.write_ctx().rar4.writer_comment.is_some() {
+            return Err(RarError::invalid_option(
+                "RAR 1.3/1.4 archive comments must be set before the first member",
+            ));
+        }
         return Ok(());
     }
     let comment = cx.write_ctx_mut().rar4.writer_comment.take();
-    let volume = cx.write_ctx().output.volume_size.is_some();
-    let header = build_main_header(cx.write_ctx().solid.mode, comment.as_deref(), volume)?;
+    let volume_size = cx.write_ctx().output.volume_size;
+    let header = build_main_header(
+        cx.write_ctx().solid.mode,
+        comment.as_deref(),
+        volume_size.is_some(),
+    )?;
+    if volume_size.is_some_and(|limit| header.len() as u64 > limit) {
+        return Err(RarError::invalid_option(
+            "RAR 1.3/1.4 main header exceeds the first volume size",
+        ));
+    }
     {
         let stream = cx.stream_mut()?;
-        stream.seek(std::io::SeekFrom::Start(0))?;
+        stream.seek(SeekFrom::Start(0))?;
         stream.write_all(&header)?;
     }
     let ctx = cx.write_ctx_mut();
@@ -257,6 +272,11 @@ pub(crate) fn add_rar13_data(
     let is_directory = name.ends_with('/');
     let file_time = crate::format::dispatch::dos_time::unix_to_dos_time(mtime);
     if is_directory {
+        if !data.is_empty() {
+            return Err(RarError::invalid_option(
+                "RAR 1.3/1.4 directories cannot contain data",
+            ));
+        }
         let member = MemberHeader {
             name: &name,
             packed_size: 0,
@@ -711,45 +731,6 @@ fn write_rar13_split_member(
     let first_len = build_file_header(member)?.len() as u64;
     let total = packed_size;
 
-    if total == 0 {
-        // Header-only member (directories, empty files): it moves to the
-        // next volume when the header no longer fits.
-        let mut rolled = false;
-        loop {
-            let used = cx.bytes_written();
-            if volume_size.saturating_sub(used) >= first_len {
-                break;
-            }
-            if rolled {
-                return Err(RarError::invalid_option(format!(
-                    "volume size {volume_size} is too small for a RAR 1.3/1.4 member header"
-                )));
-            }
-            if rar13_first_volume_is_empty(cx, 0) {
-                return Err(RarError::invalid_option(format!(
-                    "volume size {volume_size} leaves no room for the first member after the archive main header"
-                )));
-            }
-            cx.start_next_volume_rar13()?;
-            volume_size = cx.write_ctx().output.volume_size.unwrap_or(volume_size);
-            rolled = true;
-        }
-        let header = build_file_header(member)?;
-        let (volume_index, data_offset) = write_rar13_bytes(cx, &header, &[])?;
-        return push_rar13_entry(
-            cx,
-            member,
-            vec![DataChunk {
-                volume_index,
-                data_offset,
-                packed_size: 0,
-                crc32_val: None,
-                is_final: true,
-                extra_data: Vec::new(),
-            }],
-        );
-    }
-
     let mut chunks = Vec::new();
     let mut sent = 0u64;
     let mut running: u16 = 0;
@@ -757,32 +738,27 @@ fn write_rar13_split_member(
     // One buffer for every fragment (each fragment's header carries the
     // cumulative checksum, so it must be materialised before the header).
     let mut chunk: Vec<u8> = Vec::new();
-    while sent < total {
+    loop {
         cx.check_cancel()?;
         let header_len = if split_before {
             continuation_len
         } else {
             first_len
         };
-        let mut rolled = false;
-        loop {
-            let used = cx.bytes_written();
-            if volume_size.saturating_sub(used) > header_len {
-                break;
+        // Directories and empty files need only the header.
+        let required = header_len + u64::from(total != 0);
+        if volume_size.saturating_sub(cx.bytes_written()) < required {
+            if split_before {
+                cx.start_next_volume_rar13()?;
+            } else {
+                roll_between_members(cx)?;
             }
-            if rolled {
-                return Err(RarError::invalid_option(format!(
-                    "volume size {volume_size} is too small for a RAR 1.3/1.4 member header"
-                )));
-            }
-            if rar13_first_volume_is_empty(cx, chunks.len()) {
-                return Err(RarError::invalid_option(format!(
-                    "volume size {volume_size} leaves no room for the first member after the archive main header"
-                )));
-            }
-            cx.start_next_volume_rar13()?;
             volume_size = cx.write_ctx().output.volume_size.unwrap_or(volume_size);
-            rolled = true;
+            if volume_size.saturating_sub(cx.bytes_written()) < required {
+                return Err(RarError::invalid_option(format!(
+                    "volume size {volume_size} is too small for a RAR 1.3/1.4 member header and its continuation"
+                )));
+            }
         }
         let used = cx.bytes_written();
         let available = volume_size - used - header_len;
@@ -800,12 +776,7 @@ fn write_rar13_split_member(
         for &byte in &chunk {
             running = running.wrapping_add(u16::from(byte)).rotate_left(1);
         }
-        let split_flags = match (split_before, split_after) {
-            (true, true) => LHD_SPLIT_BEFORE | LHD_SPLIT_AFTER,
-            (true, false) => LHD_SPLIT_BEFORE,
-            (false, true) => LHD_SPLIT_AFTER,
-            (false, false) => 0,
-        };
+        let base = if split_before { &continuation } else { member };
         let fragment = MemberHeader {
             name: member.name,
             packed_size: chunk_len,
@@ -817,13 +788,9 @@ fn write_rar13_split_member(
             },
             file_time: member.file_time,
             file_attr: member.file_attr,
-            flags: (member.flags & !LHD_COMMENT) | split_flags,
+            flags: base.flags | if split_after { LHD_SPLIT_AFTER } else { 0 },
             method: member.method,
-            extra: if split_before {
-                Vec::new()
-            } else {
-                member.extra.clone()
-            },
+            extra: base.extra.clone(),
         };
         let header = build_file_header(&fragment)?;
         let (volume_index, data_offset) = write_rar13_bytes(cx, &header, &chunk)?;
@@ -831,27 +798,56 @@ fn write_rar13_split_member(
             volume_index,
             data_offset,
             packed_size: chunk_len,
-            crc32_val: None,
+            // Writer-only: if this becomes a non-final fragment on the
+            // next add, its packed checksum must replace the file checksum.
+            crc32_val: Some(u32::from(running)),
             is_final: !split_after,
-            extra_data: Vec::new(),
+            extra_data: fragment.extra,
         });
+        if !split_after {
+            break;
+        }
         sent += chunk_len;
         split_before = true;
     }
     push_rar13_entry(cx, member, chunks)
 }
 
-/// Whether volume 1 currently holds nothing but its main header. The
-/// split driver refuses to roll in that state: a member-less first
-/// volume makes official tools (which start at `.rar`) report "No files
-/// to extract".
-fn rar13_first_volume_is_empty(cx: &dyn WriteEngine, pending_chunks: usize) -> bool {
-    cx.write_ctx().output.current_volume == 1
-        && pending_chunks == 0
-        && cx
-            .entries()
-            .iter()
-            .all(|entry| entry.chunks.iter().all(|chunk| chunk.volume_index != 0))
+/// RAR 1.4 has no end-of-volume block. UnRAR stops successfully at EOF
+/// unless the last header says SPLIT_AFTER. When the next header won't
+/// fit, link the volumes with an empty final fragment of the last member.
+fn roll_between_members(cx: &mut dyn WriteEngine) -> RarResult<()> {
+    let Some(previous) = cx.entries().last() else {
+        return Err(RarError::invalid_option(
+            "RAR 1.3/1.4 first volume leaves no room for the first member after the archive main header",
+        ));
+    };
+    let chunk = previous
+        .chunks
+        .last()
+        .ok_or_else(|| RarError::invalid_state("missing last RAR 1.4 fragment"))?;
+    let packed_sum = chunk
+        .crc32_val
+        .ok_or_else(|| RarError::invalid_state("missing packed RAR 1.4 checksum"))?
+        as u16;
+    let header_len = super::FILE_HEAD_BASE_SIZE + previous.header.name.len();
+    let start = chunk.data_offset - (header_len + chunk.extra_data.len()) as u64;
+    // The continuation keeps the whole-member checksum and name but not
+    // the comment. Patch the previous fragment's checksum and split flag.
+    let mut header = vec![0; header_len];
+    let stream = cx.stream_mut()?;
+    stream.seek(SeekFrom::Start(start))?;
+    stream.read_exact(&mut header)?;
+    stream.seek(SeekFrom::Start(start + 8))?;
+    stream.write_all(&packed_sum.to_le_bytes())?;
+    stream.seek(SeekFrom::Start(start + 17))?;
+    stream.write_all(&[header[17] | LHD_SPLIT_AFTER])?;
+    cx.start_next_volume_rar13()?;
+    header[..4].fill(0);
+    header[10..12].copy_from_slice(&(header_len as u16).to_le_bytes());
+    header[17] = (header[17] & !LHD_COMMENT) | LHD_SPLIT_BEFORE;
+    write_rar13_bytes(cx, &header, &[])?;
+    Ok(())
 }
 
 /// Append `header + payload` to the current volume and report the data
@@ -924,6 +920,11 @@ pub(crate) fn add_file_rar13(
         None => crate::format::dispatch::write::archive_name_from_path(path)?,
     };
     let name = name.replace('\\', "/");
+    if name.ends_with('/') {
+        return Err(RarError::invalid_option(
+            "RAR 1.3/1.4 file names cannot end with a separator",
+        ));
+    }
     // A large member is streamed from a spill: compressed incrementally when
     // possible, or snapshotted now (with its checksum) for STORE.
     if file_size >= STREAM_COMPRESS_THRESHOLD {

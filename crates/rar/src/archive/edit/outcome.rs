@@ -1,12 +1,11 @@
 //! Track installation of the primary archive, not writes to temporary files.
 
-use std::fs::File;
-use std::hash::{DefaultHasher, Hasher};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
+use super::source::EditSourceSnapshot;
 use crate::error::{RarError, RarResult};
+use crate::fs::atomic::{commit_files_locked, parent_dir, with_commit_lock};
+use crate::fs::volume::volume_base_of;
 
 /// What is known about the primary archive after a failed edit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,101 +22,50 @@ pub enum EditCommitState {
     Committed,
 }
 
-/// A bounded change detector, not an exclusive lock or a content checksum.
-/// Keep the original paths: a volume writer reuses the session's path list
-/// for its outputs before it reaches the installation boundary.
 #[derive(Default)]
 pub(crate) struct EditCommit {
     pub(crate) state: EditCommitState,
-    sources: Vec<(PathBuf, SourceStamp)>,
-    siblings: Vec<PathBuf>,
-}
-
-#[derive(PartialEq)]
-struct SourceStamp {
-    #[cfg(unix)]
-    identity: (u64, u64),
-    len: u64,
-    prefix: u64,
-    modified: Option<SystemTime>,
-}
-
-impl SourceStamp {
-    fn read(path: &Path) -> RarResult<Self> {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        let mut file = File::open(path)?;
-        let meta = file.metadata()?;
-        let mut buf = [0; 4096];
-        let n = meta.len().min(buf.len() as u64) as usize;
-        file.read_exact(&mut buf[..n])?;
-        let mut hash = DefaultHasher::new();
-        hash.write(&buf[..n]);
-        Ok(Self {
-            #[cfg(unix)]
-            identity: (meta.dev(), meta.ino()),
-            len: meta.len(),
-            prefix: hash.finish(),
-            modified: meta.modified().ok(),
-        })
-    }
+    inputs: EditSourceSnapshot,
 }
 
 impl EditCommit {
     pub(crate) fn refresh(&mut self, paths: &[PathBuf]) -> RarResult<()> {
-        self.sources = paths
-            .iter()
-            .map(|path| Ok((path.clone(), SourceStamp::read(path)?)))
-            .collect::<RarResult<_>>()?;
-        self.siblings = self.data_siblings();
-        Ok(())
-    }
-
-    // Rewrites of a set can retire even non-contiguous parts that the
-    // catalog scan didn't visit. Don't treat new arrivals as stale parts.
-    fn data_siblings(&self) -> Vec<PathBuf> {
-        if self.sources.len() < 2 {
-            return Vec::new();
-        }
-        let mut paths = crate::fs::volume::present_volume_paths(&self.sources[0].0);
-        paths.sort_unstable();
-        paths
-    }
-
-    fn check_siblings(&self) -> RarResult<()> {
-        if self.data_siblings() != self.siblings {
-            return Err(RarError::invalid_state(
-                "archive volume set changed; reopen it",
-            ));
-        }
+        self.inputs = EditSourceSnapshot::capture(paths)?;
         Ok(())
     }
 
     pub(crate) fn check_sources(&mut self) -> RarResult<()> {
-        self.check_siblings()?;
-        for (path, expected) in &mut self.sources {
-            let current = SourceStamp::read(path)?;
-            // A restored file can have a newer timestamp after a failed
-            // read. Only require stable timestamps *during* each attempt.
-            expected.modified = current.modified;
-            if *expected != current {
-                return Err(RarError::invalid_state(
-                    "archive changed since opening; reopen it",
-                ));
-            }
-        }
-        Ok(())
+        self.inputs.begin_attempt()
     }
 
-    pub(crate) fn install<T>(&mut self, f: impl FnOnce() -> RarResult<T>) -> RarResult<T> {
-        self.check_siblings()?;
-        for (path, expected) in &self.sources {
-            if SourceStamp::read(path)? != *expected {
-                return Err(RarError::invalid_state(
-                    "archive changed during editing; reopen it",
-                ));
-            }
-        }
+    pub(crate) fn verify_sources(&self) -> RarResult<()> {
+        self.inputs.verify()
+    }
+
+    pub(crate) fn install<T>(
+        &mut self,
+        path: &Path,
+        f: impl FnOnce() -> RarResult<T>,
+    ) -> RarResult<T> {
+        with_commit_lock(&parent_dir(path), &volume_base_of(path), || {
+            self.install_locked(f)
+        })
+    }
+
+    pub(crate) fn install_set(
+        &mut self,
+        parent: &Path,
+        base: &str,
+        install: &[(PathBuf, PathBuf)],
+        retire: &[PathBuf],
+    ) -> RarResult<()> {
+        with_commit_lock(parent, base, || {
+            self.install_locked(|| commit_files_locked(parent, base, install, retire))
+        })
+    }
+
+    fn install_locked<T>(&mut self, f: impl FnOnce() -> RarResult<T>) -> RarResult<T> {
+        self.verify_sources()?;
         self.state = EditCommitState::Uncertain;
         let value = f()?;
         self.state = EditCommitState::Committed;

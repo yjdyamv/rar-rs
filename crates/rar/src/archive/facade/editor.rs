@@ -122,9 +122,9 @@ impl Eq for EditOptions {}
 /// to one editor and catalog generation. Resolve them again after a
 /// successful [`Self::apply`] or [`Self::apply_with`].
 ///
-/// Serialize writers externally. The editor checks known volumes for changes
-/// before editing and installation, but does not lock files or compare all
-/// payload bytes. Reopen after any external modification.
+/// Serialize writers externally. Cooperating installs in the same journal
+/// namespace exclude each other, but the editor does not lock the archive
+/// for its lifetime or compare all payload bytes. Reopen after external changes.
 pub struct ArchiveEditor {
     archive: RarArchive,
     requires_reopen: bool,
@@ -638,18 +638,22 @@ impl ArchiveEditor {
     /// edits with [`RarError::ArchiveLocked`].
     pub fn lock(&mut self) -> RarResult<()> {
         self.ensure_usable()?;
-        self.archive.edit_commit.check_sources()?;
-        if self.archive.is_rar15_to40() {
-            // RAR4 lock: patch the fixed-width main header (ADR 0005 stage A).
-            crate::archive::edit::rar4::lock_archive(&self.archive)?;
-        } else if self.archive.is_rar13() {
+        if self.archive.is_rar13() {
             return Err(RarError::unsupported(
                 "locking RAR 1.3/1.4 archives is not supported",
             ));
-        } else {
-            self.archive.lock()?;
         }
-        self.archive.edit_commit.refresh(&self.archive.volume_paths)
+        let parent = crate::fs::atomic::parent_dir(&self.archive.path);
+        let base = crate::fs::volume::volume_base_of(&self.archive.path);
+        crate::fs::atomic::with_commit_lock(&parent, &base, || {
+            self.archive.edit_commit.check_sources()?;
+            if self.archive.is_rar15_to40() {
+                crate::archive::edit::rar4::lock_archive(&self.archive)?;
+            } else {
+                self.archive.lock()?;
+            }
+            self.archive.edit_commit.refresh(&self.archive.volume_paths)
+        })
     }
 
     fn ensure_usable(&self) -> RarResult<()> {

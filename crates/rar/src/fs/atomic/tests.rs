@@ -1383,3 +1383,105 @@ fn temp_name_truncation_is_char_boundary_safe() {
         "{name}"
     );
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+#[ignore = "subprocess entry point for commit_lock_excludes_other_processes"]
+fn commit_lock_contender() {
+    if !Path::new(".rar-rs-test-contender").is_file() {
+        return;
+    }
+    let parent = Path::new("");
+    assert!(super::recover_interrupted_commit(parent, "set").is_err());
+    assert!(commit_files(parent, "set", &[], &[parent.join("one")]).is_err());
+    // Exclusion is per journal namespace, not per directory.
+    super::with_commit_lock(Path::new("."), "other", || Ok(())).unwrap();
+    fs::write("contended", b"ok").unwrap();
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn commit_lock_excludes_other_processes() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path();
+    let writing = super::journal::journal_writing_path(parent, "set");
+    let one = parent.join("one");
+    fs::write(&one, b"old").unwrap();
+    super::with_commit_lock(parent, "set", || {
+        fs::write(&writing, b"partial")?;
+        let sentinel = parent.join(".rar-rs-test-contender");
+        fs::write(&sentinel, b"child")?;
+        let output = std::process::Command::new(super::crash_tests::test_exe()?)
+            .args([
+                "--exact",
+                "--ignored",
+                "fs::atomic::tests::commit_lock_contender",
+            ])
+            .current_dir(parent)
+            .output()?;
+        fs::remove_file(sentinel)?;
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fs::read(parent.join("contended"))?, b"ok");
+        assert_eq!(fs::read(&writing)?, b"partial");
+        assert_eq!(fs::read(&one)?, b"old");
+        Ok(())
+    })
+    .unwrap();
+    super::recover_interrupted_commit(parent, "set").unwrap();
+    assert!(!writing.exists());
+    commit_files(parent, "set", &[], &[one]).unwrap();
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 1);
+}
+
+#[test]
+fn commit_lock_covers_recovery_of_a_published_journal_and_staged_sets() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path();
+    let one = parent.join("one");
+    let journal = super::journal_path(parent, "set");
+    let mut set = super::StagedSet::new(parent, "set").unwrap();
+    set.track(staged_sibling(&one, b"other"), &one);
+    super::with_commit_lock(parent, "set", || {
+        assert!(set.commit().is_err());
+        let plan = b"rar5commit v3\ninstall\tstage\tone\n";
+        fs::write(&journal, plan)?;
+        fs::write(&one, b"new")?;
+        assert!(super::recover_interrupted_commit(parent, "set").is_err());
+        assert_eq!(fs::read(&one)?, b"new");
+        assert_eq!(fs::read(&journal)?, plan);
+        Ok(())
+    })
+    .unwrap();
+    // The owner is gone but its journal still governs this destination.
+    assert!(super::with_commit_lock::<()>(parent, "set", || panic!("stale install")).is_err());
+    super::recover_interrupted_commit(parent, "set").unwrap();
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
+}
+
+#[test]
+fn commit_lock_never_replaces_an_unrelated_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path();
+    let path = super::lock::lock_path(parent, "set");
+    for bytes in [b"".as_slice(), b"unrelated"] {
+        fs::write(&path, bytes).unwrap();
+        assert!(super::with_commit_lock(parent, "set", || Ok(())).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn commit_lock_covers_truncated_journal_writing_names() {
+    let parent = Path::new(".");
+    let common = "a".repeat(241);
+    let first = format!("{common}1");
+    let second = format!("{common}2");
+    assert_eq!(
+        super::journal::journal_writing_path(parent, &first),
+        super::journal::journal_writing_path(parent, &second)
+    );
+    assert_eq!(
+        super::lock::lock_path(parent, &first),
+        super::lock::lock_path(parent, &second)
+    );
+}

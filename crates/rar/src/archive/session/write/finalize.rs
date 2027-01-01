@@ -291,7 +291,12 @@ impl RarArchive {
         recovery: &mut Vec<PathBuf>,
     ) -> RarResult<Option<Vec<PathBuf>>> {
         match pending {
-            PendingCommit::Single(tmp) => install_durable(tmp, &self.path).map(|()| None),
+            PendingCommit::Single(tmp) => {
+                with_commit_lock(&parent_dir(&self.path), &volume_base_of(&self.path), || {
+                    self.edit_commit.verify_sources()?;
+                    install_durable(tmp, &self.path).map(|()| None)
+                })
+            }
             PendingCommit::Volumes {
                 parent,
                 tmp_base,
@@ -355,7 +360,10 @@ impl RarArchive {
                     &keep,
                     &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
                 );
-                commit_files(parent, final_base, &install, &retire)?;
+                with_commit_lock(parent, final_base, || {
+                    self.edit_commit.verify_sources()?;
+                    commit_files_locked(parent, final_base, &install, &retire)
+                })?;
                 Ok(Some(data_paths))
             }
         }

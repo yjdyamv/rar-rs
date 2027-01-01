@@ -309,7 +309,9 @@ pub(crate) fn repack_solid_archive(archive: &mut RarArchive, plan: RepackPlan) -
             )?;
         }
     }
-    archive.edit_commit.install(|| output.commit())?;
+    archive
+        .edit_commit
+        .install(&archive.path, || output.commit())?;
     crate::format::dispatch::read::open::open_read(archive)
 }
 

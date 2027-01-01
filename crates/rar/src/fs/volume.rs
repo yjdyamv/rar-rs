@@ -1,80 +1,190 @@
-//! Volume naming policy: base extraction, part-number path builders and
-//! the `.partN.rar` name parser shared by archive discovery, creation and
-//! the recovery-volume machinery.
+//! Volume naming policy shared by discovery, creation and recovery.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// Strip one of `extensions` from the end of `name`, matching ASCII
-/// case-insensitively while returning a slice of the original spelling.
-fn strip_extension_ci<'a>(name: &'a str, extensions: &[&str]) -> Option<&'a str> {
-    for extension in extensions {
-        let Some(start) = name.len().checked_sub(extension.len()) else {
-            continue;
+#[derive(Clone, Copy)]
+enum Extension {
+    Rar,
+    Rev,
+    Exe,
+    Sfx,
+    Legacy(u64),
+}
+
+#[derive(Clone, Copy)]
+struct Part<'a> {
+    base: &'a str,
+    digits: &'a str,
+}
+
+impl<'a> Part<'a> {
+    fn parse(stem: &'a str) -> Option<Self> {
+        // Only the last segment is significant: `my.part2.partition.PART03`.
+        let (base, segment) = stem.rsplit_once('.')?;
+        let (prefix, digits) = segment.split_at_checked(4)?;
+        if base.is_empty()
+            || !prefix.eq_ignore_ascii_case("part")
+            || digits.is_empty()
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        Some(Self { base, digits })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct VolumeName<'a> {
+    stem: &'a str,
+    extension: Extension,
+    part: Option<Part<'a>>,
+}
+
+/// A syntactic part name supplies a base and width even when its number is
+/// not usable. Only resolved roles may participate in edits or retirement.
+enum Role<'a> {
+    Data(&'a str, u64),
+    Legacy(&'a str, u64),
+    Recovery(&'a str),
+    LegacyRecovery,
+    PlainSfx(&'a str),
+}
+
+impl<'a> VolumeName<'a> {
+    fn parse(name: &'a str) -> Option<Self> {
+        let (stem, ext) = name.rsplit_once('.')?;
+        let extension = if ext.eq_ignore_ascii_case("rar") {
+            Extension::Rar
+        } else if ext.eq_ignore_ascii_case("rev") {
+            Extension::Rev
+        } else if ext.eq_ignore_ascii_case("exe") {
+            Extension::Exe
+        } else if ext.eq_ignore_ascii_case("sfx") {
+            Extension::Sfx
+        } else {
+            let &[letter, tens @ b'0'..=b'9', ones @ b'0'..=b'9'] = ext.as_bytes() else {
+                return None;
+            };
+            let letter = letter.to_ascii_lowercase();
+            if stem.is_empty() || !(b'r'..=b'z').contains(&letter) {
+                return None;
+            }
+            let index =
+                u64::from(letter - b'r') * 100 + u64::from((tens - b'0') * 10 + (ones - b'0'));
+            Extension::Legacy(2 + index)
         };
-        if name.as_bytes()[start..].eq_ignore_ascii_case(extension.as_bytes()) {
-            return Some(&name[..start]);
+        let part = match extension {
+            Extension::Legacy(_) => None,
+            _ => Part::parse(stem),
+        };
+        Some(Self {
+            stem,
+            extension,
+            part,
+        })
+    }
+
+    fn archive_base(self) -> Option<&'a str> {
+        match (self.extension, self.part) {
+            (_, Some(part)) => Some(part.base),
+            (Extension::Rar, None) => Some(self.stem),
+            _ => None,
         }
     }
-    None
-}
 
-/// Strip a trailing `.rar`, `.rev`, `.exe` or `.sfx` extension (ASCII
-/// case-insensitive). `.exe`/`.sfx` cover the SFX first volume
-/// (`{base}.part1.exe` on Windows, `{base}.part1.sfx` elsewhere).
-fn strip_archive_extension(name: &str) -> Option<&str> {
-    strip_extension_ci(name, &[".rar", ".rev", ".exe", ".sfx"])
-}
-
-/// Split a `{base}.part{N}` stem (extension already stripped) at its LAST
-/// `.part`: returns `(base, digit width)` when the trailing segment is all
-/// ASCII digits and the base is non-empty. The last occurrence matters for
-/// bases that themselves contain `.part` (`my.partition.part2.rar` →
-/// `("my.partition", 1)`). Matching is ASCII case-insensitive; the returned
-/// base slices the original `name`, preserving its casing.
-fn split_part_stem(name: &str) -> Option<(&str, usize)> {
-    let lower = name.to_ascii_lowercase();
-    let (base, tail) = lower.rsplit_once(".part")?;
-    if base.is_empty() || tail.is_empty() || !tail.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+    fn role(self, legacy_first: &HashSet<&str>) -> Option<Role<'a>> {
+        use Extension::*;
+        match (self.extension, self.part) {
+            (Legacy(number), _) => Some(Role::Legacy(self.stem, number)),
+            (Rar, None) => Some(Role::Data(self.stem, 1)),
+            // `x.part1.rar` can also be the first volume of `x.part1.r00`.
+            (Rar, Some(_)) if legacy_first.contains(self.stem) => Some(Role::Legacy(self.stem, 1)),
+            (Rev, None) => Some(Role::LegacyRecovery),
+            (Sfx, None) => Some(Role::PlainSfx(self.stem)),
+            (Exe, None) => None,
+            (extension, Some(part)) => {
+                let number = part.digits.parse::<u64>().ok().filter(|&n| n != 0)?;
+                match extension {
+                    Rar => Some(Role::Data(part.base, number)),
+                    Rev => Some(Role::Recovery(part.base)),
+                    Exe | Sfx if number == 1 => Some(Role::Data(part.base, 1)),
+                    _ => None,
+                }
+            }
+        }
     }
-    Some((&name[..base.len()], tail.len()))
 }
 
-/// Extract the volume base and the zero-padding width of the part number
-/// from a name like `archive.part3.rar` → `("archive", 1)` or
-/// `archive.part03.rar` → `("archive", 2)`. WinRAR pads the number to the
-/// digit count of the total volume count (part01..part15), so both forms
-/// must be discoverable.
+/// Read once, including kept files: even a kept `.r00` disambiguates its
+/// `.rar` sibling. Extension matching folds ASCII but base identity is exact.
+fn directory_names(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.rsplit_once('.').is_some_and(|(_, ext)| ext.len() == 3))
+        .collect()
+}
+
+struct VolumeFiles<'a> {
+    entries: Vec<(&'a str, VolumeName<'a>)>,
+    legacy_first: HashSet<&'a str>,
+}
+
+impl<'a> VolumeFiles<'a> {
+    fn new(names: &'a [String]) -> Self {
+        let mut entries = Vec::new();
+        let mut legacy_first = HashSet::new();
+        for name in names {
+            let Some(volume) = VolumeName::parse(name) else {
+                continue;
+            };
+            if matches!(volume.extension, Extension::Legacy(2)) {
+                legacy_first.insert(volume.stem);
+            }
+            entries.push((name.as_str(), volume));
+        }
+        Self {
+            entries,
+            legacy_first,
+        }
+    }
+
+    fn roles(&self) -> impl Iterator<Item = (&'a str, Role<'a>)> {
+        self.entries
+            .iter()
+            .filter_map(|&(name, volume)| Some((name, volume.role(&self.legacy_first)?)))
+    }
+}
+
+/// Base and digit width of `.partN.rar`, `.partN.rev` or a numbered SFX.
 pub(crate) fn extract_volume_base(name: &str) -> Option<(String, usize)> {
-    let stem = strip_archive_extension(name)?;
-    split_part_stem(stem).map(|(base, width)| (base.to_string(), width))
+    let part = VolumeName::parse(name)?.part?;
+    Some((part.base.to_owned(), part.digits.len()))
 }
 
-/// Volume base of an archive path, stripping `.partN.rar` or `.rar`
-/// suffixes (used by the recovery-volume machinery).
+/// Strip a numbered suffix or plain `.rar`, leaving e.g. `.r00` intact.
 pub(crate) fn volume_base_of(path: &Path) -> String {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("archive");
-    if let Some((base, _)) = extract_volume_base(name) {
-        return base;
-    }
-    if let Some(stem) = strip_extension_ci(name, &[".rar"]) {
-        return stem.to_string();
-    }
-    name.to_string()
+    VolumeName::parse(name)
+        .and_then(VolumeName::archive_base)
+        .unwrap_or(name)
+        .to_owned()
 }
 
-/// Zero-padding width of the part number in a volume name
-/// (`archive.part03.rar` → 2, `archive.part3.rar` → 1). Used to name
-/// `.rev` files identically to their volume set.
+/// Preserve the digit width when naming recovery volumes for a set.
 pub(crate) fn volume_part_width(path: &Path) -> usize {
     path.file_name()
         .and_then(|n| n.to_str())
-        .and_then(extract_volume_base)
-        .map(|(_, w)| w)
-        .unwrap_or(1)
+        .and_then(VolumeName::parse)
+        .and_then(|v| v.part)
+        .map_or(1, |part| part.digits.len())
 }
 
 pub(crate) fn volume_path(parent: &Path, base: &str, part_num: usize) -> PathBuf {
@@ -102,24 +212,11 @@ pub(crate) fn volume_path_rar4(parent: &Path, base: &str, part_num: usize) -> Pa
 /// Legacy volume base from `x.rar` / `x.r00` / `x.s37` (case-insensitive),
 /// the inverse of [`volume_path_rar4`].
 pub(crate) fn legacy_volume_base(name: &str) -> Option<String> {
-    // ASCII lowercasing keeps byte offsets valid for slicing `name`.
-    let lower = name.to_ascii_lowercase();
-    if let Some(base) = lower.strip_suffix(".rar") {
-        return Some(name[..base.len()].to_string());
+    let volume = VolumeName::parse(name)?;
+    match volume.extension {
+        Extension::Rar | Extension::Legacy(_) => Some(volume.stem.to_owned()),
+        _ => None,
     }
-    let bytes = lower.as_bytes();
-    if bytes.len() >= 5
-        && bytes[bytes.len() - 4] == b'.'
-        && bytes[bytes.len() - 3].is_ascii_lowercase()
-        && bytes[bytes.len() - 3] >= b'r'
-        && bytes[bytes.len() - 3] <= b'z'
-        && bytes[bytes.len() - 2].is_ascii_digit()
-        && bytes[bytes.len() - 1].is_ascii_digit()
-    {
-        let end = bytes.len() - 4;
-        return Some(name[..end].to_string());
-    }
-    None
 }
 
 /// Volume path with the part number zero-padded to `width` digits
@@ -134,35 +231,6 @@ pub(crate) fn volume_path_padded(
     parent.join(format!("{base}.part{part_num:0width$}.rar"))
 }
 
-/// Part number encoded in a volume file name of the set based at `base`, or
-/// `None` when the name does not belong to that set.
-///
-/// Both naming families are covered: `{base}.partN.rar` (WinRAR's default)
-/// and the RAR 1.5–4.x `{base}.rar` / `{base}.rNN` scheme.
-fn volume_part_number(name: &str, base: &str) -> Option<u64> {
-    if part_volume_base(name) == Some(base) {
-        let lower = name.to_ascii_lowercase();
-        let tail = lower.rsplit_once(".part")?.1;
-        let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
-        return digits.parse().ok();
-    }
-    if legacy_volume_base(name).as_deref() != Some(base) {
-        return None;
-    }
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".rar") {
-        return Some(1);
-    }
-    // `{base}.rNN` … `{base}.zNN`: one extension letter per hundred volumes.
-    let bytes = lower.as_bytes();
-    let letter = *bytes.get(bytes.len().checked_sub(3)?)?;
-    if !(b'r'..=b'z').contains(&letter) {
-        return None;
-    }
-    let num: u64 = lower.get(lower.len() - 2..)?.parse().ok()?;
-    Some(2 + u64::from(letter - b'r') * 100 + num)
-}
-
 /// Every volume of the set that is currently on disk, in part order.
 ///
 /// Volume *discovery* stops at the first gap, which is right for reading — the
@@ -170,54 +238,29 @@ fn volume_part_number(name: &str, base: &str) -> Option<u64> {
 /// rewrites volumes in place: the volumes after the gap belong to the set and
 /// must neither be left out of the rewrite nor be treated as stale leftovers.
 pub(crate) fn present_volume_paths(path: &Path) -> Vec<PathBuf> {
-    let parent = path.parent().unwrap_or(Path::new("."));
-    let dir = if parent.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        parent
-    };
-    let base = volume_base_of(path);
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return Vec::new();
     };
-    let mut found: Vec<(u64, PathBuf)> = Vec::new();
-    for entry in entries.flatten() {
-        let candidate = entry.path();
-        let Some(name) = candidate.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if let Some(number) = volume_part_number(name, &base) {
-            found.push((number, candidate));
-        }
-    }
-    found.sort_by_key(|(number, _)| *number);
-    found.into_iter().map(|(_, path)| path).collect()
-}
-
-/// Base name of a `{base}.partN.rar` / SFX `.part1.exe` (Windows) or
-/// `.part1.sfx` (elsewhere) volume file, if the name parses as one.
-fn part_volume_base(name: &str) -> Option<&str> {
-    let stem = strip_extension_ci(name, &[".rar", ".exe", ".sfx"])?;
-    split_part_stem(stem).map(|(base, _)| base)
-}
-
-/// Base name of a `{base}.partN.rev` recovery-volume file, if the name parses
-/// as one.
-fn part_recovery_base(name: &str) -> Option<&str> {
-    let stem = strip_extension_ci(name, &[".rev"])?;
-    split_part_stem(stem).map(|(base, _)| base)
-}
-
-/// Base name of a plain `{base}.rar` single-volume archive, if the name is
-/// one. A set being written over a previous single-volume archive of the same
-/// base must retire that file (its `{base}.partN.rar` names do not match it).
-/// A `.partN` stem is a volume, handled by [`part_volume_base`], not here.
-fn plain_volume_base(name: &str) -> Option<&str> {
-    let stem = strip_extension_ci(name, &[".rar", ".sfx"])?;
-    if split_part_stem(stem).is_some() {
-        return None;
-    }
-    Some(stem)
+    let dir = super::atomic::parent_dir(path);
+    let names = directory_names(&dir);
+    let files = VolumeFiles::new(&names);
+    let base = match VolumeName::parse(name).and_then(|volume| volume.role(&files.legacy_first)) {
+        Some(Role::Data(base, _) | Role::Legacy(base, _) | Role::Recovery(base)) => base,
+        _ => name,
+    };
+    let mut found: Vec<_> = files
+        .roles()
+        .filter_map(|(name, role)| match role {
+            Role::Data(candidate, number) | Role::Legacy(candidate, number)
+                if candidate == base =>
+            {
+                Some((number, name))
+            }
+            _ => None,
+        })
+        .collect();
+    found.sort_unstable();
+    found.into_iter().map(|(_, name)| dir.join(name)).collect()
 }
 
 /// Existing volume files of the set based at `base` that `keep` does not
@@ -255,44 +298,25 @@ pub(crate) fn stale_volume_paths(
     } else {
         parent
     };
-    let keep_names: Vec<&std::ffi::OsStr> =
-        keep.iter().filter_map(|path| path.file_name()).collect();
+    let keep_names: HashSet<_> = keep
+        .iter()
+        .filter_map(|path| path.file_name()?.to_str())
+        .collect();
+    let names = directory_names(dir);
+    let files = VolumeFiles::new(&names);
     let mut stale = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return stale;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(file_name) = path.file_name() else {
-            continue;
-        };
-        if keep_names.contains(&file_name) {
+    for (name, role) in files.roles() {
+        if keep_names.contains(name) {
             continue;
         }
-        let Some(name) = file_name.to_str() else {
-            continue;
-        };
-        let matches = if rar4 {
-            // A RAR 1.5–4.x set is named either the modern `.partNN.rar` way
-            // (the default) or the old `.rar`/`.rNN` way (`-vn`), so an
-            // overwrite must retire leftovers of *both* families, plus their
-            // `.rev` recovery volumes (an overwrite that drops `-rv` must not
-            // leave the old parity files behind).
-            legacy_volume_base(name).as_deref() == Some(base)
-                || part_volume_base(name) == Some(base)
-                || part_recovery_base(name) == Some(base)
-                || legacy_rev_owned(dir, base, name)
-        } else {
-            // The old set's `.rev` recovery volumes go with it: they are
-            // regenerated after the new data volumes commit. A previous
-            // single-volume `{base}.rar` is retired too — reshaping a single
-            // file into a set (`-v` on an existing archive) replaces it.
-            part_volume_base(name) == Some(base)
-                || part_recovery_base(name) == Some(base)
-                || plain_volume_base(name) == Some(base)
+        let matches = match role {
+            Role::Data(candidate, _) | Role::Recovery(candidate) => candidate == base,
+            Role::Legacy(candidate, _) => rar4 && candidate == base,
+            Role::PlainSfx(candidate) => !rar4 && candidate == base,
+            Role::LegacyRecovery => rar4 && legacy_rev_owned(dir, base, name),
         };
         if matches {
-            stale.push(path);
+            stale.push(dir.join(name));
         }
     }
     stale.sort();
@@ -318,6 +342,134 @@ mod tests {
             std::fs::write(path, b"x").unwrap();
         }
         assert_eq!(super::present_volume_paths(&paths[0]), paths[..2]);
+    }
+
+    #[test]
+    fn only_usable_numbers_and_first_part_sfx_are_owned() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path();
+        let data = [
+            "İ.part2.PART001.SfX",
+            "İ.part2.part18446744073709551615.rar",
+        ]
+        .map(|name| parent.join(name));
+        let rev = parent.join("İ.part2.PART002.ReV");
+        for path in data.iter().chain([&rev]) {
+            std::fs::write(path, b"x").unwrap();
+        }
+        for suffix in [
+            "part0.rar",
+            "part00.rev",
+            "part0.exe",
+            "part2.exe",
+            "part02.sfx",
+            "part18446744073709551616.rar",
+            "part18446744073709551616.rev",
+            "part+1.rar",
+            "part１.rar",
+            "part1.rar.tmp",
+            "exe",
+        ] {
+            std::fs::write(parent.join(format!("İ.part2.{suffix}")), b"other").unwrap();
+        }
+        assert_eq!(super::present_volume_paths(&data[0]), data);
+        assert_eq!(super::present_volume_paths(&rev), data);
+        assert!(super::present_volume_paths(&parent.join("İ.part2.part2.exe")).is_empty());
+        let mut expected = data.to_vec();
+        expected.push(rev);
+        expected.sort();
+        for rar4 in [false, true] {
+            assert_eq!(
+                stale_volume_paths(parent, "İ.part2", rar4, &[], &|_, _, name| panic!(
+                    "unexpected legacy verdict for {name}"
+                )),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn syntactic_part_width_is_independent_of_role_validation() {
+        for (name, width) in [
+            ("set.part00.rar", 2),
+            ("set.part18446744073709551616.rev", 20),
+            ("set.part002.exe", 3),
+        ] {
+            assert_eq!(
+                super::extract_volume_base(name),
+                Some(("set".to_owned(), width))
+            );
+            assert_eq!(super::volume_base_of(Path::new(name)), "set");
+            assert_eq!(super::volume_part_width(Path::new(name)), width);
+        }
+    }
+
+    #[test]
+    fn r00_disambiguates_a_legacy_first_volume_with_a_part_stem() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path();
+        let first = parent.join("x.part1.RAR");
+        let second = parent.join("x.part1.R00");
+        std::fs::write(&first, b"x").unwrap();
+        assert!(stale_volume_paths(parent, "x.part1", true, &[], &no_legacy_rev).is_empty());
+        assert_eq!(
+            super::legacy_volume_base("x.part1.RAR").as_deref(),
+            Some("x.part1")
+        );
+        std::fs::write(&second, b"x").unwrap();
+        for rar4 in [false, true] {
+            assert!(stale_volume_paths(parent, "x", rar4, &[], &no_legacy_rev).is_empty());
+        }
+        assert_eq!(
+            super::present_volume_paths(&first),
+            [first.clone(), second.clone()]
+        );
+        assert_eq!(
+            super::present_volume_paths(&second),
+            [first.clone(), second.clone()]
+        );
+        assert_eq!(
+            stale_volume_paths(parent, "x.part1", true, &[second], &no_legacy_rev),
+            [first]
+        );
+    }
+
+    #[test]
+    fn legacy_numbering_round_trips_through_z99_and_orders_across_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path();
+        let paths = ["a.RAR", "a.r00", "a.R99", "a.s00", "a.Z99"].map(|name| parent.join(name));
+        for (path, number) in paths.iter().zip([1, 2, 101, 102, super::LEGACY_VOLUME_MAX]) {
+            let built = super::volume_path_rar4(parent, "a", number);
+            assert!(
+                path.file_name()
+                    .unwrap()
+                    .eq_ignore_ascii_case(built.file_name().unwrap())
+            );
+            std::fs::write(path, b"x").unwrap();
+        }
+        for name in [
+            "a.q99",
+            "a.r0",
+            "a.z100",
+            "a.r+1",
+            "a.r00.rev",
+            "a.sfx",
+            "a.exe",
+        ] {
+            std::fs::write(parent.join(name), b"other").unwrap();
+        }
+        assert_eq!(super::present_volume_paths(&paths[3]), paths);
+        assert_eq!(
+            stale_volume_paths(parent, "a", false, &paths[..1], &no_legacy_rev),
+            [parent.join("a.sfx")]
+        );
+        let mut expected = paths.to_vec();
+        expected.sort();
+        assert_eq!(
+            stale_volume_paths(parent, "a", true, &[], &no_legacy_rev),
+            expected
+        );
     }
 
     #[test]

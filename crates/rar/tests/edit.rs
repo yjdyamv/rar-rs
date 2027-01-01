@@ -866,6 +866,31 @@ fn add_recovery_record_to_existing_archive() {
 }
 
 #[test]
+fn stale_append_cannot_replace_a_committed_edit() {
+    use rar_rs::{ArchiveVersion, EditPlan, WriterOptions};
+    let dir = tempfile::tempdir().unwrap();
+    for options in [
+        WriterOptions::default(),
+        WriterOptions::default().compression(ArchiveVersion::V29),
+    ] {
+        let path = dir.path().join("shared.rar");
+        let mut writer = ArchiveWriter::create_with(&path, options).unwrap();
+        writer.add_bytes("old", b"payload").unwrap();
+        writer.finish().unwrap();
+        let mut append = ArchiveWriter::append(&path).unwrap();
+        append.add_bytes("extra", b"more").unwrap();
+        let mut editor = ArchiveEditor::open(&path).unwrap();
+        editor
+            .apply(EditPlan::new().rename(editor.unique_entry("old").unwrap(), "new"))
+            .unwrap();
+        let current = std::fs::read(&path).unwrap();
+        assert!(append.finish().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), current);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn stale_editor_cannot_overwrite_an_equal_length_rename() {
     use rar_rs::{EditCommitState, EditOptions, EditPlan, RarError};
     let dir = tempfile::tempdir().unwrap();

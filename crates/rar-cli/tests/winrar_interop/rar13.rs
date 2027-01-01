@@ -367,3 +367,104 @@ fn rar13_streamed_compressed_matches_unrar() {
     );
     assert_eq!(std::fs::read(dest.join("big.txt")).unwrap(), payload);
 }
+
+/// UnRAR can report success after extracting only the first volume. Check
+/// the actual files when a member ends exactly at the volume boundary.
+#[test]
+fn rar13_unrar_follows_rolls_between_members() {
+    let Some(_unrar) = unrar_bin() else { return };
+    for (name, password) in [("stored", None), ("encrypted", Some("pw"))] {
+        let dir = temp_dir();
+        let path = dir.path().join(format!("{name}.rar"));
+        let mut opts = WriterOptions::new()
+            .compression(ArchiveVersion::V14)
+            .volume_size(1024);
+        if let Some(pw) = password {
+            opts = opts.password(pw);
+        }
+        let mut writer = ArchiveWriter::create_with(&path, opts).unwrap();
+        let store =
+            EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0u8).unwrap());
+        let data = vec![b'x'; 995];
+        writer.add_bytes_with("a", &data, store).unwrap();
+        writer.add_bytes("b", b"tail").unwrap();
+        assert_eq!(writer.finish().unwrap().volume_paths().len(), 2);
+        let dest = dir.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        let (ok, out) = unrar_extract(&path, &dest, password);
+        assert!(ok, "{out}");
+        assert_eq!(std::fs::read(dest.join("a")).unwrap(), data);
+        assert!(dest.join("b").is_file(), "UnRAR missed the tail: {out}");
+        assert_eq!(std::fs::read(dest.join("b")).unwrap(), b"tail");
+    }
+}
+
+#[test]
+fn rar13_unrar_follows_a_directory_or_empty_file_at_eof() {
+    let Some(_unrar) = unrar_bin() else { return };
+    for name in ["d/", "ee"] {
+        let dir = temp_dir();
+        let path = dir.path().join("boundary.rar");
+        let opts = WriterOptions::new()
+            .compression(ArchiveVersion::V14)
+            .volume_size(1024);
+        let mut writer = ArchiveWriter::create_with(&path, opts).unwrap();
+        let store =
+            EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0u8).unwrap());
+        let data = vec![b'x'; 1024 - 7 - 22 - 23];
+        writer.add_bytes_with("a", &data, store).unwrap();
+        writer.add_bytes(name, b"").unwrap();
+        writer.add_bytes("b", b"tail").unwrap();
+        assert_eq!(writer.finish().unwrap().volume_paths().len(), 2);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 1024);
+        let dest = dir.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        let (ok, out) = unrar_extract(&path, &dest, None);
+        assert!(ok, "{out}");
+        assert_eq!(std::fs::read(dest.join("a")).unwrap(), data);
+        assert!(dest.join(name).exists());
+        assert_eq!(std::fs::read(dest.join("b")).unwrap(), b"tail");
+    }
+}
+
+#[test]
+fn rar13_unrar_follows_compressed_member_at_eof() {
+    let Some(_unrar) = unrar_bin() else { return };
+    let dir = temp_dir();
+    let opts = WriterOptions::new()
+        .compression(ArchiveVersion::V14)
+        .solid_mode(rar_rs::SolidMode::Continuous)
+        .password("pw");
+    // Probe the actual compressed length to put the next member on a new volume.
+    let data = b"compressed text in a solid chain ".repeat(2048);
+    let first = |path: &std::path::Path, options| {
+        let mut writer = ArchiveWriter::create_with(path, options).unwrap();
+        writer
+            .set_archive_comment(b"archive comment".to_vec())
+            .unwrap();
+        writer.add_bytes("first", &data).unwrap();
+        writer
+    };
+    let probe = dir.path().join("probe.rar");
+    first(&probe, opts.clone()).finish().unwrap();
+    let size = std::fs::metadata(&probe).unwrap().len();
+    assert!(size < data.len() as u64);
+    let path = dir.path().join("boundary.rar");
+    let mut writer = first(&path, opts.volume_size(size));
+    writer.add_bytes("tail", &data[..512]).unwrap();
+    assert_eq!(writer.finish().unwrap().volume_paths().len(), 2);
+    let dest = dir.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    let (ok, out) = unrar_extract(&path, &dest, Some("pw"));
+    assert!(ok, "{out}");
+    assert_eq!(std::fs::read(dest.join("first")).unwrap(), data);
+    assert_eq!(std::fs::read(dest.join("tail")).unwrap(), &data[..512]);
+    let volume = std::fs::read(path).unwrap();
+    assert_eq!(volume.len() as u64, size);
+    let start = usize::from(u16::from_le_bytes([volume[4], volume[5]]));
+    let packed = &volume[start + 21 + "first".len()..];
+    let sum = packed
+        .iter()
+        .fold(0u16, |s, b| s.wrapping_add(u16::from(*b)).rotate_left(1));
+    assert_eq!(&volume[start + 8..start + 10], &sum.to_le_bytes());
+}

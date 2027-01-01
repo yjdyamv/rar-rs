@@ -20,8 +20,8 @@ use crate::format::rar5::{
     END_FLAG_NEXT_VOLUME,
 };
 use crate::fs::atomic::{
-    commit_files, create_staged_volume, create_temp, install_durable, parent_dir,
-    recover_interrupted_commit,
+    commit_files_locked, create_staged_volume, create_temp, install_durable, parent_dir,
+    recover_interrupted_commit, with_commit_lock,
 };
 use crate::vint;
 

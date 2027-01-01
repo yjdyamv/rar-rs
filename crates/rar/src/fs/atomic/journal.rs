@@ -36,8 +36,8 @@ pub(super) fn restore_file(src: &Path, dest: &Path) -> io::Result<()> {
 }
 
 /// Journal file recording an in-flight multi-file commit, next to the archive
-/// being replaced. One per base name: writes to the same archive are
-/// serialized by the caller.
+/// being replaced. One per base name: publication and recovery
+/// share the same commit lock.
 ///
 /// The name must be recomputable from the base alone after a crash, so it is
 /// fixed (no counter) and its length is budgeted to one component — a plain

@@ -11,6 +11,7 @@ use super::{
 };
 use crate::engine::ReadEngine;
 use crate::error::{RarError, RarResult};
+use crate::format::dispatch::read::{MAX_CATALOG_ENTRIES, check_entry_cap};
 use crate::format::dispatch::split_member::{SplitMerge, SplitMergeError};
 
 /// Map the shared merge error to the RAR 1.3/1.4 texts.
@@ -63,11 +64,20 @@ fn open_read_rar13_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()>
 
     let mut merge = SplitMerge::default();
     for (vol_idx, path) in cx.volume_paths().to_vec().iter().enumerate() {
+        // Discovery is name-based. A standalone archive does not own a
+        // neighboring `.r00`, even when that file is also a RAR archive.
+        if vol_idx != 0 && !cx.read_ctx().volume_set {
+            break;
+        }
+        cx.check_cancel()?;
         let mut stream = File::open(path)?;
         let file_len = stream.seek(SeekFrom::End(0))?;
         // Only the first volume may carry the SFX stub.
         let offset = if vol_idx == 0 { cx.sfx_offset() } else { 0 };
         let volume = parse_volume(&mut stream, offset, file_len)?;
+        if vol_idx != 0 && volume.flags & MHD_VOLUME == 0 {
+            break;
+        }
         if volume.flags & MHD_VOLUME != 0
             && cx.read_ctx().confirmed_volumes == vol_idx
             && (vol_idx == 0 || merge.pending_mut().is_some())
@@ -95,12 +105,14 @@ fn open_read_rar13_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()>
             }
             .map_err(map_rar13_split_error)?;
             if let Some(done) = merged {
+                check_entry_cap(cx.entries().len() + 1, MAX_CATALOG_ENTRIES)?;
                 cx.push_entry(done);
             }
         }
     }
     if salvage {
         if let Some(pending) = merge.take_pending() {
+            check_entry_cap(cx.entries().len() + 1, MAX_CATALOG_ENTRIES)?;
             cx.push_entry(pending);
         }
         Ok(())

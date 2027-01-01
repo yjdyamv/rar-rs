@@ -96,7 +96,7 @@ impl RarArchive {
             output.0.execute_rewrite(plan, &src_path, staged.path())?;
         }
         self.check_cancel()?;
-        self.edit_commit.install(|| staged.commit())
+        self.edit_commit.install(&self.path, || staged.commit())
     }
 
     /// Remove every file of an archive whose members are all being deleted:
@@ -126,8 +126,7 @@ impl RarArchive {
             )));
         }
         self.check_cancel()?;
-        self.edit_commit
-            .install(|| crate::fs::atomic::commit_files(&parent, &base, &[], &victims))
+        self.edit_commit.install_set(&parent, &base, &[], &victims)
     }
 
     /// Set `recovery_percent` for a multi-volume rewrite: an explicit `-rr`

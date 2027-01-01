@@ -37,7 +37,7 @@ use crate::format::rar4::{
     COMM_HEAD, ENDARC_HEAD, EnvelopePolicy, FILE_HEAD, MAIN_HEAD, MHD_LOCK, MHD_NEWNUMBERING,
     MHD_PASSWORD, MHD_RECOVERY, MHD_SOLID, MHD_VOLUME, NEWSUB_HEAD, read_block,
 };
-use crate::fs::atomic::{StagedFile, commit_files, read_write_create};
+use crate::fs::atomic::{StagedFile, read_write_create};
 use crate::fs::volume::{stale_volume_paths, volume_base_of};
 use crate::recovery::legacy_rr::{build_legacy_recovery_block, recovery_sector_count};
 
@@ -322,7 +322,7 @@ fn erase_rar4_archive(
     if mode == EditMode::Apply {
         archive
             .edit_commit
-            .install(|| commit_files(&parent, &base, &[], &retire))?;
+            .install_set(&parent, &base, &[], &retire)?;
         archive.entries.clear_entries_preserving_ids();
     }
     Ok(EditSummary {
@@ -750,7 +750,9 @@ pub(crate) fn edit_plan(
         Some(password) => RarArchive::open_with_password(staged.path(), password),
         None => RarArchive::open(staged.path()),
     }?;
-    archive.edit_commit.install(|| staged.commit())?;
+    archive
+        .edit_commit
+        .install(&archive.path, || staged.commit())?;
     // Re-scan the rewritten archive so the in-memory catalog matches the
     // file and every rebuilt header CRC is validated against the new bytes.
     crate::format::dispatch::read::open::open_read(archive)?;

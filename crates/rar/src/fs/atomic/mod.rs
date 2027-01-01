@@ -7,9 +7,13 @@
 //!   `replace_file` variants and the fsync ordering,
 //! - [`staged`] — the [`StagedFile`]/[`StagedCopy`] single-file values,
 //! - [`journal`] — the on-disk commit journal and its field escaping,
+//! - [`lock`] — cross-process exclusion for a journal namespace,
 //! - [`set`] — [`StagedSet`], the commit phases and commit recovery.
 
+#[cfg(test)]
+mod crash_tests;
 mod journal;
+mod lock;
 mod primitives;
 mod set;
 mod staged;
@@ -22,7 +26,8 @@ pub(crate) use primitives::{
     VOLUME_TAIL, copy_prefix, create_dir_temp, create_staged_volume, create_temp, install_durable,
     parent_dir, read_write_create, replace_file, temp_name,
 };
-pub(crate) use set::{StagedSet, commit_files, recover_interrupted_commit};
+pub(crate) use set::with_archive_lock as with_commit_lock;
+pub(crate) use set::{StagedSet, commit_files, commit_files_locked, recover_interrupted_commit};
 pub use staged::StagedCopy;
 pub(crate) use staged::StagedFile;
 

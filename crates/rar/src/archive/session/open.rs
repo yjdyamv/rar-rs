@@ -213,8 +213,19 @@ impl RarArchive {
             write.compression.filters = settings.filters;
             write.append_volume_size = settings.volume_size;
         }
-        let appended =
-            crate::format::dispatch::read::open::open_read(&mut archive).and_then(|()| {
+        // Recovery can replace the very headers used to plan an append.
+        // Recover before scanning, then keep cooperating installations out
+        // until the catalog and its source snapshot agree.
+        let parent = crate::fs::atomic::parent_dir(&archive.path);
+        let base = crate::fs::volume::volume_base_of(&archive.path);
+        let appended = crate::fs::atomic::recover_interrupted_commit(&parent, &base)
+            .and_then(|()| {
+                crate::fs::atomic::with_commit_lock(&parent, &base, || {
+                    crate::format::dispatch::read::open::open_read(&mut archive)?;
+                    archive.edit_commit.refresh(&archive.volume_paths)
+                })
+            })
+            .and_then(|()| {
                 crate::archive::session::write::validate_append_settings(
                     archive.container_version(),
                     &settings,
@@ -251,13 +262,6 @@ impl RarArchive {
                 "appending to RAR 1.3/1.4 archives is not supported",
             ));
         }
-        // Recover a multi-volume commit another process was killed in the
-        // middle of before touching this archive.
-        let parent = self.path.parent().unwrap_or(Path::new(".")).to_path_buf();
-        crate::fs::atomic::recover_interrupted_commit(
-            &parent,
-            &crate::fs::volume::volume_base_of(&self.path),
-        )?;
         // The RAR5 path stages a rewrite: re-parse RAR5 block headers,
         // rebuild the quick-open record and patch the RAR5 main-header
         // locator. The RAR4 path (ADR 0005 stage B) has its own prelude

@@ -67,6 +67,40 @@ fn fixture_pair(dir: &std::path::Path, name: &str) -> (std::path::PathBuf, std::
 }
 
 #[test]
+fn rar13_rejects_edits_and_lock_without_changing_volumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.rar");
+    let options = WriterOptions::new()
+        .compression(ArchiveVersion::V14)
+        .volume_size(256);
+    let mut writer = ArchiveWriter::create_with(&path, options).unwrap();
+    writer.add_bytes_with("old", &[42; 400], stored()).unwrap();
+    let report = writer.finish().unwrap();
+    let paths = report.volume_paths();
+    assert_eq!(paths.len(), 2);
+    let snapshot = || {
+        paths
+            .iter()
+            .map(|path| std::fs::read(path).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let id = editor.unique_entry("old").unwrap();
+    let plan = EditPlan::new().rename(id, "new");
+    assert!(matches!(
+        editor.validate(&plan),
+        Err(RarError::Unsupported(_))
+    ));
+    let failure = editor.apply_detailed(plan, EditOptions::new()).unwrap_err();
+    assert_eq!(failure.state(), rar_rs::EditCommitState::NotStarted);
+    assert!(matches!(failure.error(), RarError::Unsupported(_)));
+    assert!(matches!(editor.lock(), Err(RarError::Unsupported(_))));
+    assert_eq!(editor.unique_entry("old").unwrap(), id);
+    assert_eq!(snapshot(), before);
+}
+
+#[test]
 fn editor_catalog_is_duplicate_safe_and_edits_independently() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("dups.rar");

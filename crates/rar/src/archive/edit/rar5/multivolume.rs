@@ -556,7 +556,7 @@ impl RarArchive {
         );
         self.check_cancel()?;
         self.edit_commit
-            .install(|| crate::fs::atomic::commit_files(parent, base, &install, &retire))?;
+            .install_set(parent, base, &install, &retire)?;
         self.write_ctx_mut().output.pending = None;
         recovery.clear();
         self.volume_paths = final_volumes;

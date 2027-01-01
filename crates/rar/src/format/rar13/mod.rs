@@ -248,4 +248,42 @@ mod tests {
         let name = "目录/中文文件.txt";
         assert_eq!(decode_name(name.as_bytes()), name);
     }
+
+    #[test]
+    fn roll_preserves_the_first_fragment_comment_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("comment.rar");
+        // First volume: main + header + comment + data. Next volume:
+        // main + empty continuation (no comment) + header + data.
+        let mut writer = crate::archive::RarArchive::create_with_options(
+            &path,
+            crate::options::CreateOptions {
+                compression: crate::ArchiveVersion::V14,
+                volume_sizes: vec![7 + 22 + 6 + 64, 7 + 22 + 22 + 4],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        super::write::add_rar13_data(
+            &mut writer,
+            "a".into(),
+            vec![42; 64],
+            0,
+            0,
+            0,
+            Some(b"note".to_vec()),
+        )
+        .unwrap();
+        writer.add_bytes("b", b"tail", 0).unwrap();
+        writer.close().unwrap();
+        let reader = crate::ArchiveReader::open(&path).unwrap();
+        assert_eq!(
+            reader.entries().next().unwrap().comment(),
+            Some(b"note".as_slice())
+        );
+        assert_eq!(reader.confirmed_volume_paths().len(), 2);
+        let next = std::fs::read(path.with_extension("r00")).unwrap();
+        assert_eq!(next.len(), 55);
+        assert_eq!(next[7 + 17], super::LHD_SPLIT_BEFORE);
+    }
 }
