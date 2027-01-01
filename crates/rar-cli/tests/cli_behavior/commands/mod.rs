@@ -8,3 +8,4 @@ mod publication;
 mod recovery;
 mod sfx;
 mod update;
+mod write_intent;

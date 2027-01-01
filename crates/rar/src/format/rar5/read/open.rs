@@ -66,6 +66,7 @@ struct CatalogBuilder {
     /// needs.
     volume_set: bool,
     confirmed_volumes: usize,
+    protected_volumes: usize,
     expects_next: bool,
 }
 
@@ -90,6 +91,7 @@ impl CatalogBuilder {
             saw_main: false,
             volume_set: false,
             confirmed_volumes: 0,
+            protected_volumes: 0,
             expects_next: false,
         }
     }
@@ -210,6 +212,10 @@ impl CatalogBuilder {
                         self.main_damaged = true;
                     }
                     let ah = ArchiveHeader::from_raw(raw)?;
+                    if encr_key.is_some() && !meta.damaged && self.protected_volumes == volume_index
+                    {
+                        self.protected_volumes += 1;
+                    }
                     if crate::format::rar5::headers::locator_quick_open_offset(&ah.extra_data)
                         .is_some_and(|offset| offset != 0)
                     {
@@ -941,6 +947,7 @@ fn rebuild_catalog_capped(
 
     cx.read_ctx_mut().volume_set = builder.volume_set;
     cx.read_ctx_mut().confirmed_volumes = builder.confirmed_volumes;
+    cx.read_ctx_mut().protected_volumes = builder.protected_volumes;
     cx.replace_catalog(builder.entries);
     let streams = builder.streams;
     cx.read_ctx_mut().streams = streams;

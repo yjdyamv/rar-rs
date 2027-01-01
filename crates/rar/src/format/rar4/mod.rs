@@ -154,6 +154,7 @@ pub(crate) struct Rar4VolumeScan {
     /// is a volume set, whether or not every part is on disk.
     pub volume_set: bool,
     pub confirmed_volumes: usize,
+    pub protected_volumes: usize,
     first_volume_index: u64,
     expects_next: Option<bool>,
     /// Set when a salvage scan had to resync past a corrupt block.
@@ -305,6 +306,9 @@ impl Rar4VolumeScan {
                     {
                         header_encrypted = true;
                         self.header_encrypted = true;
+                        if self.protected_volumes == volume_index {
+                            self.protected_volumes += 1;
+                        }
                         let Some(password) = password else {
                             return Err(RarError::encrypted(
                                 "RAR4: header-encrypted archive, a password is required to list it",

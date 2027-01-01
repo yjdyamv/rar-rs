@@ -725,6 +725,10 @@ impl ArchiveReader {
         self.archive.headers_encrypted()
     }
 
+    pub(crate) fn protected_volumes(&self) -> usize {
+        self.archive.read_ctx().protected_volumes
+    }
+
     /// Strength of the archive's inline recovery record, if it carries one.
     ///
     /// `None` means the archive has no record (or RAR 1.3/1.4, which cannot

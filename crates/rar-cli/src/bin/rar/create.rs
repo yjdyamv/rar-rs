@@ -1,5 +1,5 @@
-//! `rar a/m/mf` — resolve the output name and select the input set. The
-//! shared write plan owns editing, publication and source cleanup.
+//! Collect and filter inputs for all five write commands before assigning
+//! catalog slots. The write plan owns editing, publication and source cleanup.
 
 use crate::args::{CreateArgs, collect_inputs, store_type_matches};
 use crate::error::{CliError, CliResult, EXIT_NO_FILES};
@@ -8,7 +8,7 @@ use crate::name_policy::{CaseKind, Collected, NamePolicy};
 use crate::parse::MiscSwitches;
 use crate::runtime::CliContext;
 use crate::transaction::Target;
-use crate::write::{Policy, Selection, WritePlan};
+use crate::write::{Inputs, Policy, Selection, WritePlan};
 use rar_cli::info;
 use std::collections::HashSet;
 use std::path::Path;
@@ -26,6 +26,14 @@ pub(crate) enum AddMode {
     Add,
     Move,
     MoveFiles,
+    Update,
+    Freshen,
+}
+
+impl AddMode {
+    pub(crate) fn refresh(self) -> bool {
+        matches!(self, Self::Update | Self::Freshen)
+    }
 }
 
 pub(crate) fn add_members(
@@ -34,7 +42,13 @@ pub(crate) fn add_members(
     mode: AddMode,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
-    let moving = mode != AddMode::Add;
+    let moving = matches!(mode, AddMode::Move | AddMode::MoveFiles);
+    if args.sync_archive && (mode != AddMode::Add || args.stdin_name.is_some()) {
+        return Err("-as requires a disk file selection with the add command".into());
+    }
+    if args.stdin_name.is_some() && misc.comment_file.as_deref() == Some("") {
+        return Err("-si cannot share stdin with an archive comment".into());
+    }
     if let Some(threads) = args.threads {
         rar_rs::set_compression_threads(threads);
         rar_rs::set_extraction_threads(threads);
@@ -44,33 +58,64 @@ pub(crate) fn add_members(
     }
     crate::progress::banner();
     let policy = Policy::parse(args, misc)?;
-    let archive = archive_name(args, moving);
+    let archive = archive_name(args, mode);
     let path = Path::new(&archive);
-    // An implicit `@...` input for a move is not permission to read and
-    // delete paths listed in that file. `-si` supplies its own member.
-    let files = if args.files.is_empty() && args.stdin_name.is_none() {
-        vec!["*.*".to_string()]
-    } else if moving {
-        args.files.clone()
+    let existing = path.exists() || rar_rs::discover_volumes(path).len() > 1;
+    if mode == AddMode::Freshen && !existing {
+        return Err(crate::update::missing_archive(path));
+    }
+    let names = name_policy(args);
+    // A stream label is a catalog name, never a path to stat or delete.
+    let stream = args.stdin_name.as_deref().map(|label| {
+        let label = if label.is_empty() { "stdin" } else { label };
+        names.stored_name(&label.replace('\\', "/"))
+    });
+    let collection = if stream.is_some() {
+        Default::default()
     } else {
-        crate::listfile::expand(&args.files, misc.list_files.as_deref())?
+        // An implicit `@...` move input is not permission to read and
+        // delete paths listed in that file.
+        let files = if args.files.is_empty() {
+            vec!["*.*".to_string()]
+        } else if moving {
+            args.files.clone()
+        } else {
+            crate::listfile::expand(&args.files, misc.list_files.as_deref())?
+        };
+        collect_inputs(
+            names,
+            &files,
+            args.level,
+            &archive,
+            args.store_links || moving,
+            misc,
+        )?
     };
-    let collection = collect_inputs(
-        name_policy(args),
-        &files,
-        args.level,
-        &archive,
-        args.store_links || moving,
-        misc,
-    )?;
     crate::log::protect_inputs(ctx, misc, path, &collection.members);
     let mut collected = collection.members;
+    filter_members(args, &mut collected)?;
     let mut skipped = HashSet::new();
-    let existing = path.exists() || rar_rs::discover_volumes(path).len() > 1;
+    let mut refresh = None;
     let (target, reader) = if existing {
         let (target, reader) = Target::inspect(path, policy.password.as_deref(), ctx)?;
         crate::args::exclude_volume_sources(&mut collected, target.inputs())?;
-        if args.overwrite.as_deref() == Some("never") {
+        let never = args.overwrite.as_deref() == Some("never");
+        if let Some(name) = stream.as_deref() {
+            if !crate::update::select_stream(&reader, name, mode, never) {
+                info!("WARNING: No files");
+                return Err(CliError::silent(EXIT_NO_FILES));
+            }
+        } else if mode.refresh() {
+            let (selected, replacements) = crate::update::select(
+                &reader,
+                collected,
+                args,
+                mode == AddMode::Freshen,
+                misc.skip_links,
+            )?;
+            collected = selected;
+            refresh = Some(replacements);
+        } else if never {
             let archived: HashSet<_> = reader
                 .entries()
                 .map(|entry| entry.metadata().name())
@@ -93,7 +138,8 @@ pub(crate) fn add_members(
         && reader
             .as_ref()
             .is_some_and(|r| r.entries().any(|e| !skipped.contains(e.name())));
-    if !sync_only
+    if refresh.is_none()
+        && !sync_only
         && collected.is_empty()
         && collection.missing_args.is_empty()
         && args.stdin_name.is_none()
@@ -106,18 +152,24 @@ pub(crate) fn add_members(
         }
         return Err(CliError::silent(EXIT_NO_FILES));
     }
-    filter_members(args, &mut collected)?;
+    let selection = match refresh {
+        Some(items) => Selection::Refresh(items),
+        None => Selection::Add {
+            mode,
+            sync_keep: args.sync_archive.then_some(skipped),
+            flattened: collection.flattened_dirs,
+        },
+    };
     let plan = WritePlan {
         path,
         target,
         reader,
         policy,
-        selection: Selection::Add {
-            mode,
-            sync_keep: args.sync_archive.then_some(skipped),
-            flattened: collection.flattened_dirs,
+        selection,
+        inputs: match stream {
+            Some(name) => Inputs::Stream(name),
+            None => Inputs::Disk(collected),
         },
-        files: collected,
     };
     let result = plan.execute(ctx);
     if !collection.missing_args.is_empty()
@@ -140,26 +192,29 @@ pub(crate) fn add_members(
     let Some(summary) = result? else {
         return Ok(());
     };
-    if moving {
+    if existing && mode.refresh() {
+        let verb = if mode == AddMode::Freshen {
+            "Freshened"
+        } else {
+            "Updated"
+        };
+        info!("{verb} {archive} ({} file(s))", summary.files);
+    } else if moving {
         info!("Moved {} file(s) to {archive}", summary.files);
     } else if !args.volume_sizes.is_empty() {
         info!(
             "Created {} volume(s) ({} file(s), level {})",
-            summary.volumes,
-            files.len(),
-            args.level
+            summary.volumes, summary.files, args.level
         );
     } else if existing {
         info!(
             "Updated {archive} ({} file(s), level {})",
-            files.len(),
-            args.level
+            summary.files, args.level
         );
     } else {
         info!(
             "Created {archive} ({} file(s), level {})",
-            files.len(),
-            args.level
+            summary.files, args.level
         );
     }
     // A partial success still warns and exits 10 (RAR 7.30).
@@ -169,7 +224,7 @@ pub(crate) fn add_members(
     Ok(())
 }
 
-fn archive_name(args: &CreateArgs, moving: bool) -> String {
+fn archive_name(args: &CreateArgs, mode: AddMode) -> String {
     let mut name = args.archive.clone();
     if let Some(fmt) = &args.auto_name {
         let (y, mo, d, hour, minute, second) = rar_rs::internal::time::local_civil_now();
@@ -183,7 +238,10 @@ fn archive_name(args: &CreateArgs, moving: bool) -> String {
             name.insert_str(pos, &stamp);
         }
     }
-    if !moving && Path::new(&name).extension().is_none() {
+    if mode.refresh() {
+        return crate::archive_ops::resolve_archive_path(&name);
+    }
+    if mode == AddMode::Add && Path::new(&name).extension().is_none() {
         name.push_str(".rar");
     }
     name
@@ -229,10 +287,14 @@ fn filter_members(args: &CreateArgs, collected: &mut Vec<Collected>) -> CliResul
             if item.is_dir {
                 return true;
             }
-            let size = item.path.metadata().map(|m| m.len()).unwrap_or(0);
+            let Ok(meta) = item.path.metadata() else {
+                return false;
+            };
+            let size = meta.len();
             args.size_less.is_none_or(|s| size < s) && args.size_more.is_none_or(|s| size > s)
         });
     }
+    filter_times(args, collected)?;
     // `-ed` drops every directory record, `-ed1` drops empty subtrees.
     if args.no_empty_dirs {
         collected.retain(|c| !c.is_dir);
@@ -244,7 +306,7 @@ fn filter_members(args: &CreateArgs, collected: &mut Vec<Collected>) -> CliResul
             .collect();
         collected.retain(|c| !c.is_dir || files.iter().any(|file| file.starts_with(&c.path)));
     }
-    filter_times(args, collected)
+    Ok(())
 }
 
 fn filter_times(args: &CreateArgs, collected: &mut Vec<Collected>) -> CliResult<()> {

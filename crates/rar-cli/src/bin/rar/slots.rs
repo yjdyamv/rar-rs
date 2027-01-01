@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
-use rar_rs::{ArchiveEditor, EditOptions, EditPlan, EntryId};
+use rar_rs::{ArchiveEditor, EditPlan, EntryId};
 
 use crate::error::{CliError, CliResult};
 use crate::name_policy::Collected;
@@ -87,7 +87,15 @@ impl LegacyOrder {
         Self(order)
     }
 
-    pub(crate) fn restore(self, path: &Path, password: Option<&str>) -> CliResult<()> {
+    pub(crate) fn final_positions(&self) -> Vec<usize> {
+        let mut positions = vec![0; self.0.len()];
+        for (final_index, &before) in self.0.iter().enumerate() {
+            positions[before] = final_index;
+        }
+        positions
+    }
+
+    pub(crate) fn restore(&self, path: &Path, password: Option<&str>) -> CliResult<()> {
         if !self.0.iter().copied().eq(0..self.0.len()) {
             rar_rs::internal::staging::restore_legacy_order(path, password, &self.0)?;
         }
@@ -98,7 +106,8 @@ impl LegacyOrder {
 #[derive(Default)]
 pub(crate) struct EditOutcome {
     pub erased: bool,
-    pub written: HashSet<usize>,
+    /// Input index -> surviving catalog slot, before any append.
+    pub written: HashMap<usize, usize>,
     pub order: LegacyOrder,
 }
 
@@ -179,8 +188,8 @@ pub(crate) fn apply(
     editor: &mut ArchiveEditor,
     members: &crate::write::Members,
     selection: &crate::write::Selection,
-    version_spec: Option<&str>,
-    seconds: bool,
+    policy: &crate::write::Policy<'_>,
+    protection: crate::write::Protection,
     split: bool,
 ) -> CliResult<EditOutcome> {
     let files = &members.files;
@@ -189,7 +198,7 @@ pub(crate) fn apply(
         crate::write::Selection::Add { sync_keep, .. } => (sync_keep.as_ref(), None),
         crate::write::Selection::Refresh(replacements) => (None, Some(replacements.as_slice())),
     };
-    if let Some(spec) = version_spec {
+    if let Some(spec) = policy.misc.version_control.as_deref() {
         let mut names = match refresh {
             Some(items) => items.iter().map(|r| r.name.clone()).collect(),
             None => incoming,
@@ -223,7 +232,8 @@ pub(crate) fn apply(
         refresh,
         members.sources().map(|(p, n)| (p.clone(), n.clone())),
     )?;
-    let prefer_in_place = refresh.is_some()
+    let prefer_in_place = !protection.upgrade
+        && refresh.is_some()
         && !split
         && files.len() == incoming.len()
         && editor.is_rar50_plus()
@@ -232,10 +242,13 @@ pub(crate) fn apply(
             .all(|&(i, id)| !files[i].is_dir && editor.member_is_replaceable(id).unwrap_or(false));
     let mut outcome = EditOutcome::default();
     let mut plan = EditPlan::new();
+    let mut in_place = HashMap::new();
     let mut replaced = HashMap::new();
     let mut deleted = HashSet::new();
     for (i, id) in slots {
-        if prefer_in_place || (editor.is_rar50_plus() && fixed.contains(&incoming[i])) {
+        if prefer_in_place
+            || (!protection.upgrade && editor.is_rar50_plus() && fixed.contains(&incoming[i]))
+        {
             let item = files
                 .get(i)
                 .filter(|f| !f.is_dir)
@@ -243,8 +256,8 @@ pub(crate) fn apply(
             if !editor.member_is_replaceable(id)? {
                 return Err("cannot replace this member in its original slot".into());
             }
-            plan = replace_file(plan, id, item, seconds)?;
-            outcome.written.insert(i);
+            plan = replace_file(plan, id, item, policy.ts.precision_seconds)?;
+            in_place.insert(id, i);
         } else {
             replaced.insert(id, i);
             deleted.insert(id);
@@ -258,12 +271,23 @@ pub(crate) fn apply(
                 .map(|e| e.id()),
         );
     }
+    if !in_place.is_empty() {
+        for (slot, entry) in editor
+            .entries()
+            .filter(|e| !deleted.contains(&e.id()))
+            .enumerate()
+        {
+            if let Some(&i) = in_place.get(&entry.id()) {
+                outcome.written.insert(i, slot);
+            }
+        }
+    }
     outcome.order = LegacyOrder::capture(editor, &replaced, &deleted, incoming.len());
     for id in deleted {
         plan = plan.delete(id);
     }
     if !plan.is_empty() {
-        let opts = EditOptions::new().allow_replacement_password_change(true);
+        let opts = rar_rs::internal::staging::replacement_options(protection.payloads);
         let report = editor.apply_with(plan, opts)?;
         outcome.erased = report.deleted() != 0 && editor.entries().len() == 0;
     }

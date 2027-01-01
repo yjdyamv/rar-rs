@@ -67,6 +67,16 @@ impl ArchiveEditor {
         }
         let mut edit = self.resolve_rar5(plan)?;
         edit.allow_replacement_password_change = options.allow_replacement_password_change;
+        if options.encrypt_replacements && !edit.replacements.is_empty() {
+            if self.archive.password.as_deref().is_none_or(str::is_empty) {
+                return Err(RarError::invalid_option(
+                    "encrypted replacement requires a password",
+                ));
+            }
+            for replacement in edit.replacements.values_mut() {
+                replacement.encrypt = true;
+            }
+        }
         Ok(ResolvedPlan::Modern(edit))
     }
 
@@ -132,6 +142,7 @@ impl ArchiveEditor {
                     edit.replacements.insert(
                         self.resolve_id(id)?,
                         Replacement {
+                            encrypt: false,
                             data,
                             mtime,
                             mtime_ns,

@@ -152,6 +152,79 @@ impl RepackPlan {
     }
 }
 
+/// Repacking must not spread a password to plain survivors, or lose it on
+/// deferred additions. `-hp` also needs it while writing the main header.
+fn repack_password(archive: &RarArchive, hp: bool) -> RarResult<Option<crate::Password>> {
+    let password = archive.password.clone().filter(|pw| !pw.is_empty());
+    if password.is_none() && (hp || archive.entries.iter().any(|e| e.is_encrypted())) {
+        let kind = if hp {
+            "header-encrypted (-hp)"
+        } else {
+            "member-encrypted (-p)"
+        };
+        return Err(RarError::encrypted(format!(
+            "repacking a {kind} RAR4 archive requires its password"
+        )));
+    }
+    Ok(password)
+}
+
+/// The same member policy applies to single-volume solid chains and to
+/// volume sets. Decode in order with CRC verification before re-encoding.
+fn write_members(
+    archive: &mut RarArchive,
+    writer: &mut RarArchive,
+    kept: Vec<KeptMember>,
+    additions: Vec<SolidAppendEntry>,
+) -> RarResult<()> {
+    use crate::format::rar4::write::add::add_rar4_data;
+    let password = writer.password.clone();
+    for member in kept {
+        archive.check_cancel()?;
+        let index = member.index;
+        writer.password = if writer.header_encryption || archive.entries[index].is_encrypted() {
+            password.clone()
+        } else {
+            None
+        };
+        let data = if archive.entries[index].is_dir() {
+            Vec::new()
+        } else {
+            read_entry_at(archive, index, &crate::options::DecodeSpec::default())?
+        };
+        let header = &archive.entries[index].header;
+        add_rar4_data(
+            writer,
+            member.name,
+            data,
+            member.level,
+            member.mtime,
+            member.mtime_ns,
+            member.comment,
+            Some(member.attr),
+            header.ctime.map(|(secs, ns)| (secs as u32, ns)),
+            header.atime.map(|(secs, ns)| (secs as u32, ns)),
+        )?;
+    }
+    writer.password = password;
+    for entry in additions {
+        archive.check_cancel()?;
+        add_rar4_data(
+            writer,
+            entry.name,
+            entry.data,
+            entry.level,
+            entry.mtime,
+            entry.mtime_ns,
+            None,
+            Some(entry.attr),
+            entry.ctime,
+            entry.atime,
+        )?;
+    }
+    Ok(())
+}
+
 /// Repack a solid RAR4 archive (ADR 0005 stage C): every member is decoded
 /// in chain order and re-encoded into a fresh solid archive, then the
 /// comment and recovery record are applied structurally and the result
@@ -165,34 +238,8 @@ pub(crate) fn repack_solid_archive(archive: &mut RarArchive, plan: RepackPlan) -
     let target_version = solid_repack_version(archive)?;
 
     let final_comment = plan.final_comment(archive)?;
-    // `-hp`: the fresh archive carries the same protection — the members are
-    // re-encoded from their decrypted bytes, so both the data and the
-    // headers are re-encrypted with the archive password. `-p` (without
-    // `-hp`) must survive the repack too: the members are re-encoded from
-    // decrypted bytes into an archive written with the same member password,
-    // and a repack without the password would strip the encryption.
     let hp = archive_is_header_encrypted(archive)? || archive.header_encryption;
-    let member_encrypted = archive
-        .entries
-        .iter()
-        .any(|entry| entry.header.flags & crate::format::rar4::FHD_PASSWORD as u64 != 0);
-    let password = if hp || member_encrypted {
-        Some(
-            header_password(archive)
-                .ok_or_else(|| {
-                    RarError::Encrypted(if hp {
-                        "repacking a header-encrypted (-hp) RAR4 archive requires its password"
-                            .into()
-                    } else {
-                        "repacking a member-encrypted (-p) RAR4 archive requires its password"
-                            .into()
-                    })
-                })?
-                .to_string(),
-        )
-    } else {
-        None
-    };
+    let password = repack_password(archive, hp)?;
     // Only inherited strength scales with the repacked prefix. An explicit
     // sector count must reach the staged structural edit unchanged.
     let recovery = match plan.recovery {
@@ -232,7 +279,7 @@ pub(crate) fn repack_solid_archive(archive: &mut RarArchive, plan: RepackPlan) -
                 crate::options::CreateOptions {
                     compression: target_version,
                     solid: crate::options::compression::SolidMode::Continuous,
-                    password: password.as_deref().map(crate::options::Password::from),
+                    password: password.clone(),
                     encrypt_headers: hp,
                     ..Default::default()
                 },
@@ -242,57 +289,7 @@ pub(crate) fn repack_solid_archive(archive: &mut RarArchive, plan: RepackPlan) -
             // The comment is emitted by the writer (it must precede every
             // member and has to be header-encrypted on a `-hp` archive).
             crate::format::rar4::write::add::set_rar4_writer_comment(&mut writer, final_comment);
-            for kept_member in &kept {
-                archive.check_cancel()?;
-                // Directory members are zero-byte placeholders: they contribute
-                // nothing to the solid window (the decoder skips them), so they
-                // are re-emitted with empty data rather than the decoded run.
-                let data = if archive.entries[kept_member.index].is_dir() {
-                    Vec::new()
-                } else {
-                    // The chain decoder alone does not check the survivor's CRC.
-                    read_entry_at(
-                        archive,
-                        kept_member.index,
-                        &crate::options::DecodeSpec::default(),
-                    )?
-                };
-                crate::format::rar4::write::add::add_rar4_data(
-                    &mut writer,
-                    kept_member.name.clone(),
-                    data,
-                    kept_member.level,
-                    kept_member.mtime,
-                    kept_member.mtime_ns,
-                    kept_member.comment.clone(),
-                    Some(kept_member.attr),
-                    // Keep the ctime/atime the source archive carried.
-                    archive.entries[kept_member.index]
-                        .header
-                        .ctime
-                        .map(|(secs, ns)| (secs as u32, ns)),
-                    archive.entries[kept_member.index]
-                        .header
-                        .atime
-                        .map(|(secs, ns)| (secs as u32, ns)),
-                )?;
-            }
-            // Deferred solid-append additions continue the same fresh chain.
-            for entry in plan.additions {
-                archive.check_cancel()?;
-                crate::format::rar4::write::add::add_rar4_data(
-                    &mut writer,
-                    entry.name,
-                    entry.data,
-                    entry.level,
-                    entry.mtime,
-                    entry.mtime_ns,
-                    None,
-                    Some(entry.attr),
-                    entry.ctime,
-                    entry.atime,
-                )?;
-            }
+            write_members(archive, &mut writer, kept, plan.additions)?;
             writer.close()?;
         }
         // The recovery record lands on the staged archive through the same
@@ -380,25 +377,7 @@ pub(crate) fn repack_multivolume_archive(
     }
     let target_version = set_repack_version(archive)?;
     let hp = archive_is_header_encrypted(archive)? || archive.header_encryption;
-    let member_encrypted = archive
-        .entries
-        .iter()
-        .any(|entry| entry.header.flags & crate::format::rar4::FHD_PASSWORD as u64 != 0);
-    let password = if hp || member_encrypted {
-        Some(
-            header_password(archive)
-                .ok_or_else(|| {
-                    RarError::Encrypted(if hp {
-                        "repacking a header-encrypted (-hp) RAR4 set requires its password".into()
-                    } else {
-                        "repacking a member-encrypted (-p) RAR4 set requires its password".into()
-                    })
-                })?
-                .to_string(),
-        )
-    } else {
-        None
-    };
+    let password = repack_password(archive, hp)?;
     let final_comment = members.final_comment(archive)?;
     let first = first_volume(archive).to_path_buf();
 
@@ -449,7 +428,7 @@ pub(crate) fn repack_multivolume_archive(
                     } else {
                         crate::options::compression::SolidMode::Disabled
                     },
-                    password: password.as_deref().map(crate::options::Password::from),
+                    password: password.clone(),
                     encrypt_headers: hp,
                     volume_size: Some(volume_size),
                     old_numbering,
@@ -463,52 +442,7 @@ pub(crate) fn repack_multivolume_archive(
                 },
             )?;
             crate::format::rar4::write::add::set_rar4_writer_comment(&mut writer, final_comment);
-            for member in &kept {
-                archive.check_cancel()?;
-                let data = if archive.entries[member.index].is_dir() {
-                    Vec::new()
-                } else {
-                    read_entry_at(
-                        archive,
-                        member.index,
-                        &crate::options::DecodeSpec::default(),
-                    )?
-                };
-                crate::format::rar4::write::add::add_rar4_data(
-                    &mut writer,
-                    member.name.clone(),
-                    data,
-                    member.level,
-                    member.mtime,
-                    member.mtime_ns,
-                    member.comment.clone(),
-                    Some(member.attr),
-                    // Keep the ctime/atime the source archive carried.
-                    archive.entries[member.index]
-                        .header
-                        .ctime
-                        .map(|(secs, ns)| (secs as u32, ns)),
-                    archive.entries[member.index]
-                        .header
-                        .atime
-                        .map(|(secs, ns)| (secs as u32, ns)),
-                )?;
-            }
-            for addition in members.additions {
-                archive.check_cancel()?;
-                crate::format::rar4::write::add::add_rar4_data(
-                    &mut writer,
-                    addition.name,
-                    addition.data,
-                    addition.level,
-                    addition.mtime,
-                    addition.mtime_ns,
-                    None,
-                    Some(addition.attr),
-                    addition.ctime,
-                    addition.atime,
-                )?;
-            }
+            write_members(archive, &mut writer, kept, members.additions)?;
             writer.close()?;
         }
 

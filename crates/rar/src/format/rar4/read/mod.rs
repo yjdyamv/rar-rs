@@ -111,6 +111,7 @@ fn open_read_rar4_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()> 
     let saw_endarc = scan.saw_endarc;
     let truncated_tail = scan.truncated_tail;
     let trailing_header_damaged = scan.trailing_header_damaged;
+    cx.read_ctx_mut().protected_volumes = scan.protected_volumes;
     scan.finish(&mut out, salvage)?;
     // A stream that never carried a main header (signature only, or truncated
     // before it) is corrupt: report it instead of publishing an empty catalog

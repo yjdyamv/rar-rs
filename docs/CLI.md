@@ -120,6 +120,14 @@ WinRAR's console mode.
   included; directories are not selected), like WinRAR. `u`/`f`/`m`/`mf` use
   the same implicit `*.*`, and a trailing `.*` mask also matches extensionless
   names (`*.*` selects `noext`, `f.*` selects `f`).
+- **Stream input**: on `a`, `m`, `mf`, `u`, `f`, `a -u` and `a -f`, `-si<name>`
+  selects just the stream, even with additional file arguments. The label is a
+  member name, not a path to read or delete. Neither moving nor `-df` removes
+  a disk file with that name. Do not combine it with `-as`, a bare `-z` or
+  masks from stdin (`-x@`/`-n@`). On these write commands, an empty `-n@`
+  include list is an error, not permission to select the working directory.
+  Disk size and time filters apply before
+  same-name matching, so an excluded source consumes no replacement slot.
 - **Archive-name resolution**: `rar a foo f.txt` writes `foo.rar` — a missing
   extension is filled in with `.rar`. Other archive-taking commands resolve an
   extensionless argument that is not an existing regular file to
@@ -210,7 +218,15 @@ RAR5 encrypted member **with plaintext** if you omit `-p`. Supply the intended
 output password on every update. This does not bypass reading encrypted headers
 or decoding solid chains. The Rust `ArchiveEditor` instead checks the member's
 original password by default; `EditOptions::allow_replacement_password_change`
-opts into the CLI behavior.
+relaxes that check but does not encrypt previously plain members.
+
+**Protecting new data:** An explicit CLI password protects the payload of
+**each** new or replaced file, including a previously plain slot. It does not
+convert untouched plain files. To switch from visible to encrypted headers
+with `-hp`, create a new archive or replace all existing members. A partial
+upgrade is refused before publication. The CLI checks the affected slots and,
+for header protection, every staged data volume even without `-t`. These
+checks inspect the stored flags; use `-t` for a full integrity test.
 
 | Switch                 | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

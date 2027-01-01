@@ -18,7 +18,6 @@ pub(super) struct Layout {
     pub sizes: Vec<u64>,
     old_numbering: bool,
     solid: bool,
-    encrypted: bool,
     recovery: Option<RecoveryRecord>,
     recovery_count: usize,
     pub comment: Option<Vec<u8>>,
@@ -40,7 +39,6 @@ impl Layout {
                 && !reader.is_new_numbering(),
             sizes,
             solid: reader.is_solid(),
-            encrypted: reader.headers_encrypted(),
             recovery: reader.recovery_record()?,
             recovery_count: target.recovery_count(),
             comment: reader.comment()?,
@@ -208,11 +206,12 @@ impl<'a> Policy<'a> {
         staged: &std::path::Path,
         selection: &Selection,
         original: Option<&Layout>,
+        protection: super::Protection,
         estimate: u64,
     ) -> CliResult<WriterOptions> {
         let a = self.args;
         let version = original.map_or(self.version, |o| o.version);
-        let encrypted = a.header_encrypt.is_some() || original.is_some_and(|o| o.encrypted);
+        let encrypted = protection.headers;
         let mut opts = WriterOptions::new()
             .compression(version)
             .solid_mode(self.solid_mode(selection, original))

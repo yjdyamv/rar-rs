@@ -2,6 +2,7 @@
 //! transition from selected inputs to staged bytes to published outputs.
 mod members;
 mod policy;
+mod protection;
 mod sources;
 
 use std::collections::HashSet;
@@ -21,6 +22,7 @@ use rar_rs::{ArchiveReader, ArchiveVersion, EditPlan};
 pub(crate) use members::Members;
 use policy::Layout;
 pub(crate) use policy::Policy;
+pub(crate) use protection::Protection;
 use sources::Sources;
 
 pub(crate) enum Selection {
@@ -58,13 +60,19 @@ impl Selection {
     }
 }
 
+/// Stream labels never enter the disk snapshot or the deletion set.
+pub(crate) enum Inputs {
+    Disk(Vec<Collected>),
+    Stream(String),
+}
+
 pub(crate) struct WritePlan<'a> {
     pub path: &'a Path,
     pub target: Target,
     pub reader: Option<ArchiveReader>,
     pub policy: Policy<'a>,
     pub selection: Selection,
-    pub files: Vec<Collected>,
+    pub inputs: Inputs,
 }
 
 pub(crate) struct Summary {
@@ -82,15 +90,18 @@ impl WritePlan<'_> {
             reader,
             policy,
             mut selection,
-            files,
+            inputs,
         } = self;
         let args = policy.args;
         let misc = policy.misc;
         let version = reader
             .as_ref()
             .map_or(policy.version, ArchiveReader::container_version);
-        let sources = Sources::capture(&files, &policy)?;
-        let Some(mut members) = Members::select(files, &policy, version, selection.moving())?
+        let sources = match &inputs {
+            Inputs::Stream(_) => Sources::default(),
+            Inputs::Disk(files) => Sources::capture(files, &policy)?,
+        };
+        let Some(mut members) = Members::select(inputs, &policy, version, selection.moving())?
         else {
             return Ok(None);
         };
@@ -121,6 +132,7 @@ impl WritePlan<'_> {
             target.data().first().map(PathBuf::as_path),
             args.latest_time.then(|| members.latest()).flatten(),
         )?;
+        let protection = Protection::resolve(&policy, reader.as_ref(), &selection, &members)?;
         let original = reader
             .map(|reader| Layout::capture(&target, reader))
             .transpose()?;
@@ -135,6 +147,7 @@ impl WritePlan<'_> {
         let existing = original.is_some();
         let removing_comment = comment.as_ref().is_some_and(Vec::is_empty);
         let batch = Batch {
+            protection,
             policy: &policy,
             members: &members,
             selection: &selection,
@@ -186,7 +199,7 @@ impl WritePlan<'_> {
         drop(sources);
         let summary = Summary {
             volumes: outputs.data().len(),
-            files: members.sources().count(),
+            files: members.names().count(),
         };
         members.cleanup(selection, &policy, &outputs)?;
         Ok(Some(summary))
@@ -231,6 +244,7 @@ fn origin_matches(editor: &mut rar_rs::ArchiveEditor) -> CliResult<bool> {
 
 /// All paths below this boundary belong to the private staging directory.
 struct Batch<'a> {
+    protection: Protection,
     policy: &'a Policy<'a>,
     members: &'a Members,
     selection: &'a Selection,
@@ -259,8 +273,8 @@ impl Batch<'_> {
                     &mut editor,
                     self.members,
                     self.selection,
-                    policy.misc.version_control.as_deref(),
-                    policy.ts.precision_seconds,
+                    policy,
+                    self.protection,
                     !original.sizes.is_empty(),
                 )?;
                 // A repack may change the padding width even when it retains
@@ -274,6 +288,9 @@ impl Batch<'_> {
             module.map(crate::sfx::module_prefix).transpose()?
         };
         let rebuild = self.original.is_none() || outcome.erased;
+        if self.protection.upgrade && !rebuild {
+            return Err("-hp requires a full archive rewrite".into());
+        }
         let mut comment = self.comment.take();
         if outcome.erased && comment.is_none() {
             comment = self.original.as_mut().and_then(|o| o.comment.take());
@@ -290,6 +307,7 @@ impl Batch<'_> {
                     staged,
                     self.selection,
                     self.original.as_ref(),
+                    self.protection,
                     self.members.estimate(),
                 )?;
                 ctx.create_with_prefix(staged, options, prefix)?
@@ -311,7 +329,7 @@ impl Batch<'_> {
                     .members
                     .names()
                     .enumerate()
-                    .filter(|(i, _)| !outcome.written.contains(i))
+                    .filter(|(i, _)| !outcome.written.contains_key(i))
                     .map(|(_, name)| name.clone());
                 crate::progress::set_members(pending.enumerate().collect());
             }
@@ -331,7 +349,7 @@ impl Batch<'_> {
                 }
             }
         }
-        self.finalize(&mut paths, comment, ctx)?;
+        self.finalize(&mut paths, comment, &outcome, ctx)?;
         Ok(paths)
     }
 
@@ -339,6 +357,7 @@ impl Batch<'_> {
         &self,
         paths: &mut Vec<PathBuf>,
         comment: Option<Vec<u8>>,
+        outcome: &slots::EditOutcome,
         ctx: &mut CliContext,
     ) -> CliResult<()> {
         let password = self.policy.password.as_deref();
@@ -380,16 +399,20 @@ impl Batch<'_> {
                 .lock()
                 .map_err(|e| CliError::from(e).context("lock"))?;
         }
-        if self.policy.args.test_after {
+        if self.policy.args.test_after || self.protection.payloads {
             let mut reader = ctx
                 .open(first, password, archive_ops::OpenPurpose::CreateSource)?
                 .reader;
             archive_ops::refuse_damaged(&reader)?;
-            let report = reader
-                .verify_with(archive_ops::verify_options(None, None))
-                .map_err(|e| CliError::from(e).context("test failed"))?;
-            if report.failed() != 0 {
-                return Err(format!("test failed: {} member(s) failed", report.failed()).into());
+            self.protection
+                .verify(&reader, paths.len(), self.members, outcome)?;
+            if self.policy.args.test_after {
+                let report = reader
+                    .verify_with(archive_ops::verify_options(None, None))
+                    .map_err(|e| CliError::from(e).context("test failed"))?;
+                if report.failed() != 0 {
+                    return Err(format!("test failed: {} member(s) failed", report.failed()).into());
+                }
             }
         }
         if let Some(time) = self.modified {

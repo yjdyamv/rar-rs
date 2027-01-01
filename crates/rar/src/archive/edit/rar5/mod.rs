@@ -103,6 +103,8 @@ enum ChainAction {
 /// [`RewriteOp::Replace`]): the member's new plaintext and the mtime to
 /// stamp on the rebuilt header.
 pub(crate) struct Replacement {
+    /// Require encryption even when the replaced slot was plaintext.
+    pub encrypt: bool,
     pub data: Vec<u8>,
     pub mtime: u32,
     pub mtime_ns: u64,

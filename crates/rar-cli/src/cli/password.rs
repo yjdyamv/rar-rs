@@ -51,7 +51,7 @@ impl PasswordArgs {
 
 /// Parse a password into the zeroizing library type so the parsed copy is
 /// wiped when the command finishes.
-fn parse_password(value: &str) -> Result<rar_rs::Password, String> {
+pub fn parse_password(value: &str) -> Result<rar_rs::Password, String> {
     Ok(rar_rs::Password::from(value))
 }
 
@@ -65,7 +65,9 @@ pub fn zeroize_password_args(args: &mut [String]) {
             if let Some(value) = args.get_mut(index + 1) {
                 value.zeroize();
             }
-        } else if args[index].starts_with("--password=") {
+        } else if args[index].starts_with("--password=")
+            || args[index].starts_with("--header-encrypt=")
+        {
             args[index].zeroize();
         }
     }
@@ -115,7 +117,7 @@ fn resolve_bare_password_with(
     if bare.is_empty() && !header_encryption_needs_one {
         return Ok(());
     }
-    let Some(password) = read() else {
+    let Some(password) = read().filter(|pw| !pw.is_empty()) else {
         return Err("no password was entered".into());
     };
     for index in bare {
@@ -223,6 +225,7 @@ mod tests {
     #[test]
     fn a_closed_console_aborts_instead_of_using_an_empty_password() {
         let mut given = args(&["x", "texts.rar", "--password-prompt"]);
+        assert!(resolve(&mut given, Some("")).is_err());
         let error = resolve(&mut given, None).expect_err("closed stdin must abort");
         assert!(error.contains("no password"), "{error}");
         // The token is left as it came in, so nothing downstream sees a value.
@@ -236,8 +239,16 @@ mod tests {
 
     #[test]
     fn password_tokens_are_zeroized_after_parsing() {
-        let mut given = args(&["x", "--password=secret", "--password", "other", "texts.rar"]);
+        let mut given = args(&[
+            "x",
+            "--password=secret",
+            "--password",
+            "other",
+            "texts.rar",
+            "--header-encrypt=secret",
+        ]);
         zeroize_password_args(&mut given);
+        assert!(given[5].is_empty());
         assert_eq!(given[0], "x");
         assert_eq!(given[4], "texts.rar");
         assert!(

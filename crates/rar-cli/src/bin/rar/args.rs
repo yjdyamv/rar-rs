@@ -47,17 +47,17 @@ pub(crate) enum Command {
     Create(CreateArgs),
     /// Update: add missing files, replace newer ones
     #[command(visible_alias = "u")]
-    Update(FilesArgs),
+    Update(CreateArgs),
     /// Freshen: update existing members only
     #[command(visible_alias = "f")]
-    Freshen(FilesArgs),
+    Freshen(CreateArgs),
     /// Move: add files, then erase the sources
     #[command(visible_alias = "m")]
-    Move(FilesArgs),
+    Move(CreateArgs),
     /// Move files only: like `m`, but directories are neither archived nor
     /// removed
     #[command(name = "mf")]
-    MoveFiles(FilesArgs),
+    MoveFiles(CreateArgs),
     /// Delete members without rebuilding the archive
     #[command(visible_alias = "d")]
     Delete(DeleteArgs),
@@ -403,130 +403,6 @@ pub(crate) struct ExtractArgs {
     pub(crate) archive_path: Option<String>,
 }
 
-/// Archive path plus one or more source files.
-#[derive(Args)]
-pub(crate) struct FilesArgs {
-    #[command(flatten)]
-    pub(crate) password: password::PasswordArgs,
-    #[arg(value_name = "ARCHIVE")]
-    pub(crate) archive: String,
-    #[arg(value_name = "FILES")]
-    pub(crate) files: Vec<String>,
-    /// Store basename-only names (no directory entries)
-    #[arg(long = "basename-only")]
-    basename_only: bool,
-    /// Exclude the parent path of the argument (like `-ep1`)
-    #[arg(long = "exclude-base-dir")]
-    strip_base: bool,
-    /// Store full paths without the drive letter (like `-ep2`)
-    #[arg(long = "full-paths")]
-    full_paths: bool,
-    /// Store full paths including the drive letter (like `-ep3`)
-    #[arg(long = "full-paths-drive")]
-    full_paths_drive: bool,
-    /// Convert stored names to lowercase
-    #[arg(long = "lowercase", overrides_with = "uppercase")]
-    lowercase: bool,
-    /// Convert stored names to uppercase
-    #[arg(long = "uppercase", overrides_with = "lowercase")]
-    uppercase: bool,
-    /// Prefix for stored names
-    #[arg(long = "archive-path", value_name = "PATH")]
-    path_prefix: Option<String>,
-    /// Exclude this path prefix from stored names (like `-ep4<path>`)
-    #[arg(long = "exclude-prefix", value_name = "PATH")]
-    exclude_prefix: Option<String>,
-    /// Overwrite mode for existing archive members (like `-o+` / `-o-`)
-    #[arg(
-        long = "overwrite",
-        value_name = "MODE",
-        value_parser = ["always", "never", "ask"]
-    )]
-    pub(crate) overwrite: Option<String>,
-    /// Compression level 0-5
-    #[arg(
-        short = 'm',
-        long = "level",
-        value_name = "N",
-        default_value_t = 3,
-        value_parser = clap::value_parser!(u8).range(0..=5),
-        overrides_with = "level"
-    )]
-    pub(crate) level: u8,
-    /// Solid archive (`-s`; accepted for update/freshen parity, honored
-    /// when a move creates the archive)
-    #[arg(short = 's', long, overrides_with = "no_solid")]
-    pub(crate) solid: bool,
-    /// Disable solid archive (`-s-`)
-    #[arg(long = "no-solid", overrides_with = "solid")]
-    pub(crate) no_solid: bool,
-    /// Disable name sorting for the appended members (like `-ds`)
-    #[arg(long = "no-sort")]
-    pub(crate) no_sort: bool,
-    /// Dictionary size for compression (like `-md<size>`)
-    #[arg(long = "dict-size", value_name = "SIZE")]
-    pub(crate) dict_size: Option<String>,
-    /// Archive format version (like `-ma5`; `-ma7` forces RAR7/v70)
-    #[arg(long = "archive-format", value_name = "VER", hide = true)]
-    pub(crate) archive_format: Option<String>,
-    /// Extraction dictionary cap (like `-mdx<size>`; accepted for CLI
-    /// compatibility and unused by update/move operations)
-    #[arg(long = "dict-extract", value_name = "SIZE")]
-    pub(crate) dict_extract: Option<String>,
-    /// Save/restore file times (like `-ts[m,c,a][+,-,1]`; repeatable)
-    #[arg(long = "ts", value_name = "SPEC", action = clap::ArgAction::Append)]
-    pub(crate) ts_specs: Vec<String>,
-    /// Test the archive after updating it (like `-t`)
-    #[arg(long = "test-after")]
-    pub(crate) test_after: bool,
-    /// Delete source files after a successful update (like `-df`)
-    #[arg(long = "delete-after")]
-    pub(crate) delete_after: bool,
-    /// Move deleted sources to the Recycle Bin (like `-dr`; Windows only)
-    #[arg(long = "recycle-bin")]
-    pub(crate) recycle_bin: bool,
-    /// Keep the archive's original modification time, or set it to the
-    /// given date (like `-tk[<date>]`, YYYYMMDDHHMMSS with optional
-    /// separators)
-    #[arg(
-        long = "keep-time",
-        value_name = "DATE",
-        num_args = 0..=1,
-        require_equals = true,
-        default_missing_value = ""
-    )]
-    pub(crate) keep_time: Option<String>,
-    /// Save symbolic links as links instead of the file (like `-ol`)
-    #[arg(long = "links")]
-    pub(crate) store_links: bool,
-    /// Save hard links as links instead of the file (like `-oh`)
-    #[arg(long = "hardlinks")]
-    pub(crate) store_hardlinks: bool,
-    /// Advanced compression parameters (like `-mc<par>`)
-    #[arg(long = "mc", value_name = "PAR")]
-    pub(crate) mc_params: Option<String>,
-}
-
-impl FilesArgs {
-    pub(crate) fn name_policy(&self) -> crate::name_policy::NamePolicy {
-        use crate::name_policy::{CaseKind, NamePolicy};
-        NamePolicy {
-            basename_only: self.basename_only,
-            strip_base: self.strip_base,
-            full_paths: self.full_paths,
-            full_paths_drive: self.full_paths_drive,
-            path_prefix: self.path_prefix.clone(),
-            exclude_prefix: self.exclude_prefix.clone(),
-            case: match (self.lowercase, self.uppercase) {
-                (true, false) => Some(CaseKind::Lower),
-                (false, true) => Some(CaseKind::Upper),
-                _ => None,
-            },
-            ..Default::default()
-        }
-    }
-}
-
 /// Archive path plus the members to delete.
 #[derive(Args)]
 pub(crate) struct DeleteArgs {
@@ -587,7 +463,7 @@ pub(crate) struct SfxArgs {
     pub(crate) archive: String,
 }
 
-/// Creation switches, keeping the rar spellings (`-m3`, `-psecret`,
+/// Shared write switches for `a/m/mf/u/f`, keeping the rar spellings (`-m3`, `-psecret`,
 /// `-v100k`, `-x<mask>`, ...) plus long aliases.
 #[derive(Args)]
 pub(crate) struct CreateArgs {
@@ -648,11 +524,12 @@ pub(crate) struct CreateArgs {
     /// position argument is never swallowed.
     #[arg(
         long = "header-encrypt",
+        value_parser = password::parse_password,
         num_args = 0..=1,
         require_equals = true,
         default_missing_value = ""
     )]
-    pub(crate) header_encrypt: Option<String>,
+    pub(crate) header_encrypt: Option<rar_rs::Password>,
     /// Dictionary size for compression (like `-md<size>[k|m|g]`; no unit
     /// means MiB, valid values 128K..4G powers of two; with `-ma7` any byte
     /// count through 126G, e.g. `6m`)
@@ -1048,112 +925,6 @@ pub(crate) fn parse_mc_params(spec: &str) -> rar_rs::FilterOptions {
         filters.x86 = mode_state;
     }
     filters
-}
-
-/// Adapt create switches for the `a -f` / `a -u` delegation to the
-/// update/freshen pipeline: only the fields those paths consume are
-/// carried over (creation-only switches like volumes or recovery are
-/// silently ignored, like WinRAR's command-string equivalence implies).
-pub(crate) fn as_files_args(args: &CreateArgs) -> FilesArgs {
-    FilesArgs {
-        password: args.password.clone(),
-        archive: args.archive.clone(),
-        files: args.files.clone(),
-        basename_only: args.basename_only,
-        strip_base: args.strip_base,
-        full_paths: args.full_paths,
-        full_paths_drive: args.full_paths_drive,
-        lowercase: args.lowercase,
-        uppercase: args.uppercase,
-        path_prefix: args.path_prefix.clone(),
-        exclude_prefix: args.exclude_prefix.clone(),
-        overwrite: args.overwrite.clone(),
-        level: args.level,
-        solid: args.solid,
-        no_solid: args.no_solid,
-        no_sort: args.no_sort,
-        dict_size: args.dict_size.clone(),
-        archive_format: args.archive_format.clone(),
-        dict_extract: args.dict_extract.clone(),
-        ts_specs: args.ts_specs.clone(),
-        test_after: args.test_after,
-        delete_after: args.delete_after,
-        recycle_bin: args.recycle_bin,
-        keep_time: args.keep_time.clone(),
-        store_links: args.store_links,
-        store_hardlinks: args.store_hardlinks,
-        mc_params: args.mc_params.clone(),
-    }
-}
-
-/// Adapt update/freshen switches for the delegation of `u` on a missing
-/// archive to the create pipeline: an update of a nonexistent archive
-/// creates it, like WinRAR. Only the fields the two command lines share are
-/// carried over; creation-only switches keep their defaults because `u`
-/// does not accept them.
-pub(crate) fn as_create_args(args: &FilesArgs) -> CreateArgs {
-    CreateArgs {
-        level: args.level,
-        password: args.password.clone(),
-        dict_size: args.dict_size.clone(),
-        archive_format: args.archive_format.clone(),
-        dict_extract: args.dict_extract.clone(),
-        ts_specs: args.ts_specs.clone(),
-        keep_time: args.keep_time.clone(),
-        solid: args.solid,
-        no_solid: args.no_solid,
-        store_links: args.store_links,
-        store_hardlinks: args.store_hardlinks,
-        no_sort: args.no_sort,
-        mc_params: args.mc_params.clone(),
-        delete_after: args.delete_after,
-        test_after: args.test_after,
-        archive: args.archive.clone(),
-        files: args.files.clone(),
-        overwrite: args.overwrite.clone(),
-        volume_sizes: Vec::new(),
-        no_volumes: false,
-        old_numbering: false,
-        blake2: false,
-        quick_open: false,
-        quick_open_auto: false,
-        no_quick_open: false,
-        header_encrypt: None,
-        recovery_percent: None,
-        recovery_sectors: None,
-        recovery_volumes: None,
-        threads: None,
-        basename_only: args.basename_only,
-        strip_base: args.strip_base,
-        full_paths: args.full_paths,
-        full_paths_drive: args.full_paths_drive,
-        no_recurse: false,
-        recurse: false,
-        recurse_zero: false,
-        lowercase: args.lowercase,
-        uppercase: args.uppercase,
-        path_prefix: args.path_prefix.clone(),
-        after: None,
-        before: None,
-        tn_filters: Vec::new(),
-        to_filters: Vec::new(),
-        latest_time: false,
-        auto_name: None,
-        sfx_module: None,
-        size_less: None,
-        size_more: None,
-        no_empty_dirs: false,
-        no_empty_dirs1: false,
-        no_comment: false,
-        store_types: Vec::new(),
-        exclude_prefix: args.exclude_prefix.clone(),
-        sync_archive: false,
-        solid_params: None,
-        long_match: None,
-        recycle_bin: args.recycle_bin,
-        wipe: false,
-        stdin_name: None,
-    }
 }
 
 /// Select sources for `a`, `u` and `f`, excluding the resolved destination

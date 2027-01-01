@@ -1,11 +1,11 @@
 //! Selected sources, before and after conversion to link records. These
 //! remain the cleanup set even when the editor writes some files in place.
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use super::{Policy, Selection};
+use super::{Inputs, Policy, Selection};
 use crate::error::{CliError, CliResult};
 use crate::links::{self, IdenticalMode, LinkRedirect};
 use crate::name_policy::Collected;
@@ -23,11 +23,15 @@ pub(crate) struct Members {
 impl Members {
     /// Listing-only `-oi` modes consume the command without opening a writer.
     pub fn select(
-        mut files: Vec<Collected>,
+        inputs: Inputs,
         policy: &Policy<'_>,
         version: ArchiveVersion,
         moving: bool,
     ) -> CliResult<Option<Self>> {
+        let (mut files, stdin) = match inputs {
+            Inputs::Disk(files) => (files, None),
+            Inputs::Stream(name) => (Vec::new(), Some(name)),
+        };
         let args = policy.args;
         let misc = policy.misc;
         // A moved directory link is a leaf, even without -ol. Separate it
@@ -61,13 +65,6 @@ impl Members {
                 redirects.append(&mut copies);
             }
         }
-        let stdin = args.stdin_name.as_ref().map(|name| {
-            if name.is_empty() {
-                "stdin".to_owned()
-            } else {
-                name.replace('\\', "/")
-            }
-        });
         Ok(Some(Self {
             files,
             redirects,
@@ -104,6 +101,12 @@ impl Members {
             .chain(self.stdin.iter())
     }
 
+    /// Directories and redirect records have no file data of their own.
+    pub fn has_payload(&self, index: usize) -> bool {
+        self.files.get(index).is_some_and(|f| !f.is_dir)
+            || (self.stdin.is_some() && index == self.files.len() + self.redirects.len())
+    }
+
     pub fn sources(&self) -> impl Iterator<Item = (&PathBuf, &String)> {
         self.files
             .iter()
@@ -131,7 +134,7 @@ impl Members {
     pub fn write(
         &self,
         mut writer: ArchiveWriter,
-        written: &HashSet<usize>,
+        written: &HashMap<usize, usize>,
         level: u8,
     ) -> CliResult<Vec<PathBuf>> {
         let options = |level| -> CliResult<_> {
@@ -142,7 +145,7 @@ impl Members {
         };
         let mut pending = Vec::with_capacity(self.files.len() - written.len());
         for (i, item) in self.files.iter().enumerate() {
-            if written.contains(&i) {
+            if written.contains_key(&i) {
                 continue;
             }
             let name = Some(item.name.as_str());

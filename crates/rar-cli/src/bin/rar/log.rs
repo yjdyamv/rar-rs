@@ -83,13 +83,14 @@ pub(crate) fn protect_request(
     use crate::Command;
     let protected = &mut ctx.protected_log_paths;
     let (archive, files) = match command {
-        Command::Create(a) => {
+        Command::Create(a)
+        | Command::Update(a)
+        | Command::Freshen(a)
+        | Command::Move(a)
+        | Command::MoveFiles(a) => {
             if let Some(module) = a.sfx_module.as_deref().filter(|s| !s.is_empty()) {
                 protected.push(PathBuf::from(module));
             }
-            (&a.archive, &a.files)
-        }
-        Command::Update(a) | Command::Freshen(a) | Command::Move(a) | Command::MoveFiles(a) => {
             (&a.archive, &a.files)
         }
         _ => return,

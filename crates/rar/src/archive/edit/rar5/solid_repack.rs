@@ -129,13 +129,7 @@ impl SolidChainState {
         replacement: &Replacement,
     ) -> RarResult<()> {
         let name = archive.entries[idx].header.name.clone();
-        self.emit_encoded(
-            archive,
-            idx,
-            &name,
-            &replacement.data,
-            Some((replacement.mtime, replacement.mtime_ns)),
-        )
+        self.emit_encoded(archive, idx, &name, &replacement.data, Some(replacement))
     }
 
     /// Recompression preserves the original FILE_TIME records; a replacement
@@ -146,8 +140,9 @@ impl SolidChainState {
         idx: usize,
         name: &str,
         data: &[u8],
-        new_time: Option<(u32, u64)>,
+        replacement: Option<&Replacement>,
     ) -> RarResult<()> {
+        let new_time = replacement.map(|r| (r.mtime, r.mtime_ns));
         // Cloned so the header borrow does not outlive the encoding below.
         let hdr = archive.entries[idx].header.clone();
 
@@ -185,12 +180,11 @@ impl SolidChainState {
                 packed,
             )
         };
-        // Only an actually encrypted member is re-encrypted: the archive
-        // password may have been supplied for an unrelated reason (or for a
-        // `-hp` archive whose payloads are plain), and encrypting a plain
-        // member would silently change it.
+        // A read credential alone must not encrypt plain members. Only an
+        // explicit write requirement overrides that rule, and only for the
+        // replacement itself, never the rest of its solid chain.
         let member_encrypted = crate::crypto::parse_encryption_extra(&hdr.extra_data)?.is_some();
-        let password = if member_encrypted {
+        let password = if member_encrypted || replacement.is_some_and(|r| r.encrypt) {
             archive.password.as_deref()
         } else {
             None

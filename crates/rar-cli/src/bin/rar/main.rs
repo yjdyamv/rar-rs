@@ -36,17 +36,11 @@ use error::{CliResult, FailureSite};
 
 fn main() {
     let raw = parse::utf8_args_or_exit("rar");
-    // `-x@`/`-n@` take their masks from stdin, so resolve them before clap
-    // parses a value it does not have yet.
-    let raw = parse::expand_stdin_masks(raw).unwrap_or_else(|error| {
-        eprintln!("rar: read mask list: {error}");
-        process::exit(error::EXIT_BAD_COMMAND);
-    });
     // Configuration sources (priority: command line > RARINISWITCHES >
     // rar.ini); normalized first so `-cfg-` and `--no-config` are the same
     // check.
     let surface = Cli::command();
-    let bootstrap::PreparedArgs { command, mut args } = bootstrap::prepare_args(
+    let bootstrap::PreparedArgs { command, args } = bootstrap::prepare_args(
         &raw,
         &surface,
         |arg| {
@@ -58,6 +52,18 @@ fn main() {
         parse::normalize_switch,
         parse::switches_after_external_command,
     );
+    // Include configuration defaults when checking who consumes stdin.
+    let writing = matches!(
+        command
+            .as_deref()
+            .and_then(|cmd| surface.find_subcommand(cmd))
+            .map(clap::Command::get_name),
+        Some("create" | "update" | "freshen" | "move" | "mf")
+    );
+    let mut args = parse::expand_stdin_masks(args, writing).unwrap_or_else(|error| {
+        eprintln!("rar: read mask list: {error}");
+        process::exit(error::EXIT_BAD_COMMAND);
+    });
     // A bare `-p` is WinRAR's password prompt (console, no echo) and also
     // accepts a piped line; resolve it into `--password=<value>` before clap.
     bootstrap::resolve_password_or_exit("rar", &mut args);
@@ -157,10 +163,8 @@ fn main() {
 /// is validated where it is resolved.
 fn validate_dictionary_switches(command: &Command) -> CliResult<()> {
     match command {
-        Command::Create(args) => {
-            archive_ops::dictionary_cap(args.dict_extract.as_deref(), None)?;
-        }
-        Command::Update(args)
+        Command::Create(args)
+        | Command::Update(args)
         | Command::Freshen(args)
         | Command::Move(args)
         | Command::MoveFiles(args) => {
@@ -207,11 +211,10 @@ fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliRes
             // `-f` / `-u` turn `a` into the freshen/update commands, like
             // WinRAR's "a -f is equivalent to f".
             if misc.freshen {
-                update::cmd_freshen(&crate::args::as_files_args(&args), misc, ctx)
+                update::cmd_freshen(&args, misc, ctx)
                     .map_err(|e| e.at_site(FailureSite::OpenCreate))
             } else if misc.update_files {
-                update::cmd_update(&crate::args::as_files_args(&args), misc, ctx)
-                    .map_err(|e| e.at_site(FailureSite::OpenCreate))
+                update::cmd_update(&args, misc, ctx).map_err(|e| e.at_site(FailureSite::OpenCreate))
             } else {
                 create::cmd_create(&args, misc, ctx).map_err(|e| e.at_site(FailureSite::OpenCreate))
             }
@@ -238,7 +241,7 @@ fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliRes
             {
                 return refused;
             }
-            edit::cmd_move(&args, misc, false, ctx)
+            edit::cmd_move(args, misc, false, ctx)
         }
         Command::MoveFiles(args) => {
             if let Some(refused) =
@@ -246,7 +249,7 @@ fn run(cli: Cli, command: Option<&str>, ctx: &mut runtime::CliContext) -> CliRes
             {
                 return refused;
             }
-            edit::cmd_move(&args, misc, true, ctx)
+            edit::cmd_move(args, misc, true, ctx)
         }
         Command::Delete(args) => {
             if let Some(refused) =

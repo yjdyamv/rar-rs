@@ -436,17 +436,31 @@ pub fn switches_after_external_command(args: Vec<String>) -> Vec<String> {
     reordered
 }
 
-/// Replace a bare `-x@`/`-n@` with the masks read from standard input.
+/// Replace normalized bare `-x@`/`-n@` with the masks read from standard input.
 ///
 /// WinRAR reads one mask per line from stdin for these spellings (used by
 /// wrappers that generate exclude lists on the fly). Reading happens before
 /// clap sees the arguments because the value is not known until EOF; empty
 /// lines are skipped. Both spellings share the single stdin read.
 #[allow(dead_code)]
-pub fn expand_stdin_masks(args: Vec<String>) -> std::io::Result<Vec<String>> {
-    if !args.iter().any(|arg| arg == "-x@" || arg == "-n@") {
+pub fn expand_stdin_masks(args: Vec<String>, writing: bool) -> std::io::Result<Vec<String>> {
+    let options = &args[..args.iter().position(|a| a == "--").unwrap_or(args.len())];
+    if !options
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--exclude-list=" | "--include-list="))
+    {
         return Ok(args);
     }
+    if options
+        .iter()
+        .any(|arg| arg == "--stdin-name" || arg.starts_with("--stdin-name="))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "-si cannot share stdin with a mask list",
+        ));
+    }
+    let option_count = options.len();
     let mut text = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
     let masks: Vec<&str> = text
@@ -454,14 +468,28 @@ pub fn expand_stdin_masks(args: Vec<String>) -> std::io::Result<Vec<String>> {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
+    // A closed include pipe must not silently turn `m -n@` into moving
+    // every file from the current directory. Empty exclusions are harmless.
+    if writing && masks.is_empty() && options.iter().any(|arg| arg == "--include-list=") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "empty -n@ include list on a write command",
+        ));
+    }
     let mut expanded = Vec::with_capacity(args.len() + masks.len());
-    for arg in args {
+    let mut args = args.into_iter();
+    for arg in args.by_ref().take(option_count) {
         match arg.as_str() {
-            "-x@" => expanded.extend(masks.iter().map(|mask| format!("--exclude={mask}"))),
-            "-n@" => expanded.extend(masks.iter().map(|mask| format!("--include={mask}"))),
+            "--exclude-list=" => {
+                expanded.extend(masks.iter().map(|mask| format!("--exclude={mask}")))
+            }
+            "--include-list=" => {
+                expanded.extend(masks.iter().map(|mask| format!("--include={mask}")))
+            }
             _ => expanded.push(arg),
         }
     }
+    expanded.extend(args);
     Ok(expanded)
 }
 

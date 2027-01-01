@@ -20,6 +20,8 @@ internal::staging::StagedVolumeSet
 internal::staging::create_prefixed
 internal::staging::edited_data_paths
 internal::staging::first_part
+internal::staging::protected_volumes
+internal::staging::replacement_options
 internal::staging::restore_legacy_order
 internal::testing
 internal::testing::is_staging_name

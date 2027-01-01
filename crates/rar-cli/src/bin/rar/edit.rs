@@ -1,6 +1,6 @@
 //! Archive editing: delete, rename, move and parameter changes.
 
-use crate::args::FilesArgs;
+use crate::args::CreateArgs;
 use crate::args::{ChangeArgs, DeleteArgs, RenameArgs};
 use crate::error::CliError;
 use crate::error::CliResult;
@@ -612,7 +612,7 @@ pub(crate) fn cmd_rename(args: &RenameArgs, ctx: &mut CliContext) -> CliResult<(
 /// writer, then erase the sources after a successful commit. `files_only`
 /// (`rar mf`) keeps the archived directories on disk.
 pub(crate) fn cmd_move(
-    args: &FilesArgs,
+    mut args: CreateArgs,
     misc: &parse::MiscSwitches,
     files_only: bool,
     ctx: &mut CliContext,
@@ -641,7 +641,9 @@ pub(crate) fn cmd_move(
     let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let archive_path = &resolved_archive;
     // `m`/`mf` with no file arguments imply `*.*` in the current directory.
-    let mut source_specs = if args.files.is_empty() {
+    let mut source_specs = if args.stdin_name.is_some() {
+        Vec::new()
+    } else if args.files.is_empty() {
         let archive_name = std::path::Path::new(archive_path)
             .file_name()
             .map(std::ffi::OsStr::to_os_string);
@@ -660,9 +662,9 @@ pub(crate) fn cmd_move(
         names.sort();
         names
     } else {
-        args.files.clone()
+        std::mem::take(&mut args.files)
     };
-    if source_specs.is_empty() {
+    if source_specs.is_empty() && args.stdin_name.is_none() {
         return Err(CliError::silent(crate::error::EXIT_NO_FILES));
     }
     // The add collector interprets a trailing separator as an implicit `*`.
@@ -695,17 +697,15 @@ pub(crate) fn cmd_move(
     }
     // Use the same transformed member for -o-, replacement, writing and
     // cleanup. In particular, never walk the source tree again to delete it.
-    let mut create = crate::args::as_create_args(args);
-    create.files = source_specs;
-    create.archive = resolved_archive;
-    create.delete_after = true;
-    create.recycle_bin = args.recycle_bin;
+    args.files = source_specs;
+    args.archive = resolved_archive;
+    args.delete_after = true;
     let mode = if files_only {
         crate::create::AddMode::MoveFiles
     } else {
         crate::create::AddMode::Move
     };
-    crate::create::add_members(&create, misc, mode, ctx)
+    crate::create::add_members(&args, misc, mode, ctx)
 }
 
 /// Open `ch`'s archive and handle the incomplete-volume and bad-archive

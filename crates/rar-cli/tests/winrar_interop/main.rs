@@ -26,3 +26,4 @@ mod timestamps;
 mod v70;
 mod volumes;
 mod winrar_created;
+mod write_intent;

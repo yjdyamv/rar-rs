@@ -180,6 +180,9 @@ pub(crate) struct ReadState {
     pub volume_set: bool,
     /// Leading data volumes linked by the scanned headers, not merely by name.
     pub confirmed_volumes: usize,
+    /// Leading volumes whose main headers confirmed protection during a full scan.
+    /// `header_encrypted` alone only proves that at least one volume used it.
+    pub protected_volumes: usize,
     /// Discovery candidates beyond the format's end marker. Never read or retired.
     pub ignored_volumes: Vec<PathBuf>,
 }
@@ -204,6 +207,7 @@ impl Default for ReadState {
             truncated_service: None,
             volume_set: false,
             confirmed_volumes: 0,
+            protected_volumes: 0,
             ignored_volumes: Vec::new(),
         }
     }

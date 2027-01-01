@@ -30,6 +30,8 @@ pub struct EditOptions {
     pub(crate) progress: EditProgressSlot,
     pub(crate) archive_origin: Option<(bool, Option<SystemTime>)>,
     allow_replacement_password_change: bool,
+    // CLI write intent is distinct from supplying a read credential.
+    pub(crate) encrypt_replacements: bool,
 }
 
 impl EditOptions {
@@ -94,6 +96,7 @@ impl std::fmt::Debug for EditOptions {
                 "allow_replacement_password_change",
                 &self.allow_replacement_password_change,
             )
+            .field("encrypt_replacements", &self.encrypt_replacements)
             .field("cancel", &self.cancel.is_some())
             .field("progress", &self.progress.is_installed())
             .finish()
@@ -112,6 +115,7 @@ impl PartialEq for EditOptions {
     fn eq(&self, other: &Self) -> bool {
         self.archive_origin == other.archive_origin
             && self.allow_replacement_password_change == other.allow_replacement_password_change
+            && self.encrypt_replacements == other.encrypt_replacements
     }
 }
 

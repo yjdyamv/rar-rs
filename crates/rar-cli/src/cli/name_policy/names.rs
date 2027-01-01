@@ -13,7 +13,7 @@ impl NamePolicy {
 
     /// Apply the remaining name switches after traversal has removed the
     /// argument-specific base for `-ep1`.
-    pub(super) fn stored_name(&self, rel: &str) -> String {
+    pub fn stored_name(&self, rel: &str) -> String {
         let mut name = rel.to_string();
         if self.basename_only {
             name = name.rsplit('/').next().unwrap_or(&name).to_string();

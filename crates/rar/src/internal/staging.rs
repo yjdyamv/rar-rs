@@ -25,6 +25,20 @@ pub fn create_prefixed(
     crate::ArchiveWriter::create_prefixed(path, options, Some(prefix))
 }
 
+/// Apply the CLI output password policy to replacements, independently of
+/// the original slot's encryption. The public editor defaults are unchanged.
+pub fn replacement_options(encrypt: bool) -> crate::EditOptions {
+    let mut options = crate::EditOptions::new().allow_replacement_password_change(true);
+    options.encrypt_replacements = encrypt;
+    options
+}
+
+/// Length of the header-protected prefix of a fully scanned staged set.
+/// Compare against the writer's final data volume count, not a discovery guess.
+pub fn protected_volumes(reader: &crate::ArchiveReader) -> usize {
+    reader.protected_volumes()
+}
+
 /// Data volumes after the editor's last successful rewrite and rescan.
 /// A comment can change both the part count and the width of every name.
 pub fn edited_data_paths(editor: &crate::ArchiveEditor) -> &[std::path::PathBuf] {
