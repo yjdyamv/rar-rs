@@ -294,6 +294,58 @@ mod solid_dict_growth {
         }
     }
 
+    #[test]
+    fn solid_window_limits_precede_allocation_and_apply_to_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("solid-limits.rar");
+        let first = compressible(7, 64 * 1024);
+        let second = compressible(9, 512 * 1024);
+        write_solid_archive(&path, &first, &second);
+        let archive = std::fs::read(&path).unwrap();
+        std::fs::write(&path, patch_member_dict(&archive, "small.bin", 6)).unwrap();
+        let mut reader = ArchiveReader::open(&path).unwrap();
+        let head = reader.unique_entry("small.bin").unwrap();
+        let next = reader.unique_entry("large.bin").unwrap();
+        let limit = 1024 * 1024;
+        // The head needs 8 MiB; its successor only needs 1 MiB. If window
+        // preparation happens before preflight, -mdx masks the memory error.
+        let options = rar_rs::ReadOptions::new()
+            .max_memory_bytes(Some(limit))
+            .max_dict_size(Some(limit));
+        let expected = Some((limit, 8 * limit));
+        let mut out = Vec::new();
+        for id in [head, next] {
+            let error = reader
+                .copy_entry_to_with(id, &mut out, options.clone())
+                .unwrap_err();
+            assert_eq!(error.memory_usage_limit(), expected);
+            assert!(out.is_empty());
+        }
+        assert_eq!(
+            reader
+                .verify_with(options.clone())
+                .unwrap_err()
+                .memory_usage_limit(),
+            expected
+        );
+        assert_eq!(
+            reader
+                .verify_ids_with(&[next], options.clone())
+                .unwrap_err()
+                .memory_usage_limit(),
+            expected
+        );
+        // A successful previous operation cannot lend its oversized window
+        // to a call with a tighter memory policy.
+        assert_eq!(reader.read_entry(head).unwrap(), first);
+        let error = reader
+            .copy_entry_to_with(next, &mut out, options)
+            .unwrap_err();
+        assert_eq!(error.memory_usage_limit(), expected);
+        assert!(out.is_empty());
+        assert_eq!(reader.read_entry(next).unwrap(), second);
+    }
+
     /// A solid-chain continuation header declaring a dictionary larger than the
     /// chain head's (official archives do this; a reviewer reproduced it with a
     /// WinRAR solid archive) must decode: the reader grows the shared window and
@@ -538,7 +590,17 @@ mod v70_small_scale {
             Some(dict),
             "non-power-of-two dictionary round trips exactly"
         );
-        assert_eq!(&rar.read_entry(id).unwrap(), &a, "bytes");
+        let window = 8 * 1024 * 1024;
+        let options = rar_rs::ReadOptions::new().max_dict_size(Some(dict));
+        let error = rar
+            .read_entry_with(id, options.clone().max_memory_bytes(Some(dict)))
+            .unwrap_err();
+        assert_eq!(error.memory_usage_limit(), Some((dict, window)));
+        assert_eq!(
+            rar.read_entry_with(id, options.max_memory_bytes(Some(window)))
+                .unwrap(),
+            a
+        );
 
         // Same request, no seam: still a legal v50 member (log rounds up).
         let dir = make_temp_dir();

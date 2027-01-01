@@ -1,7 +1,8 @@
 //! Opening and signature verification, dispatched per family.
 
 use std::fs::File;
-use std::io::{Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 
 use crate::detect::ArchiveFamily;
 use crate::detect::RAR5_SIGNATURE;
@@ -116,7 +117,72 @@ fn open_common(cx: &mut dyn ReadEngine) -> RarResult<()> {
     cx.set_volume_paths(paths);
     let primary = cx.volume_paths()[0].clone();
     cx.set_stream(Box::new(File::open(&primary)?));
-    verify_signature(cx)
+    verify_signature(cx)?;
+    // A name alone cannot redirect an explicit .r00 or .part2.rar to an
+    // unrelated standalone archive. Probe only when opening a later path;
+    // leave damaged and encrypted headers to the normal scanner.
+    if let Some(requested) = requested_suffix(cx) {
+        let start = cx.stream_mut()?.stream_position()?;
+        if standalone_main(cx).unwrap_or(false) {
+            cx.set_stream(Box::new(File::open(&requested)?));
+            cx.set_volume_paths(vec![requested]);
+            return verify_signature(cx);
+        }
+        cx.stream_mut()?.seek(SeekFrom::Start(start))?;
+    }
+    Ok(())
+}
+
+fn requested_suffix(cx: &dyn ReadEngine) -> Option<PathBuf> {
+    let name = cx.path().file_name()?;
+    cx.volume_paths()
+        .iter()
+        .skip(1)
+        .find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        .cloned()
+}
+
+fn standalone_main(cx: &mut dyn ReadEngine) -> RarResult<bool> {
+    use crate::format::{rar4, rar5, rar13};
+    match cx.family() {
+        ArchiveFamily::Rar13To14 => {
+            let mut fields = [0; 3];
+            cx.stream_mut()?.read_exact(&mut fields)?;
+            let size = u16::from_le_bytes([fields[0], fields[1]]);
+            Ok(usize::from(size) >= rar13::MAIN_HEAD_SIZE && fields[2] & rar13::MHD_VOLUME == 0)
+        }
+        ArchiveFamily::Rar15To40 => {
+            let block =
+                rar4::read_block(cx.stream_mut()?, false, None, rar4::EnvelopePolicy::SCAN)?;
+            Ok(block.is_some_and(|b| {
+                b.head_type == rar4::MAIN_HEAD && !b.damaged && b.flags & rar4::MHD_VOLUME == 0
+            }))
+        }
+        ArchiveFamily::Rar5Plus => {
+            let Some(block) = rar5::headers::read_block(cx.stream_mut()?, None)? else {
+                return Ok(false);
+            };
+            if block.block_type != rar5::BLOCK_TYPE_ARCHIVE_HEADER {
+                return Ok(false);
+            }
+            let main = rar5::headers::ArchiveHeader::from_raw(&block.raw)?;
+            Ok(main.flags & rar5::ARCHIVE_FLAG_VOLUME == 0 && main.volume_number.is_none())
+        }
+    }
+}
+
+/// A standalone main header ends discovery, including when it was encrypted
+/// and only the catalog walk could read it.
+pub(crate) fn keep_standalone_path(cx: &mut dyn ReadEngine) -> RarResult<()> {
+    if cx.volume_paths().len() > 1 {
+        if requested_suffix(cx).is_some() {
+            return Err(RarError::format(
+                "requested volume is not part of the archive",
+            ));
+        }
+        cx.set_volume_paths(vec![cx.volume_paths()[0].clone()]);
+    }
+    Ok(())
 }
 
 fn verify_signature(cx: &mut dyn ReadEngine) -> RarResult<()> {

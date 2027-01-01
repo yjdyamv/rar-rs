@@ -27,6 +27,7 @@ pub(crate) use batch::{BatchPrepareCtx, PreparedEntry};
 pub(crate) use catalog::Catalog;
 pub use catalog::EntryId;
 pub use discovery::discover_volumes;
+pub(crate) use discovery::{first_volume_index, mixed_legacy_names};
 pub use entry::{Checksum, EntryKind, EntryMetadata, RawTimes, StreamInfo};
 pub(crate) use plan::MemberPlan;
 pub(crate) use state::{

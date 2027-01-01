@@ -2733,6 +2733,60 @@ fn rar4_multivolume_uses_new_numbering_and_the_volume_endarc() {
     }
 }
 
+#[test]
+fn rar4_endarc_rejects_wrong_volume_but_preserves_gap_indices() {
+    for old in [false, true] {
+        let dir = make_temp_dir();
+        let mut writer = ArchiveWriter::create_with(
+            dir.path().join("set.rar"),
+            WriterOptions::new()
+                .compression(ArchiveVersion::V29)
+                .volume_size(1024)
+                .old_numbering(old),
+        )
+        .unwrap();
+        // Each stored member fills all but a few bytes, so no split member
+        // could reveal that the middle volume was replaced.
+        for name in ["a", "b", "c"] {
+            writer.add_bytes_with(name, &[42; 940], ewo(0)).unwrap();
+        }
+        let paths = writer.finish().unwrap().volume_paths().to_vec();
+        assert_eq!(paths.len(), 3);
+        assert_eq!(ArchiveReader::open(&paths[0]).unwrap().entries().count(), 3);
+        if old {
+            // The volume number may follow the fixed header directly when
+            // EARC_DATACRC is clear (without the four-byte prefix CRC).
+            let mut bytes = std::fs::read(&paths[2]).unwrap();
+            let start = bytes.len() - 20;
+            let end = &mut bytes[start..];
+            end[3] &= !2;
+            end.copy_within(11..13, 7);
+            end[9..13].fill(0);
+            let crc = crc32(&end[2..]) as u16;
+            end[..2].copy_from_slice(&crc.to_le_bytes());
+            std::fs::write(&paths[2], bytes).unwrap();
+        }
+        std::fs::remove_file(&paths[1]).unwrap();
+        let suffix = ArchiveReader::open(&paths[2]).unwrap();
+        assert_eq!(suffix.entries().count(), 1);
+        suffix.unique_entry("c").unwrap();
+        drop(suffix);
+        std::fs::rename(&paths[2], &paths[1]).unwrap();
+        for result in [
+            ArchiveReader::open(&paths[0]),
+            ArchiveReader::open_salvage(&paths[0]),
+        ] {
+            let error = result.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("ENDARC volume number 2, expected 1"),
+                "{error}"
+            );
+        }
+    }
+}
+
 /// A `-v` set that fits in a single volume is written as the plain archive
 /// WinRAR produces without `-v`: named `{base}.rar` (never `.part1.rar`), with
 /// no `MHD_VOLUME`/`MHD_FIRSTVOLUME`/`MHD_NEWNUMBERING`, the short 7-byte

@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::source::EditSourceSnapshot;
+use super::volumes::VolumeInputs;
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::{ArchiveLock, acquire_archive_lock, commit_files_locked, parent_dir};
 use crate::fs::volume::volume_base_of;
@@ -27,6 +28,7 @@ pub enum EditCommitState {
 pub(crate) struct EditCommit {
     pub(crate) state: EditCommitState,
     inputs: EditSourceSnapshot,
+    pub(crate) pending_volumes: Option<Box<VolumeInputs>>,
     publication: Publication,
 }
 
@@ -52,7 +54,7 @@ impl EditCommit {
     }
 
     pub(crate) fn verify_catalog(
-        &self,
+        &mut self,
         paths: &[PathBuf],
         cancel: Option<&CancelToken>,
     ) -> RarResult<()> {
@@ -89,11 +91,12 @@ impl EditCommit {
         parent: &Path,
         base: &str,
         install: &[(PathBuf, PathBuf)],
-        retire: &[PathBuf],
+        inputs: &VolumeInputs,
     ) -> RarResult<()> {
-        self.install_locked(parent, base, || {
-            commit_files_locked(parent, base, install, retire)
-        })
+        let lock = acquire_archive_lock(parent, base)?;
+        self.verify_sources()?;
+        let retire = inputs.retire_for(install)?;
+        self.publish(lock, || commit_files_locked(parent, base, install, &retire))
     }
 
     fn install_locked<T>(
@@ -104,6 +107,10 @@ impl EditCommit {
     ) -> RarResult<T> {
         let lock = acquire_archive_lock(parent, base)?;
         self.verify_sources()?;
+        self.publish(lock, f)
+    }
+
+    fn publish<T>(&mut self, lock: ArchiveLock, f: impl FnOnce() -> RarResult<T>) -> RarResult<T> {
         self.state = EditCommitState::Uncertain;
         let value = f()?;
         self.state = EditCommitState::Committed;
@@ -161,7 +168,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("scan.rar");
         std::fs::write(&path, b"old").unwrap();
-        let snapshot = EditCommit::before_scan(&path, None).unwrap();
+        let mut snapshot = EditCommit::before_scan(&path, None).unwrap();
         assert!(snapshot.verify_catalog(&[], None).is_err());
         let paths = std::slice::from_ref(&path);
         snapshot.verify_catalog(paths, None).unwrap();

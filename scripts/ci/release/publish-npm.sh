@@ -9,7 +9,7 @@
 # `rar-rs-napi.wasi-browser.js` via `new URL('./…', import.meta.url)`). What it
 # costs is bytes: every install downloads the whole set (~14 MB packed) instead
 # of the one binary it can load (~1.4 MB). What it buys is one name, no
-# `optionalDependencies` to keep in sync, and one registry entry to configure.
+# per-platform npm dependencies to keep in sync, and one registry entry.
 #
 # The *release payload* (`collect-release-assets.sh`) is the only source of
 # bytes: it is the same set the `release` job checksums, so npm serves what the
@@ -121,9 +121,8 @@ cp "$package_dir/LICENSE" "$stage_pkg/LICENSE"
 # are. Three exceptions: the native artifacts are globbed by `files` and copied
 # from `napi.targets` below, the README is the package's own
 # (`crates/rar-napi/README.md`) when present and otherwise the repository root
-# README shared with the crate and the CLI, and `browser.js` is the one-line
-# re-export `napi build` writes only when it compiles a target — the publish job
-# never does.
+# README shared with the crate and the CLI, and `browser.js` is generated below
+# from the staged public entry, not the raw re-export written by `napi build`.
 while IFS= read -r entry; do
   [ -n "$entry" ] || continue
   case "$entry" in
@@ -135,9 +134,7 @@ while IFS= read -r entry; do
       fi
       ;;
     browser.js)
-      # Bundlers reach the WASI build through this file, so it has to point at
-      # the copy inside this package: the per-platform packages are gone.
-      printf "export * from './%s.wasi-browser.js'\n" "$binary" >"$stage_pkg/browser.js"
+      : # generated after the public entry and browser loader have been staged
       ;;
     '*.node' | *.wasm)
       : # native artifacts, handled from napi.targets below
@@ -203,9 +200,34 @@ const files = (pkg.files || []).filter(
 )
 files.push('*.node', `${pkg.napi.binaryName}.wasm32-wasi.wasm`)
 pkg.files = files
-// One package means no per-platform packages to depend on; a leftover list
-// would make npm install registries that are no longer published.
-delete pkg.optionalDependencies
+
+// Keep the JS contract identical across conditions. Only the module syntax
+// and the binding source differ; the browser needs native ESM, not require().
+const dir = require('node:path').dirname(path)
+const loader = `./${pkg.napi.binaryName}.wasi-browser.js`
+const entry = fs.readFileSync(`${dir}/${pkg.main}`, 'utf8')
+const browser = entry
+  .replace("const binding = require('./binding.js')",
+    `import * as binding from '${loader}'\nexport const __napiBindingTarget = binding.__napiBindingTarget`)
+  .replace(/^module\.exports\.(\w+) = (wrapped\.)?\1$/gm, (_, name, wrapped) =>
+    wrapped ? `export const ${name} = wrapped.${name}` : `export { ${name} }`)
+if (!browser.includes(`import * as binding from '${loader}'`) || /^module\.exports/m.test(browser)) {
+  throw new Error('cannot convert the public binding entry to browser ESM')
+}
+fs.writeFileSync(`${dir}/browser.js`, browser)
+
+// Both WASI loaders import the runtime packages. wasm-runtime also imports
+// @emnapi/core as a peer, which must match the build's emnapi version.
+// The runtime requires a newer Node than native addons do. Keep Node 18
+// native installs working with engine-strict, and discard any generated
+// per-platform packages: only the WASI runtime is optional.
+pkg.optionalDependencies = {}
+for (const name of ['@napi-rs/wasm-runtime', '@emnapi/runtime', '@emnapi/core']) {
+  const version = pkg.devDependencies?.[name]
+  if (!version) throw new Error(`missing WASI runtime dependency: ${name}`)
+  pkg.optionalDependencies[name] = version
+  delete pkg.devDependencies[name]
+}
 fs.writeFileSync(path, `${JSON.stringify(pkg, null, 2)}\n`)
 STUB
 

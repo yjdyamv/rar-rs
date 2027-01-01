@@ -861,13 +861,42 @@ fn multivolume_repack_to_one_part_retires_recovery_volumes() {
 }
 
 #[test]
-fn multivolume_parity_generation_failure_allows_retry() {
+fn legacy_volume_aliases_contend_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("set.rar");
+    let mut writer = RarArchive::create_with_options(
+        &first,
+        crate::options::CreateOptions {
+            compression: ArchiveVersion::V29,
+            old_numbering: true,
+            volume_size: Some(32768),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    writer.add_bytes("a", &patterned(50000, 251), 0).unwrap();
+    writer.close().unwrap();
+    let second = first.with_extension("r00");
+    let before = std::fs::read(&first).unwrap();
+    for (held, other) in [(&first, &second), (&second, &first)] {
+        let mut editor = ArchiveEditor::open(other).unwrap();
+        let base = crate::fs::volume::volume_base_of(held);
+        let _guard = crate::fs::atomic::acquire_archive_lock(dir.path(), &base).unwrap();
+        assert!(editor.lock().is_err());
+        assert!(RarArchive::open_append(other).is_err());
+        assert_eq!(std::fs::read(&first).unwrap(), before);
+    }
+    ArchiveEditor::open(&second).unwrap().lock().unwrap();
+    assert!(ArchiveEditor::open(&first).unwrap().is_locked().unwrap());
+}
+
+#[test]
+fn multivolume_unverified_parity_failure_allows_retry() {
     let dir = tempfile::tempdir().unwrap();
     let volumes = build_set(dir.path());
     let before = snapshot(&volumes);
-    // All destinations are writable, but together the data and parity exceed
-    // the 255-volume RAR4 codeword limit when the builder runs.
-    let revs: Vec<_> = (1..=255)
+    // Unparseable rows must not be counted as parity for the new set.
+    let revs: Vec<_> = (1..=2)
         .map(|i| dir.path().join(format!("plain-mv.part{i}.rev")))
         .collect();
     for rev in &revs {
@@ -880,9 +909,6 @@ fn multivolume_parity_generation_failure_allows_retry() {
         .apply_detailed(plan(), crate::EditOptions::new())
         .unwrap_err();
     assert_eq!(failure.state(), crate::EditCommitState::NotStarted);
-    assert!(
-        matches!(failure.error(), crate::RarError::InvalidOption(msg) if msg.contains("data + recovery volumes"))
-    );
     assert_eq!(snapshot(&volumes), before);
     assert_eq!(
         std::fs::read_dir(dir.path()).unwrap().count(),
@@ -891,7 +917,7 @@ fn multivolume_parity_generation_failure_allows_retry() {
     for rev in &revs {
         assert_eq!(std::fs::read(rev).unwrap(), b"old");
     }
-    for rev in &revs[1..] {
+    for rev in &revs {
         std::fs::remove_file(rev).unwrap();
     }
     editor.apply(plan()).unwrap();

@@ -227,10 +227,10 @@ fn extract_archive(
                 info!("Total errors: {}", if truncated { 2 } else { 1 });
                 return Err(error::CliError::silent(error::EXIT_CRC));
             }
-            if error.disk_write_limit().is_some() || error.memory_usage_limit().is_some() {
-                if !args.stdout {
-                    crate::progress::abandon_next_member();
-                }
+            if !args.stdout
+                && (error.disk_write_limit().is_some() || error.memory_usage_limit().is_some())
+            {
+                crate::progress::abandon_next_member();
                 crate::progress::program_aborted();
             }
             return Err(error);
@@ -240,7 +240,7 @@ fn extract_archive(
         if misc.ntfs_compressed {
             crate::attrs::compress_extracted(report.written());
         }
-        write_extract_logs(misc, &rar, args, &request.names)?;
+        write_extract_logs(misc, &rar, args, &request.names, report.written())?;
         if !args.stdout {
             // `All OK` is a claim about the whole run: a partially failed
             // extraction must not print it (WinRAR only says it when every
@@ -295,6 +295,7 @@ fn write_extract_logs(
     rar: &rar_rs::ArchiveReader,
     args: &ExtractArgs,
     names: &[String],
+    written: &[std::path::PathBuf],
 ) -> CliResult<()> {
     let logs = crate::log::specs_from(misc)?;
     if logs.is_empty() {
@@ -307,8 +308,19 @@ fn write_extract_logs(
     } else {
         names.to_vec()
     };
-    crate::log::write_logs(&logs, &[std::path::PathBuf::from(&args.archive)], &names)?;
-    Ok(())
+    // A log must not replace the only extracted copy before `-da` runs.
+    let mut protected = crate::log::archive_paths(rar);
+    for path in written {
+        if path.symlink_metadata()?.is_file() {
+            protected.push(path.clone());
+        }
+    }
+    crate::log::write_protected_logs(
+        &logs,
+        &[std::path::PathBuf::from(&args.archive)],
+        &names,
+        &protected,
+    )
 }
 
 /// Expand `@listfiles` and resolve the extraction target through the shared

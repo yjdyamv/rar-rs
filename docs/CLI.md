@@ -406,8 +406,15 @@ opts into the CLI behavior.
 **Misc**
 
 - `-da` / `-df` / `-kb` / `-si<name>` — delete the archive after a successful
-  extraction (volumes and `.rev` included) / delete sources / keep broken /
-  stdin member. A delete failure exits 14 (WinRAR 7.30)
+  extraction (confirmed volumes and `.rev` files only) / delete archived
+  sources / keep broken / stdin member. A delete failure exits 14 (WinRAR
+  7.30). Mixed RAR 1.3/1.4 numbering such as `set.part1.rar` plus
+  `set.part1.r00` is readable but not eligible for `-da`.
+- `u` and `f` pair transformed source names with existing members in occurrence
+  order, even when a timestamp or `-o-` skips a pair. `u` adds unmatched
+  sources; `f` leaves them on disk. `m` and `mf` use the same transformed
+  names for conflict checks and storage. With `-ep`, `m` still tries to remove
+  the directories it walked; `mf` leaves them alone.
 - `-si` on `x` / `e` / `t` reads the whole archive from stdin (spooled to a
   temporary file; the `ARCHIVE` argument is only a label). Deviation: a
   concatenated multi-volume set on stdin verifies clean here (the parts are read
@@ -436,8 +443,9 @@ opts into the CLI behavior.
 - `-limm<size>` — abort extraction/test/print once a compressed member's
   decoding dictionary would exceed `<size>` (WinRAR 7.30: same no-space syntax
   and units as `-limd`, and bare/`0` clears the limit). Stored members and
-  directories allocate no dictionary and are not checked, and a dictionary
-  equal to the limit is allowed. stderr prints `Memory usage limit exceeded.
+  directories allocate no dictionary and are not checked. RAR5/7 checks the
+  allocated window, rounded up to a power of two. A window equal to the limit
+  is allowed. stderr prints `Memory usage limit exceeded.
   Allowed <size> bytes, current <dict> bytes.` (no trailing newline), stdout
   prints `Program aborted`, and the run exits 15. It applies to `x`/`e`/`p`/
   `t`/`-so` in both `rar` and `unrar`; listing commands accept and ignore it
@@ -495,7 +503,9 @@ opts into the CLI behavior.
   members extract/test normally.
 - `-log[AFPU]*[=name]` — rar only (UnRAR rejects it, like the official binary):
   writes archive names (`A`), processed member names (`F`), appending with `P`
-  and UTF-16LE output with `U` to a log file (default `rarinfo.log`)
+  and UTF-16LE output with `U` to a log file (default `rarinfo.log`). The log
+  must not alias an archive volume or a file just extracted. A log conflict
+  can be reported after publication; check the archive before retrying.
 
 - `-e[+]<attr>` — DOS attribute mask over what is added and what `x`/`e`/`t`
   select. `<attr>` is a decimal, octal (`0…`) or hex (`0x…`) number, or the

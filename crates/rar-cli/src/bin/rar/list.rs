@@ -437,8 +437,12 @@ fn write_list_logs(
         .filter(|entry| archive_ops::matches_filter(entry.name(), names))
         .map(|entry| entry.name().to_string())
         .collect();
-    crate::log::write_logs(&logs, &[std::path::PathBuf::from(archive)], &listed)?;
-    Ok(())
+    crate::log::write_protected_logs(
+        &logs,
+        &[std::path::PathBuf::from(archive)],
+        &listed,
+        &crate::log::archive_paths(rar),
+    )
 }
 
 pub(crate) fn cmd_info(args: &ArchiveArgs, ctx: &mut CliContext) -> CliResult<()> {

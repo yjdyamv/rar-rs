@@ -858,6 +858,10 @@ fn rebuild_catalog_capped(
                     return Err(error);
                 }
             };
+            if vol_idx == 0 && !builder.volume_set {
+                crate::format::dispatch::read::open::keep_standalone_path(cx)?;
+                break;
+            }
         }
         // Keep the first volume open as the default stream.
         let primary = cx.volume_paths()[0].clone();

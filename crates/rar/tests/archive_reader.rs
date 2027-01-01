@@ -561,6 +561,44 @@ fn copy_restores_open_time_cancel_when_the_writer_panics() {
     ));
 }
 
+#[cfg(feature = "parallel")]
+#[test]
+fn verify_parallel_reports_encrypted_payload_failures_by_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("encrypted-payloads.rar");
+    let mut writer = ArchiveWriter::create_with(
+        &path,
+        WriterOptions::new().password("pw").encrypt_headers(false),
+    )
+    .unwrap();
+    let bytes = vec![0x55; 2 * 1024 * 1024];
+    for name in ["a", "b", "c", "d"] {
+        writer.add_bytes(name, &bytes).unwrap();
+    }
+    writer.finish().unwrap();
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    let ids: Vec<_> = reader.entries().map(|entry| entry.id()).collect();
+    for threads in [1usize, 2] {
+        let options = ReadOptions::new().thread_count(rar_rs::ThreadCount::from(threads));
+        let report = reader.verify_with(options.clone()).unwrap();
+        assert_eq!((report.checked(), report.failed()), (4, 4));
+        for (failure, &id) in report.failures().iter().zip(&ids) {
+            assert_eq!(failure.entry_id(), id);
+            assert_eq!(failure.error().code(), ErrorCode::Encrypted);
+        }
+        let selected = [ids[2], ids[1], ids[2], ids[0]];
+        let report = reader.verify_ids_with(&selected, options).unwrap();
+        assert_eq!(
+            report
+                .failures()
+                .iter()
+                .map(|failure| failure.entry_id())
+                .collect::<Vec<_>>(),
+            selected
+        );
+    }
+}
+
 #[test]
 fn verify_scopes_cancel_and_progress_to_one_run() {
     let dir = tempfile::tempdir().unwrap();

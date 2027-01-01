@@ -177,17 +177,17 @@ where
     }
 }
 
-/// The decoding dictionary a member declares, in bytes.
+/// The decoding window allocated for a member, in bytes.
 ///
 /// RAR5 uses `128 KiB << comp_dict_size`; RAR7 carries the byte count
-/// directly. Legacy RAR 1.5–4.x store `log2(window/64 KiB)` in the same bits
+/// directly, rounded up by the codec. Legacy RAR 1.5–4.x store
+/// `log2(window/64 KiB)` in the same bits
 /// (RAR 1.3/1.4 leave it at zero, the fixed 64 KiB window).
-fn member_dictionary_bytes(hdr: &crate::model::FileHeader) -> u64 {
+fn member_dictionary_bytes(hdr: &crate::model::FileHeader) -> RarResult<u64> {
     if hdr.format_version >= 5 {
-        hdr.dict_size_bytes
-            .unwrap_or_else(|| (128u64 * 1024) << hdr.comp_dict_size)
+        crate::codec::lzss_huff::checked_window_bytes(hdr.comp_dict_size, hdr.dict_size_bytes)
     } else {
-        (64u64 * 1024) << hdr.comp_dict_size.min(6)
+        Ok((64u64 * 1024) << hdr.comp_dict_size.min(6))
     }
 }
 
@@ -213,7 +213,7 @@ fn check_member_limits(hdr: &crate::model::FileHeader, spec: &DecodeSpec) -> Rar
         && !hdr.is_directory
         && hdr.comp_method != 0
     {
-        let current = member_dictionary_bytes(hdr);
+        let current = member_dictionary_bytes(hdr)?;
         if current > limit {
             return Err(RarError::memory_usage_limit_exceeded(limit, current));
         }
@@ -691,7 +691,7 @@ pub(crate) type VerifyBatch = Vec<(usize, RarResult<()>)>;
 #[cfg(feature = "parallel")]
 enum ParallelPayload {
     /// RAR5: pre-read and decrypted through the single engine cursor.
-    Modern(DecryptedPayload),
+    Modern(RarResult<DecryptedPayload>),
     /// Legacy: the worker opens volume 0 itself and the reader pulls the
     /// split chunks (and later volumes) it needs.
     Legacy,
@@ -789,6 +789,7 @@ fn read_parallel_inputs(
     cx: &mut dyn ReadEngine,
     order: &[usize],
     spec: &DecodeSpec,
+    policy: ExtractErrorPolicy,
 ) -> RarResult<ParallelInputs> {
     let legacy_ctx = legacy_parallel_context(cx, spec);
     let mut payloads = Vec::with_capacity(order.len());
@@ -797,9 +798,18 @@ fn read_parallel_inputs(
         let payload = if legacy_ctx.is_some() {
             ParallelPayload::Legacy
         } else {
-            ParallelPayload::Modern(crate::format::rar5::read::decode::read_packed_data(
-                cx, idx, spec,
-            )?)
+            // Verification reports read/decryption failures in the same slots
+            // as decode failures. Extraction must still abort before writing.
+            let result = crate::format::rar5::read::decode::read_packed_data(cx, idx, spec);
+            match result {
+                Err(error)
+                    if policy == ExtractErrorPolicy::Abort
+                        || matches!(error, RarError::Cancelled) =>
+                {
+                    return Err(error);
+                }
+                result => ParallelPayload::Modern(result),
+            }
         };
         payloads.push((idx, payload));
     }
@@ -829,7 +839,7 @@ fn read_parallel_inputs(
 #[cfg(feature = "parallel")]
 fn decode_parallel_member(
     hdr: &FileHeader,
-    payload: &ParallelPayload,
+    payload: ParallelPayload,
     chunks: &[crate::model::DataChunk],
     legacy_ctx: Option<&LegacyParallelContext>,
     spec: &DecodeSpec,
@@ -839,8 +849,9 @@ fn decode_parallel_member(
     match payload {
         ParallelPayload::Modern(payload) => {
             let _ = capped_dict_bytes(hdr, spec.limits.max_dict_size)?;
+            let payload = payload?;
             if hdr.packed_size != 0 || hdr.unpacked_size != 0 {
-                crate::format::rar5::read::payload::decode_member(hdr, payload, None, data)?;
+                crate::format::rar5::read::payload::decode_member(hdr, &payload, None, data)?;
             }
             let crc = crc32fast::hash(data);
             let blake = hdr
@@ -1001,7 +1012,7 @@ pub(crate) fn extract_all_parallel(
             payloads,
             headers,
             legacy_chunks,
-        } = read_parallel_inputs(cx, &order, spec)?;
+        } = read_parallel_inputs(cx, &order, spec, ExtractErrorPolicy::Abort)?;
         /// One member decoded in phase 2: `error` carries the failure that
         /// interrupted the decode, with `data` holding the bytes produced so
         /// far so the replay can honor `-kb`.
@@ -1121,7 +1132,7 @@ pub(crate) fn extract_all_parallel(
                             .unwrap_or(&[]);
                         let error = decode_parallel_member(
                             hdr,
-                            &payload,
+                            payload,
                             chunks,
                             legacy_ctx.as_ref(),
                             spec,
@@ -1209,7 +1220,7 @@ pub(crate) fn verify_members_parallel(
             payloads,
             headers,
             legacy_chunks,
-        } = read_parallel_inputs(cx, indices, spec)?;
+        } = read_parallel_inputs(cx, indices, spec, ExtractErrorPolicy::Collect)?;
         // Phase 2: decode + integrity-check in parallel. Every worker owns its
         // header/payload and drops the decoded bytes as soon as the hashes are
         // computed.
@@ -1226,7 +1237,7 @@ pub(crate) fn verify_members_parallel(
                     let mut data = Vec::new();
                     let outcome = decode_parallel_member(
                         hdr,
-                        &payload,
+                        payload,
                         chunks,
                         legacy_ctx.as_ref(),
                         spec,
@@ -1243,4 +1254,30 @@ pub(crate) fn verify_members_parallel(
     // No parallel path exists in this build; the caller checks inline.
     let out = Ok(None);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::FileHeader;
+
+    #[test]
+    fn memory_limit_precedes_host_window_conversion() {
+        // Both windows exceed usize on i686, but only the RAR5 declaration does.
+        let limit = 3u64 << 30;
+        let window = 4u64 << 30;
+        let mut spec = DecodeSpec::default();
+        spec.limits.max_memory_bytes = Some(limit);
+        for (log, bytes) in [(15, None), (14, Some(limit))] {
+            let hdr = FileHeader {
+                format_version: 5,
+                comp_method: 3,
+                comp_dict_size: log,
+                dict_size_bytes: bytes,
+                ..Default::default()
+            };
+            let error = check_member_limits(&hdr, &spec).unwrap_err();
+            assert_eq!(error.memory_usage_limit(), Some((limit, window)));
+        }
+    }
 }

@@ -52,7 +52,7 @@ fn official_tool(var: &str) -> Option<std::path::PathBuf> {
 }
 
 /// RAR 7.x reads RAR4 but cannot produce or edit it. Only these operations
-/// use the legacy writer; validation still goes through SA_OFFICIAL_UNRAR.
+/// use the legacy writer; validation goes through the current rar/unrar.
 fn rar4_writer() -> Option<std::path::PathBuf> {
     if std::env::var_os("SA_OFFICIAL_RAR4").is_some() {
         official_tool("SA_OFFICIAL_RAR4")
@@ -1824,9 +1824,7 @@ fn official_unrar_validates_rar4_add_bytes() {
     assert_eq!(reader.read_entry(plain).unwrap(), ascii_payload);
 }
 
-/// Comment cross-validation: WinRAR 6.23 reads a comment our editor set on
-/// a RAR4 archive (`rar cw` reproduces the text), and we read the comment from
-/// a 6.23-created archive.
+/// RAR 7.30 reads our RAR4 comment (`rar cw`), and we read one set by 6.23.
 ///
 /// RAR4 comments are codepage text — only RAR5 comments are UTF-8 — so the
 /// official tool round-trips a non-ASCII comment byte-for-byte only where its
@@ -1836,7 +1834,10 @@ fn official_unrar_validates_rar4_add_bytes() {
 /// which every codepage agrees on.
 #[test]
 fn official_tools_validate_rar4_comments() {
-    let Some(rar_bin) = rar4_writer() else {
+    let Some(reader) = official_tool("SA_OFFICIAL_RAR") else {
+        return skip_official();
+    };
+    let Some(writer) = rar4_writer() else {
         return skip_official();
     };
     let dir = make_temp_dir();
@@ -1868,16 +1869,16 @@ fn official_tools_validate_rar4_comments() {
             .apply(rar_rs::EditPlan::new().set_comment(comment.to_vec()))
             .unwrap();
     }
-    // 6.23's `cw` must reproduce the exact comment we stored.
+    // 7.30's `cw` must reproduce the exact comment we stored.
     let out = dir.path().join("extracted.txt");
-    let status = std::process::Command::new(&rar_bin)
+    let status = std::process::Command::new(&reader)
         .args(["cw", "-idq"])
         .arg(&path)
         .arg(&out)
         .status()
         .unwrap();
-    assert!(status.success(), "6.23 cw failed on our commented archive");
-    assert_eq!(std::fs::read(&out).unwrap(), comment, "6.23 cw mismatch");
+    assert!(status.success(), "7.30 cw failed on our commented archive");
+    assert_eq!(std::fs::read(&out).unwrap(), comment, "7.30 cw mismatch");
 
     // 6.23 sets a comment; we read it back.
     let theirs = dir.path().join("official-comment.rar");
@@ -1902,7 +1903,7 @@ fn official_tools_validate_rar4_comments() {
             .unwrap();
         archive.finish().unwrap();
     }
-    let status = std::process::Command::new(&rar_bin)
+    let status = std::process::Command::new(&writer)
         .arg("c")
         .arg("-idq")
         .arg(format!("-z{}", comment_file.display()))

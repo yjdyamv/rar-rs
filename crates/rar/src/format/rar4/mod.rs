@@ -154,6 +154,7 @@ pub(crate) struct Rar4VolumeScan {
     /// is a volume set, whether or not every part is on disk.
     pub volume_set: bool,
     pub confirmed_volumes: usize,
+    first_volume_index: u64,
     expects_next: Option<bool>,
     /// Set when a salvage scan had to resync past a corrupt block.
     pub damaged: bool,
@@ -221,6 +222,7 @@ impl Rar4VolumeScan {
     pub(crate) fn scan_volume(
         &mut self,
         stream: &mut (impl Read + Seek),
+        primary: &std::path::Path,
         volume_index: usize,
         password: Option<&str>,
         out: &mut Vec<EntryMetadata>,
@@ -317,6 +319,10 @@ impl Rar4VolumeScan {
                         self.new_numbering = true;
                     }
                     if block.head_type == MAIN_HEAD && block.flags & MHD_VOLUME != 0 {
+                        if volume_index == 0 {
+                            self.first_volume_index =
+                                crate::engine::first_volume_index(primary, self.new_numbering);
+                        }
                         self.volume_set = true;
                         if expected
                             && !block.damaged
@@ -367,6 +373,27 @@ impl Rar4VolumeScan {
                 ENDARC_HEAD => {
                     self.saw_endarc = true;
                     const EARC_NEXT_VOLUME: u16 = 0x0001;
+                    const EARC_DATACRC: u16 = 0x0002;
+                    const EARC_VOLNUMBER: u16 = 0x0008;
+                    // Even complete, independent members must not let a wrong
+                    // volume through. A matching number alone proves nothing.
+                    if self.volume_set && block.flags & EARC_VOLNUMBER != 0 {
+                        let offset = if block.flags & EARC_DATACRC != 0 {
+                            11
+                        } else {
+                            7
+                        };
+                        let bytes = block.header.get(offset..offset + 2).ok_or_else(|| {
+                            RarError::format("RAR4: missing ENDARC volume number")
+                        })?;
+                        let number = u16::from_le_bytes([bytes[0], bytes[1]]);
+                        let expected = self.first_volume_index.saturating_add(volume_index as u64);
+                        if u64::from(number) != expected {
+                            return Err(RarError::format(format!(
+                                "RAR4: ENDARC volume number {number}, expected {expected}"
+                            )));
+                        }
+                    }
                     self.expects_next = Some(!block.damaged && block.flags & EARC_NEXT_VOLUME != 0);
                     if block.damaged {
                         // No message for this one — official only sets exit 3.

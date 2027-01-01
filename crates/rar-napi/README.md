@@ -16,7 +16,10 @@ bundlers.
 npm install @yjdyamv/rar-rs
 ```
 
-- Node.js **>= 18**.
+- Native addons support Node.js **>= 18**. For WASI or browser bundles, keep
+  optional dependencies enabled (`npm install --include=optional`) and use
+  a Node.js version supported by `@napi-rs/wasm-runtime` (CI uses Node 24).
+  `--omit=optional` installs the native bindings without the WASI runtime.
 - One package ships every platform binary (~14 MB) plus the WASI build. The
   generated loader picks the matching `.node`; bundlers reach the `.wasm`
   through `browser.js`.

@@ -173,12 +173,16 @@ fi
 
 if want 14; then
   step "14/20 official rar/unrar interop (7.30 + 6.23 for RAR4 writes/edits)"
-  for tool in "$SA_OFFICIAL_RAR" "$SA_OFFICIAL_UNRAR" "$SA_OFFICIAL_SFX" "$SA_OFFICIAL_RAR4"; do
-    if [ ! -x "$tool" ]; then
+  for tool in "$SA_OFFICIAL_RAR" "$SA_OFFICIAL_UNRAR" "$SA_OFFICIAL_RAR4"; do
+    if [ ! -f "$tool" ] || [ ! -x "$tool" ]; then
       echo "!!! missing $tool -- run python3 scripts/dev/fetch_winrar.py 6-23 7-30" >&2
       exit 1
     fi
   done
+  if [ ! -f "$SA_OFFICIAL_SFX" ] || [ ! -r "$SA_OFFICIAL_SFX" ]; then
+    echo "!!! missing or unreadable $SA_OFFICIAL_SFX -- run python3 scripts/dev/fetch_winrar.py 7-30" >&2
+    exit 1
+  fi
   SA_REQUIRE_OFFICIAL=1 run cargo test -p rar-rs --locked \
     --test official_interop --test edit --test rar4_edge_cases \
     -- --nocapture

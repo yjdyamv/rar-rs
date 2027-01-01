@@ -12,8 +12,8 @@ use crate::error::RarResult;
 use super::ArchiveLock;
 use super::journal::{
     COMMIT_JOURNAL_VERSION, COMMIT_JOURNAL_VERSION_V1, COMMIT_JOURNAL_VERSION_V2,
-    backup_sibling_path, commit_done_path, journal_path, journal_writing_path, plain_journal_name,
-    restore_file, unescape_journal_name, write_commit_journal,
+    backup_sibling_path, commit_done_path, journal_path, journal_writing_path, legacy_journal_path,
+    plain_journal_name, restore_file, unescape_journal_name, write_commit_journal,
 };
 use super::lock::{acquire, lock_path, with_commit_lock};
 use super::primitives::{replace_file, sync_file, sync_parent_dir};
@@ -24,7 +24,7 @@ use super::primitives::{replace_file, sync_file, sync_parent_dir};
 /// no caller can forget it; [`Self::track`] adopts files a lower-level
 /// builder staged; [`Self::park`] records an existing file that moves to a
 /// caller-chosen name as part of the same commit; [`Self::commit`] runs the
-/// whole set through [`commit_files`]. A dropped, uncommitted set removes its
+/// whole set through [`commit_files_impl`]. A dropped, uncommitted set removes its
 /// staged files.
 pub(crate) struct StagedSet {
     parent: PathBuf,
@@ -116,6 +116,7 @@ fn if_present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 /// even a single-file rename race the eventual rollback of that set.
 pub(crate) fn acquire_archive_lock(parent: &Path, base: &str) -> RarResult<ArchiveLock> {
     let guard = acquire(lock_path(parent, base))?;
+    require_no_legacy_journal(parent, base)?;
     require_vacant(&journal_path(parent, base))?;
     Ok(guard)
 }
@@ -135,6 +136,15 @@ fn require_vacant(path: &Path) -> io::Result<()> {
             io::ErrorKind::AlreadyExists,
             path.display().to_string(),
         ));
+    }
+    Ok(())
+}
+
+// Never replay or supersede an ambiguous plan. In particular, don't sweep
+// its old marker even when this base has no corresponding legacy journal.
+fn require_no_legacy_journal(parent: &Path, base: &str) -> io::Result<()> {
+    if let Some(path) = legacy_journal_path(parent, base) {
+        require_vacant(&path)?;
     }
     Ok(())
 }
@@ -213,7 +223,10 @@ pub(crate) fn recover_interrupted_commit(parent: &Path, base: &str) -> RarResult
         journal_writing_path(parent, base),
         commit_done_path(parent, base),
         lock_path(parent, base),
-    ] {
+    ]
+    .into_iter()
+    .chain(legacy_journal_path(parent, base))
+    {
         if if_present(path.symlink_metadata())?.is_some() {
             return with_commit_lock(parent, base, || recover_locked(parent, base));
         }
@@ -222,6 +235,7 @@ pub(crate) fn recover_interrupted_commit(parent: &Path, base: &str) -> RarResult
 }
 
 fn recover_locked(parent: &Path, base: &str) -> RarResult<()> {
+    require_no_legacy_journal(parent, base)?;
     let journal = journal_path(parent, base);
     // A crash between writing and renaming the journal leaves only this.
     let _ = fs::remove_file(journal_writing_path(parent, base));
@@ -328,22 +342,7 @@ fn recover_locked(parent: &Path, base: &str) -> RarResult<()> {
 /// Staged bytes are flushed before each install and the parent directory
 /// entry is flushed after the swap (Unix), so a power loss cannot persist a
 /// rename without its contents.
-pub(crate) fn commit_files(
-    parent: &Path,
-    base: &str,
-    install: &[(PathBuf, PathBuf)],
-    retire: &[PathBuf],
-) -> RarResult<()> {
-    if install.is_empty() && retire.is_empty() {
-        return Ok(());
-    }
-    with_commit_lock(parent, base, || {
-        commit_files_locked(parent, base, install, retire)
-    })
-}
-
-/// Like [`commit_files`], but the caller already holds [`with_commit_lock`]
-/// for this parent and base across validation and publication.
+/// The caller holds the archive lock across validation and publication.
 pub(crate) fn commit_files_locked(
     parent: &Path,
     base: &str,
@@ -353,7 +352,7 @@ pub(crate) fn commit_files_locked(
     commit_files_impl(parent, base, install, retire, &[])
 }
 
-/// [`commit_files`] with explicit parks: `(parked, final)` pairs move an
+/// [`commit_files_locked`] with explicit parks: `(parked, final)` pairs move an
 /// existing final to a caller-chosen name as part of the same journaled
 /// commit. A park is restored on rollback and kept on success (unlike the
 /// hidden backups, which are deleted on success); a final that is both parked
@@ -376,6 +375,7 @@ fn commit_files_impl(
     } else {
         parent
     };
+    require_no_legacy_journal(parent, base)?;
     // Plan the backups up front so the journal can name them before any file
     // moves. A final with an explicit park already has a caller-owned
     // parking spot, so it is not backed up again.

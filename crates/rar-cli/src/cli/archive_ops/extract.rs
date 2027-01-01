@@ -358,7 +358,7 @@ fn print_missing_volume_prefix(
             remaining,
             cancel,
         );
-        disk_written = charge_stdout_disk_limit(limits.disk_write_limit, disk_written, size)?;
+        disk_written = charge_stdout_disk_limit(rar, id, limits, &options, disk_written, size)?;
         match rar.copy_entry_to_with(id, &mut out, options) {
             Ok(written) => total = total.saturating_add(written),
             Err(error) => {
@@ -367,10 +367,9 @@ fn print_missing_volume_prefix(
                 // to re-wrap. What the present volumes produced still belongs on
                 // stdout, and the buffered writer would drop it on the way out.
                 let _ = out.flush();
-                let error = CliError::from(error).context(format!("read {name}"));
                 // A size-limit hit is a real refusal, not the missing volume.
-                if error.exit_code() == crate::cli::error::EXIT_MEMORY {
-                    return Err(error);
+                if error.code() == rar_rs::ErrorCode::LimitExceeded {
+                    return Err(CliError::from(error).context(format!("read {name}")));
                 }
                 break;
             }
@@ -951,11 +950,30 @@ impl Drop for StdinArchive {
     }
 }
 
-fn charge_stdout_disk_limit(limit: Option<u64>, written: u64, size: u64) -> CliResult<u64> {
+fn charge_stdout_disk_limit(
+    rar: &mut ArchiveReader,
+    id: EntryId,
+    limits: ExtractLimits,
+    options: &ReadOptions,
+    written: u64,
+    size: u64,
+) -> CliResult<u64> {
     let current = written.saturating_add(size);
-    if let Some(limit) = limit
+    if let Some(limit) = limits.disk_write_limit
         && current > limit
     {
+        // WinRAR reports a memory refusal first. Let the normal reader check
+        // its window before rejecting the declared size, without emitting any
+        // bytes. ReadOptions requires a positive cap even at zero remaining.
+        if limits.memory_limit.is_some() {
+            let cap = limit.saturating_sub(written).max(1);
+            let probe = options.clone().max_unpacked_bytes(Some(cap));
+            if let Err(error) = rar.copy_entry_to_with(id, &mut std::io::sink(), probe)
+                && error.memory_usage_limit().is_some()
+            {
+                return Err(CliError::from(error));
+            }
+        }
         return Err(CliError::from(rar_rs::RarError::disk_write_limit_exceeded(
             limit, current,
         )));
@@ -1159,7 +1177,7 @@ fn extract_to_stdout(
             remaining,
             cancel,
         );
-        disk_written = charge_stdout_disk_limit(limits.disk_write_limit, disk_written, size)?;
+        disk_written = charge_stdout_disk_limit(rar, id, limits, &options, disk_written, size)?;
         let written = match rar.copy_entry_to_with(id, &mut out, options) {
             Ok(written) => written,
             Err(error) => {
@@ -1237,7 +1255,7 @@ pub fn print_members(
             remaining,
             cancel,
         );
-        disk_written = charge_stdout_disk_limit(limits.disk_write_limit, disk_written, size)?;
+        disk_written = charge_stdout_disk_limit(rar, id, limits, &options, disk_written, size)?;
         match rar.copy_entry_to_with(id, &mut out, options) {
             Ok(written) => total = total.saturating_add(written),
             Err(error) => {

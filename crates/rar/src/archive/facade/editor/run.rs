@@ -82,7 +82,9 @@ impl ArchiveEditor {
                     editor.archive.reset_catalog_token()?;
                 }
                 if editor.archive.entries.is_empty() && summary.deleted != 0 {
-                    editor.archive.edit_commit.refresh(&[])?;
+                    // No source remains to identify a later occupant of this path.
+                    editor.requires_reopen = true;
+                    editor.archive.stream = None;
                 } else {
                     editor
                         .archive

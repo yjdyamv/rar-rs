@@ -200,6 +200,11 @@ struct RepairOutput {
     mode: RepairMode,
 }
 
+struct RepairDestination {
+    name: String,
+    overwrite: bool,
+}
+
 enum RepairMode {
     Skip,
     Rename,
@@ -226,7 +231,7 @@ impl RepairOutput {
         Ok(Self { staged, mode })
     }
 
-    fn destination(&self, name: String) -> CliResult<Option<String>> {
+    fn destination(&self, name: String) -> CliResult<Option<RepairDestination>> {
         // A dangling symlink is an occupied name too.
         let available = |path: &str| match std::fs::symlink_metadata(path) {
             Ok(_) => Ok(false),
@@ -234,17 +239,28 @@ impl RepairOutput {
             Err(e) => Err(e),
         };
         if available(&name)? {
-            return Ok(Some(name));
+            return Ok(Some(RepairDestination {
+                name,
+                overwrite: matches!(self.mode, RepairMode::Overwrite),
+            }));
         }
         match self.mode {
             RepairMode::Skip => return Ok(None),
-            RepairMode::Overwrite => return Ok(Some(name)),
+            RepairMode::Overwrite => {
+                return Ok(Some(RepairDestination {
+                    name,
+                    overwrite: true,
+                }));
+            }
             RepairMode::Rename => {
                 let (stem, extension) = name.split_at(name.rfind('.').unwrap_or(name.len()));
                 for index in 1.. {
                     let candidate = format!("{stem}({index}){extension}");
                     if available(&candidate)? {
-                        return Ok(Some(candidate));
+                        return Ok(Some(RepairDestination {
+                            name: candidate,
+                            overwrite: false,
+                        }));
                     }
                 }
             }
@@ -265,7 +281,12 @@ impl RepairOutput {
                 ));
             }
             match answer.trim().to_ascii_lowercase().as_str() {
-                "y" | "yes" | "a" | "all" => return Ok(Some(name)),
+                "y" | "yes" | "a" | "all" => {
+                    return Ok(Some(RepairDestination {
+                        name,
+                        overwrite: true,
+                    }));
+                }
                 "n" | "no" | "e" | "never" => return Ok(None),
                 "q" | "quit" => {
                     crate::progress::program_aborted();
@@ -276,16 +297,16 @@ impl RepairOutput {
         }
     }
 
-    fn install(&self, destination: &str) -> CliResult<()> {
+    fn install(&self, destination: &RepairDestination) -> CliResult<()> {
         // Never replace a name that appeared while reconstruction was running.
-        if matches!(self.mode, RepairMode::Skip | RepairMode::Rename) {
-            std::fs::hard_link(&self.staged, destination)
+        if destination.overwrite {
+            std::fs::rename(&self.staged, &destination.name)
         } else {
-            std::fs::rename(&self.staged, destination)
+            std::fs::hard_link(&self.staged, &destination.name)
         }
         .map_err(|e| {
             CliError::with_code(
-                format!("Cannot create {destination}: {e}"),
+                format!("Cannot create {}: {e}", destination.name),
                 error::EXIT_CREATE,
             )
         })
@@ -381,7 +402,7 @@ pub(crate) fn cmd_repair(args: &RepairArgs, yes: bool, ctx: &CliContext) -> CliR
                 );
             }
             output.install(&fixed_path)?;
-            info!("Repaired {archive_path} -> {fixed_path}");
+            info!("Repaired {archive_path} -> {}", fixed_path.name);
             Ok(())
         }
         // The members are intact but the record that protects them is not: the
@@ -469,7 +490,7 @@ fn reconstruct(
         return Ok(());
     };
     info!("Reconstructing {}", archive.display());
-    info!("Building {rebuilt}");
+    info!("Building {}", rebuilt.name);
     let mut options = rar_rs::RecoveryOptions::new();
     if let Some(password) = password {
         options = options.password(password);
@@ -545,4 +566,26 @@ pub(crate) fn cmd_rebuild_volumes(args: &ArchiveArgs, ctx: &CliContext) -> CliRe
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn repair_ask_does_not_overwrite_a_late_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let staged = dir.path().join("staged");
+    let target = dir.path().join("rebuilt.a.rar");
+    std::fs::write(&staged, b"recovered").unwrap();
+    let output = RepairOutput {
+        staged,
+        mode: RepairMode::Ask,
+    };
+    let decision = output
+        .destination(target.to_str().unwrap().to_string())
+        .unwrap()
+        .unwrap();
+    std::fs::write(&target, b"concurrent").unwrap();
+    let error = output.install(&decision).unwrap_err();
+    assert_eq!(error.exit_code(), error::EXIT_CREATE);
+    assert_eq!(std::fs::read(target).unwrap(), b"concurrent");
+    assert_eq!(std::fs::read(&output.staged).unwrap(), b"recovered");
 }

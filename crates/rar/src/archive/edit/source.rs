@@ -79,7 +79,8 @@ impl EditSourceSnapshot {
         Ok(Self { sources, siblings })
     }
 
-    // Non-contiguous parts not visited by the catalog scan can still be retired.
+    // Detect concurrent changes to the layout. A sibling is never evidence
+    // of ownership: only confirmed inputs may be retired (see VolumeInputs).
     fn data_siblings(sources: &[(PathBuf, SourceStamp)]) -> Vec<PathBuf> {
         if sources.len() < 2 {
             return Vec::new();
@@ -98,11 +99,22 @@ impl EditSourceSnapshot {
         Ok(())
     }
 
+    // Directory discovery can overestimate the set (e.g. an independent .rar
+    // with an unrelated .r00). Only the scan may narrow the candidate list.
     pub(super) fn verify_catalog(
-        &self,
+        &mut self,
         paths: &[PathBuf],
         cancel: Option<&CancelToken>,
     ) -> RarResult<()> {
+        if let [single] = paths
+            && self.sources.len() > 1
+            && let Some(index) = self.sources.iter().position(|(path, _)| path == single)
+        {
+            let source = self.sources.swap_remove(index);
+            self.sources.clear();
+            self.sources.push(source);
+            self.siblings.clear();
+        }
         if !self.sources.iter().map(|(path, _)| path).eq(paths) {
             return Err(RarError::invalid_state(
                 "archive paths changed while scanning; reopen it",

@@ -54,9 +54,19 @@ fn open_read_rar4_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()> 
 
     {
         let p = cx.parts();
-        scan.scan_volume(stream_mut(p.stream)?, 0, p.password, &mut out, salvage)?;
+        scan.scan_volume(
+            stream_mut(p.stream)?,
+            &p.volume_paths[0],
+            0,
+            p.password,
+            &mut out,
+            salvage,
+        )?;
     }
     check_entry_cap(out.len(), MAX_CATALOG_ENTRIES)?;
+    if !scan.volume_set {
+        crate::format::dispatch::read::open::keep_standalone_path(cx)?;
+    }
     let volume_paths = cx.volume_paths().to_vec();
     for (vol_idx, vol_path) in volume_paths.iter().enumerate().skip(1) {
         cx.check_cancel()?;
@@ -71,7 +81,14 @@ fn open_read_rar4_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()> 
         }
         {
             let p = cx.parts();
-            scan.scan_volume(&mut stream, vol_idx, p.password, &mut out, salvage)?;
+            scan.scan_volume(
+                &mut stream,
+                &p.volume_paths[0],
+                vol_idx,
+                p.password,
+                &mut out,
+                salvage,
+            )?;
         }
         check_entry_cap(out.len(), MAX_CATALOG_ENTRIES)?;
     }

@@ -38,7 +38,6 @@ use crate::format::rar4::{
     MHD_PASSWORD, MHD_RECOVERY, MHD_SOLID, MHD_VOLUME, NEWSUB_HEAD, read_block,
 };
 use crate::fs::atomic::{StagedFile, read_write_create};
-use crate::fs::volume::{stale_volume_paths, volume_base_of};
 use crate::recovery::legacy_rr::{build_legacy_recovery_block, recovery_sector_count};
 
 /// Header-level edits across a multi-volume RAR4 set: rename and archive
@@ -289,40 +288,8 @@ fn erase_rar4_archive(
     deleted: usize,
     mode: EditMode,
 ) -> RarResult<EditSummary> {
-    let parent = archive
-        .path
-        .parent()
-        .unwrap_or(Path::new("."))
-        .to_path_buf();
-    let base = volume_base_of(&archive.path);
-    let mut retire = archive.volume_paths.clone();
-    for stale in stale_volume_paths(
-        &parent,
-        &base,
-        true,
-        &retire,
-        &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
-    ) {
-        if !retire.contains(&stale) {
-            retire.push(stale);
-        }
-    }
-    retire.sort();
-    retire.dedup();
-    // A directory (or other non-file) at a victim path is a conflict:
-    // `commit_files` would park and retire it, then strand the parked entry
-    // because only files are dropped on success. The RAR5 erase path refuses
-    // the same shape.
-    if let Some(conflict) = retire.iter().find(|path| path.exists() && !path.is_file()) {
-        return Err(RarError::Io(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            format!("{}: refusing to erase a non-file entry", conflict.display()),
-        )));
-    }
+    archive.erase_volumes(mode)?;
     if mode == EditMode::Apply {
-        archive
-            .edit_commit
-            .install_set(&parent, &base, &[], &retire)?;
         archive.entries.clear_entries_preserving_ids();
     }
     Ok(EditSummary {

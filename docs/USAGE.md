@@ -170,10 +170,8 @@ println!("wrote {} skipped {}", report.written_count(), report.skipped_count());
 - `ExistingFilePolicy::Ask(prompt)` 把交互提交流程留给前端：提示返回
   `OverwriteChoice`；没有回答覆盖/全部覆盖时目标保持不动，`Quit` 以
   `RarError::Cancelled` 中止。
-- `ArchiveReader::verify()` / `verify_with(ReadOptions)` 和
-  `verify_ids_with(ids, ReadOptions)` 校验成员并返回
-  `VerificationReport`（失败成员保留在
-  `failures()`；取消直接中止而不是被收集）。
+- `ReadOptions::max_memory_bytes` 和 `ExtractOptions::max_memory_bytes` 限制单个解码字典，不是整个进程的内存上限。RAR5/7 按实际分配的窗口检查，例如 6 MiB 字典需要 8 MiB 的窗口。读取 Solid 链时，回放的压缩前驱也受本次限制。
+- `ArchiveReader::verify()` / `verify_with(ReadOptions)` 和 `verify_ids_with(ids, ReadOptions)` 返回 `VerificationReport`。串行和并行都会把成员读取失败（如缺少成员密码）记入 `failures()`；取消直接中止。
 
 ## 进度与取消
 
@@ -230,7 +228,7 @@ match result {
 
 ## 修改已有归档
 
-`delete_entries` / `rename_entries` 成功返回数量。成功编辑后原 `EntryId` 全部失效，需重新查询；删除全部条目会移除归档本身。计划校验失败时原文件与 ID 不变。若发生 I/O 错误，回滚可能未完成，也可能是提交后重新打开失败。保留事务日志和备份，排除故障后重新打开并核对磁盘内容，不要盲目重放计划。
+`delete_entries` / `rename_entries` 成功返回数量。成功编辑后原 `EntryId` 全部失效，需重新查询；删除全部条目会移除归档本身并使编辑器失效，即使随后在同一路径创建归档也必须重新打开。计划校验失败时原文件与 ID 不变。若发生 I/O 错误，回滚可能未完成，也可能是提交后重新打开失败。保留事务日志和备份，排除故障后重新打开并核对磁盘内容，不要盲目重放计划。
 
 ```rust,no_run
 use rar_rs::{ArchiveEditor, EditOptions, EditPlan};
@@ -286,7 +284,7 @@ if let Err(failure) = editor.apply_detailed(plan, options) {
   `set_member_comment` / `set_recovery` / `set_recovery_sectors` /
   `set_archive_origin` / `set_archive_origin_with_time`。
 - 归档来源（`-ams`）是编辑内容，优先用 `EditPlan::set_archive_origin` 或 `set_archive_origin_with_time`。兼容入口 `EditOptions::archive_origin` / `archive_origin_with_time` 不能与计划中的来源操作并用。RAR 1.5–4.x 不支持此操作。
-- `member_is_replaceable` 只检查结构限制，不代表已通过密码、锁定状态和组合操作校验。默认替换独立加密的 RAR5 条目需确认原密码。`EditOptions::allow_replacement_password_change(true)` 允许使用编辑器当前密码重新写入，未提供密码时可能写入明文；不开启则拒绝无法确认原密码的替换。
+- `member_is_replaceable` 只检查结构限制，目录和重定向条目不可原位替换。返回真不代表已通过密码、锁定状态和组合操作校验。默认替换独立加密的 RAR5 条目需确认原密码。`EditOptions::allow_replacement_password_change(true)` 允许使用编辑器当前密码重新写入，未提供密码时可能写入明文；不开启则拒绝无法确认原密码的替换。
 - 用 `apply_with(...)?` 判断执行成功。`EditReport::count()` 和 `is_empty()` 依据删除和改名计数；一般只计显式改名，但 RAR4 分卷只改头时按不同的匹配名称计数，包含目录改名隐式展开的后代。只改注释、版本或内容也可能返回空计数。`applied_ops()` 统计成功提交的计划操作数（含兼容入口追加的来源操作），重复操作分别计数，不等于发生变化的条目数。
 
 ## 元数据、时间与链接

@@ -259,6 +259,33 @@ fn three_volume_set() -> Vec<std::path::PathBuf> {
 }
 
 #[test]
+fn rar14_part_stem_prefers_legacy_continuations() {
+    let volumes = three_volume_set();
+    let dir = volumes[0].parent().unwrap();
+    let mixed = ["set.part1.rar", "set.part1.r00", "set.part1.r01"].map(|name| dir.join(name));
+    for (from, to) in volumes.iter().zip(&mixed) {
+        std::fs::rename(from, to).unwrap();
+    }
+    let second = dir.join("set.part2.rar");
+    std::fs::write(&second, b"unrelated").unwrap();
+    for entry in &mixed {
+        assert_eq!(rar_rs::discover_volumes(entry), mixed);
+        assert_eq!(read_member(entry, "a"), [42; 2000]);
+        let reader = ArchiveReader::open(entry).unwrap();
+        assert!(reader.confirmed_volume_paths().is_empty());
+        assert_eq!(
+            reader.volume_ownership_report().unconfirmed_data_paths(),
+            mixed
+        );
+    }
+    assert!(ArchiveReader::open(&second).is_err());
+    std::fs::remove_file(&second).unwrap();
+    std::fs::rename(&mixed[1], &second).unwrap();
+    std::fs::rename(&mixed[2], dir.join("set.part3.rar")).unwrap();
+    assert_eq!(read_member(&mixed[0], "a"), [42; 2000]);
+}
+
+#[test]
 fn rar14_missing_volumes_only_salvage_the_contiguous_fragments() {
     for (missing, opened, packed, chunks, leading, trailing) in [
         (&[0][..], 1, 1005, 2, true, false),

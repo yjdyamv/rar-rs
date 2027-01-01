@@ -346,22 +346,14 @@ impl RarArchive {
                 *recovery = self.stage_recovery_volumes(parent, tmp_base, nd)?;
                 let rev_install = recovery_install_paths(parent, final_base, recovery, width)?;
                 install.extend(rev_install);
-                // A shorter overwrite must not leave parts of the previous,
-                // longer set behind: retire every existing volume the new
-                // set does not replace. The commit below parks them with the
-                // replaced originals and restores them if it rolls back.
-                // The new `.rev` files are in `keep`, so a stale-set scan
-                // never retires the parity generated in this same commit.
-                let keep: Vec<PathBuf> = install.iter().map(|(_, f)| f.clone()).collect();
-                let retire = crate::fs::volume::stale_volume_paths(
-                    parent,
-                    final_base,
-                    self.is_rar13_to40(),
-                    &keep,
-                    &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
-                );
+                let inputs = self
+                    .edit_commit
+                    .pending_volumes
+                    .as_ref()
+                    .ok_or_else(|| RarError::invalid_state("missing volume install plan"))?;
                 with_commit_lock(parent, final_base, || {
                     self.edit_commit.verify_sources()?;
+                    let retire = inputs.retire_for(&install)?;
                     commit_files_locked(parent, final_base, &install, &retire)
                 })?;
                 Ok(Some(data_paths))

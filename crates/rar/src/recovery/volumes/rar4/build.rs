@@ -6,6 +6,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 use crate::error::{RarError, RarResult};
+use crate::recovery::parity::ParitySet;
 
 use super::layout::recovery_name_layout;
 use super::map_coder;
@@ -22,16 +23,8 @@ pub(crate) fn stage_recovery_volumes_for_set(
     build_parity(
         volume_paths,
         rec_count,
-        crate::recovery::parity::ParityTarget::Stage,
+        ParitySet::Stage(Default::default()),
     )
-}
-
-pub(crate) fn build_parity(
-    volume_paths: &[PathBuf],
-    rec_count: usize,
-    target: crate::recovery::parity::ParityTarget,
-) -> RarResult<Vec<PathBuf>> {
-    build_parity_chunked(volume_paths, rec_count, CHUNK, target)
 }
 
 #[cfg(test)]
@@ -42,19 +35,29 @@ pub(super) fn build_recovery_volumes_for_set_chunked(
     rec_count: usize,
     chunk: usize,
 ) -> RarResult<Vec<PathBuf>> {
-    build_parity_chunked(
-        volume_paths,
-        rec_count,
-        chunk,
+    let parent = crate::fs::atomic::parent_dir(&volume_paths[0]);
+    let base = crate::fs::volume::volume_base_of(&volume_paths[0]);
+    let set = ParitySet::new(
+        &parent,
+        &base,
         crate::recovery::parity::ParityTarget::Install,
-    )
+    )?;
+    build_parity_chunked(volume_paths, rec_count, chunk, set)
+}
+
+pub(crate) fn build_parity(
+    volume_paths: &[PathBuf],
+    rec_count: usize,
+    set: ParitySet,
+) -> RarResult<Vec<PathBuf>> {
+    build_parity_chunked(volume_paths, rec_count, CHUNK, set)
 }
 
 fn build_parity_chunked(
     volume_paths: &[PathBuf],
     rec_count: usize,
     chunk: usize,
-    target: crate::recovery::parity::ParityTarget,
+    mut set: ParitySet,
 ) -> RarResult<Vec<PathBuf>> {
     let nd = volume_paths.len();
     if nd < 2 {
@@ -92,7 +95,6 @@ fn build_parity_chunked(
 
     // Fill staged files stripe by stripe; append trailers after the last
     // stripe. ParitySet owns partial outputs until the entire set is ready.
-    let mut set = crate::recovery::parity::ParitySet::new(&parent, &layout.base, target)?;
     struct RevOutput {
         file: fs::File,
         meta: Meta,
@@ -187,36 +189,21 @@ fn build_parity_chunked(
 /// the install cannot strand the volume at `*.bad`. Staged files are removed
 /// on drop when the commit never ran.
 pub(super) fn commit_rebuilt_volumes(
+    mut set: crate::fs::atomic::StagedSet,
     data_paths: &[PathBuf],
     damaged: &[usize],
     outputs: Vec<(usize, PathBuf, fs::File)>,
-    last_index: usize,
     shard_len: u64,
+    check_cancel: impl Fn() -> RarResult<()>,
 ) -> RarResult<Vec<PathBuf>> {
-    let mut set = match crate::fs::atomic::StagedSet::new(
-        &crate::fs::atomic::parent_dir(&data_paths[0]),
-        &crate::fs::volume::volume_base_of(&data_paths[0]),
-    ) {
-        Ok(set) => set,
-        Err(error) => {
-            for (_, tmp, _) in &outputs {
-                let _ = fs::remove_file(tmp);
-            }
-            return Err(error);
-        }
-    };
-    // Adopt every staged rebuild before finalizing any of them: a failure at
-    // any volume then removes them all on drop.
-    for (index, tmp, _) in &outputs {
-        set.track(tmp.clone(), &data_paths[*index]);
-    }
+    check_cancel()?;
     let mut rebuilt = Vec::with_capacity(outputs.len());
     for (index, tmp, file) in outputs {
         file.sync_all().map_err(RarError::Io)?;
         drop(file);
         // Truncate at the `ENDARC` block when everything after it is
         // zero padding (only the last volume of a set can be short).
-        if index == last_index {
+        if index + 1 == data_paths.len() {
             let mut probe = fs::File::open(&tmp)?;
             if let Some(end) = endarc_end(&mut probe)?
                 && end > 0
@@ -230,6 +217,7 @@ pub(super) fn commit_rebuilt_volumes(
         super::super::prepare_rebuilt_volume(&mut set, &final_path, damaged.contains(&index))?;
         rebuilt.push(final_path);
     }
+    check_cancel()?;
     set.commit()?;
     Ok(rebuilt)
 }

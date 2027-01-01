@@ -46,6 +46,7 @@ pub(super) fn rebuild_missing_volumes_chunked(
     check_cancel(cancel)?;
 
     let (parent, layout, _) = identify(path)?;
+    let mut set = crate::fs::atomic::StagedSet::new(&parent, &layout.base)?;
     let RecoverySet {
         layout: set_layout,
         meta,
@@ -167,74 +168,62 @@ pub(super) fn rebuild_missing_volumes_chunked(
     for &index in &rebuild_indices {
         let final_path = data_paths[index].clone();
         let (tmp, file) = crate::fs::atomic::create_temp(&final_path)?;
+        set.track(tmp.clone(), &final_path);
         outputs.push((index, tmp, file));
     }
 
-    let result = (|| -> RarResult<()> {
-        let mut offset = 0u64;
-        while offset < shard_len {
-            check_cancel(cancel)?;
-            if let Some(report) = progress.as_deref_mut() {
-                report(offset, shard_len);
-            }
-            let want = (shard_len - offset).min(chunk as u64) as usize;
-            let columns = load_chunk(
-                &data_paths,
-                &sizes,
-                &missing,
-                &mut rev_readers,
-                meta.rec_count,
-                offset,
-                want,
-                zero_from,
-            )?;
-            let mut codeword = vec![0u8; codeword_len];
-            let mut rebuilt: Vec<Vec<u8>> = vec![Vec::with_capacity(want); rebuild_indices.len()];
-            for position in 0..want {
-                columns.codeword(position, &meta, &mut codeword);
-                coder
-                    .correct_erasures(&mut codeword, &erasures)
-                    .map_err(map_coder)?;
-                for (slot, &index) in rebuild_indices.iter().enumerate() {
-                    let absolute = offset + position as u64;
-                    let byte = if format == Format::Trailer && absolute >= protected {
-                        // The trailer layout does not protect the tail; a
-                        // rebuilt volume gets zeros there, like WinRAR.
-                        0
-                    } else {
-                        codeword[index]
-                    };
-                    rebuilt[slot].push(byte);
-                }
-            }
-            for (slot, (_, _, file)) in outputs.iter_mut().enumerate() {
-                file.write_all(&rebuilt[slot]).map_err(RarError::Io)?;
-            }
-            offset += want as u64;
-            if let Some(report) = progress.as_deref_mut() {
-                report(offset.min(shard_len), shard_len);
+    let mut offset = 0u64;
+    while offset < shard_len {
+        check_cancel(cancel)?;
+        if let Some(report) = progress.as_deref_mut() {
+            report(offset, shard_len);
+        }
+        let want = (shard_len - offset).min(chunk as u64) as usize;
+        let columns = load_chunk(
+            &data_paths,
+            &sizes,
+            &missing,
+            &mut rev_readers,
+            meta.rec_count,
+            offset,
+            want,
+            zero_from,
+        )?;
+        let mut codeword = vec![0u8; codeword_len];
+        let mut rebuilt: Vec<Vec<u8>> = vec![Vec::with_capacity(want); rebuild_indices.len()];
+        for position in 0..want {
+            columns.codeword(position, &meta, &mut codeword);
+            coder
+                .correct_erasures(&mut codeword, &erasures)
+                .map_err(map_coder)?;
+            for (slot, &index) in rebuild_indices.iter().enumerate() {
+                let absolute = offset + position as u64;
+                let byte = if format == Format::Trailer && absolute >= protected {
+                    // The trailer layout does not protect the tail; a
+                    // rebuilt volume gets zeros there, like WinRAR.
+                    0
+                } else {
+                    codeword[index]
+                };
+                rebuilt[slot].push(byte);
             }
         }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        for (_, tmp, _) in &outputs {
-            let _ = fs::remove_file(tmp);
+        for (slot, (_, _, file)) in outputs.iter_mut().enumerate() {
+            file.write_all(&rebuilt[slot]).map_err(RarError::Io)?;
         }
-        return Err(error);
+        offset += want as u64;
+        if let Some(report) = progress.as_deref_mut() {
+            report(offset.min(shard_len), shard_len);
+        }
     }
 
     // Finalize the staged rebuilds (sync + ENDARC truncate), park every
     // damaged original as `*.bad`, then install the whole set as one
     // journaled commit: either every rebuilt volume lands or none does. A
     // failure restores the parks, so a damaged original is never lost.
-    commit_rebuilt_volumes(
-        &data_paths,
-        &damaged,
-        outputs,
-        meta.data_count - 1,
-        shard_len,
-    )
+    commit_rebuilt_volumes(set, &data_paths, &damaged, outputs, shard_len, || {
+        check_cancel(cancel)
+    })
 }
 
 /// One chunk of every volume, loaded once per streaming step.

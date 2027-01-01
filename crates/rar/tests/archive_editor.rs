@@ -286,20 +286,29 @@ fn structural_edits_invalidate_previously_issued_ids() {
 fn deleting_every_member_erases_the_archive_like_rar_d() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("erase.rar");
-    let mut archive = ArchiveWriter::create(&path).unwrap();
-    archive
-        .add_bytes_with("only.txt", b"only", stored())
-        .unwrap();
-    archive.finish().unwrap();
+    for version in [ArchiveVersion::V29, ArchiveVersion::V50] {
+        let options = WriterOptions::new().compression(version);
+        let mut archive = ArchiveWriter::create_with(&path, options).unwrap();
+        archive
+            .add_bytes_with("only.txt", b"only", stored())
+            .unwrap();
+        archive.finish().unwrap();
 
-    let mut editor = ArchiveEditor::open(&path).unwrap();
-    let id = editor.unique_entry("only.txt").unwrap();
-    assert_eq!(editor.delete_entries(&[id]).unwrap(), 1);
-    assert!(!path.exists(), "deleting every member erases the archive");
-    assert!(matches!(
-        editor.unique_entry("only.txt"),
-        Err(RarError::MemberNotFound { .. })
-    ));
+        let mut editor = ArchiveEditor::open(&path).unwrap();
+        let id = editor.unique_entry("only.txt").unwrap();
+        editor.validate(&EditPlan::new().delete(id)).unwrap();
+        assert_eq!(editor.delete_entries(&[id]).unwrap(), 1);
+        assert!(!path.exists(), "deleting every member erases the archive");
+
+        let mut other = ArchiveWriter::create(&path).unwrap();
+        other.add_bytes("new.txt", b"new").unwrap();
+        other.finish().unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert_editor_requires_reopen(&mut editor, id, "only.txt");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(!ArchiveEditor::open(&path).unwrap().is_locked().unwrap());
+        std::fs::remove_file(&path).unwrap();
+    }
 }
 
 #[test]
@@ -987,6 +996,120 @@ fn cancelled_replacement_keeps_the_original_catalog_for_retry() {
 }
 
 #[test]
+fn erase_only_retires_the_scanned_standalone_archive() {
+    for version in [ArchiveVersion::V29, ArchiveVersion::V50] {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("aa.rar");
+        let mut writer =
+            ArchiveWriter::create_with(&base, WriterOptions::new().compression(version)).unwrap();
+        writer.add_bytes_with("leaf", b"data", stored()).unwrap();
+        writer.finish().unwrap();
+        let neighbors = [
+            "aa.r00",
+            "aa.r01",
+            "aa.part1.rar",
+            "aa.part99.rar",
+            "aa.part1.rev",
+        ];
+        for name in neighbors {
+            std::fs::write(dir.path().join(name), name).unwrap();
+        }
+        let mut editor = ArchiveEditor::open(&base).unwrap();
+        let leaf = editor.unique_entry("leaf").unwrap();
+        editor.delete_entries(&[leaf]).unwrap();
+        assert!(!base.exists());
+        for name in neighbors {
+            assert_eq!(
+                std::fs::read(dir.path().join(name)).unwrap(),
+                name.as_bytes()
+            );
+        }
+    }
+}
+
+#[test]
+fn multivolume_edit_never_retires_a_gap_neighbor() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("set.rar");
+    let mut writer =
+        ArchiveWriter::create_with(&base, WriterOptions::new().volume_size(32768)).unwrap();
+    writer
+        .add_bytes_with("item", &[5; 50000], stored())
+        .unwrap();
+    let volumes = writer.finish().unwrap().into_volume_paths();
+    let sentinel = dir.path().join("set.part99.rar");
+    std::fs::write(&sentinel, b"unrelated").unwrap();
+    let mut editor = ArchiveEditor::open(&volumes[0]).unwrap();
+    editor
+        .apply(EditPlan::new().set_archive_origin(true))
+        .unwrap();
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"unrelated");
+    let id = editor.unique_entry("item").unwrap();
+    editor.delete_entries(&[id]).unwrap();
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"unrelated");
+    assert!(!volumes[0].exists());
+}
+
+#[test]
+fn append_volume_conversion_rejects_new_siblings_and_existing_output_collisions() {
+    for (name, existed) in [("set.part99.rar", false), ("set.part1.rar", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("set.rar");
+        let mut writer = ArchiveWriter::create(&base).unwrap();
+        writer
+            .add_bytes_with("item", &[5; 20000], stored())
+            .unwrap();
+        writer.finish().unwrap();
+        let before = std::fs::read(&base).unwrap();
+        let sentinel = dir.path().join(name);
+        if existed {
+            std::fs::write(&sentinel, b"leave").unwrap();
+        }
+        let mut append =
+            ArchiveWriter::append_with(&base, rar_rs::AppendOptions::new().volume_size(32768))
+                .unwrap();
+        append
+            .add_bytes_with("more", &[6; 30000], stored())
+            .unwrap();
+        if !existed {
+            std::fs::write(&sentinel, b"leave").unwrap();
+        }
+        assert!(append.finish().is_err());
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"leave");
+        assert_eq!(std::fs::read(&base).unwrap(), before);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn legacy_volume_alias_locks_and_rebuilds_parity_for_dot_part_stem() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("x.part.rar");
+    let options = WriterOptions::new()
+        .compression(ArchiveVersion::V29)
+        .old_numbering(true)
+        .volume_size(32768)
+        .recovery_volume_count(1);
+    let mut writer = ArchiveWriter::create_with(&base, options).unwrap();
+    writer
+        .add_bytes_with("a.bin", &[42; 50000], stored())
+        .unwrap();
+    let volumes = writer.finish().unwrap().into_volume_paths();
+    assert_eq!(volumes, [base.clone(), base.with_extension("r00")]);
+    let parity = dir.path().join("x.part1.rev");
+    let before = std::fs::read(&parity).unwrap();
+    let mut editor = ArchiveEditor::open(&volumes[1]).unwrap();
+    editor
+        .apply(EditPlan::new().rename(editor.unique_entry("a.bin").unwrap(), "b.bin"))
+        .unwrap();
+    assert_ne!(std::fs::read(&parity).unwrap(), before);
+    let installed = std::fs::read(&volumes[1]).unwrap();
+    std::fs::remove_file(&volumes[1]).unwrap();
+    rar_rs::rebuild_missing_volumes(&base).unwrap();
+    assert_eq!(std::fs::read(&volumes[1]).unwrap(), installed);
+}
+
+#[test]
 fn multivolume_origin_policy_is_local_to_one_transaction() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().join("origin.rar");
@@ -1046,6 +1169,46 @@ fn version_marking_is_not_counted_as_rename() {
         .expect("versioned member")
         .file_version();
     assert_eq!(version, Some(2));
+}
+
+#[test]
+fn replacement_rejects_redirects_before_staging() {
+    use rar_rs::{RedirectMember, RedirectType};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("redirects.rar");
+    let mut writer = ArchiveWriter::create(&path).unwrap();
+    writer.add_bytes("target", b"data").unwrap();
+    let redirects = [
+        ("junction", RedirectType::WindowsJunction),
+        ("symlink", RedirectType::UnixSymlink),
+        ("windows", RedirectType::WindowsSymlink),
+        ("hardlink", RedirectType::Hardlink),
+        ("copy", RedirectType::FileCopy),
+    ];
+    for (name, kind) in redirects {
+        writer
+            .add_redirect(RedirectMember::new(name, kind, "target"))
+            .unwrap();
+    }
+    writer.finish().unwrap();
+
+    let before = std::fs::read(&path).unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    for (name, _) in redirects {
+        let id = editor.unique_entry(name).unwrap();
+        assert!(!editor.member_is_replaceable(id).unwrap());
+        let plan = EditPlan::new().replace_raw(id, b"new", 1, 0);
+        assert!(matches!(
+            editor.validate(&plan),
+            Err(RarError::Unsupported(_))
+        ));
+        let failure = editor.apply_detailed(plan, EditOptions::new()).unwrap_err();
+        assert_eq!(failure.state(), rar_rs::EditCommitState::NotStarted);
+        assert!(matches!(failure.error(), RarError::Unsupported(_)));
+        assert_eq!(editor.unique_entry(name).unwrap(), id);
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
 #[test]
@@ -2400,6 +2563,12 @@ fn rar4_validate_multivolume_header_repack_and_erase_leave_all_parts_intact() {
         assert_eq!(editor.unique_entry("b").unwrap(), b);
     }
     std::fs::remove_dir(&blocked).unwrap();
+    // Unverified candidates must not be adopted just because their names
+    // resemble old parity. Retry once both are replaced by valid protection.
+    assert!(editor.apply(EditPlan::new().rename(a, "c")).is_err());
+    assert_eq!(std::fs::read(&stale).unwrap(), b"stale");
+    std::fs::remove_file(&stale).unwrap();
+    rar_rs::wire::build_recovery_volumes_for_set(&volumes, 1).unwrap();
     editor.apply(EditPlan::new().rename(a, "c")).unwrap();
     assert!(editor.unique_entry("c").is_ok());
     drop(editor);

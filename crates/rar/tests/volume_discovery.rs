@@ -21,7 +21,8 @@ mod volume_case_discovery {
     use std::path::Path;
 
     use rar_rs::{
-        ArchiveReader, ArchiveWriter, CompressionLevel, EntryWriteOptions, WriterOptions,
+        ArchiveReader, ArchiveVersion, ArchiveWriter, CompressionLevel, EntryWriteOptions,
+        WriterOptions,
     };
 
     fn stored() -> EntryWriteOptions {
@@ -32,6 +33,62 @@ mod volume_case_discovery {
         (0..len)
             .map(|i| (i.wrapping_mul(31) ^ (i >> 5)) as u8)
             .collect()
+    }
+
+    #[test]
+    fn standalone_scan_ignores_legacy_and_part_neighbors() {
+        for (first, next) in [("set.rar", "set.r00"), ("set.part1.rar", "set.part2.rar")] {
+            for version in [ArchiveVersion::V29, ArchiveVersion::V50] {
+                let dir = tempfile::tempdir().unwrap();
+                let first = dir.path().join(first);
+                let next = dir.path().join(next);
+                for (path, name) in [(&first, "first"), (&next, "next")] {
+                    let tmp = dir.path().join("tmp.rar");
+                    let mut writer =
+                        ArchiveWriter::create_with(&tmp, WriterOptions::new().compression(version))
+                            .unwrap();
+                    writer
+                        .add_bytes_with(name, name.as_bytes(), stored())
+                        .unwrap();
+                    writer.finish().unwrap();
+                    std::fs::rename(tmp, path).unwrap();
+                }
+                for (path, name) in [(&first, "first"), (&next, "next")] {
+                    let mut reader = ArchiveReader::open(path).unwrap();
+                    assert_eq!(reader.entries().count(), 1);
+                    assert_eq!(reader.confirmed_volume_paths(), std::slice::from_ref(path));
+                    assert!(
+                        reader
+                            .volume_ownership_report()
+                            .unconfirmed_data_paths()
+                            .is_empty()
+                    );
+                    let id = reader.unique_entry(name).unwrap();
+                    assert_eq!(reader.read_entry(id).unwrap(), name.as_bytes());
+                }
+                std::fs::write(&next, b"not an archive").unwrap();
+                assert!(ArchiveReader::open(&first).is_ok());
+                assert!(ArchiveReader::open(&next).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn encrypted_standalone_scan_stops_before_legacy_neighbor() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("set.rar");
+        let mut writer = ArchiveWriter::create_with(
+            &first,
+            WriterOptions::new().password("pw").encrypt_headers(true),
+        )
+        .unwrap();
+        writer.add_bytes_with("file", b"content", stored()).unwrap();
+        writer.finish().unwrap();
+        let next = first.with_extension("r00");
+        std::fs::write(&next, b"not an archive").unwrap();
+        let reader = ArchiveReader::open_with_password(&first, "pw").unwrap();
+        assert_eq!(reader.entries().count(), 1);
+        assert!(ArchiveReader::open_with_password(&next, "pw").is_err());
     }
 
     /// Rename every file in `dir` to its ASCII upper-case spelling.

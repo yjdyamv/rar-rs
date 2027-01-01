@@ -4,14 +4,13 @@ use crate::archive_ops;
 use crate::args::archive_version;
 use crate::args::resolve_dict_switch;
 use crate::args::{FilesArgs, collect_inputs};
-use crate::edit::editor_delete_plan;
 use crate::edit::open_editor;
 use crate::error::CliError;
 use crate::error::CliResult;
 use crate::parse;
 use crate::runtime::CliContext;
 use crate::time;
-use crate::transaction::{update_archive_transactionally, update_volume_set_transactionally};
+use crate::transaction::{update_archive_transactionally, update_volume_set_transactionally_with};
 use rar_cli::info;
 /// Update an archive: add files not present, replace files whose source
 /// is newer (like `rar u`).
@@ -49,7 +48,8 @@ fn cmd_update_freshen(
     let password = &args.password.password;
     // `rar u set.rar …` names the set by its base while the volumes on disk
     // are `set.part1.rar` …; accept that spelling like the create path does.
-    if !archive_path.exists() && rar_rs::discover_volumes(archive_path).len() <= 1 {
+    let candidates = rar_rs::discover_volumes(archive_path);
+    if !archive_path.exists() && candidates.len() <= 1 {
         // WinRAR creates the archive for `u`; `f` only reports the missing
         // members and exits 10 without writing anything.
         if !freshen {
@@ -114,9 +114,13 @@ fn cmd_update_freshen(
     };
     let original_mtime = if args.keep_time.as_deref() == Some("") {
         Some(
-            std::fs::metadata(archive_path)
-                .and_then(|metadata| metadata.modified())
-                .map_err(|error| CliError::from(error).context("read archive modification time"))?,
+            std::fs::metadata(if archive_path.exists() {
+                archive_path
+            } else {
+                &candidates[0]
+            })
+            .and_then(|metadata| metadata.modified())
+            .map_err(|error| CliError::from(error).context("read archive modification time"))?,
         )
     } else {
         None
@@ -137,7 +141,7 @@ fn cmd_update_freshen(
         misc,
     )?;
     let missing_args = collection.missing_args;
-    let collected = collection.members;
+    let mut collected = collection.members;
     let opened = ctx
         .open(
             archive_path,
@@ -155,7 +159,24 @@ fn cmd_update_freshen(
     // Official refuses to rewrite an archive whose header checksum failed:
     // the damage report first, then the "use Repair" advisory (exit 3).
     archive_ops::refuse_damaged(&archive)?;
-    let mut to_delete = Vec::new();
+    // Discovery can overestimate the set (e.g. a standalone archive beside
+    // an unrelated .r00). Never turn such a neighbour into a size schedule.
+    let (original_volumes, recovery_count) = if candidates.len() > 1 {
+        let ownership = archive.volume_ownership_report();
+        crate::args::exclude_volume_sources(&mut collected, ownership.confirmed_paths())?;
+        (
+            ownership.confirmed_data_paths().to_vec(),
+            ownership.confirmed_recovery_paths().len(),
+        )
+    } else {
+        (candidates.clone(), 0)
+    };
+    let volume_set = original_volumes.len() > 1;
+    let old_numbering =
+        volume_set && archive.container_version().is_rar15_to40() && !archive.is_new_numbering();
+    let mut replacements = Vec::new();
+    let mut remaining = std::collections::HashMap::new();
+    let mut replaced_sources = std::collections::HashSet::new();
     let mut to_add = Vec::new();
     for item in &collected {
         if misc.skip_links && crate::name_policy::is_link_like(&item.path) {
@@ -175,7 +196,13 @@ fn cmd_update_freshen(
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
         let source_mtime = u32::try_from(since.as_secs()).unwrap_or(u32::MAX);
-        if let Some(entry) = archive.entries_named(&item.name).next() {
+        // RAR 7.30 pairs each source with the next same-name slot, even if
+        // this source turns out to be older. IDs are reader-scoped, so keep
+        // the occurrence number to resolve against the staged editor.
+        let slots = remaining
+            .entry(item.name.as_str())
+            .or_insert_with(|| archive.entries_named(&item.name).enumerate());
+        if let Some((slot, entry)) = slots.next() {
             // `-o-` never replaces an existing member (new members are still
             // added by `u`; `f` ignores them as usual).
             if args.overwrite.as_deref() == Some("never") {
@@ -206,13 +233,15 @@ fn cmd_update_freshen(
                 None => source_mtime > entry.raw_mtime(),
             };
             if newer {
-                to_delete.push(item.name.clone());
+                replacements.push((item, slot));
+                replaced_sources.insert((&item.path, &item.name));
                 to_add.push(item.clone());
             }
         } else if !freshen {
             to_add.push(item.clone());
         }
     }
+    drop(remaining);
     drop(archive);
 
     // -ol / -oh: symlinks and hard links become redirect members (RAR4 has
@@ -241,7 +270,7 @@ fn cmd_update_freshen(
         }
     }
 
-    if to_delete.is_empty() && to_add.is_empty() && redirects.is_empty() {
+    if replacements.is_empty() && to_add.is_empty() && redirects.is_empty() {
         // Nothing needs updating: WinRAR prints the operation line and
         // `WARNING: No files` on stdout, then exits 10 (`u` and `f` alike).
         crate::progress::banner();
@@ -292,104 +321,67 @@ fn cmd_update_freshen(
         } else {
             Vec::new()
         };
-    let original_volumes = rar_rs::discover_volumes(archive_path);
-    let volume_set = original_volumes.len() > 1;
     // A recreate must reproduce the set's shape: the delete path can erase the
     // last member, and rebuilding from the CLI arguments alone would collapse
     // the set into a single volume.
     let volume_lengths: Vec<u64> = if volume_set {
         original_volumes
             .iter()
-            .filter_map(|path| std::fs::metadata(path).ok().map(|meta| meta.len()))
-            .collect()
+            .map(|path| std::fs::metadata(path).map(|meta| meta.len()))
+            .collect::<std::io::Result<_>>()?
     } else {
         Vec::new()
     };
     let apply = |staged_path: &std::path::Path| -> CliResult<()> {
-        // An existing archive keeps its container: a delete that erases the
-        // last member falls back to recreating the file, and rebuilding it
-        // from the CLI's default `-ma` would silently turn a RAR 1.5-4
-        // archive into RAR5.
-        let container_version = staged_path.exists().then(|| {
-            ctx.open(
-                staged_path,
-                password.as_deref(),
-                archive_ops::OpenPurpose::Read,
-            )
-            .ok()
-            .map(|opened| opened.reader.container_version())
-        });
-        // Header encryption must survive the rebuild too: a `-hp` set whose
-        // last member is replaced is recreated from scratch, and writing its
-        // headers in the clear would silently downgrade the archive.
-        let headers_encrypted = staged_path.exists().then(|| {
-            ctx.open(
-                staged_path,
-                password.as_deref(),
-                archive_ops::OpenPurpose::Read,
-            )
-            .ok()
-            .is_some_and(|opened| opened.reader.headers_encrypted())
-        });
-        // An archive comment lives in the main header, which a rebuild
-        // writes from scratch; keep it like the `a` replace path does.
-        let archived_comment = staged_path.exists().then(|| {
-            ctx.open(
-                staged_path,
-                password.as_deref(),
-                archive_ops::OpenPurpose::Read,
-            )
-            .ok()
-            .and_then(|opened| {
-                let mut reader = opened.reader;
-                reader.comment().ok().flatten()
-            })
-        });
-        // A rebuild must keep the recovery record the erased set carried:
-        // the append path preserves it in place, but a delete that empties
-        // the archive drops it (same carry-over as the `a` replace path).
-        let carried_recovery = staged_path.exists().then(|| {
-            ctx.open(
-                staged_path,
-                password.as_deref(),
-                archive_ops::OpenPurpose::Read,
-            )
-            .ok()
-            .and_then(|opened| {
-                let mut reader = opened.reader;
-                reader.recovery_record().ok().flatten()
-            })
-        });
+        // A delete may erase the last member. Read the staged metadata once
+        // and fail rather than silently dropping encryption or recovery on
+        // a scan error. Pure additions take the append path unconditionally.
+        let (container_version, headers_encrypted, archived_comment, carried_recovery) =
+            if replacements.is_empty() {
+                (version, false, None, None)
+            } else {
+                let mut source = ctx
+                    .open(
+                        staged_path,
+                        password.as_deref(),
+                        archive_ops::OpenPurpose::Read,
+                    )?
+                    .reader;
+                (
+                    source.container_version(),
+                    source.headers_encrypted(),
+                    source.comment()?,
+                    source.recovery_record()?,
+                )
+            };
 
-        // Refresh members in place when possible: WinRAR keeps a refreshed
-        // member in its own slot, while delete + append moves it to the end.
-        // Fall back to delete + append whenever an in-place replace is not
-        // possible (solid chain, multi-volume, link/identical redirects,
-        // version control, a directory member or a duplicate name).
+        // Refresh members in place when possible. A delete + append must
+        // use the same slots, including gaps left by older source files.
         let mut replaced_in_place = false;
-        if !to_delete.is_empty()
-            && !volume_set
-            && misc.version_control.is_none()
-            && redirects.is_empty()
-        {
+        let mut recreated = false;
+        let mut current_path = staged_path.to_path_buf();
+        if !replacements.is_empty() {
             let mut editor = open_editor(staged_path, password.as_deref(), ctx)
                 .map_err(|error| error.context("open staged archive"))?;
+            let mut slots = Vec::with_capacity(replacements.len());
+            for &(item, occurrence) in &replacements {
+                let entry = editor
+                    .entries_named(&item.name)
+                    .nth(occurrence)
+                    .ok_or_else(|| rar_rs::RarError::member_not_found(item.name.clone()))?;
+                slots.push((item, entry.id()));
+            }
             let mut plan = rar_rs::EditPlan::new();
-            let mut usable = editor.is_rar50_plus();
+            let mut usable = !volume_set
+                && misc.version_control.is_none()
+                && redirects.is_empty()
+                && editor.is_rar50_plus();
             if usable {
-                for name in &to_delete {
-                    let Ok(id) = editor.unique_entry(name) else {
-                        usable = false;
-                        break;
-                    };
+                for &(item, id) in &slots {
                     if !editor.member_is_replaceable(id).unwrap_or(false) {
                         usable = false;
                         break;
                     }
-                    let Some(item) = to_add.iter().find(|item| &item.name == name) else {
-                        usable = false;
-                        break;
-                    };
                     if item.is_dir {
                         usable = false;
                         break;
@@ -421,11 +413,7 @@ fn cmd_update_freshen(
                     .apply_with(plan, options)
                     .map_err(|error| CliError::from(error).context("replace staged members"))?;
                 replaced_in_place = true;
-            }
-        }
-        let mut recreated = false;
-        if !replaced_in_place && !to_delete.is_empty() {
-            if let Some(version_spec) = &misc.version_control {
+            } else if let Some(version_spec) = &misc.version_control {
                 // Version control chains renames inside one call with
                 // map-aware resolution (a.txt -> a.txt;1 -> a.txt;2), then
                 // drops versions above the cap. Both run through the editor
@@ -433,23 +421,26 @@ fn cmd_update_freshen(
                 // headers (never recompressing), while the drop may
                 // recompress the solid chain, so they stay split exactly
                 // like the legacy sequential calls.
-                let mut editor = open_editor(staged_path, password.as_deref(), ctx)
-                    .map_err(|error| error.context("open staged archive"))?;
+                let mut to_delete: Vec<_> =
+                    slots.iter().map(|(item, _)| item.name.clone()).collect();
+                to_delete.sort();
+                to_delete.dedup();
                 let edits = crate::edit::version_edits(&editor, &to_delete, version_spec)
                     .map_err(|error| CliError::from(error).context("version staged members"))?;
                 crate::edit::apply_version_edits(&mut editor, edits)
                     .map_err(|error| error.context("version staged members"))?;
             } else {
-                // Plain replacement delete (no version control) runs through
-                // the editor role in one atomic rewrite.
-                let mut editor = open_editor(staged_path, password.as_deref(), ctx)
-                    .map_err(|error| error.context("open staged archive"))?;
-                let names: Vec<&str> = to_delete.iter().map(String::as_str).collect();
-                let plan = editor_delete_plan(&editor, &names)
-                    .map_err(|error| CliError::from(error).context("delete staged members"))?;
-                editor
+                let mut plan = rar_rs::EditPlan::new();
+                for (_, id) in slots {
+                    plan = plan.delete(id);
+                }
+                let report = editor
                     .apply(plan)
                     .map_err(|error| CliError::from(error).context("delete staged members"))?;
+                recreated = report.deleted() != 0 && editor.entries().len() == 0;
+            }
+            if !recreated {
+                current_path = editor.path().to_path_buf();
             }
         }
 
@@ -459,13 +450,13 @@ fn cmd_update_freshen(
         let write_items: Vec<&_> = if replaced_in_place {
             to_add
                 .iter()
-                .filter(|item| !to_delete.contains(&item.name))
+                .filter(|item| !replaced_sources.contains(&(&item.path, &item.name)))
                 .collect()
         } else {
             to_add.iter().collect()
         };
         if !write_items.is_empty() || !redirects.is_empty() {
-            let mut staged = if staged_path.exists() {
+            let mut staged = if !recreated {
                 let mut append_opts = rar_rs::AppendOptions::new();
                 if let Some(value) = password {
                     append_opts = append_opts.password(value.clone());
@@ -490,14 +481,15 @@ fn cmd_update_freshen(
                     } else {
                         rar_rs::TimePrecision::Nanoseconds
                     });
-                ctx.append_writer(staged_path, append_opts)
+                ctx.append_writer(&current_path, append_opts)
                     .map_err(|error| {
                         CliError::from(error).context("open staged archive for append")
                     })?
             } else {
                 let mut writer_opts = rar_rs::WriterOptions::new()
-                    .compression(container_version.flatten().unwrap_or(version))
+                    .compression(container_version)
                     .volume_sizes(volume_lengths.clone())
+                    .old_numbering(old_numbering)
                     .save_ctime(ts.save_ctime)
                     .save_atime(ts.save_atime)
                     .save_mtime(ts.save_mtime)
@@ -520,7 +512,7 @@ fn cmd_update_freshen(
                 if let Some(size) = dictionary {
                     writer_opts = writer_opts.dictionary_size(size);
                 }
-                if headers_encrypted.is_some_and(|encrypted| encrypted) {
+                if headers_encrypted {
                     writer_opts = writer_opts
                         .encrypt_headers(true)
                         // Quick-open records live outside the encrypted
@@ -537,18 +529,15 @@ fn cmd_update_freshen(
                 // volume out (measured: 150 KB at 5% produced 3 parts where
                 // creation gives 2). A uniform size from the first volume
                 // reproduces the creation layout.
-                let legacy_multi_volume = original_volumes.len() > 1
-                    && container_version
-                        .flatten()
-                        .is_some_and(|version| version.is_rar15_to40())
-                    && carried_recovery.flatten().is_some();
+                let legacy_multi_volume =
+                    volume_set && container_version.is_rar15_to40() && carried_recovery.is_some();
                 if legacy_multi_volume
                     && let Some(first) = original_volumes.first()
                     && let Ok(meta) = std::fs::metadata(first)
                 {
                     writer_opts = writer_opts.volume_sizes([meta.len()]);
                 }
-                match carried_recovery.flatten() {
+                match carried_recovery {
                     Some(rar_rs::RecoveryRecord::Percent(percent)) => {
                         writer_opts = writer_opts.recovery_percent(percent);
                     }
@@ -561,18 +550,14 @@ fn cmd_update_freshen(
                 // old set carried: the commit retires the stale files, so a
                 // rebuild that dropped them would silently downgrade a set
                 // that could lose a volume back to one that cannot.
-                if let Some(first) = original_volumes.first() {
-                    let revs = crate::archive_ops::recovery_volumes_of(first).len();
-                    if revs > 0 {
-                        writer_opts = writer_opts
-                            .recovery_volume_count(u32::try_from(revs).unwrap_or(u32::MAX));
-                    }
+                if recovery_count > 0 {
+                    writer_opts = writer_opts
+                        .recovery_volume_count(u32::try_from(recovery_count).unwrap_or(u32::MAX));
                 }
                 if misc.pause_volumes {
                     writer_opts =
                         writer_opts.with_volume_start(crate::progress::pause_before_volume);
                 }
-                recreated = true;
                 ctx.create_writer(staged_path, writer_opts)?
             };
             let mut write_entries: Vec<rar_rs::WriteEntry<'_>> =
@@ -616,15 +601,12 @@ fn cmd_update_freshen(
                         CliError::from(error).context(format!("link {}", redirect.name))
                     })?;
             }
-            staged
+            let report = staged
                 .finish()
                 .map_err(|error| CliError::from(error).context("close staged archive"))?;
-            if recreated && let Some(comment) = archived_comment.flatten() {
-                let first = rar_rs::discover_volumes(staged_path)
-                    .into_iter()
-                    .next()
-                    .unwrap_or_else(|| staged_path.to_path_buf());
-                let mut editor = open_editor(&first, password.as_deref(), ctx)
+            current_path = report.primary_path().to_path_buf();
+            if recreated && let Some(comment) = archived_comment {
+                let mut editor = open_editor(&current_path, password.as_deref(), ctx)
                     .map_err(|error| error.context("restore comment"))?;
                 editor
                     .apply(rar_rs::EditPlan::new().set_comment(comment))
@@ -635,37 +617,34 @@ fn cmd_update_freshen(
         if let Some(modified) = tk_date.or(original_mtime) {
             std::fs::File::options()
                 .write(true)
-                .open(staged_path)
+                .open(&current_path)
                 .and_then(|file| file.set_times(std::fs::FileTimes::new().set_modified(modified)))
                 .map_err(|error| CliError::from(error).context("restore staged archive time"))?;
         }
         Ok(())
     };
-    if volume_set {
-        update_volume_set_transactionally(archive_path, apply)?;
+    let outputs = if candidates.len() > 1 {
+        update_volume_set_transactionally_with(archive_path, password.as_deref(), apply)?.1
     } else {
         update_archive_transactionally(archive_path, apply)?;
-    }
+        vec![archive_path.to_path_buf()]
+    };
     // An append rewrites the main header: without `-ams` the saved
     // original-name record disappears, with `-ams` it is refreshed. The
     // rewrite runs on the committed archive so it records the final name.
-    if let Some(first) = rar_rs::discover_volumes(std::path::Path::new(archive_path))
-        .into_iter()
-        .next()
-    {
-        crate::edit::refresh_archive_metadata(
-            &first.to_string_lossy(),
-            password.as_deref(),
-            misc.saves_archive_metadata(),
-            ctx,
-        )?;
-    }
-    crate::log::write_logs(&logs, &[archive_path.to_path_buf()], &log_files)?;
+    let first = &outputs[0];
+    crate::edit::refresh_archive_metadata(
+        &first.to_string_lossy(),
+        password.as_deref(),
+        misc.saves_archive_metadata(),
+        ctx,
+    )?;
+    crate::log::write_protected_logs(&logs, &[archive_path.to_path_buf()], &log_files, &outputs)?;
     if misc.lock {
         crate::recovery::cmd_lock(
             &crate::args::ArchiveArgs {
                 password: args.password.clone(),
-                archive: archive_path.to_string_lossy().into_owned(),
+                archive: first.to_string_lossy().into_owned(),
             },
             ctx,
         )?;
@@ -694,7 +673,7 @@ fn cmd_update_freshen(
     if args.test_after {
         let opened = ctx
             .open(
-                std::path::Path::new(archive_path),
+                first,
                 password.as_deref(),
                 archive_ops::OpenPurpose::CreateSource,
             )
@@ -712,7 +691,9 @@ fn cmd_update_freshen(
         crate::cleanup::delete_sources(
             &to_add,
             redirects.into_iter().map(|redirect| redirect.source_path),
+            Vec::new(),
             args.recycle_bin,
+            &outputs,
         )?;
     }
 

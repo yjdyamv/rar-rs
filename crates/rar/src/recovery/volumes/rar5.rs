@@ -284,6 +284,7 @@ fn crc32_exact(
 }
 
 struct VolumeParts {
+    rev5_width: Option<usize>,
     data: BTreeMap<usize, PathBuf>,
     recovery: Vec<(usize, PathBuf)>,
 }
@@ -313,6 +314,17 @@ fn scan_volume_parts(
     width: usize,
     mut scan: Option<&mut super::RecoveryScan>,
 ) -> RarResult<VolumeParts> {
+    // An unpadded multi-digit entry gives only an upper bound: part10
+    // belongs to both part1..part10 and part01..part10. Shorter siblings
+    // disambiguate it. Never combine incompatible padding schemes.
+    let infer_width = scan.is_none()
+        && width > 1
+        && entry
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem.as_bytes()[stem.len() - width] != b'0');
+    let mut max_width = width;
+    let mut padding = if infer_width { 1 } else { width };
     let mut data = BTreeMap::new();
     let mut recovery = BTreeMap::new();
     for item in fs::read_dir(crate::fs::atomic::parent_dir(entry))? {
@@ -338,7 +350,15 @@ fn scan_volume_parts(
         let Ok(part) = digits.parse::<u16>() else {
             continue;
         };
-        if part == 0 || digits != format!("{part:0width$}") {
+        if part == 0 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        if infer_width && digits.len() <= width {
+            max_width = max_width.min(digits.len());
+            if digits.starts_with('0') {
+                padding = padding.max(digits.len());
+            }
+        } else if digits != format!("{part:0width$}") {
             continue;
         }
         let parts = if is_recovery {
@@ -356,6 +376,9 @@ fn scan_volume_parts(
         }
     }
     Ok(VolumeParts {
+        // Only REV5 requires the same padding for data and recovery rows.
+        // Keep scanning for mixed families before deciding which codec owns them.
+        rev5_width: (padding <= max_width).then_some(padding),
         data,
         recovery: recovery.into_iter().collect(),
     })
@@ -372,10 +395,12 @@ struct RevStream {
 fn next_recovery_part(
     parts: &mut impl Iterator<Item = (usize, PathBuf)>,
     expected: Option<&Rev5Header>,
-    buf: &mut [u8],
+    mut buf: Option<&mut [u8]>,
     check_cancel: &impl Fn() -> RarResult<()>,
 ) -> RarResult<Option<(Rev5Header, RevStream)>> {
     let mut first_header = None;
+    let mut legacy = false;
+    let mixed = || RarError::format("mixed legacy and RAR5 recovery volumes");
     for (index, path) in parts {
         check_cancel()?;
         if !path.symlink_metadata()?.is_file() {
@@ -385,9 +410,22 @@ fn next_recovery_part(
         let len = file.metadata()?.len();
         let header = match read_rev5_header(&mut file, &path, len) {
             Ok(header) => header,
-            Err(RarError::Format(_)) => continue,
+            Err(RarError::Format(_)) => {
+                // Raw legacy parity has no signature. A verified trailer
+                // identifies it even when no data volumes remain.
+                if super::rar4::has_valid_trailer(&mut file)? {
+                    if expected.is_some() || first_header.is_some() {
+                        return Err(mixed());
+                    }
+                    legacy = true;
+                }
+                continue;
+            }
             Err(error) => return Err(error),
         };
+        if legacy {
+            return Err(mixed());
+        }
         if index != header.rec_index {
             return Err(RarError::format(
                 "recovery volume number does not match its name",
@@ -401,6 +439,11 @@ fn next_recovery_part(
         {
             return Err(RarError::format("inconsistent recovery volume set"));
         }
+        // Once enough usable rows are open, only verify the remaining
+        // headers. Spare payloads are neither hashed nor kept open.
+        let Some(buf) = buf.as_deref_mut() else {
+            continue;
+        };
         let payload_len = len - header.header_end;
         let max_len = header.volume_sizes.iter().copied().max().unwrap_or(0);
         if max_len.checked_next_multiple_of(2) != Some(payload_len)
@@ -450,56 +493,61 @@ fn rebuild_missing_volumes_chunked(
     };
 
     check_cancel()?;
-    // A .partN.rev without a REV5 signature may be a legacy trailer
-    // volume, or a truncated RAR5 row. Only a matching set can disambiguate it.
-    let legacy = crate::recovery::volumes::rar4::is_legacy_rev_set(first_volume)?;
     let direct = first_volume
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("rev"));
-    let rebuild_legacy = |progress| {
-        crate::recovery::volumes::rar4::rebuild_missing_volumes(first_volume, cancel, progress)
-    };
-    if legacy
-        && (!direct
-            || first_volume
-                .file_name()
-                .and_then(|s| s.to_str())
-                .and_then(crate::fs::volume::extract_volume_base)
-                .is_none())
-    {
+    let rebuild_legacy =
+        |progress| super::rar4::rebuild_missing_volumes(first_volume, cancel, progress);
+    let name = first_volume.file_name().and_then(|name| name.to_str());
+    let numbered = name.and_then(crate::fs::volume::extract_volume_base);
+    if direct && numbered.is_none() {
         return rebuild_legacy(progress);
     }
+    // Roll back before even probing the entry's signature. The journal
+    // can restore both the data volumes and the recovery rows.
+    let (base, width) = numbered.unwrap_or_else(|| {
+        let base = name
+            .and_then(crate::fs::volume::legacy_volume_base)
+            .unwrap_or_else(|| crate::fs::volume::volume_base_of(first_volume));
+        (base, 1)
+    });
+    let parent = first_volume.parent().unwrap_or(Path::new("."));
+    let mut set = crate::fs::atomic::StagedSet::new(parent, &base)?;
     if !direct {
+        if super::rar4::is_legacy_rev_set(first_volume)? {
+            return rebuild_legacy(progress);
+        }
         ensure_rar5_volume_set(first_volume)?;
     }
-    let base = crate::fs::volume::volume_base_of(first_volume);
-    let parent = first_volume.parent().unwrap_or(Path::new("."));
-    let width = crate::fs::volume::volume_part_width(first_volume);
     let candidates = volume_parts(first_volume, &base, width, direct)?;
-    if legacy {
-        for path in candidates.data.values() {
-            check_cancel()?;
-            if path.symlink_metadata()?.is_file()
-                && crate::recovery::volumes::rar4::is_legacy_rev_set(path)?
-            {
-                return rebuild_legacy(progress);
-            }
-        }
-    }
+    let data = candidates.data;
     let entry_index = candidates.recovery[0].0;
     let mut parts = candidates.recovery.into_iter();
     let mut buf = vec![0u8; chunk as usize];
-    let Some((header, first)) = next_recovery_part(&mut parts, None, &mut buf, &check_cancel)?
+    let Some((header, first)) =
+        next_recovery_part(&mut parts, None, Some(&mut buf), &check_cancel)?
     else {
-        if legacy {
+        if direct && super::rar4::is_legacy_rev_set(first_volume)? {
             return rebuild_legacy(progress);
         }
         return Err(RarError::format("no valid recovery volumes found"));
     };
+    let width = candidates
+        .rev5_width
+        .ok_or_else(|| RarError::format("ambiguous volume padding"))?;
     if direct && entry_index >= header.rec_count {
         return Err(RarError::format("out-of-range recovery volume number"));
     }
     let data_count = header.data_count;
+    if !direct
+        && !data
+            .range(..data_count)
+            .any(|(_, path)| path.file_name() == first_volume.file_name())
+    {
+        return Err(RarError::format(
+            "requested data volume is not part of the recovery set",
+        ));
+    }
     let volume_sizes = &header.volume_sizes;
     let volume_crcs = &header.volume_crcs;
     // The checked payload length above guarantees rounding cannot overflow.
@@ -509,11 +557,6 @@ fn rebuild_missing_volumes_chunked(
         .max()
         .unwrap()
         .next_multiple_of(2);
-    // Opening the transaction may restore a parked .RAR. Re-read actual
-    // names after rollback instead of creating a second, lowercase copy.
-    let mut set = crate::fs::atomic::StagedSet::new(parent, &base)?;
-    let data = volume_parts(first_volume, &base, width, direct)?.data;
-
     // An existing part is a survivor only if both its length and its
     // whole-volume checksum match. Read errors are not erasures.
     let mut survivors = Vec::with_capacity(data_count);
@@ -543,6 +586,7 @@ fn rebuild_missing_volumes_chunked(
                         vol.display()
                     )));
                 }
+                ensure_rar5_volume_set(&vol)?;
                 if meta.len() == volume_sizes[i]
                     && crc32_exact(
                         &mut fs::File::open(&vol)?,
@@ -561,20 +605,20 @@ fn rebuild_missing_volumes_chunked(
         missing.push(i);
         targets.push((vol, damaged));
     }
-    if missing.is_empty() {
-        return Ok(Vec::new());
-    }
-
     // Only the selected rows are needed. Preserve their actual indices
     // in the Cauchy matrix even when earlier recovery volumes are absent.
     let mut rev_streams = vec![first];
     while rev_streams.len() < missing.len() {
         let Some((_, stream)) =
-            next_recovery_part(&mut parts, Some(&header), &mut buf, &check_cancel)?
+            next_recovery_part(&mut parts, Some(&header), Some(&mut buf), &check_cancel)?
         else {
             break;
         };
         rev_streams.push(stream);
+    }
+    next_recovery_part(&mut parts, Some(&header), None, &check_cancel)?;
+    if missing.is_empty() {
+        return Ok(Vec::new());
     }
     if missing.len() > rev_streams.len() {
         return Err(RarError::format(format!(
@@ -731,9 +775,10 @@ pub(crate) fn matching_recovery_volumes(
     let mut matched = Vec::new();
     for (index, path) in parts.recovery {
         let mut row = std::iter::once((index, path.clone()));
-        let checked = next_recovery_part(&mut row, None, &mut buf, &check_cancel).and_then(|row| {
-            row.ok_or_else(|| RarError::format("invalid recovery header or payload"))
-        });
+        let checked =
+            next_recovery_part(&mut row, None, Some(&mut buf), &check_cancel).and_then(|row| {
+                row.ok_or_else(|| RarError::format("invalid recovery header or payload"))
+            });
         let header = match checked {
             Ok((header, _)) => header,
             Err(error) => {
@@ -827,9 +872,12 @@ fn build_parity(
     if rec_count == 0 {
         return Ok(Vec::new());
     }
+    let base = crate::fs::volume::volume_base_of(&volume_paths[0]);
+    let parent = volume_paths[0].parent().unwrap_or(Path::new("."));
+    let mut set = crate::recovery::parity::ParitySet::new(parent, &base, target)?;
     // Legacy RAR 1.5–4.x sets use their own recovery-volume codec.
     if crate::recovery::volumes::rar4::is_legacy_rev_set(&volume_paths[0])? {
-        return crate::recovery::volumes::rar4::build_parity(volume_paths, rec_count, target);
+        return super::rar4::build_parity(volume_paths, rec_count, set);
     }
     ensure_rar5_volume_set(&volume_paths[0])?;
     if nd > 65535 {
@@ -863,8 +911,6 @@ fn build_parity(
         max_len + 1
     };
 
-    let base = crate::fs::volume::volume_base_of(&volume_paths[0]);
-    let parent = volume_paths[0].parent().unwrap_or(Path::new("."));
     // `.rev` names must carry the same padding as the volume set (which
     // comes from the file names, not the discovered count: a set with a
     // missing middle volume is discovered as a prefix but keeps its
@@ -876,7 +922,6 @@ fn build_parity(
     // and the payload CRC are known. The whole set installs as one
     // transaction (see ParitySet), so a failure leaves existing `.rev`
     // files untouched and no temps behind.
-    let mut set = crate::recovery::parity::ParitySet::new(parent, &base, target)?;
     struct RevOutput {
         file: fs::File,
         /// Header body with placeholder CRCs (finalized in place later).
@@ -1372,6 +1417,251 @@ mod tests {
     }
 
     #[test]
+    fn spare_row_conflicts_even_when_the_first_row_would_repair_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = write_fake_volumes(dir.path(), &[1500, 900]);
+        let revs = build_recovery_volumes_for_set_chunked(&volumes, 2, 64).unwrap();
+        let first_row = fs::read(&revs[0]).unwrap();
+        fs::write(&volumes[1], vec![3; 900]).unwrap();
+        build_recovery_volumes_for_set_chunked(&volumes, 2, 64).unwrap();
+        fs::write(&revs[0], first_row).unwrap();
+        // Row one would replace the intact second volume; row two would
+        // return early with nothing to do. Both must see the conflict.
+        for entry in &revs {
+            let error = rebuild_missing_volumes_chunked(entry, None, None, 64).unwrap_err();
+            assert!(matches!(error, RarError::Format(msg) if msg.contains("inconsistent")));
+            assert_eq!(fs::read(&volumes[1]).unwrap(), vec![3; 900]);
+            assert!(!volumes[1].with_added_extension("bad").exists());
+            assert!(temp_leftovers(dir.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn direct_rebuild_uses_only_rows_restored_by_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = write_fake_volumes(dir.path(), &[1500, 900]);
+        let revs = build_recovery_volumes_for_set_chunked(&volumes, 2, 64).unwrap();
+        let mut journal = String::from("rar5commit v3\n");
+        let mut originals = Vec::new();
+        for path in revs.iter().chain(&volumes[1..]) {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            originals.push(fs::read(path).unwrap());
+            fs::rename(path, path.with_added_extension("bak")).unwrap();
+            journal.push_str(&format!(
+                "backup\t{name}.bak\t{name}\ninstall\t{name}.tmp\t{name}\n"
+            ));
+        }
+        fs::write(&volumes[1], vec![3; 900]).unwrap();
+        build_recovery_volumes_for_set_chunked(&volumes, 2, 64).unwrap();
+        fs::write(dir.path().join(".set.commit.j"), journal).unwrap();
+        let rebuilt = rebuild_missing_volumes_chunked(&revs[0], None, None, 64).unwrap();
+        assert!(rebuilt.is_empty());
+        for (path, original) in revs.iter().chain(&volumes[1..]).zip(originals) {
+            assert_eq!(fs::read(path).unwrap(), original);
+        }
+        assert!(!volumes[1].with_added_extension("bad").exists());
+        assert!(commit_leftovers(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn standalone_parity_uses_only_data_restored_by_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = write_fake_volumes(dir.path(), &[1500, 900]);
+        let expected = buffered_reference(&volumes, 1);
+        fs::rename(&volumes[1], dir.path().join("data.bak")).unwrap();
+        fs::write(&volumes[1], vec![3; 900]).unwrap();
+        fs::write(
+            dir.path().join(".set.commit.j"),
+            "rar5commit v3\nbackup\tdata.bak\tset.part2.rar\n",
+        )
+        .unwrap();
+        let rows = build_recovery_volumes_for_set_chunked(&volumes, 1, 64).unwrap();
+        assert_eq!(fs::read(&rows[0]).unwrap(), expected[0]);
+    }
+
+    #[test]
+    fn rollback_restores_the_entry_before_format_detection() {
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = write_fake_volumes(dir.path(), &[1500, 900]);
+        let revs = build_recovery_volumes_for_set_chunked(&volumes, 1, 64).unwrap();
+        let original = fs::read(&volumes[1]).unwrap();
+        fs::remove_file(&volumes[1]).unwrap();
+        fs::rename(&revs[0], dir.path().join("row.bak")).unwrap();
+        fs::write(
+            dir.path().join(".set.commit.j"),
+            "rar5commit v3\nbackup\trow.bak\tset.part1.rev\n",
+        )
+        .unwrap();
+        rebuild_missing_volumes_chunked(&revs[0], None, None, 64).unwrap();
+        assert_eq!(fs::read(&volumes[1]).unwrap(), original);
+    }
+
+    #[test]
+    fn multi_digit_recovery_row_uses_the_sets_actual_padding() {
+        for width in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let volumes = write_fake_volumes_padded(dir.path(), &[1500, 900], width);
+            let revs = build_recovery_volumes_for_set_chunked(&volumes, 11, 64).unwrap();
+            let original = fs::read(&volumes[1]).unwrap();
+            fs::remove_file(&volumes[1]).unwrap();
+            let rebuilt = rebuild_missing_volumes_chunked(&revs[9], None, None, 64).unwrap();
+            assert_eq!(rebuilt, volumes[1..]);
+            assert_eq!(fs::read(&volumes[1]).unwrap(), original);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 13);
+        }
+    }
+
+    #[test]
+    fn multi_digit_entry_refuses_incompatible_padding_and_does_not_invent_padding() {
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = write_fake_volumes(dir.path(), &[1500, 900]);
+        let revs = build_recovery_volumes_for_set_chunked(&volumes, 11, 64).unwrap();
+        let padded = dir.path().join("set.part01.rar");
+        fs::rename(&volumes[0], &padded).unwrap();
+        fs::remove_file(&volumes[1]).unwrap();
+        let err = rebuild_missing_volumes_chunked(&revs[9], None, None, 64).unwrap_err();
+        assert!(matches!(err, RarError::Format(message) if message.contains("padding")));
+        assert!(padded.exists());
+        assert!(!volumes[1].exists());
+
+        // With only rows 10 and 11 left, no leading zero was observed.
+        fs::remove_file(&padded).unwrap();
+        for row in &revs[..9] {
+            fs::remove_file(row).unwrap();
+        }
+        let rebuilt = rebuild_missing_volumes_chunked(&revs[9], None, None, 64).unwrap();
+        assert_eq!(rebuilt, volumes);
+        assert!(!padded.exists());
+    }
+
+    fn independent_archive(version: crate::ArchiveVersion) -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("other.rar");
+        let options = crate::WriterOptions::new().compression(version);
+        let mut writer = crate::ArchiveWriter::create_with(&path, options).unwrap();
+        writer
+            .add_bytes("other.txt", b"independent archive")
+            .unwrap();
+        writer.finish().unwrap();
+        fs::read(path).unwrap()
+    }
+
+    #[test]
+    fn out_of_range_data_entry_cannot_rebuild_a_shorter_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = write_fake_volumes(dir.path(), &[1500, 900]);
+        build_recovery_volumes_for_set_chunked(&volumes, 1, 64).unwrap();
+        let other = independent_archive(crate::ArchiveVersion::V50);
+        let entry = dir.path().join("set.part10.rar");
+        fs::write(&entry, &other).unwrap();
+        fs::write(&volumes[1], &other).unwrap();
+
+        let err = crate::rebuild_missing_volumes(&entry).unwrap_err();
+        assert!(matches!(err, RarError::Format(msg) if msg.contains("data volume")));
+        assert_eq!(fs::read(&volumes[1]).unwrap(), other);
+        assert_eq!(fs::read(entry).unwrap(), other);
+        assert!(!volumes[1].with_added_extension("bad").exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
+    }
+
+    #[test]
+    fn legacy_data_blocks_rev5_rebuild_from_data_and_recovery_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = write_fake_volumes(dir.path(), &[900; 10]);
+        let revs = build_recovery_volumes_for_set_chunked(&volumes, 1, 64).unwrap();
+        let original = fs::read(&volumes[0]).unwrap();
+        let legacy = independent_archive(crate::ArchiveVersion::V29);
+        fs::write(&volumes[0], &legacy).unwrap();
+        for entry in [&volumes[9], &revs[0]] {
+            let err = crate::rebuild_missing_volumes(entry).unwrap_err();
+            assert!(matches!(err, RarError::Format(msg) if msg.contains("legacy")));
+            assert_eq!(fs::read(&volumes[0]).unwrap(), legacy);
+            assert!(!volumes[0].with_added_extension("bad").exists());
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 11);
+        }
+
+        fs::remove_file(&volumes[0]).unwrap();
+        let rebuilt = crate::rebuild_missing_volumes(&volumes[9]).unwrap();
+        assert_eq!(rebuilt, volumes[..1]);
+        assert_eq!(fs::read(&volumes[0]).unwrap(), original);
+    }
+
+    fn build_legacy_trailers(volumes: &[PathBuf], count: usize) -> Vec<PathBuf> {
+        for volume in volumes {
+            let mut bytes = fs::read(volume).unwrap();
+            bytes[..7].copy_from_slice(crate::detect::RAR4_SIGNATURE);
+            bytes.extend_from_slice(&[0; 7]);
+            fs::write(volume, bytes).unwrap();
+        }
+        build_recovery_volumes_for_set_chunked(volumes, count, 64).unwrap()
+    }
+
+    #[test]
+    fn legacy_multi_digit_row_allows_different_data_and_recovery_padding() {
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = write_fake_volumes_padded(dir.path(), &[900; 2], 2);
+        let revs = build_legacy_trailers(&volumes, 10);
+        for (index, row) in revs[..9].iter().enumerate() {
+            fs::rename(row, dir.path().join(format!("set.part{}.rev", index + 1))).unwrap();
+        }
+        let original = fs::read(&volumes[1]).unwrap();
+        fs::remove_file(&volumes[1]).unwrap();
+        let rebuilt = crate::rebuild_missing_volumes(&revs[9]).unwrap();
+        assert_eq!(rebuilt, volumes[1..]);
+        assert_eq!(fs::read(&volumes[1]).unwrap(), original);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 12);
+    }
+
+    #[test]
+    fn legacy_base_ending_in_part_rebuilds_from_numbered_trailer() {
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = [dir.path().join("x.part.rar"), dir.path().join("x.part.r00")];
+        let options = crate::WriterOptions::new()
+            .compression(crate::ArchiveVersion::V29)
+            .volume_size(4096)
+            .old_numbering(true);
+        let mut writer = crate::ArchiveWriter::create_with(&volumes[0], options).unwrap();
+        writer
+            .add_bytes_with(
+                "payload",
+                &[42; 6000],
+                crate::EntryWriteOptions::new().compression_level(crate::CompressionLevel::STORE),
+            )
+            .unwrap();
+        writer.finish().unwrap();
+        let revs = build_recovery_volumes_for_set(&volumes, 1).unwrap();
+        assert_eq!(revs[0], dir.path().join("x.part1.rev"));
+        for (victim, survivor) in [(&volumes[0], &volumes[1]), (&volumes[1], &volumes[0])] {
+            let original = fs::read(victim).unwrap();
+            for entry in [&revs[0], survivor] {
+                fs::remove_file(victim).unwrap();
+                let rebuilt = crate::rebuild_missing_volumes(entry).unwrap();
+                assert_eq!(rebuilt, std::slice::from_ref(victim));
+                assert_eq!(fs::read(victim).unwrap(), original);
+                assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_trailers_and_rev5_rows_cannot_replace_each_others_missing_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = write_fake_volumes(dir.path(), &[1500, 900]);
+        let revs = build_recovery_volumes_for_set_chunked(&volumes, 4, 64).unwrap();
+        let legacy = build_legacy_trailers(&volumes, 2);
+        assert_eq!(legacy, revs[..2]);
+        for volume in &volumes {
+            fs::remove_file(volume).unwrap();
+        }
+        for entry in [&revs[0], &revs[2]] {
+            let error = rebuild_missing_volumes_chunked(entry, None, None, 64).unwrap_err();
+            assert!(matches!(error, RarError::Format(msg) if msg.contains("mixed")));
+            assert!(volumes.iter().all(|path| !path.exists()));
+            assert!(temp_leftovers(dir.path()).is_empty());
+        }
+    }
+
+    #[test]
     fn rebuild_uses_the_actual_case_of_a_rolled_back_volume() {
         let dir = tempfile::tempdir().unwrap();
         let volumes = write_fake_volumes(dir.path(), &[1500, 900]);
@@ -1398,7 +1688,7 @@ mod tests {
         let parts = || revs.iter().cloned().enumerate();
         fs::remove_file(&revs[0]).unwrap();
         assert!(matches!(
-            next_recovery_part(&mut parts(), None, &mut [0; 64], &|| Ok(())),
+            next_recovery_part(&mut parts(), None, Some(&mut [0; 64]), &|| Ok(())),
             Err(RarError::Io(_))
         ));
 
@@ -1412,7 +1702,12 @@ mod tests {
             Ok(())
         };
         assert!(matches!(
-            next_recovery_part(&mut parts(), None, &mut [0; 64], &cancel_during_payload),
+            next_recovery_part(
+                &mut parts(),
+                None,
+                Some(&mut [0; 64]),
+                &cancel_during_payload
+            ),
             Err(RarError::Cancelled)
         ));
     }

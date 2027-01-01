@@ -76,19 +76,18 @@ pub(crate) fn decode_solid_through_to(
 
     let can_continue = {
         let ctx = cx.read_ctx();
-        ctx.solid_state.is_some()
-            && ctx.solid_decoded_through >= chain_start as isize
+        ctx.solid_state.as_ref().is_some_and(|state| {
+            spec.limits
+                .max_memory_bytes
+                .is_none_or(|limit| state.window_capacity() as u64 <= limit)
+        }) && ctx.solid_decoded_through >= chain_start as isize
             && ctx.solid_decoded_through < target_idx as isize
     };
-    if !can_continue {
-        reset_solid_decoder(cx, chain_start);
-    }
-
-    let chain_window =
+    if can_continue {
+        // The caller may have tightened -mdx since the chain was started.
         crate::format::rar5::read::decode::member_dict_window(cx, chain_start, spec)?;
-    if cx.read_ctx().solid_state.is_none() {
-        let state = DecoderState::try_new(chain_window)?;
-        cx.read_ctx_mut().solid_state = Some(state);
+    } else {
+        reset_solid_decoder(cx, chain_start);
     }
 
     let start_from = (cx.read_ctx_mut().solid_decoded_through + 1) as usize;
@@ -105,11 +104,19 @@ pub(crate) fn decode_solid_through_to(
         // its distances stay addressable, carrying the lookbehind tail
         // and codec state forward instead of rejecting the archive.
         // `-mdx` still bounds the declared size via `member_dict_window`.
+        // STORE needs no dictionary, even at the head of a chain.
         if entry.header.comp_method != COMP_METHOD_STORE {
+            // decode_file_to checks these too, but only after the window
+            // would have been allocated. Replay uses this call's limits.
+            crate::format::dispatch::read::members::validate_entry_limits(cx, i, spec)?;
             let member_window = crate::format::rar5::read::decode::member_dict_window(cx, i, spec)?;
-            let state = cx.read_ctx_mut().solid_state.as_mut().unwrap();
-            if member_window > state.window_capacity() {
-                state.try_grow_window(member_window)?;
+            let state = &mut cx.read_ctx_mut().solid_state;
+            match state {
+                Some(decoder) if member_window > decoder.window_capacity() => {
+                    decoder.try_grow_window(member_window)?;
+                }
+                None => *state = Some(DecoderState::try_new(member_window)?),
+                _ => {}
             }
         }
         let sink: &mut dyn Write = if i == target_idx {
@@ -117,13 +124,13 @@ pub(crate) fn decode_solid_through_to(
         } else {
             &mut discard
         };
-        let mut state = cx.read_ctx_mut().solid_state.take().unwrap();
+        let mut state = cx.read_ctx_mut().solid_state.take();
         let written = match crate::format::rar5::read::decode::decode_file_to(
             cx,
             i,
             sink,
             spec,
-            Some(&mut state),
+            state.as_mut(),
         ) {
             Ok(written) => written,
             Err(err) => {
@@ -131,7 +138,7 @@ pub(crate) fn decode_solid_through_to(
                 return Err(err);
             }
         };
-        cx.read_ctx_mut().solid_state = Some(state);
+        cx.read_ctx_mut().solid_state = state;
         cx.read_ctx_mut().solid_decoded_through = i as isize;
         if i == target_idx {
             target_written = written;

@@ -5,8 +5,9 @@ use std::fs::File;
 use super::*;
 use crate::archive::RarArchive;
 use crate::error::{RarError, RarResult};
+use crate::format::rar5::headers::extra_records;
 use crate::format::rar5::read::open::{MainHeader, read_main_header};
-use crate::format::rar5::{ARCHIVE_FLAG_LOCKED, ARCHIVE_FLAG_VOLUME_NUM};
+use crate::format::rar5::{ARCHIVE_FLAG_LOCKED, ARCHIVE_FLAG_VOLUME_NUM, EXTRA_FILE_REDIRECT};
 
 pub(super) enum EditAction {
     Erase,
@@ -144,6 +145,14 @@ impl RarArchive {
         Ok(())
     }
 
+    pub(crate) fn is_replaceable_file(&self, idx: usize) -> bool {
+        let header = &self.entries[idx].header;
+        // Repacking preserves REDIRECT records, even for unknown redirect kinds.
+        !header.is_directory
+            && !extra_records(&header.extra_data)
+                .any(|record| record.record_type == EXTRA_FILE_REDIRECT)
+    }
+
     fn validate_members(
         &self,
         edit: ResolvedEdit,
@@ -194,9 +203,9 @@ impl RarArchive {
                     "cannot rename or version a member that the same edit replaces",
                 ));
             }
-            if self.entries[idx].is_dir() {
+            if !self.is_replaceable_file(idx) {
                 return Err(RarError::unsupported(
-                    "cannot replace a directory member in place",
+                    "cannot replace a directory or redirect member in place",
                 ));
             }
         }

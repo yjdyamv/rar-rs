@@ -88,7 +88,7 @@ impl<'a> VolumeName<'a> {
     fn archive_base(self) -> Option<&'a str> {
         match (self.extension, self.part) {
             (_, Some(part)) => Some(part.base),
-            (Extension::Rar, None) => Some(self.stem),
+            (Extension::Rar | Extension::Legacy(_), None) => Some(self.stem),
             _ => None,
         }
     }
@@ -166,7 +166,7 @@ pub(crate) fn extract_volume_base(name: &str) -> Option<(String, usize)> {
     Some((part.base.to_owned(), part.digits.len()))
 }
 
-/// Strip a numbered suffix or plain `.rar`, leaving e.g. `.r00` intact.
+/// Use one transaction base for every data entry, including `.r00`..`.z99`.
 pub(crate) fn volume_base_of(path: &Path) -> String {
     let name = path
         .file_name()
@@ -263,16 +263,8 @@ pub(crate) fn present_volume_paths(path: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, name)| dir.join(name)).collect()
 }
 
-/// Existing volume files of the set based at `base` that `keep` does not
-/// cover, in the naming family selected by `rar4`.
-///
-/// The multi-volume commit uses this to retire leftover files from a
-/// previous set: a shrinking overwrite must not leave stale parts behind,
-/// and an overwrite that no longer requests recovery volumes must not leave
-/// the old `.rev` files behind either. Only files that parse as volumes (or
-/// `.rev` recovery volumes — RAR5 and legacy, the latter resolved by data
-/// volumes) of `base` are returned, so the new set's own staged temporaries
-/// never match.
+/// Candidate files outside `keep`. Names detect changes to a directory;
+/// they never grant permission to install over or retire a file.
 ///
 /// `legacy_rev_owned` answers "does this `.rev` name belong to the set based
 /// at `base`?" for the RAR 1.5–4.x naming family. It is injected because the
@@ -310,7 +302,15 @@ pub(crate) fn stale_volume_paths(
             continue;
         }
         let matches = match role {
-            Role::Data(candidate, _) | Role::Recovery(candidate) => candidate == base,
+            Role::Data(candidate, _) => candidate == base,
+            // x.part1.rev also spells row 1 of the legacy x.part.rar set.
+            Role::Recovery(candidate) => {
+                candidate == base
+                    || (rar4
+                        && base.ends_with(".part")
+                        && name.starts_with(base)
+                        && legacy_rev_owned(dir, base, name))
+            }
             Role::Legacy(candidate, _) => rar4 && candidate == base,
             Role::PlainSfx(candidate) => !rar4 && candidate == base,
             Role::LegacyRecovery => rar4 && legacy_rev_owned(dir, base, name),
@@ -536,11 +536,9 @@ mod tests {
             super::volume_base_of(Path::new("dir/archive.rar")),
             "archive"
         );
-        // The legacy `.rNN` fallback still strips only `.rar`.
-        assert_eq!(
-            super::volume_base_of(Path::new("dir/archive.r00")),
-            "archive.r00"
-        );
+        for name in ["archive.r00", "archive.R99", "archive.s00", "archive.Z99"] {
+            assert_eq!(super::volume_base_of(Path::new(name)), "archive");
+        }
         // An SFX set's first volume is `{base}.part1.exe` (Windows) or
         // `{base}.part1.sfx` (elsewhere).
         assert_eq!(super::volume_base_of(Path::new("dir/set.part1.exe")), "set");

@@ -45,3 +45,23 @@ fn successful_archive_transaction_replaces_original_bytes() {
     assert_eq!(std::fs::read(&archive).unwrap(), b"replacement");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn log_refuses_a_hardlink_to_an_installed_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("archive.rar");
+    let alias = dir.path().join("alias");
+    std::fs::write(&archive, b"archive").unwrap();
+    std::fs::hard_link(&archive, &alias).unwrap();
+    let spec = crate::log::LogSpec {
+        archives: true,
+        files: false,
+        append: false,
+        unicode: false,
+        path: alias,
+    };
+    let outputs = std::slice::from_ref(&archive);
+    assert!(crate::log::write_protected_logs(&[spec], outputs, &[], outputs).is_err());
+    assert_eq!(std::fs::read(archive).unwrap(), b"archive");
+}

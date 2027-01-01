@@ -6,7 +6,7 @@
 //! **typed**, so a library error inside the operation keeps its
 //! [`ErrorCode`](rar_rs::ErrorCode) and therefore its WinRAR exit code.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::{CliError, CliResult};
 
@@ -27,25 +27,19 @@ pub(crate) fn update_archive_transactionally_with<T>(
 /// resulting volumes over the originals only when the operation succeeds. The
 /// staged set exposes its first volume as the path the operation works on, so
 /// the same delete/append closures serve single-file and multi-volume
-/// archives.
+/// archives. Return the exact installed paths, including regenerated parity
+/// volumes: a repack can change even the first volume's name.
 pub(crate) fn update_volume_set_transactionally_with<T>(
     archive: &Path,
+    password: Option<&str>,
     operation: impl FnOnce(&Path) -> CliResult<T>,
-) -> CliResult<T> {
+) -> CliResult<(T, Vec<PathBuf>)> {
     let staged =
-        rar_rs::internal::staging::StagedVolumeSet::create(archive).map_err(CliError::from)?;
+        rar_rs::internal::staging::StagedVolumeSet::create_with_password(archive, password)
+            .map_err(CliError::from)?;
     let value = operation(staged.path())?;
-    staged.commit().map_err(CliError::from)?;
-    Ok(value)
-}
-
-/// [`update_volume_set_transactionally_with`] for operations that return
-/// nothing.
-pub(crate) fn update_volume_set_transactionally(
-    archive: &Path,
-    operation: impl FnOnce(&Path) -> CliResult<()>,
-) -> CliResult<()> {
-    update_volume_set_transactionally_with(archive, operation)
+    let paths = staged.commit_paths().map_err(CliError::from)?;
+    Ok((value, paths))
 }
 
 /// [`update_archive_transactionally_with`] for operations that return nothing.

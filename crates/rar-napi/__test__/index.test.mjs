@@ -1288,6 +1288,36 @@ test('verifyArchive identifies corrupt duplicates by full catalog index', async 
   }
 })
 
+test('verifyArchive reports four parallel encrypted members without a password', async () => {
+  const dir = tempDir()
+  try {
+    const { verifyArchive } = await import('../rar-rs.js')
+    const out = join(dir, 'encrypted-members.rar')
+    const entries = Array.from({ length: 4 }, (_, index) => ({
+      kind: 'bytes',
+      name: `${index}.bin`,
+      data: Buffer.alloc(2 * 1024 * 1024, index),
+    }))
+    await createArchive({
+      outPath: out,
+      format: 'rar5',
+      solid: false,
+      level: 0,
+      password: 'correct',
+      encryptHeaders: false,
+      entries,
+    })
+    assert.deepEqual(await verifyArchive(out), {
+      checked: 4,
+      passed: 0,
+      failed: 4,
+      failures: entries.map(({ name }, index) => ({ index, name, code: 'encrypted' })),
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('verifyArchive accepts a password and rejects archive-level errors like testArchive', async () => {
   const dir = tempDir()
   try {

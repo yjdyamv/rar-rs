@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Case-insensitive view of one directory's entries.
@@ -257,6 +258,57 @@ fn legacy_volume_path(parent: &Path, base: &OsStr, letter: u8, number: u8) -> Pa
     ))
 }
 
+/// A scan may start after a gap. Catalog chunk indices still start at zero,
+/// but the ENDARC number is relative to the original first volume.
+pub(crate) fn first_volume_index(path: &Path, new_numbering: bool) -> u64 {
+    let number = if new_numbering {
+        part_volume_number
+    } else {
+        legacy_volume_number
+    };
+    path.file_name()
+        .and_then(number)
+        .unwrap_or(1)
+        .saturating_sub(1)
+}
+
+fn legacy_volumes(index: &SiblingIndex, parent: &Path, base: &OsStr, start: u64) -> Vec<PathBuf> {
+    let mut volumes = Vec::new();
+    for n in start..=crate::fs::volume::LEGACY_VOLUME_MAX as u64 {
+        let candidate = if n == 1 {
+            parent.join(with_name_suffix(base, ".rar"))
+        } else {
+            let i = n - 2;
+            legacy_volume_path(parent, base, b'r' + (i / 100) as u8, (i % 100) as u8)
+        };
+        // A gap ends the whole chain, not just one letter's run.
+        let Some(vol) = index.resolve(&candidate) else {
+            break;
+        };
+        volumes.push(vol);
+    }
+    volumes
+}
+
+/// An apparent `.partN.rar` followed by `.r00` has two possible naming
+/// families. The read preference must not authorize `-da` for either set.
+pub(crate) fn mixed_legacy_names(paths: &[PathBuf]) -> bool {
+    matches!(paths, [first, second, ..] if first.file_name().and_then(part_volume_base).is_some()
+        && first_volume_index(second, false) != 0)
+}
+
+// Only an old-format volume marker overrides the apparent `.partN` stem.
+fn is_rar13_volume(path: &Path) -> bool {
+    let mut main = [0; 7];
+    path.is_file()
+        && std::fs::File::open(path)
+            .and_then(|mut f| f.read_exact(&mut main))
+            .is_ok()
+        && &main[..4] == crate::detect::RAR13_SIGNATURE
+        && u16::from_le_bytes([main[4], main[5]]) >= 7
+        && main[6] & 1 != 0
+}
+
 /// Discover all volumes of a multi-volume RAR5 or legacy archive.
 ///
 /// Given a volume path in a complete set, returns a sorted list of all volume
@@ -327,6 +379,21 @@ pub fn discover_volumes(path: impl AsRef<Path>) -> Vec<PathBuf> {
         let Some(requested_n) = part_volume_number(file_name).filter(|&n| n > 0) else {
             return vec![path.to_path_buf()];
         };
+        // RAR 1.3/1.4 treats `set.part1` as a literal base if the old
+        // continuation exists. Otherwise keep accepting part-numbered sets.
+        if let Some(first) = first_volume(width)
+            && let Some(stem) = first.file_stem()
+            && first
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rar"))
+            && index.resolve(&first.with_extension("r00")).is_some()
+            && is_rar13_volume(&first)
+        {
+            if requested_n != 1 {
+                return vec![index.resolve(path).unwrap_or_else(|| path.to_owned())];
+            }
+            return legacy_volumes(&index, parent, stem, 1);
+        }
         let prefix = scan_from(1, width);
         if !prefix.is_empty() && requested_n <= prefix.len() as u64 {
             return prefix;
@@ -361,23 +428,7 @@ pub fn discover_volumes(path: impl AsRef<Path>) -> Vec<PathBuf> {
     // Legacy volume naming: x.rar, x.r00, x.r01, …; extension letters
     // advance every hundred volumes (r, s, t, …).
     if let Some(base) = legacy_volume_base_os(file_name) {
-        let scan_from = |start: u64| -> Vec<PathBuf> {
-            let mut volumes = Vec::new();
-            for n in start..=crate::fs::volume::LEGACY_VOLUME_MAX as u64 {
-                let candidate = if n == 1 {
-                    parent.join(with_name_suffix(&base, ".rar"))
-                } else {
-                    let i = n - 2;
-                    legacy_volume_path(parent, &base, b'r' + (i / 100) as u8, (i % 100) as u8)
-                };
-                // A gap ends the whole chain, not just one letter's run.
-                let Some(vol) = index.resolve(&candidate) else {
-                    break;
-                };
-                volumes.push(vol);
-            }
-            volumes
-        };
+        let scan_from = |start| legacy_volumes(&index, parent, &base, start);
         let volumes = scan_from(1);
         let requested_resolved = index.resolve(path);
         let requested_in_prefix = requested_resolved.as_ref().is_some_and(|requested| {

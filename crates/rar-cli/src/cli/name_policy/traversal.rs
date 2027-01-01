@@ -112,6 +112,9 @@ impl WalkCtx<'_> {
     /// officially-expanded directory): every entry and file, in sorted order.
     fn walk_directory(&mut self, dir: &Path, rel_dir: &str) -> Result<(), String> {
         let mounted = self.push_ancestor(dir);
+        if self.policy.basename_only && !rel_dir.is_empty() && dir.file_name().is_some() {
+            self.out.flattened_dirs.push(dir.to_owned());
+        }
         let result = self.walk_directory_inner(dir, rel_dir);
         self.pop_ancestor(mounted);
         result

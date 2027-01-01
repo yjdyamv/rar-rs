@@ -164,7 +164,7 @@ impl ArchiveEditor {
         }
         // Keep preflight usable on a read-only directory: compare snapshots
         // around the scan rather than requiring creation of a lock file.
-        let inputs =
+        let mut inputs =
             crate::archive::edit::outcome::EditCommit::before_scan(path.as_ref(), cancel.as_ref())?;
         let mut archive = RarArchive::open_capped(
             path,
@@ -244,7 +244,7 @@ impl ArchiveEditor {
         self.entries_named(name).unique()
     }
 
-    /// Whether `id` identifies a non-directory member in a RAR5/RAR7 container.
+    /// Whether `id` identifies a regular file in a RAR5/RAR7 container.
     ///
     /// This structural check is not a preflight for [`EditPlan::replace`].
     /// A `true` result does not check volume count, locks, passwords, solid
@@ -254,7 +254,7 @@ impl ArchiveEditor {
         let idx = self.resolve_id(id)?;
         Ok(self.archive.family.capabilities().replace_member
             == crate::version::OperationSupport::Supported
-            && !self.archive.entries[idx].is_dir())
+            && self.archive.is_replaceable_file(idx))
     }
 
     /// Whether this archive uses the RAR5/RAR7 container — the only family
@@ -380,7 +380,8 @@ impl EditPlan {
     }
 
     /// Replace `id`'s content and modification time, keeping its name and slot.
-    /// Requires a single-volume RAR5/RAR7 archive. A solid member is repacked
+    /// Requires a regular file in a single-volume RAR5/RAR7 archive. Directories
+    /// and redirects are not replaceable. A solid member is repacked
     /// with its chain. Encrypted members require their original password
     /// unless the caller opts into [`EditOptions::allow_replacement_password_change`].
     ///
@@ -543,6 +544,8 @@ impl ArchiveEditor {
     /// Apply the plan in one rewrite. On success the catalog reflects the
     /// result and **all** previous IDs are stale, even for metadata-only
     /// plans. Deleting every member removes the archive and clears the catalog.
+    /// The editor then rejects validation, edits and locking with
+    /// [`RarError::InvalidState`], even if the path is reused.
     ///
     /// # Errors
     ///
@@ -647,7 +650,7 @@ impl ArchiveEditor {
         self.ensure_usable()?;
         self.archive.family.capabilities().lock.require()?;
         let parent = crate::fs::atomic::parent_dir(&self.archive.path);
-        let base = crate::fs::volume::volume_base_of(&self.archive.path);
+        let base = crate::fs::volume::volume_base_of(&self.archive.volume_paths[0]);
         crate::fs::atomic::with_commit_lock(&parent, &base, || {
             self.archive.edit_commit.verify_sources()?;
             if self.archive.is_rar15_to40() {

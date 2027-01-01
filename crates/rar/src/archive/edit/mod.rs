@@ -7,6 +7,7 @@ pub(crate) mod rar5;
 pub(crate) mod rename;
 mod source;
 pub(crate) mod volume_comment;
+pub(crate) mod volumes;
 
 /// Validation stops after planning, before any temporary output is created.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

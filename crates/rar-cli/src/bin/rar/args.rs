@@ -1195,6 +1195,25 @@ pub(crate) fn collect_inputs(
     Ok(collection)
 }
 
+/// A base name need not exist on disk, and collect_inputs can only exclude
+/// that one path. Never move a confirmed volume into its own archive.
+pub(crate) fn exclude_volume_sources(
+    members: &mut Vec<crate::name_policy::Collected>,
+    paths: &[std::path::PathBuf],
+) -> crate::error::CliResult<()> {
+    let outputs = paths
+        .iter()
+        .map(|path| path.canonicalize())
+        .collect::<std::io::Result<std::collections::HashSet<_>>>()?;
+    members.retain(|item| {
+        !item
+            .path
+            .canonicalize()
+            .is_ok_and(|path| outputs.contains(&path))
+    });
+    Ok(())
+}
+
 /// Whether an archive member name matches one `-ms<list>` entry: a bare
 /// extension (`bin` matches `*.bin`) or a wildcard mask (`*.bin`, `a?c`)
 /// matched against the basename.

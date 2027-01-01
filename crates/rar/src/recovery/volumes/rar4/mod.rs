@@ -45,6 +45,10 @@ pub(crate) use repair::rebuild_missing_volumes;
 
 use crate::error::RarError;
 
+pub(super) fn has_valid_trailer(file: &mut std::fs::File) -> std::io::Result<bool> {
+    Ok(trailer::parse_trailer_reader(file)?.is_some())
+}
+
 pub(super) fn map_coder(error: rs8::Rs8Error) -> RarError {
     RarError::format(format!("legacy recovery: {error}"))
 }
@@ -399,6 +403,42 @@ mod tests {
         assert_eq!(std::fs::read(&volumes[1]).unwrap(), missing);
     }
 
+    #[test]
+    fn cancellation_at_last_progress_preserves_missing_and_damaged_slots() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for missing in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let volumes = write_fake_volumes(dir.path(), &[1024, 1024]);
+            build_recovery_volumes_for_set_chunked(&volumes, 2, 64).unwrap();
+            let first = std::fs::read(&volumes[0]).unwrap();
+            let mut damaged = std::fs::read(&volumes[1]).unwrap();
+            damaged[3] ^= 1;
+            if missing {
+                std::fs::remove_file(&volumes[1]).unwrap();
+            } else {
+                std::fs::write(&volumes[1], &damaged).unwrap();
+            }
+            let cancel = AtomicBool::new(false);
+            let mut report = |done, total| {
+                if done == total {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            };
+            let result =
+                rebuild_missing_volumes_chunked(&volumes[0], Some(&cancel), Some(&mut report), 64);
+            assert!(matches!(result, Err(RarError::Cancelled)), "{result:?}");
+            assert_eq!(std::fs::read(&volumes[0]).unwrap(), first);
+            if missing {
+                assert!(!volumes[1].exists());
+            } else {
+                assert_eq!(std::fs::read(&volumes[1]).unwrap(), damaged);
+            }
+            assert!(!volumes[1].with_added_extension("bad").exists());
+            assert!(temp_leftovers(dir.path()).is_empty());
+            assert!(commit_leftovers(dir.path()).is_empty());
+        }
+    }
+
     /// A five-digit part width: a legacy `.rev` name carries no padding, so
     /// the data-volume probe must cover five digits and a reconstructed
     /// missing volume must keep the set's own padding.
@@ -617,12 +657,15 @@ mod tests {
             .open(&final_path)
             .unwrap();
 
+        let mut set = crate::fs::atomic::StagedSet::new(dir.path(), "set").unwrap();
+        set.track(missing_tmp.clone(), &final_path);
         let error = commit_rebuilt_volumes(
-            std::slice::from_ref(&final_path),
+            set,
+            &[final_path.clone(), dir.path().join("set.part3.rar")],
             &[0],
             vec![(0, missing_tmp, handle)],
-            1,
             0,
+            || Ok(()),
         )
         .unwrap_err();
         assert!(matches!(error, RarError::Io(_)), "got {error}");
@@ -657,12 +700,15 @@ mod tests {
             .open(&tmp)
             .unwrap();
 
+        let mut set = crate::fs::atomic::StagedSet::new(dir.path(), "set").unwrap();
+        set.track(tmp.clone(), &final_path);
         let rebuilt = commit_rebuilt_volumes(
+            set,
             std::slice::from_ref(&final_path),
             &[0],
             vec![(0, tmp.clone(), handle)],
-            1,
             0,
+            || Ok(()),
         )
         .unwrap();
         assert_eq!(rebuilt, vec![final_path.clone()]);

@@ -27,7 +27,7 @@ mod tables;
 mod tests;
 
 pub use analysis::{BlockStat, StreamAnalysis, TraceSymbol, analyze_stream};
-pub(crate) use api::decode_standalone;
+pub(crate) use api::{checked_dict_size, checked_window_bytes, decode_standalone};
 pub use api::{decode_raw, decode_to_writer};
 
 use symbols::SymbolState;

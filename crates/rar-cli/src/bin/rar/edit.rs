@@ -1,15 +1,11 @@
 //! Archive editing: delete, rename, move and parameter changes.
 
 use crate::args::FilesArgs;
-use crate::args::archive_version;
-use crate::args::resolve_dict_switch;
 use crate::args::{ChangeArgs, DeleteArgs, RenameArgs};
 use crate::error::CliError;
 use crate::error::CliResult;
-use crate::name_policy::arg_to_name;
 use crate::parse;
 use crate::runtime::CliContext;
-use crate::time;
 use rar_cli::info;
 /// Open a [`rar_rs::ArchiveEditor`] for the CLI, honoring the password switch.
 /// Errors keep their library category, so a wrong password or a locked
@@ -594,7 +590,22 @@ pub(crate) fn cmd_delete(
         .deleted();
     info!("Deleted {deleted} file(s) from {archive_path}");
     if !logs.is_empty() {
-        crate::log::write_logs(&logs, &[std::path::PathBuf::from(archive_path)], &expanded)?;
+        let protected = if deleted != 0 && editor.entries().len() == 0 {
+            Vec::new()
+        } else {
+            let opened = ctx.open(
+                editor.path(),
+                args.password.password.as_deref(),
+                crate::archive_ops::OpenPurpose::Read,
+            )?;
+            crate::log::archive_paths(&opened.reader)
+        };
+        crate::log::write_protected_logs(
+            &logs,
+            &[std::path::PathBuf::from(archive_path)],
+            &expanded,
+            &protected,
+        )?;
     }
     warn_if_truncated(truncated, ctx)?;
     Ok(())
@@ -647,7 +658,7 @@ pub(crate) fn cmd_rename(args: &RenameArgs, ctx: &mut CliContext) -> CliResult<(
 
 /// Move files into the archive (like `rar m`): add them through the typed
 /// writer, then erase the sources after a successful commit. `files_only`
-/// (`rar mf`) skips directory entries and removes only files.
+/// (`rar mf`) keeps the archived directories on disk.
 pub(crate) fn cmd_move(
     args: &FilesArgs,
     misc: &parse::MiscSwitches,
@@ -677,9 +688,8 @@ pub(crate) fn cmd_move(
     }
     let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let archive_path = &resolved_archive;
-    let password = &args.password.password;
     // `m`/`mf` with no file arguments imply `*.*` in the current directory.
-    let source_specs = if args.files.is_empty() {
+    let mut source_specs = if args.files.is_empty() {
         let archive_name = std::path::Path::new(archive_path)
             .file_name()
             .map(std::ffi::OsStr::to_os_string);
@@ -700,218 +710,50 @@ pub(crate) fn cmd_move(
     } else {
         args.files.clone()
     };
-    let mut present: Vec<String> = Vec::with_capacity(source_specs.len());
-    let mut missing: Vec<String> = Vec::new();
-    for file in &source_specs {
-        if std::path::Path::new(file).exists() {
-            present.push(file.clone());
-        } else {
-            if !crate::output::silent() {
-                eprintln!("Cannot open {file}");
-            }
-            missing.push(file.clone());
-        }
-    }
-    if present.is_empty() {
+    if source_specs.is_empty() {
         return Err(CliError::silent(crate::error::EXIT_NO_FILES));
     }
-    // `-o-` skips sources whose names are already in the existing archive,
-    // leaving those sources on disk (WinRAR exits 10 when none remain).
-    let active;
-    let files = if std::path::Path::new(archive_path).exists()
-        && args.overwrite.as_deref() == Some("never")
-    {
-        let archived =
-            existing_member_names(ctx, std::path::Path::new(archive_path), password.as_deref())?;
-        active = present
-            .iter()
-            .filter(|file| !archived.contains(&arg_to_name(file)))
-            .cloned()
-            .collect::<Vec<_>>();
-        if active.is_empty() {
-            return Err(CliError::silent(crate::error::EXIT_NO_FILES));
+    // The add collector interprets a trailing separator as an implicit `*`.
+    // Keep move arguments literal, including `link/`, and reject traversal
+    // through a link supplied in the middle of an explicit path.
+    for spec in &mut source_specs {
+        let path = std::path::Path::new(spec).components().as_path();
+        if spec.contains(['*', '?']) {
+            return Err(CliError::with_code(
+                "m/mf does not support wildcards; expand the file list first",
+                crate::error::EXIT_BAD_COMMAND,
+            ));
         }
-        &active
+        if (path.as_os_str() != std::ffi::OsStr::new(&*spec) && !path.is_dir())
+            || path
+                .ancestors()
+                .skip(1)
+                .any(crate::name_policy::is_link_like)
+            || (!crate::name_policy::is_link_like(path)
+                && path
+                    .canonicalize()
+                    .is_ok_and(|resolved| resolved.parent().is_none()))
+        {
+            return Err(CliError::with_code(
+                format!("unsafe move source: {spec}"),
+                crate::error::EXIT_BAD_COMMAND,
+            ));
+        }
+        *spec = path.to_string_lossy().into_owned();
+    }
+    // Use the same transformed member for -o-, replacement, writing and
+    // cleanup. In particular, never walk the source tree again to delete it.
+    let mut create = crate::args::as_create_args(args);
+    create.files = source_specs;
+    create.archive = resolved_archive;
+    create.delete_after = true;
+    create.recycle_bin = args.recycle_bin;
+    let mode = if files_only {
+        crate::create::AddMode::MoveFiles
     } else {
-        &present
+        crate::create::AddMode::Move
     };
-    let (dict_size_log, dict_size_bytes) = match args.dict_size.as_deref() {
-        Some(s) => resolve_dict_switch(s, args.archive_format.as_deref())?,
-        None => (None, None),
-    };
-    let (version, v70_dict_bytes) = archive_version(
-        args.archive_format.as_deref(),
-        dict_size_log,
-        dict_size_bytes,
-    )?;
-    let rar4_dict_bits =
-        crate::args::rar4_dict_bits(args.archive_format.as_deref(), args.dict_size.as_deref())?;
-    let dictionary = if version.is_rar15_to40() {
-        None
-    } else {
-        v70_dict_bytes
-            .or(dict_size_bytes)
-            .or_else(|| dict_size_log.map(|log| (128u64 * 1024) << log))
-            .map(|bytes| {
-                rar_rs::DictionarySize::try_from(bytes)
-                    .map_err(|error| CliError::from(error).context("dictionary"))
-            })
-            .transpose()?
-    };
-    // `-s` enables solid compression when the move has to create the
-    // archive; appending to an existing archive keeps its own mode.
-    let solid_mode = match (
-        misc.solid_reset.as_str(),
-        crate::args::solid_enabled(args.solid, args.no_solid, false, &misc.solid_reset),
-    ) {
-        (_, false) => rar_rs::SolidMode::Disabled,
-        ("volume", _) => rar_rs::SolidMode::PerVolume,
-        ("extension", _) => rar_rs::SolidMode::PerExtension,
-        _ => rar_rs::SolidMode::Continuous,
-    };
-    let mut writer = if std::path::Path::new(archive_path).exists() {
-        let mut append_opts = rar_rs::AppendOptions::new();
-        if let Some(pw) = password {
-            append_opts = append_opts.password(pw.clone());
-        }
-        if let Some(size) = dictionary {
-            append_opts = append_opts.dictionary_size(size);
-        }
-        ctx.append_writer(archive_path, append_opts)
-            .map_err(|error| {
-                if error.is_not_rar_archive() {
-                    CliError::bad_archive(std::path::Path::new(archive_path))
-                } else {
-                    CliError::from(error).context("open")
-                }
-            })?
-    } else {
-        let ts = time::parse_ts_specs(&args.ts_specs)?;
-        let mut writer_opts = rar_rs::WriterOptions::new()
-            .compression(version)
-            .solid_mode(solid_mode)
-            // `a` defaults quick-open to automatic and reserves the main
-            // header's locator; `m` creates the same archive shape.
-            .quick_open_automatic(true)
-            .save_ctime(ts.save_ctime)
-            .save_atime(ts.save_atime)
-            .save_mtime(ts.save_mtime)
-            .save_owner(misc.owner)
-            .save_streams(misc.save_streams)
-            .ignore_attributes(misc.ignore_attr)
-            .save_archive_origin(misc.saves_archive_metadata())
-            .filters(match args.mc_params.as_deref() {
-                Some(spec) => crate::args::parse_mc_params(spec),
-                None => Default::default(),
-            })
-            .time_precision(if ts.precision_seconds {
-                rar_rs::TimePrecision::Seconds
-            } else {
-                rar_rs::TimePrecision::Nanoseconds
-            });
-        if let Some(pw) = password {
-            writer_opts = writer_opts.password(pw.clone());
-        }
-        if let Some(size) = dictionary {
-            writer_opts = writer_opts.dictionary_size(size);
-        }
-        if let Some(bits) = rar4_dict_bits {
-            writer_opts = writer_opts.rar4_dictionary_bits(bits);
-        }
-        // WinRAR sizes the main header's locator offset fields from the input
-        // total (the packed size only shrinks it; see `create.rs`). The same
-        // rule applies when `m` has to create the archive.
-        let input_total: u64 = files
-            .iter()
-            .map(|file| source_size(std::path::Path::new(file)))
-            .sum();
-        if version.is_rar50_plus() {
-            writer_opts = writer_opts.estimated_size(input_total.max(1));
-        }
-        ctx.create_writer(archive_path, writer_opts)?
-    };
-    let options = rar_rs::EntryWriteOptions::new().compression_level(
-        rar_rs::CompressionLevel::try_from(args.level)
-            .map_err(|e| CliError::from(e).context("level"))?,
-    );
-    // Both `m` and `mf` archive the full tree (directory entries included);
-    // they differ only in what is removed from disk afterwards.
-    let mut moved = 0usize;
-    for file in files {
-        let name = arg_to_name(file);
-        writer
-            .add_path_as_with(file, &name, options)
-            .map_err(|e| CliError::from(e).context(format!("add {file}")))?;
-        moved += 1;
-    }
-    writer
-        .finish()
-        .map_err(|e| CliError::from(e).context("close"))?;
-    for file in files {
-        let path = std::path::Path::new(file);
-        // `symlink_metadata`, not `is_dir()`: the latter follows the link, so a
-        // symbolic link to a directory would turn `m`/`mf` into a recursive
-        // delete, and `remove_dir_all` on a link path is an error that the
-        // swallowed result turned into "nothing was removed". A link is
-        // removed as the link itself, which is what was archived.
-        let is_dir = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
-        if is_dir {
-            if files_only {
-                remove_files_leaving_dirs(path);
-            } else {
-                let _ = std::fs::remove_dir_all(path);
-            }
-        } else {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-    info!("Moved {moved} file(s) to {archive_path}");
-    if !missing.is_empty() {
-        return Err(CliError::silent(crate::error::EXIT_NO_FILES));
-    }
-    Ok(())
-}
-
-/// Total size of `path` — the file's length, or the recursive sum of its
-/// descendants for a directory. Feeds the locator-width estimate when `m`
-/// creates the archive (WinRAR bases that width on the input total).
-fn source_size(path: &std::path::Path) -> u64 {
-    // `symlink_metadata` keeps a symbolic link (and, crucially, a link loop)
-    // out of the recursion: following links here would recurse until the stack
-    // dies, and the number is only a width estimate anyway.
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => meta.len(),
-        Ok(meta) if meta.is_dir() => std::fs::read_dir(path)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .map(|entry| source_size(&entry.path()))
-                    .sum()
-            })
-            .unwrap_or(0),
-        _ => 0,
-    }
-}
-
-/// Remove every file under `dir` (recursively) but leave the directory tree
-/// itself in place — `rar mf` archives the tree like `m` but only moves the
-/// files.
-fn remove_files_leaving_dirs(dir: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        // `DirEntry::file_type` reports the link's own type, so a symbolic link
-        // to a directory is unlinked here instead of being walked into: `mf`
-        // only ever removes files that were archived from inside `dir`.
-        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        if is_dir {
-            remove_files_leaving_dirs(&path);
-        } else {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
+    crate::create::add_members(&create, misc, mode, ctx)
 }
 
 /// Open `ch`'s archive and handle the incomplete-volume and bad-archive

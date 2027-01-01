@@ -7,9 +7,14 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
+use super::primitives::{
+    COMMIT_DONE_TAIL, COMMIT_JOURNAL_TAIL, COMMIT_JOURNAL_WRITING_TAIL, COMPONENT_MAX, fixed_name,
+};
 use crate::error::RarResult;
 
-/// Hidden sibling used to park a destination file during [`super::commit_files`].
+/// Hidden sibling used to park a destination file during [`super::commit_files_locked`].
 ///
 /// Fixed, not unique: the name has to be recomputable from the base alone when
 /// the journal is replayed after a crash (`fixed_name` budgets the component
@@ -35,35 +40,47 @@ pub(super) fn restore_file(src: &Path, dest: &Path) -> io::Result<()> {
     }
 }
 
-/// Journal file recording an in-flight multi-file commit, next to the archive
-/// being replaced. One per base name: publication and recovery
-/// share the same commit lock.
-///
-/// The name must be recomputable from the base alone after a crash, so it is
-/// fixed (no counter) and its length is budgeted to one component — a plain
-/// `.{base}.commit.j` overflowed 255 bytes for a legal 240-byte base.
+// The legacy marker had room for 242 bytes, but truncating before a
+// four-byte character could leave as few as 239. Even a base that fits
+// exactly in that prefix can therefore share a decision with a longer one.
+const FIRST_AMBIGUOUS_BASE_LEN: usize = COMPONENT_MAX - 1 - COMMIT_DONE_TAIL.len() - 3;
+
+/// Keep ordinary names unchanged. For every potentially shared decision,
+/// derive all three siblings from the *whole* base. A distinct final suffix
+/// keeps even a literal short base equal to the digest out of this namespace.
+fn commit_path(parent: &Path, base: &str, tail: &str) -> PathBuf {
+    if base.len() < FIRST_AMBIGUOUS_BASE_LEN {
+        return parent.join(fixed_name(base, tail));
+    }
+    use std::fmt::Write as _;
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(base.as_bytes()) {
+        write!(digest, "{byte:02x}").unwrap();
+    }
+    parent.join(format!(".{digest}{tail}.hashed"))
+}
+
+/// A published legacy plan may still govern the destinations, but neither
+/// its records nor an empty (possibly shared) marker identify the owner.
+pub(super) fn legacy_journal_path(parent: &Path, base: &str) -> Option<PathBuf> {
+    (base.len() >= FIRST_AMBIGUOUS_BASE_LEN)
+        .then(|| parent.join(fixed_name(base, COMMIT_JOURNAL_TAIL)))
+}
+
+/// Published plan for an in-flight multi-file commit.
 pub(super) fn journal_path(parent: &Path, base: &str) -> PathBuf {
-    parent.join(super::primitives::fixed_name(
-        base,
-        super::primitives::COMMIT_JOURNAL_TAIL,
-    ))
+    commit_path(parent, base, COMMIT_JOURNAL_TAIL)
 }
 
 /// Marker written after every staged file is installed, before the backups
 /// are dropped. Its presence tells recovery the new set won.
 pub(super) fn commit_done_path(parent: &Path, base: &str) -> PathBuf {
-    parent.join(super::primitives::fixed_name(
-        base,
-        super::primitives::COMMIT_DONE_TAIL,
-    ))
+    commit_path(parent, base, COMMIT_DONE_TAIL)
 }
 
 /// Where the journal is written before it is renamed into place.
 pub(super) fn journal_writing_path(parent: &Path, base: &str) -> PathBuf {
-    parent.join(super::primitives::fixed_name(
-        base,
-        super::primitives::COMMIT_JOURNAL_WRITING_TAIL,
-    ))
+    commit_path(parent, base, COMMIT_JOURNAL_WRITING_TAIL)
 }
 
 /// Journal format for the escaped layout with explicit `park` records.

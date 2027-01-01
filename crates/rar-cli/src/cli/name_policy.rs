@@ -74,6 +74,9 @@ pub struct Collected {
 #[derive(Debug, Default)]
 pub struct Collection {
     pub members: Vec<Collected>,
+    /// Literal directory walks omitted from the catalog by `-ep`. Only `m`
+    /// needs these paths, to remove emptied directories after publication.
+    pub flattened_dirs: Vec<PathBuf>,
     pub missing_args: Vec<String>,
 }
 

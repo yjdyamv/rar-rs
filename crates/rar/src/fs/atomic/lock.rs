@@ -12,8 +12,8 @@ use crate::error::RarResult;
 use super::primitives::{COMMIT_JOURNAL_WRITING_TAIL, COMPONENT_MAX, shortened_to};
 
 pub(super) fn lock_path(parent: &Path, base: &str) -> PathBuf {
-    // Even two bases that only collide on the longest journal suffix must
-    // contend: recovery sweeps the unpublished journal too.
+    // Keep contending with older writers on their original lock. This can
+    // serialize distinct long bases, but no longer shares their decisions.
     let base = shortened_to(base, COMPONENT_MAX - 1 - COMMIT_JOURNAL_WRITING_TAIL.len());
     parent.join(format!(".{base}.commit.lock"))
 }

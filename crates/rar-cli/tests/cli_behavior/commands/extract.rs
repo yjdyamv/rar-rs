@@ -423,6 +423,35 @@ fn cli_limm_matches_winrar_memory_limit() {
             b"\r\nMemory usage limit exceeded. Allowed 1024 bytes, current 131072 bytes."
         );
 
+        for cli in [RAR_CLI, UNRAR_CLI] {
+            for command in [&["p"][..], &["x", "-so"][..]] {
+                let both = std::process::Command::new(cli)
+                    .args(command)
+                    .args(["-limm1k", "-limd1"])
+                    .arg(&archive)
+                    .current_dir(dir.path())
+                    .output()
+                    .unwrap();
+                assert_eq!(both.status.code(), Some(15));
+                assert!(both.stdout.is_empty());
+                assert_eq!(both.stderr, print.stderr);
+
+                let disk = std::process::Command::new(cli)
+                    .args(command)
+                    .args(["-limm128k", "-limd1"])
+                    .arg(&archive)
+                    .current_dir(dir.path())
+                    .output()
+                    .unwrap();
+                assert_eq!(disk.status.code(), Some(15));
+                assert!(disk.stdout.is_empty());
+                assert_eq!(
+                    disk.stderr,
+                    b"\r\nDisk write limit exceeded. Allowed 1 bytes, current 65536 bytes."
+                );
+            }
+        }
+
         // A limit at the member dictionary size succeeds, and bare/0 mean
         // unlimited.
         for (limit, out_name) in [
@@ -483,6 +512,34 @@ fn cli_limm_matches_winrar_memory_limit() {
         String::from_utf8_lossy(&store_ok.stderr)
     );
     assert_eq!(std::fs::read(store_out.join("a.bin")).unwrap(), payload);
+}
+
+#[test]
+fn cli_limm_propagates_before_missing_volume_diagnostics() {
+    let dir = make_temp_dir();
+    let root = dir.path();
+    std::fs::write(root.join("a.bin"), vec![b'x'; 64 * 1024]).unwrap();
+    std::fs::write(root.join("b.bin"), pseudo_random_bytes(30_000, 7)).unwrap();
+    let created = std::process::Command::new(RAR_CLI)
+        .current_dir(root)
+        .args([
+            "a", "-idq", "-m1", "-md128k", "-v20k", "set.rar", "a.bin", "b.bin",
+        ])
+        .status()
+        .unwrap();
+    assert!(created.success());
+    std::fs::remove_file(root.join("set.part2.rar")).unwrap();
+    let printed = std::process::Command::new(RAR_CLI)
+        .current_dir(root)
+        .args(["p", "-limm1k", "set.part1.rar"])
+        .output()
+        .unwrap();
+    assert_eq!(printed.status.code(), Some(15));
+    assert!(printed.stdout.is_empty());
+    assert_eq!(
+        printed.stderr,
+        b"\r\nMemory usage limit exceeded. Allowed 1024 bytes, current 131072 bytes."
+    );
 }
 
 #[test]
@@ -583,6 +640,87 @@ fn cli_da_deletes_verified_sets_but_not_replaced_recovery_volumes() {
             assert!(!root.join(name).exists(), "{format} -da left {name}");
         }
     }
+}
+
+#[test]
+fn cli_log_never_truncates_an_input_or_the_only_extracted_copy() {
+    for (command, log) in [
+        ("l", "set.rar"),
+        ("d", "set.rar"),
+        ("x", "set.rar"),
+        ("x", "keep"),
+    ] {
+        let dir = make_temp_dir();
+        let root = dir.path();
+        let archive = root.join("set.rar");
+        let mut writer = rar_rs::ArchiveWriter::create(&archive).unwrap();
+        writer.add_bytes("keep", b"original").unwrap();
+        writer.add_bytes("other", b"remove").unwrap();
+        writer.finish().unwrap();
+        let mut run = std::process::Command::new(RAR_CLI);
+        run.current_dir(root)
+            .arg(command)
+            .arg(format!("-log={log}"));
+        if command == "x" {
+            run.arg("-da");
+        }
+        run.arg("set.rar");
+        if command == "d" {
+            run.arg("other");
+        }
+        let output = run.output().unwrap();
+        assert!(!output.status.success(), "{command} -log={log}");
+        let mut reader = rar_rs::ArchiveReader::open(&archive).unwrap();
+        let keep = reader.unique_entry("keep").unwrap();
+        assert_eq!(reader.read_entry(keep).unwrap(), b"original");
+        if command == "x" {
+            assert_eq!(std::fs::read(root.join("keep")).unwrap(), b"original");
+        }
+    }
+}
+
+#[test]
+fn cli_da_reads_but_does_not_delete_mixed_rar14_volumes() {
+    let dir = make_temp_dir();
+    let root = dir.path();
+    let mixed = ["set.part1.rar", "set.part1.r00", "set.part1.r01"];
+    let mut writer = rar_rs::ArchiveWriter::create_with(
+        root.join("original.rar"),
+        rar_rs::WriterOptions::new()
+            .compression(rar_rs::ArchiveVersion::V14)
+            .volume_size(1024),
+    )
+    .unwrap();
+    writer
+        .add_bytes_with(
+            "a",
+            &[42; 2000],
+            rar_rs::EntryWriteOptions::new().compression_level(rar_rs::CompressionLevel::STORE),
+        )
+        .unwrap();
+    let volumes = writer.finish().unwrap().into_volume_paths();
+    assert_eq!(volumes.len(), mixed.len());
+    for (from, name) in volumes.iter().zip(mixed) {
+        std::fs::rename(from, root.join(name)).unwrap();
+    }
+    std::fs::copy(root.join(mixed[1]), root.join("set.part2.rar")).unwrap();
+    std::fs::copy(root.join(mixed[2]), root.join("set.part3.rar")).unwrap();
+    let snapshot = || {
+        mixed
+            .into_iter()
+            .chain(["set.part2.rar", "set.part3.rar"])
+            .map(|name| std::fs::read(root.join(name)).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot();
+    let status = std::process::Command::new(RAR_CLI)
+        .current_dir(root)
+        .args(["x", "-da", "-idq", mixed[0]])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(std::fs::read(root.join("a")).unwrap(), [42; 2000]);
+    assert_eq!(snapshot(), before);
 }
 
 #[test]

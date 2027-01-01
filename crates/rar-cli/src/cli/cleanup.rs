@@ -10,9 +10,10 @@ use std::path::PathBuf;
 pub fn delete_sources(
     members: &[Collected],
     redirect_paths: impl IntoIterator<Item = PathBuf>,
+    mut dirs: Vec<PathBuf>,
     recycle: bool,
+    outputs: &[PathBuf],
 ) -> CliResult<()> {
-    let mut dirs = Vec::new();
     let mut files = Vec::new();
     for item in members {
         if item.is_dir {
@@ -34,6 +35,24 @@ pub fn delete_sources(
             continue;
         }
         files.push(path);
+    }
+    // Installation can replace an input link with a regular output. Check
+    // the final paths, including renamed SFX volumes, before deleting *any*
+    // source. An unresolved output is not safe to clean up around either.
+    let outputs = outputs
+        .iter()
+        .map(|path| path.canonicalize())
+        .collect::<std::io::Result<std::collections::HashSet<_>>>()?;
+    for path in files.iter().chain(&dirs) {
+        if path
+            .canonicalize()
+            .is_ok_and(|absolute| outputs.contains(&absolute))
+        {
+            return Err(CliError::with_code(
+                format!("cannot delete archive output {}", path.display()),
+                EXIT_DELETE,
+            ));
+        }
     }
     let mut failures = super::recycle::delete_files(&files, recycle);
     dirs.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
@@ -111,4 +130,31 @@ impl ArchiveCleanup {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn delete_sources_checks_final_outputs_before_unlinking_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let output = dir.path().join("set.sfx");
+    std::fs::write(&source, b"source").unwrap();
+    std::fs::write(&output, b"archive").unwrap();
+    let member = Collected {
+        path: source.clone(),
+        name: "source".into(),
+        is_dir: false,
+        level: 0,
+    };
+    let error = delete_sources(
+        &[member],
+        [dir.path().join("./set.sfx")],
+        Vec::new(),
+        false,
+        std::slice::from_ref(&output),
+    )
+    .unwrap_err();
+    assert_eq!(error.exit_code(), EXIT_DELETE);
+    assert_eq!(std::fs::read(source).unwrap(), b"source");
+    assert_eq!(std::fs::read(output).unwrap(), b"archive");
 }

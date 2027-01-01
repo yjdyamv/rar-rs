@@ -62,14 +62,9 @@ fn set_volume_comment_impl(path: &Path, comment: &[u8], password: Option<&str>) 
     // post-commit re-scan is skipped: it would decode the set and fail on the
     // missing part after the volumes were already written.
     let mut archive = RarArchive::open_salvage(path, password)?;
-    // Discovery stops at the missing part, but the volumes after the gap are
-    // still part of the set: the per-volume rewrite uses the list both to
-    // rewrite and to tell siblings from stale leftovers, so hand it every
-    // volume that is on disk.
-    let present = crate::fs::volume::present_volume_paths(path);
-    if present.len() > archive.volume_paths.len() {
-        archive.volume_paths = present;
-    }
+    // A gap does not grant ownership of any file after it. Only rewrite
+    // the scanned prefix; unrelated candidates must never be staged.
+    archive.edit_commit.refresh(&archive.volume_paths)?;
     crate::archive::edit::rar4::apply_multivolume_edits(
         &mut archive,
         &std::collections::HashMap::new(),

@@ -41,7 +41,7 @@ impl RarArchive {
     fn apply_action(&mut self, action: EditAction) -> RarResult<()> {
         match action {
             EditAction::Erase => {
-                self.erase_archive_files()?;
+                self.erase_volumes(EditMode::Apply)?;
                 self.stream = None;
                 self.entries.clear_entries_preserving_ids();
             }
@@ -97,36 +97,6 @@ impl RarArchive {
         }
         self.check_cancel()?;
         self.edit_commit.install(&self.path, || staged.commit())
-    }
-
-    /// Remove every file of an archive whose members are all being deleted:
-    /// the discovered data volumes plus the `.rev` recovery volumes sharing
-    /// their base (multi-volume sets). The whole set is retired as one
-    /// journaled commit. If rollback fails, the journal remains for recovery.
-    fn erase_archive_files(&mut self) -> RarResult<()> {
-        let base = crate::fs::volume::volume_base_of(&self.path);
-        let parent = crate::fs::atomic::parent_dir(&self.path);
-        let mut victims = self.volume_paths.clone();
-        if self.volume_paths.len() > 1 {
-            victims.extend(crate::fs::volume::stale_volume_paths(
-                &parent,
-                &base,
-                false,
-                &self.volume_paths,
-                &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
-            ));
-        }
-        // A directory (or other non-file) at a victim path is a conflict:
-        // `commit_files` would park and retire it, then strand the parked
-        // entry because only files are dropped on success.
-        if let Some(conflict) = victims.iter().find(|path| path.exists() && !path.is_file()) {
-            return Err(RarError::Io(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                format!("{}: refusing to erase a non-file entry", conflict.display()),
-            )));
-        }
-        self.check_cancel()?;
-        self.edit_commit.install_set(&parent, &base, &[], &victims)
     }
 
     /// Set `recovery_percent` for a multi-volume rewrite: an explicit `-rr`

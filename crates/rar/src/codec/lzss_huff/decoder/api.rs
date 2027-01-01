@@ -111,16 +111,17 @@ pub(crate) fn decode_standalone(
     Ok(output)
 }
 
-/// Compute and validate a decoder dictionary size.
+/// Compute the rounded window in `u64` so memory limits can be checked even
+/// when the window exceeds the host address space.
 ///
 /// For RAR5 (`dict_size_bytes == None`) the size comes from the 4-bit log
 /// field (up to 4 GiB); for RAR7 the actual byte count is given (up to
 /// 126 GiB, possibly non-power-of-two — the window rounds up to a power of
 /// two so the circular buffer keeps its fast mask arithmetic).
-pub(super) fn checked_dict_size(
+pub(crate) fn checked_window_bytes(
     dict_size_log: u8,
     dict_size_bytes: Option<u64>,
-) -> RarResult<usize> {
+) -> RarResult<u64> {
     let bytes = match dict_size_bytes {
         Some(bytes) => bytes,
         None => {
@@ -141,12 +142,17 @@ pub(super) fn checked_dict_size(
             ),
         ));
     }
-    let bytes_usize = usize::try_from(bytes).map_err(|_| {
-        RarError::format(format!(
-            "dictionary size {bytes} overflows host address space"
-        ))
-    })?;
-    bytes_usize.checked_next_power_of_two().ok_or_else(|| {
+    // The format ceiling above keeps the rounded size within u64.
+    Ok(bytes.next_power_of_two())
+}
+
+/// Convert the validated window to the host size only for allocation.
+pub(crate) fn checked_dict_size(
+    dict_size_log: u8,
+    dict_size_bytes: Option<u64>,
+) -> RarResult<usize> {
+    let bytes = checked_window_bytes(dict_size_log, dict_size_bytes)?;
+    usize::try_from(bytes).map_err(|_| {
         RarError::format(format!(
             "dictionary size {bytes} overflows host address space"
         ))

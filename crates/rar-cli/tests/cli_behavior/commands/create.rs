@@ -568,3 +568,110 @@ fn cli_or_auto_renames_colliding_destinations() {
         b"archive content"
     );
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn cli_delete_after_df_protects_final_sfx_output() {
+    let dir = make_temp_dir();
+    let cwd = dir.path();
+    let name = if cfg!(windows) { "set.exe" } else { "set.sfx" };
+    let output = cwd.join(name);
+    std::fs::write(cwd.join("payload"), b"archive me").unwrap();
+    std::fs::write(cwd.join("module.sfx"), b"module").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            cwd.join("module.sfx"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
+    std::fs::write(cwd.join("other"), b"unrelated").unwrap();
+    symlink_file("other", &output).unwrap();
+    let result = run_rar(
+        &[
+            "a",
+            "-ma5",
+            "-sfxmodule.sfx",
+            "-ol",
+            "-df",
+            "set.rar",
+            "payload",
+            name,
+        ],
+        cwd,
+    );
+    assert_eq!(result.status.code(), Some(13), "{result:?}");
+    assert!(!cwd.join("set.rar").exists());
+    assert_eq!(output.read_link().unwrap(), std::path::Path::new("other"));
+    assert_eq!(std::fs::read(cwd.join("other")).unwrap(), b"unrelated");
+    assert_eq!(std::fs::read(cwd.join("payload")).unwrap(), b"archive me");
+    std::fs::remove_file(&output).unwrap();
+    let result = run_rar(
+        &[
+            "a",
+            "-ma5",
+            "-sfxmodule.sfx",
+            "-ol",
+            "-df",
+            "set.rar",
+            "payload",
+        ],
+        cwd,
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert!(!cwd.join("payload").exists());
+    let mut archive = rar_rs::ArchiveReader::open(output).unwrap();
+    let id = archive.unique_entry("payload").unwrap();
+    assert_eq!(archive.read_entry(id).unwrap(), b"archive me");
+}
+
+#[test]
+fn cli_move_refuses_logs_on_committed_data_and_recovery_volumes() {
+    for log in ["-log=set.part2.rar", "-logp=set.part1.rev"] {
+        let dir = make_temp_dir();
+        std::fs::write(dir.path().join("data"), vec![1; 90_000]).unwrap();
+        let moved = run_rar(
+            &[
+                "a", "-df", "-ma5", "-m0", "-v32k", "-rv1", log, "set.rar", "data",
+            ],
+            dir.path(),
+        );
+        assert_eq!(moved.status.code(), Some(9), "{moved:?}");
+        assert!(dir.path().join("data").exists());
+        let reader = rar_rs::ArchiveReader::open(dir.path().join("set.part1.rar")).unwrap();
+        assert_eq!(
+            reader
+                .volume_ownership_report()
+                .confirmed_recovery_paths()
+                .len(),
+            1
+        );
+        let tested = run_rar(&["t", "set.rar"], dir.path());
+        assert!(tested.status.success(), "{tested:?}");
+    }
+}
+
+#[test]
+fn cli_move_refuses_log_aliases_before_writing_any_logs_or_deleting_sources() {
+    let check = |command: &str, log: &str| {
+        let dir = make_temp_dir();
+        std::fs::write(dir.path().join("f"), b"data").unwrap();
+        std::fs::write(dir.path().join("other"), b"untouched").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("set.rar", dir.path().join("alias")).unwrap();
+        let moved = run_rar(&[command, "-log=other", log, "set.rar", "f"], dir.path());
+        assert_eq!(moved.status.code(), Some(9), "{moved:?}");
+        assert_eq!(
+            std::fs::read(dir.path().join("other")).unwrap(),
+            b"untouched"
+        );
+        assert_eq!(std::fs::read(dir.path().join("f")).unwrap(), b"data");
+        let tested = run_rar(&["t", "set.rar"], dir.path());
+        assert!(tested.status.success(), "{tested:?}");
+    };
+    check("m", "-log=set.rar");
+    #[cfg(unix)]
+    check("mf", "-log=alias");
+}

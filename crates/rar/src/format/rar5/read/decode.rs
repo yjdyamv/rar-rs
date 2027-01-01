@@ -414,11 +414,7 @@ pub(crate) fn member_dict_window(
 ) -> RarResult<usize> {
     let hdr = &cx.entries()[idx].header;
     let bytes = capped_dict_bytes(hdr, spec.limits.max_dict_size)?;
-    let bytes = usize::try_from(bytes)
-        .map_err(|_| RarError::format("dictionary size overflows host address space"))?;
-    bytes
-        .checked_next_power_of_two()
-        .ok_or_else(|| RarError::format("dictionary size overflows host address space"))
+    crate::codec::lzss_huff::checked_dict_size(hdr.comp_dict_size, Some(bytes))
 }
 
 /// Decode a single file, streaming output to `writer` (bounded memory),

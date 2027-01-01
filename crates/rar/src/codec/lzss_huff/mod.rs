@@ -12,6 +12,7 @@
 // points so that this module does not have to re-export them.
 pub(crate) mod decode;
 mod decoder;
+pub(crate) use decoder::{checked_dict_size, checked_window_bytes};
 pub(crate) mod encode;
 mod encoder;
 

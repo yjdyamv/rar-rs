@@ -78,6 +78,13 @@ impl RarArchive {
         // was killed in the middle of, before staging anything new.
         let parent = parent_dir(&self.path);
         recover_interrupted_commit(&parent, &volume_base_of(&self.path))?;
+        if self.write_ctx().output.volume_size.is_some() {
+            let inputs = crate::archive::edit::volumes::VolumeInputs::for_create(
+                &self.path,
+                self.password.as_deref(),
+            )?;
+            self.edit_commit.pending_volumes = Some(Box::new(inputs));
+        }
         if self.is_rar13() {
             return self.open_write_rar13();
         }

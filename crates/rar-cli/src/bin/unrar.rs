@@ -636,7 +636,9 @@ fn extract_one(
                 info!("Total errors: {}", if truncated { 2 } else { 1 });
                 return Err(error::CliError::silent(error::EXIT_CRC));
             }
-            if error.disk_write_limit().is_some() || error.memory_usage_limit().is_some() {
+            if !args.stdout
+                && (error.disk_write_limit().is_some() || error.memory_usage_limit().is_some())
+            {
                 crate::progress::abandon_next_member();
                 crate::progress::program_aborted();
             }

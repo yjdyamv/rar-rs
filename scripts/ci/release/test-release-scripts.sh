@@ -10,6 +10,9 @@
 # seconds of fixtures here replace a ten-target rebuild.
 #
 # Run from anywhere: bash scripts/ci/release/test-release-scripts.sh
+# After npm run build:wasi, set TEST_WASI_CONSUMER=1 with esbuild on PATH
+# to also bundle the real browser loader. Set npm_config_offline=true to
+# use a populated npm cache instead of the registry for that install.
 set -euo pipefail
 export LC_ALL=C
 
@@ -395,47 +398,53 @@ mkdir -p "$payload" "$npm_package/LICENSES"
 # Three native targets plus the WASI one stand in for the real matrix: the
 # script derives what it expects from `napi.targets`, so a fixture with three
 # triples and three addons exercises the same arithmetic as ten.
-cat >"$npm_package/package.json" <<'JSON'
-{
-  "name": "@yjdyamv/rar-rs",
-  "version": "1.2.3",
-  "main": "rar-rs.js",
-  "files": [
-    "rar-rs.js",
-    "binding.js",
-    "binding.d.ts",
-    "browser.js",
-    "README.md",
-    "*.node",
-    "rar-rs-napi.wasm32-wasi.wasm",
-    "rar-rs-napi.wasi.cjs",
-    "wasi-worker.mjs",
-    "NOTICE",
-    "THIRD_PARTY_LICENSES.md",
-    "LICENSES"
-  ],
-  "napi": {
-    "binaryName": "rar-rs-napi",
-    "targets": [
-      "x86_64-pc-windows-msvc",
-      "aarch64-apple-darwin",
-      "x86_64-unknown-linux-gnu",
-      "wasm32-wasip1-threads"
-    ]
-  }
-}
-JSON
-
-for file in rar-rs.js binding.js binding.d.ts LICENSE NOTICE THIRD_PARTY_LICENSES.md; do
+source_package="$here/../../../crates/rar-napi"
+cp "$source_package/rar-rs.js" "$source_package/package.json" "$npm_package/"
+node - "$npm_package/package.json" <<'JS'
+const fs = require('node:fs')
+const path = process.argv[2]
+const manifest = require(path)
+manifest.version = '1.2.3'
+manifest.napi.targets = [
+  'x86_64-pc-windows-msvc',
+  'aarch64-apple-darwin',
+  'x86_64-unknown-linux-gnu',
+  'wasm32-wasip1-threads',
+]
+fs.writeFileSync(path, JSON.stringify(manifest, null, 2))
+JS
+for file in rar-rs.d.ts binding.d.ts LICENSE NOTICE THIRD_PARTY_LICENSES.md wasi-path-map.cjs; do
   printf '%s\n' "$file" >"$npm_package/$file"
 done
 printf 'MIT\n' >"$npm_package/LICENSES/MIT.txt"
 printf '# rar-rs\n\nROOT-README marker.\n' >"$root/README.md"
 for file in rar-rs-napi.win32-x64-msvc.node rar-rs-napi.darwin-arm64.node \
   rar-rs-napi.linux-x64-gnu.node rar-rs-napi.wasm32-wasi.wasm \
-  rar-rs-napi.wasi.cjs wasi-worker.mjs; do
+  rar-rs-napi.wasi.cjs rar-rs-napi.wasi.d.cts wasi-worker.mjs wasi-worker-browser.mjs; do
   printf '%s\n' "$file" >"$payload/$file"
 done
+
+# Stand in for the generated loaders, not the public wrappers. The condition
+# marker in the progress event proves which one was actually called.
+node - "$npm_package" "$payload" <<'JS'
+const fs = require('node:fs')
+const [pkg, payload] = process.argv.slice(2)
+const entry = fs.readFileSync(`${pkg}/rar-rs.js`, 'utf8')
+const names = [...entry.matchAll(/^module\.exports\.(\w+) = wrapped\.\1$/gm)].map(m => m[1])
+for (const condition of ['default', 'browser']) {
+  const browser = condition === 'browser'
+  const path = browser ? `${payload}/rar-rs-napi.wasi-browser.js` : `${pkg}/binding.js`
+  const prefix = browser ? 'export const ' : 'module.exports.'
+  const binding = names.map(name => `${prefix}${name} = operation`).join('\n')
+  fs.writeFileSync(path, `
+    function operation(_, progress) {
+      progress(null, { done: 1, total: 2, condition: '${condition}' })
+      return Promise.reject(new Error('[rar-rs:encrypted] password required'))
+    }
+    ${binding}
+  `)
+}
+JS
 
 # The stub answers the two commands the script makes: `view` decides the skip
 # rule from $FAKE_NPM_PUBLISHED (one `name@version` per line), and `publish`
@@ -494,12 +503,56 @@ check 'publish-npm: the WASI worker scripts travel too' wasi-worker.mjs \
   "$(ls "$staged")"
 check 'publish-npm: the staged manifest globs the addons in' '"*.node"' \
   "$(cat "$staged/package.json")"
-check_absent 'publish-npm: the staged manifest names no platform packages' \
-  optionalDependencies "$(cat "$staged/package.json")"
 check 'publish-npm: the README comes from the repository root' ROOT-README \
   "$(cat "$staged/README.md")"
-check 'publish-npm: browser.js re-exports the local WASI loader' \
-  "export * from './rar-rs-napi.wasi-browser.js'" "$(cat "$staged/browser.js")"
+# Exercise package resolution against npm's actual files selection, not
+# relative imports of the source tree or Node's forced-WASI resolver.
+(
+  cd "$fixture"
+  mkdir -p node_modules/@yjdyamv/rar-rs
+  tarball=$(npm pack --silent --ignore-scripts "$staged")
+  tar -xzf "$tarball" --strip-components=1 -C node_modules/@yjdyamv/rar-rs
+  node - "$npm_package/package.json" <<'JS'
+const assert = require('node:assert/strict')
+const source = require(process.argv[2])
+const packed = require('@yjdyamv/rar-rs/package.json')
+const runtime = ['@napi-rs/wasm-runtime', '@emnapi/runtime', '@emnapi/core']
+assert.deepEqual(Object.keys(packed.optionalDependencies).sort(), runtime.slice().sort())
+for (const name of runtime) {
+  assert.ok(source.devDependencies[name], name)
+  assert.equal(packed.optionalDependencies[name], source.devDependencies[name], name)
+  assert.ok(!packed.dependencies?.[name], name)
+  assert.ok(!(name in packed.devDependencies), name)
+}
+JS
+  cat >check.mjs <<'JS'
+import assert from 'node:assert/strict'
+import { createArchive, RarError, isRarError } from '@yjdyamv/rar-rs'
+
+const events = []
+for (const callback of [
+  event => events.push(event),
+  (err, event) => {
+    assert.equal(err, null)
+    events.push(event)
+  },
+]) {
+  await assert.rejects(createArchive({}, callback), error => {
+    assert.ok(error instanceof RarError && isRarError(error))
+    assert.equal(error.rarCode, 'encrypted')
+    assert.equal(error.message, 'password required')
+    return true
+  })
+}
+const expected = { done: 1, total: 2, condition: process.argv[2] }
+assert.deepEqual(events, [expected, expected])
+JS
+  node check.mjs default
+  node --conditions=browser check.mjs browser
+)
+ok 'publish-npm: the staged manifest names no platform packages'
+ok 'publish-npm: packed WASI runtimes use the build manifest versions'
+ok 'publish-npm: packed default and browser entries adapt progress and errors'
 check 'publish-npm: the notices travel with the package' NOTICE "$(ls "$staged")"
 check 'publish-npm: the license texts travel with the package' MIT.txt \
   "$(ls "$staged/LICENSES")"
@@ -568,6 +621,31 @@ check 'publish-npm: a missing listed file is named' 'wasi-worker.mjs' \
   "$(cat "$tmp/out.log")"
 mv "$tmp/held-worker.mjs" "$payload/wasi-worker.mjs"
 
+# The fast fixture needs neither a WASI build nor a registry. When both the
+# build and npm packages are available, resolve the actual imports outside
+# the repository and the mock consumer. Bundle the URL-loaded worker too.
+if [[ ${TEST_WASI_CONSUMER:-0} == 1 ]]; then
+  cp "$source_package"/{rar-rs-napi.wasi-browser.js,wasi-worker-browser.mjs,rar-rs-napi.wasm32-wasi.wasm} "$payload/"
+  run_npm --dry-run >"$tmp/npm-consumer.log"
+  (
+    mkdir "$tmp/consumer"
+    cd "$tmp/consumer"
+    unset NODE_PATH
+    echo '{"private":true}' >package.json
+    tarball=$(npm pack --silent --ignore-scripts "$staged")
+    npm install --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund "./$tarball"
+    test ! -d node_modules/@napi-rs/wasm-runtime
+    cp "$fixture/check.mjs" .
+    node check.mjs default
+    npm ci --ignore-scripts --omit=dev --include=optional --no-audit --no-fund
+    echo "export * from '@yjdyamv/rar-rs'" >index.mjs
+    esbuild index.mjs node_modules/@yjdyamv/rar-rs/wasi-worker-browser.mjs \
+      --bundle --platform=browser --format=esm --outdir=dist --metafile=meta.json
+    node -e "require('node:assert/strict').ok(require('./meta.json').inputs['node_modules/@yjdyamv/rar-rs/rar-rs-napi.wasi-browser.js'])"
+  )
+  ok 'publish-npm: a native consumer loads without the optional WASI runtime'
+  ok 'publish-npm: a clean consumer bundles the real browser loader and worker'
+fi
 
 # ---------------------------------------------------------------------------
 # The lists that have to agree: what the build matrix produces (addons and the

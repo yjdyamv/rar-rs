@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::io::{Read, Seek, SeekFrom};
 
 use crate::archive::RarArchive;
+use crate::archive::edit::volumes::VolumeInputs;
 use crate::engine::MemberPlan;
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::headers::FileHeader;
@@ -59,10 +60,9 @@ impl crate::format::rar5::read::payload::ChunkReader for VolumeReaders {
 /// Parse the recovery parameters out of an existing `.rev` file header:
 /// `(rec_count, data_count)`.
 fn rev_params_from_file(path: &Path) -> RarResult<(u32, u32)> {
-    let data = std::fs::read(path)?;
-    if data.len() < 8 + 4 + 4 + 1 + 2 + 2 + 2 + 4
-        || &data[..8] != crate::recovery::volumes::rar5::REV5_SIGNATURE
-    {
+    let mut data = [0; 27];
+    File::open(path)?.read_exact(&mut data)?;
+    if &data[..8] != crate::recovery::volumes::rar5::REV5_SIGNATURE {
         return Err(RarError::format(format!(
             "{}: not a RAR5 recovery volume",
             path.display()
@@ -95,6 +95,7 @@ struct VolumeRewritePlan<'a> {
     comment: Option<&'a [u8]>,
     original_path: PathBuf,
     original_volumes: Vec<PathBuf>,
+    inputs: VolumeInputs,
     volume_size: u64,
     parent: PathBuf,
     base: String,
@@ -155,7 +156,7 @@ impl<'a> VolumeRewritePlan<'a> {
             }));
         }
 
-        let base = volume_base_of(&archive.path);
+        let base = volume_base_of(&archive.volume_paths[0]);
         let parent = parent_dir(&archive.path);
         crate::fs::atomic::recover_interrupted_commit(&parent, &base)?;
         let tmp_base = temp_name(&base, 0, VOLUME_TAIL);
@@ -165,6 +166,7 @@ impl<'a> VolumeRewritePlan<'a> {
             comment,
             original_path: archive.path.clone(),
             original_volumes: archive.volume_paths.clone(),
+            inputs: VolumeInputs::capture(archive)?,
             volume_size,
             parent,
             base,
@@ -174,16 +176,11 @@ impl<'a> VolumeRewritePlan<'a> {
 
     /// Existing `.rev` protection as (recovery volumes, data volumes).
     fn existing_recovery_volume_params(&self) -> RarResult<Option<(u32, u32)>> {
-        let orig_width = crate::fs::volume::volume_part_width(&self.original_volumes[0]).max(1);
-        for w in [orig_width, 1, 2, 3, 4] {
-            let probe = self
-                .parent
-                .join(format!("{}.part{:0w$}.rev", self.base, 1, w = w));
-            if probe.exists() {
-                return Ok(Some(rev_params_from_file(&probe)?));
-            }
-        }
-        Ok(None)
+        self.inputs
+            .paths()
+            .get(self.original_volumes.len())
+            .map(|path| rev_params_from_file(path))
+            .transpose()
     }
 }
 
@@ -292,6 +289,10 @@ impl RarArchive {
         staged
             .archive
             .write_staged_volume_set(&staged.plan, &mut staged.recovery)?;
+        if matches!(staged.plan.mode, VolumeRewriteMode::DeferredAppend) {
+            staged.archive.edit_commit.pending_volumes =
+                Some(Box::new(std::mem::take(&mut staged.plan.inputs)));
+        }
         staged.completed = true;
         Ok(())
     }
@@ -546,17 +547,9 @@ impl RarArchive {
             }
         }
 
-        let keep: Vec<PathBuf> = install.iter().map(|(_, f)| f.clone()).collect();
-        let retire = crate::fs::volume::stale_volume_paths(
-            parent,
-            base,
-            false,
-            &keep,
-            &crate::recovery::volumes::rar4::rev_name_belongs_to_set,
-        );
         self.check_cancel()?;
         self.edit_commit
-            .install_set(parent, base, &install, &retire)?;
+            .install_set(parent, base, &install, &plan.inputs)?;
         self.write_ctx_mut().output.pending = None;
         recovery.clear();
         self.volume_paths = final_volumes;

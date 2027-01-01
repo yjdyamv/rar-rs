@@ -1471,3 +1471,382 @@ fn cli_update_replaces_a_source_that_changed_within_the_same_second() {
         .unwrap();
     assert_eq!(status.code(), Some(10));
 }
+
+#[test]
+fn cli_update_does_not_use_an_unrelated_r00_as_a_volume_size() {
+    for command in ["u", "f"] {
+        let dir = make_temp_dir();
+        let cwd = dir.path();
+        let input = cwd.join("f");
+        std::fs::write(&input, b"old").unwrap();
+        set_mtime_ago(&input, 240);
+        assert!(run_rar(&["a", "-m0", "aa.rar", "f"], cwd).status.success());
+        std::fs::write(cwd.join("aa.r00"), b"unrelated").unwrap();
+        let payload = vec![42; 100000];
+        std::fs::write(&input, &payload).unwrap();
+        let result = run_rar(&[command, "-m0", "-df", "aa.rar", "f"], cwd);
+        assert!(result.status.success(), "{result:?}");
+        let mut reader = rar_rs::ArchiveReader::open(cwd.join("aa.rar")).unwrap();
+        assert!(!reader.is_volume_set());
+        let id = reader.unique_entry("f").unwrap();
+        assert_eq!(reader.read_entry(id).unwrap(), payload);
+        assert_eq!(std::fs::read(cwd.join("aa.r00")).unwrap(), b"unrelated");
+        assert!(!input.exists());
+    }
+}
+
+#[test]
+fn cli_update_and_freshen_df_duplicate_transformed_sources() {
+    for command in ["u", "f"] {
+        let dir = make_temp_dir();
+        let cwd = dir.path();
+        std::fs::write(cwd.join("f"), b"old").unwrap();
+        set_mtime_ago(&cwd.join("f"), 240);
+        assert!(
+            run_rar(&["a", "-ma5", "-s-", "set.rar", "f"], cwd)
+                .status
+                .success()
+        );
+        for (folder, contents) in [("a", "first"), ("b", "other")] {
+            std::fs::create_dir(cwd.join(folder)).unwrap();
+            std::fs::write(cwd.join(folder).join("f"), contents).unwrap();
+        }
+        let result = run_rar(&[command, "-ep1", "-df", "set.rar", "a/f", "b/f"], cwd);
+        assert!(result.status.success(), "{result:?}");
+        let mut reader = rar_rs::ArchiveReader::open(cwd.join("set.rar")).unwrap();
+        let ids: Vec<_> = reader.entries_named("f").map(|entry| entry.id()).collect();
+        assert_eq!(ids.len(), if command == "u" { 2 } else { 1 });
+        assert_eq!(reader.read_entry(ids[0]).unwrap(), b"first");
+        assert!(!cwd.join("a/f").exists());
+        if command == "u" {
+            assert_eq!(reader.read_entry(ids[1]).unwrap(), b"other");
+            assert!(!cwd.join("b/f").exists());
+        } else {
+            assert_eq!(std::fs::read(cwd.join("b/f")).unwrap(), b"other");
+        }
+    }
+}
+
+#[test]
+fn cli_move_transformed_names_control_conflicts_and_writes() {
+    for command in ["m", "mf"] {
+        let dir = make_temp_dir();
+        let cwd = dir.path();
+        let archive = cwd.join("set.rar");
+        std::fs::create_dir(cwd.join("a")).unwrap();
+        std::fs::write(cwd.join("a/f"), b"new").unwrap();
+        std::fs::write(cwd.join("f"), b"old").unwrap();
+        assert!(run_rar(&["a", "set.rar", "f"], cwd).status.success());
+        let before = std::fs::read(&archive).unwrap();
+        let skipped = run_rar(&[command, "-ep", "-o-", "set.rar", "a/f"], cwd);
+        assert_eq!(skipped.status.code(), Some(10), "{skipped:?}");
+        assert_eq!(std::fs::read(cwd.join("a/f")).unwrap(), b"new");
+        assert_eq!(std::fs::read(&archive).unwrap(), before);
+        let moved = run_rar(&[command, "-ep", "-apdir", "-o-", "set.rar", "a/f"], cwd);
+        assert!(moved.status.success(), "{moved:?}");
+        assert!(!cwd.join("a/f").exists());
+        std::fs::write(cwd.join("a/f"), b"replacement").unwrap();
+        let replaced = run_rar(&[command, "-ep", "set.rar", "a/f"], cwd);
+        assert!(replaced.status.success(), "{replaced:?}");
+        assert!(!cwd.join("a/f").exists());
+        let mut reader = rar_rs::ArchiveReader::open(&archive).unwrap();
+        assert_eq!(reader.entries().count(), 2);
+        for (name, expected) in [("f", "replacement"), ("dir/f", "new")] {
+            let id = reader.unique_entry(name).unwrap();
+            assert_eq!(reader.read_entry(id).unwrap(), expected.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn cli_move_implicit_at_name_is_not_a_listfile() {
+    let dir = make_temp_dir();
+    let cwd = dir.path();
+    std::fs::create_dir(cwd.join("sub")).unwrap();
+    std::fs::write(cwd.join("sub/keep"), b"untouched").unwrap();
+    std::fs::write(cwd.join("@paths"), b"sub/keep").unwrap();
+    std::fs::write(cwd.join("paths"), b"sub/keep").unwrap();
+    let result = run_rar(&["m", "set.rar"], cwd);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(std::fs::read(cwd.join("sub/keep")).unwrap(), b"untouched");
+    assert!(!cwd.join("@paths").exists());
+    let mut archive = rar_rs::ArchiveReader::open(cwd.join("set.rar")).unwrap();
+    let id = archive.unique_entry("@paths").unwrap();
+    assert_eq!(archive.read_entry(id).unwrap(), b"sub/keep");
+}
+
+#[test]
+fn cli_move_ep_only_removes_walked_directories_for_m() {
+    for command in ["m", "mf"] {
+        let dir = make_temp_dir();
+        let cwd = dir.path();
+        std::fs::create_dir_all(cwd.join("tree/nested")).unwrap();
+        std::fs::create_dir(cwd.join("tree/empty")).unwrap();
+        std::fs::create_dir(cwd.join("parent")).unwrap();
+        std::fs::write(cwd.join("tree/nested/f"), b"f").unwrap();
+        std::fs::write(cwd.join("parent/g"), b"g").unwrap();
+        let result = run_rar(&[command, "-ep", "set.rar", "tree", "parent/g"], cwd);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(cwd.join("tree").exists(), command == "mf");
+        assert!(cwd.join("parent").is_dir());
+        let mut archive = rar_rs::ArchiveReader::open(cwd.join("set.rar")).unwrap();
+        assert_eq!(archive.entries().count(), 2);
+        for name in ["f", "g"] {
+            let id = archive.unique_entry(name).unwrap();
+            assert_eq!(archive.read_entry(id).unwrap(), name.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn cli_move_skips_only_conflicting_transformed_sources_in_a_tree() {
+    for command in ["m", "mf"] {
+        let dir = make_temp_dir();
+        let cwd = dir.path();
+        std::fs::create_dir(cwd.join("a")).unwrap();
+        std::fs::write(cwd.join("f"), b"old").unwrap();
+        std::fs::write(cwd.join("a/f"), b"kept").unwrap();
+        std::fs::write(cwd.join("a/g"), b"moved").unwrap();
+        assert!(run_rar(&["a", "set.rar", "f"], cwd).status.success());
+        let result = run_rar(&[command, "-ep", "-o-", "set.rar", "a"], cwd);
+        // `m` reports that it could not remove the nonempty directory.
+        // `mf` never tries to remove directories (RAR 7.30).
+        assert_eq!(
+            result.status.code(),
+            Some(if command == "m" { 14 } else { 0 }),
+            "{result:?}"
+        );
+        assert_eq!(std::fs::read(cwd.join("a/f")).unwrap(), b"kept");
+        assert!(!cwd.join("a/g").exists());
+        let mut archive = rar_rs::ArchiveReader::open(cwd.join("set.rar")).unwrap();
+        assert_eq!(archive.entries().count(), 2);
+        for (name, contents) in [("f", "old"), ("g", "moved")] {
+            let id = archive.unique_entry(name).unwrap();
+            assert_eq!(archive.read_entry(id).unwrap(), contents.as_bytes());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_move_keeps_directory_links_literal() {
+    let dir = make_temp_dir();
+    let cwd = dir.path();
+    std::fs::create_dir(cwd.join("outside")).unwrap();
+    std::fs::write(cwd.join("outside/keep"), b"untouched").unwrap();
+    std::os::unix::fs::symlink("outside", cwd.join("link")).unwrap();
+    for spec in ["link/*", "link/keep", "outside/keep/"] {
+        let result = run_rar(&["m", "set.rar", spec], cwd);
+        assert_eq!(result.status.code(), Some(7), "{result:?}");
+        assert!(!cwd.join("set.rar").exists());
+        assert_eq!(std::fs::read(cwd.join("link/keep")).unwrap(), b"untouched");
+    }
+    let moved = run_rar(&["m", "set.rar", "link/"], cwd);
+    assert!(moved.status.success(), "{moved:?}");
+    assert!(!cwd.join("link").is_symlink());
+    assert_eq!(
+        std::fs::read(cwd.join("outside/keep")).unwrap(),
+        b"untouched"
+    );
+    let archive = rar_rs::ArchiveReader::open(cwd.join("set.rar")).unwrap();
+    assert_eq!(archive.entries().count(), 1);
+    let link = archive
+        .entry(archive.unique_entry("link").unwrap())
+        .unwrap();
+    assert_eq!(link.redirect().unwrap().target, "outside");
+}
+
+#[test]
+fn cli_update_and_freshen_pair_duplicate_slots_before_comparing_times() {
+    // RAR 7.30: `p -inul set.rar` prints both slots (a name filter prints
+    // only the first). An older source consumes its slot, but is not moved.
+    for command in ["f", "u"] {
+        for older in [None, Some(0), Some(1)] {
+            let dir = make_temp_dir();
+            let paths = [dir.path().join("a/f"), dir.path().join("b/f")];
+            for (index, path) in paths.iter().enumerate() {
+                std::fs::create_dir(path.parent().unwrap()).unwrap();
+                std::fs::write(path, format!("old{index}")).unwrap();
+                set_mtime_ago(path, 3600);
+            }
+            let created = run_rar(
+                &["a", "-ma5", "-s-", "-ep1", "set.rar", "a/f", "b/f"],
+                dir.path(),
+            );
+            assert!(created.status.success(), "{created:?}");
+            for (index, path) in paths.iter().enumerate() {
+                std::fs::write(path, format!("new{index}")).unwrap();
+                if older == Some(index) {
+                    set_mtime_ago(path, 7200);
+                }
+            }
+            let updated = run_rar(
+                &[command, "-ep1", "-df", "set.rar", "a/f", "b/f"],
+                dir.path(),
+            );
+            assert!(updated.status.success(), "{updated:?}");
+            let mut reader = rar_rs::ArchiveReader::open(dir.path().join("set.rar")).unwrap();
+            let ids: Vec<_> = reader.entries_named("f").map(|e| e.id()).collect();
+            assert_eq!(ids.len(), 2);
+            for (index, id) in ids.into_iter().enumerate() {
+                let kept = older == Some(index);
+                assert_eq!(paths[index].exists(), kept);
+                let prefix = if kept { "old" } else { "new" };
+                assert_eq!(
+                    reader.read_entry(id).unwrap(),
+                    format!("{prefix}{index}").as_bytes()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cli_update_and_move_keep_unselected_members_when_part_padding_shrinks() {
+    for command in ["m", "u"] {
+        let dir = make_temp_dir();
+        let replace = dir.path().join("replace");
+        std::fs::write(dir.path().join("keep"), vec![1; 64_000]).unwrap();
+        std::fs::write(&replace, vec![2; 300_000]).unwrap();
+        set_mtime_ago(&replace, 3600);
+        let created = run_rar(
+            &[
+                "a",
+                "-ma5",
+                "-m0",
+                "-v32k",
+                "x.partition.rar",
+                "keep",
+                "replace",
+            ],
+            dir.path(),
+        );
+        assert!(created.status.success(), "{created:?}");
+        assert!(dir.path().join("x.partition.part01.rar").exists());
+        std::fs::write(&replace, vec![3; 65_000]).unwrap();
+        let updated = run_rar(
+            &[
+                command,
+                "-m0",
+                "-df",
+                "-t",
+                "x.partition.part01.rar",
+                "replace",
+            ],
+            dir.path(),
+        );
+        assert!(updated.status.success(), "{updated:?}");
+        assert!(!replace.exists());
+        let mut reader =
+            rar_rs::ArchiveReader::open(dir.path().join("x.partition.part1.rar")).unwrap();
+        assert_eq!(reader.entries().len(), 2);
+        for (name, bytes) in [("keep", vec![1; 64_000]), ("replace", vec![3; 65_000])] {
+            let id = reader.unique_entry(name).unwrap();
+            assert_eq!(reader.read_entry(id).unwrap(), bytes);
+        }
+    }
+}
+
+#[test]
+fn cli_move_and_update_exclude_existing_set_and_regenerated_recovery_volumes() {
+    for command in ["m", "u"] {
+        let dir = make_temp_dir();
+        std::fs::write(dir.path().join("data"), vec![1; 90_000]).unwrap();
+        let created = run_rar(
+            &["a", "-ma5", "-m0", "-v32k", "-rv1", "x.part.rar", "data"],
+            dir.path(),
+        );
+        assert!(created.status.success(), "{created:?}");
+        std::fs::write(dir.path().join("extra"), b"extra").unwrap();
+        let moved = run_rar(
+            &[
+                command,
+                "-m0",
+                "-df",
+                "x.part.rar",
+                "x.part.part1.rev",
+                "x.part.part1.rar",
+                "extra",
+            ],
+            dir.path(),
+        );
+        assert!(moved.status.success(), "{moved:?}");
+        assert!(!dir.path().join("extra").exists());
+        let reader = rar_rs::ArchiveReader::open(dir.path().join("x.part.part1.rar")).unwrap();
+        assert_eq!(reader.entries().len(), 2);
+        assert!(reader.unique_entry("extra").is_ok());
+        assert_eq!(
+            reader.volume_ownership_report().confirmed_recovery_paths(),
+            &[dir.path().join("x.part.part1.rev")]
+        );
+    }
+}
+
+#[test]
+fn cli_replacement_preserves_old_numbering_for_partition_basenames() {
+    for command in ["m", "u"] {
+        let dir = make_temp_dir();
+        let data = dir.path().join("data");
+        std::fs::write(&data, vec![1; 90_000]).unwrap();
+        set_mtime_ago(&data, 3600);
+        let created = run_rar(
+            &[
+                "a",
+                "-ma4",
+                "-vn",
+                "-m0",
+                "-v32k",
+                "x.partition.rar",
+                "data",
+            ],
+            dir.path(),
+        );
+        assert!(created.status.success(), "{created:?}");
+        std::fs::write(&data, vec![2; 100_000]).unwrap();
+        let updated = run_rar(
+            &[command, "-m0", "-t", "x.partition.rar", "data"],
+            dir.path(),
+        );
+        assert!(updated.status.success(), "{updated:?}");
+        assert!(dir.path().join("x.partition.r00").exists());
+        let mut reader = rar_rs::ArchiveReader::open(dir.path().join("x.partition.rar")).unwrap();
+        assert!(!reader.is_new_numbering());
+        let id = reader.unique_entry("data").unwrap();
+        assert_eq!(reader.read_entry(id).unwrap(), vec![2; 100_000]);
+    }
+}
+
+#[test]
+fn cli_update_and_move_refuse_log_on_regenerated_recovery_volume() {
+    for command in ["m", "u"] {
+        let dir = make_temp_dir();
+        std::fs::write(dir.path().join("data"), vec![1; 90_000]).unwrap();
+        let created = run_rar(
+            &["a", "-ma5", "-m0", "-v32k", "-rv1", "set.rar", "data"],
+            dir.path(),
+        );
+        assert!(created.status.success(), "{created:?}");
+        std::fs::write(dir.path().join("extra"), b"extra").unwrap();
+        let updated = run_rar(
+            &[
+                command,
+                "-m0",
+                "-df",
+                "-log=set.part1.rev",
+                "set.rar",
+                "extra",
+            ],
+            dir.path(),
+        );
+        assert_eq!(updated.status.code(), Some(9), "{updated:?}");
+        assert!(dir.path().join("extra").exists());
+        let reader = rar_rs::ArchiveReader::open(dir.path().join("set.part1.rar")).unwrap();
+        assert_eq!(
+            reader
+                .volume_ownership_report()
+                .confirmed_recovery_paths()
+                .len(),
+            1
+        );
+    }
+}

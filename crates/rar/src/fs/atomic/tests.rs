@@ -1,4 +1,15 @@
-use super::{commit_files, install_durable, read_write_create, replace_file};
+use super::{install_durable, read_write_create, replace_file};
+
+fn commit_files(
+    parent: &std::path::Path,
+    base: &str,
+    install: &[(std::path::PathBuf, std::path::PathBuf)],
+    retire: &[std::path::PathBuf],
+) -> crate::error::RarResult<()> {
+    super::lock::with_commit_lock(parent, base, || {
+        super::commit_files_locked(parent, base, install, retire)
+    })
+}
 use std::fs;
 use std::path::Path;
 
@@ -1494,17 +1505,129 @@ fn commit_lock_never_replaces_an_unrelated_entry() {
 }
 
 #[test]
-fn commit_lock_covers_truncated_journal_writing_names() {
-    let parent = Path::new(".");
+fn long_commit_names_are_distinct_under_the_legacy_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path();
     let common = "a".repeat(241);
     let first = format!("{common}1");
     let second = format!("{common}2");
-    assert_eq!(
-        super::journal::journal_writing_path(parent, &first),
-        super::journal::journal_writing_path(parent, &second)
-    );
+    for path in [
+        super::journal_path,
+        super::commit_done_path,
+        super::journal::journal_writing_path,
+    ] {
+        assert_ne!(path(parent, &first), path(parent, &second));
+        let name = path(parent, &first);
+        let leaf = name.file_name().unwrap().to_str().unwrap();
+        assert!(super::is_staging_name(leaf));
+        assert!(leaf.len() <= super::primitives::COMPONENT_MAX);
+        let digest = leaf.strip_prefix('.').unwrap().split('.').next().unwrap();
+        assert_ne!(name, path(parent, digest));
+    }
+    let guard = super::acquire_archive_lock(parent, &first).unwrap();
     assert_eq!(
         super::lock::lock_path(parent, &first),
-        super::lock::lock_path(parent, &second)
+        parent.join(format!(".{common}.commit.lock"))
     );
+    assert!(super::acquire_archive_lock(parent, &second).is_err());
+    drop(guard);
+    super::acquire_archive_lock(parent, &second)
+        .map(drop)
+        .unwrap();
+}
+
+#[test]
+fn long_commit_recovery_keeps_the_neighbors_decision() {
+    for common in ["a".repeat(242), "b".repeat(245), "字".repeat(81)] {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path();
+        let first = format!("{common}1");
+        let second = format!("{common}2");
+        let installed = parent.join(format!("{first}.rar"));
+        let marker = super::commit_done_path(parent, &first);
+        let journal = super::journal_path(parent, &first);
+        fs::write(&installed, b"committed").unwrap();
+        fs::write(
+            &journal,
+            format!("rar5commit v3\ninstall\tstage\t{first}.rar\n"),
+        )
+        .unwrap();
+        fs::write(&marker, b"").unwrap();
+        super::recover_interrupted_commit(parent, &second).unwrap();
+        assert!(marker.is_file() && journal.is_file());
+        let other = parent.join(format!("{second}.rar"));
+        fs::write(&other, b"old").unwrap();
+        let mut set = super::StagedSet::new(parent, &second).unwrap();
+        set.track(staged_sibling(&other, b"new"), &other);
+        set.commit().unwrap();
+        assert!(marker.is_file() && journal.is_file());
+        super::recover_interrupted_commit(parent, &first).unwrap();
+        assert_eq!(fs::read(&installed).unwrap(), b"committed");
+        assert_eq!(fs::read(&other).unwrap(), b"new");
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn legacy_long_commit_recovery_never_guesses_the_marker_owner() {
+    // The old marker can also alias a shorter base ending immediately
+    // before a UTF-8 character that didn't fit in the 242-byte budget.
+    for (common, suffix) in [("a".repeat(242), "1"), ("b".repeat(239), "🦀")] {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path();
+        let first = format!("{common}{suffix}");
+        let installed = parent.join(format!("{first}.rar"));
+        let marker = parent.join(format!(".{common}.commit.done"));
+        let journal = parent.join(format!(".{first}.commit.j"));
+        let plan = format!("rar5commit v3\ninstall\tstage\t{first}.rar\n");
+        fs::write(&installed, b"committed").unwrap();
+        fs::write(&journal, &plan).unwrap();
+        fs::write(&marker, b"").unwrap();
+        for neighbor in [format!("{common}2"), common] {
+            super::recover_interrupted_commit(parent, &neighbor).unwrap();
+            assert!(marker.is_file());
+        }
+        assert!(super::recover_interrupted_commit(parent, &first).is_err());
+        assert!(super::acquire_archive_lock(parent, &first).is_err());
+        assert!(commit_files(parent, &first, &[], std::slice::from_ref(&installed)).is_err());
+        assert!(marker.is_file());
+        fs::remove_file(&marker).unwrap();
+        assert!(super::recover_interrupted_commit(parent, &first).is_err());
+        assert_eq!(fs::read_to_string(&journal).unwrap(), plan);
+        assert_eq!(fs::read(&installed).unwrap(), b"committed");
+    }
+}
+
+#[test]
+fn legacy_long_marker_cannot_commit_a_new_unfinished_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path();
+    let common = "a".repeat(245);
+    let base = format!("{common}1");
+    let installed = parent.join(format!("{base}.rar"));
+    let marker = parent.join(format!(".{}.commit.done", &common[..242]));
+    let writing = parent.join(format!(".{}.commit.j.tmp", &common[..241]));
+    fs::write(&marker, b"").unwrap();
+    fs::write(&writing, b"legacy").unwrap();
+    super::write_commit_journal(
+        parent,
+        &base,
+        &[],
+        &[(parent.join("stage"), installed.clone())],
+        &[],
+    )
+    .unwrap();
+    fs::write(&installed, b"partial").unwrap();
+    super::recover_interrupted_commit(parent, &base).unwrap();
+    assert!(!installed.exists());
+    assert!(marker.is_file());
+    assert_eq!(fs::read(&writing).unwrap(), b"legacy");
+
+    // Beyond the journal budget, even the old plan is shared by both bases.
+    let legacy = parent.join(format!(".{common}.commit.j"));
+    fs::write(&legacy, b"rar5commit v3\n").unwrap();
+    for neighbor in [base, format!("{common}2")] {
+        assert!(super::recover_interrupted_commit(parent, &neighbor).is_err());
+    }
+    assert!(marker.is_file() && legacy.is_file());
 }

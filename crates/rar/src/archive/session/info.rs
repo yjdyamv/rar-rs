@@ -81,7 +81,9 @@ impl RarArchive {
         let mut data_len = count.max(1).min(self.volume_paths.len());
         // A requested suffix can have an unrelated, independently readable
         // prefix. Never attribute that prefix to an unconfirmed suffix.
-        if self.volume_paths[data_len..].contains(&self.path) {
+        if self.volume_paths[data_len..].contains(&self.path)
+            || (self.is_rar13() && crate::engine::mixed_legacy_names(&self.volume_paths))
+        {
             data_len = 0;
         }
         let (data, unconfirmed_data) = self.volume_paths.split_at(data_len);

@@ -477,6 +477,17 @@ fn cli_repair_honors_overwrite_modes_on_fixed_and_rebuilt_outputs() {
             std::fs::read(cwd.join(format!("{prefix}.a(1).rar"))).unwrap(),
             repaired
         );
+        let reply = cwd.join("reply");
+        std::fs::write(&reply, b"y\n").unwrap();
+        let approved = std::process::Command::new(RAR_CLI)
+            .args(["r", "a.rar"])
+            .current_dir(cwd)
+            .stdin(std::fs::File::open(reply).unwrap())
+            .output()
+            .unwrap();
+        assert!(approved.status.success(), "{approved:?}");
+        assert!(String::from_utf8_lossy(&approved.stderr).contains("Overwrite"));
+        assert_eq!(std::fs::read(&target).unwrap(), repaired);
         for switch in ["-o+", "-y"] {
             std::fs::write(&target, b"replace").unwrap();
             let out = run_rar(&["r", switch, "a.rar"], cwd);

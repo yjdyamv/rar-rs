@@ -33,5 +33,6 @@ pub(crate) fn copy_entry_to_index(
             "entry index is outside the current catalog",
         ));
     }
+    crate::format::dispatch::read::members::validate_entry_limits(cx, target_idx, spec)?;
     crate::format::dispatch::read::decode_entry_to(cx, target_idx, writer, spec)
 }

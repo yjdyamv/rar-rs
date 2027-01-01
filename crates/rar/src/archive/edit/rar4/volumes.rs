@@ -4,10 +4,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::archive::RarArchive;
+use crate::archive::edit::volumes::VolumeInputs;
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::{create_dir_temp, parent_dir, recover_interrupted_commit};
-use crate::fs::volume::{stale_volume_paths, volume_base_of};
-use crate::recovery::volumes::rar4::{rev_name_belongs_to_set, stage_recovery_volumes_for_set};
+use crate::fs::volume::volume_base_of;
+use crate::recovery::volumes::rar4::stage_recovery_volumes_for_set;
 
 pub(super) enum VolumeEdit {
     Headers,
@@ -60,24 +61,10 @@ impl VolumeStage {
                 .join(path.file_name().expect("staged volume name"))
         };
         let data: Vec<_> = staged.iter().map(destination).collect();
-        let mut retire = stale_volume_paths(
-            &self.parent,
-            &self.base,
-            true,
-            &data,
-            &rev_name_belongs_to_set,
-        );
-        let is_rev = |path: &PathBuf| {
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("rev"))
-        };
-        let old_revs = retire.iter().filter(|path| is_rev(path)).count();
+        let inputs = VolumeInputs::capture(archive)?;
+        let old_revs = inputs.recovery_count();
         let count = match edit {
-            VolumeEdit::Headers => {
-                // Header rewrites never retire data (including salvage sets).
-                retire.retain(is_rev);
-                old_revs
-            }
+            VolumeEdit::Headers => old_revs,
             // A repack can shrink to one part, which cannot carry a REV set.
             VolumeEdit::Repack if data.len() < 2 => 0,
             VolumeEdit::Repack => {
@@ -87,9 +74,7 @@ impl VolumeStage {
             }
         };
         if count != 0 {
-            let parity = stage_recovery_volumes_for_set(&staged, count)?;
-            retire.retain(|path| !parity.iter().any(|rev| rev.file_name() == path.file_name()));
-            staged.extend(parity);
+            staged.extend(stage_recovery_volumes_for_set(&staged, count)?);
         }
         let install: Vec<_> = staged
             .into_iter()
@@ -98,26 +83,10 @@ impl VolumeStage {
                 (path, final_path)
             })
             .collect();
-        // A blocked destination or retirement is a retryable staging failure,
-        // not an attempted commit. Never park a directory as an old volume.
-        for path in install.iter().map(|(_, path)| path).chain(&retire) {
-            match path.symlink_metadata() {
-                Ok(meta) if !meta.is_file() => {
-                    return Err(RarError::Io(std::io::Error::new(
-                        std::io::ErrorKind::AlreadyExists,
-                        format!("{}: refusing to replace a non-file volume", path.display()),
-                    )));
-                }
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
-                }
-                _ => {}
-            }
-        }
         archive.check_cancel()?;
         archive
             .edit_commit
-            .install_set(&self.parent, &self.base, &install, &retire)?;
+            .install_set(&self.parent, &self.base, &install, &inputs)?;
         Ok(data)
     }
 }
