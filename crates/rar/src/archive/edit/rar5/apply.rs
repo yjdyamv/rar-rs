@@ -2,6 +2,7 @@
 
 use super::*;
 
+use super::super::EditMode;
 use super::transaction::EditAction;
 use crate::engine::{MetadataSettings, WriteState};
 use std::fs::File;
@@ -16,16 +17,20 @@ use crate::format::rar5::headers::{
 };
 use crate::format::rar5::{ARCHIVE_FLAG_LOCKED, BLOCK_TYPE_END_ARCHIVE, BLOCK_TYPE_SERVICE_HEADER};
 
+pub(crate) fn edit_plan(
+    archive: &mut RarArchive,
+    edit: ResolvedEdit,
+    mode: EditMode,
+) -> RarResult<EditSummary> {
+    let (action, summary) = archive.prepare_edit(edit)?;
+    if mode == EditMode::Apply {
+        archive.apply_action(action)?;
+    }
+    Ok(summary)
+}
+
 impl RarArchive {
-    pub(crate) fn edit_plan(
-        &mut self,
-        edit: ResolvedEdit,
-        validate_only: bool,
-    ) -> RarResult<EditSummary> {
-        let (action, summary) = self.prepare_edit(edit)?;
-        if validate_only {
-            return Ok(summary);
-        }
+    fn apply_action(&mut self, action: EditAction) -> RarResult<()> {
         match action {
             EditAction::Erase => {
                 self.erase_archive_files()?;
@@ -69,7 +74,7 @@ impl RarArchive {
         if !self.entries.is_empty() {
             crate::format::dispatch::read::open::open_read(self)?;
         }
-        Ok(summary)
+        Ok(())
     }
 
     /// Shared emitters append to the catalog, but the staged output is not

@@ -82,23 +82,110 @@ fn rev_params_from_file(path: &Path) -> RarResult<(u32, u32)> {
     Ok((rec_count, data_count))
 }
 
-/// Read the protection ratio carried by an existing set's `.rev` files
-/// (`(recovery volumes, data volumes)`), or `None` when the set has no
-/// parity. Shared by the rewrite and the deferred multi-volume append so both
-/// rescale regenerated recovery volumes to the new data-volume count.
-fn existing_recovery_volume_params(
-    orig_volumes: &[PathBuf],
-    parent: &Path,
-    base: &str,
-) -> RarResult<Option<(u32, u32)>> {
-    let orig_width = crate::fs::volume::volume_part_width(&orig_volumes[0]).max(1);
-    for w in [orig_width, 1, 2, 3, 4] {
-        let probe = parent.join(format!("{base}.part{:0w$}.rev", 1, w = w));
-        if probe.exists() {
-            return Ok(Some(rev_params_from_file(&probe)?));
+enum VolumeRewriteMode {
+    Edit,
+    DeferredAppend,
+}
+
+/// The original paths remain authoritative for reads and rollback while the
+/// archive's writer tracks the new set.
+struct VolumeRewritePlan<'a> {
+    mode: VolumeRewriteMode,
+    members: &'a super::MemberEdits,
+    comment: Option<&'a [u8]>,
+    original_path: PathBuf,
+    original_volumes: Vec<PathBuf>,
+    volume_size: u64,
+    parent: PathBuf,
+    base: String,
+    tmp_base: String,
+}
+
+impl<'a> VolumeRewritePlan<'a> {
+    fn prepare(
+        archive: &RarArchive,
+        mode: VolumeRewriteMode,
+        members: &'a super::MemberEdits,
+        comment: Option<&'a [u8]>,
+    ) -> RarResult<Self> {
+        // Only an append can reshape the set with an explicit `-v`.
+        let requested = match mode {
+            VolumeRewriteMode::Edit => None,
+            VolumeRewriteMode::DeferredAppend => archive.write_ctx().append_volume_size,
+        };
+        let volume_size = match requested {
+            Some(size) => size,
+            None => {
+                // Every volume except the last is exactly the size limit.
+                let mut sizes = Vec::with_capacity(archive.volume_paths.len());
+                for path in &archive.volume_paths {
+                    sizes.push(fs::metadata(path)?.len());
+                }
+                *sizes[..sizes.len() - 1].iter().min().unwrap_or(&sizes[0])
+            }
+        };
+        if volume_size == 0 {
+            return Err(RarError::format(match mode {
+                VolumeRewriteMode::Edit => "cannot rewrite: volume size is zero",
+                VolumeRewriteMode::DeferredAppend => "cannot append: volume size is zero",
+            }));
+        }
+
+        let base = volume_base_of(&archive.path);
+        let parent = parent_dir(&archive.path);
+        crate::fs::atomic::recover_interrupted_commit(&parent, &base)?;
+        let tmp_base = temp_name(&base, 0, VOLUME_TAIL);
+        Ok(Self {
+            mode,
+            members,
+            comment,
+            original_path: archive.path.clone(),
+            original_volumes: archive.volume_paths.clone(),
+            volume_size,
+            parent,
+            base,
+            tmp_base,
+        })
+    }
+
+    fn staged_part_number(&self, name: &std::ffi::OsStr, suffix: &str) -> Option<usize> {
+        name.to_str()?
+            .strip_prefix(&self.tmp_base)?
+            .strip_prefix(".part")?
+            .strip_suffix(suffix)?
+            .parse()
+            .ok()
+    }
+
+    /// Include partial recovery files whose paths the builder never returned,
+    /// but not unrelated siblings that merely share the temporary prefix.
+    fn remove_staged_volume_set(&self) {
+        let Ok(entries) = fs::read_dir(&self.parent) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if self.staged_part_number(&name, ".rar").is_some()
+                || self.staged_part_number(&name, ".rev").is_some()
+            {
+                let _ = fs::remove_file(entry.path());
+            }
         }
     }
-    Ok(None)
+
+    /// Existing `.rev` protection as (recovery volumes, data volumes).
+    fn existing_recovery_volume_params(&self) -> RarResult<Option<(u32, u32)>> {
+        let orig_width = crate::fs::volume::volume_part_width(&self.original_volumes[0]).max(1);
+        for w in [orig_width, 1, 2, 3, 4] {
+            let probe = self
+                .parent
+                .join(format!("{}.part{:0w$}.rev", self.base, 1, w = w));
+            if probe.exists() {
+                return Ok(Some(rev_params_from_file(&probe)?));
+            }
+        }
+        Ok(None)
+    }
 }
 
 impl RarArchive {
@@ -160,58 +247,7 @@ impl RarArchive {
         members: &super::MemberEdits,
         comment: Option<&[u8]>,
     ) -> RarResult<()> {
-        let orig_volumes = self.volume_paths.clone();
-        let mut vol_sizes = Vec::with_capacity(orig_volumes.len());
-        for vol in &orig_volumes {
-            vol_sizes.push(fs::metadata(vol)?.len());
-        }
-        // Every volume except the last is exactly the size limit.
-        let volume_size = *vol_sizes[..vol_sizes.len() - 1]
-            .iter()
-            .min()
-            .unwrap_or(&vol_sizes[0]);
-        if volume_size == 0 {
-            return Err(RarError::format("cannot rewrite: volume size is zero"));
-        }
-
-        let base = volume_base_of(&self.path);
-        let parent = parent_dir(&self.path);
-        // Recover a multi-volume commit another process was killed in the
-        // middle of before staging this rewrite.
-        crate::fs::atomic::recover_interrupted_commit(&parent, &base)?;
-        // Write to a temporary volume base and rename over the originals
-        // only after every volume succeeded (a failure never destroys the
-        // original set).
-        let tmp_base = temp_name(&base, 0, VOLUME_TAIL);
-        let saved_path = self.path.clone();
-
-        let result = self.write_staged_volume_set(
-            members,
-            comment,
-            &orig_volumes,
-            volume_size,
-            &base,
-            &parent,
-            &tmp_base,
-            &saved_path,
-            false,
-        );
-        if result.is_err() {
-            // A failed rewrite must leave the original set exactly as it was.
-            // `Drop` runs `RarArchive::close`, whose `commit_pending` would
-            // otherwise install the truncated staged first volume over the
-            // original and retire every other volume (the `pending` set stays
-            // armed until the whole rewrite succeeds). Disarm it, drop the
-            // staged write handle, restore the archive's file bookkeeping and
-            // remove every staged file before returning.
-            self.stream = None;
-            self.write_ctx_mut().output.pending = None;
-            self.write_ctx_mut().output.volume_size = None;
-            self.path = saved_path;
-            self.volume_paths = orig_volumes;
-            remove_staged_volume_set(&parent, &tmp_base);
-        }
-        result
+        self.stage_volume_set(VolumeRewriteMode::Edit, members, comment)
     }
 
     /// Stage a whole-set rewrite for a deferred multi-volume append: copy
@@ -226,87 +262,43 @@ impl RarArchive {
     /// window.
     pub(crate) fn stage_multivolume_append(&mut self) -> RarResult<()> {
         let comment = self.get_comment()?;
-        let orig_volumes = self.volume_paths.clone();
-        // A requested size (WinRAR `-v` on an existing archive) reshapes the
-        // set into volumes of that size; otherwise reuse the set's own size,
-        // where every volume except the last is exactly the size limit.
-        let volume_size = match self.write_ctx().append_volume_size {
-            Some(requested) => requested,
-            None => {
-                let mut vol_sizes = Vec::with_capacity(orig_volumes.len());
-                for vol in &orig_volumes {
-                    vol_sizes.push(fs::metadata(vol)?.len());
-                }
-                *vol_sizes[..vol_sizes.len() - 1]
-                    .iter()
-                    .min()
-                    .unwrap_or(&vol_sizes[0])
-            }
-        };
-        if volume_size == 0 {
-            return Err(RarError::format("cannot append: volume size is zero"));
-        }
-
-        let base = volume_base_of(&self.path);
-        let parent = parent_dir(&self.path);
-        crate::fs::atomic::recover_interrupted_commit(&parent, &base)?;
-        let tmp_base = temp_name(&base, 0, VOLUME_TAIL);
-        let saved_path = self.path.clone();
         let members = super::MemberEdits {
             deleted: vec![false; self.entries.len()],
             ..Default::default()
         };
-
-        let result = self.write_staged_volume_set(
+        self.stage_volume_set(
+            VolumeRewriteMode::DeferredAppend,
             &members,
             comment.as_deref(),
-            &orig_volumes,
-            volume_size,
-            &base,
-            &parent,
-            &tmp_base,
-            &saved_path,
-            true,
-        );
+        )
+    }
+
+    fn stage_volume_set(
+        &mut self,
+        mode: VolumeRewriteMode,
+        members: &super::MemberEdits,
+        comment: Option<&[u8]>,
+    ) -> RarResult<()> {
+        let plan = VolumeRewritePlan::prepare(self, mode, members, comment)?;
+        // Claim the first volume before arming cleanup: a create collision
+        // must not remove another writer's staged set.
+        let first = volume_path(&plan.parent, &plan.tmp_base, 1);
+        self.stream = Some(Box::new(read_write_create(&first)?));
+        let result = self.write_staged_volume_set(&plan);
         if result.is_err() {
-            // Leave the original set exactly as it was: disarm the staged set
-            // and drop everything written so far (the caller aborts too, but
-            // the staged base must go now — `close` must never install it).
+            // Drop calls close: never let it install a partial set. Release
+            // the handle before sweeping staged data and recovery volumes.
             self.stream = None;
             self.write_ctx_mut().output.pending = None;
             self.write_ctx_mut().output.volume_size = None;
-            self.path = saved_path;
-            self.volume_paths = orig_volumes;
-            remove_staged_volume_set(&parent, &tmp_base);
-            return result;
+            plan.remove_staged_volume_set();
+            self.path = plan.original_path;
+            self.volume_paths = plan.original_volumes;
         }
-        // Preserve the set's `.rev` protection ratio across the rewrite; a
-        // larger set must scale it like the RAR4 set rewriter does.
-        if let Some((rec_count, data_count)) =
-            existing_recovery_volume_params(&orig_volumes, &parent, &base)?
-        {
-            self.write_ctx_mut().output.recovery_ratio = Some((rec_count, data_count));
-        }
-        Ok(())
+        result
     }
 
-    /// The staged half of [`Self::rewrite_multivolume`]: arm the pending
-    /// volume set under `tmp_base`, write every volume and commit it. Split
-    /// out so the caller can restore the archive's in-memory state when any
-    /// step fails.
-    #[allow(clippy::too_many_arguments)] // mirrors the rewrite state machine
-    fn write_staged_volume_set(
-        &mut self,
-        members: &super::MemberEdits,
-        comment: Option<&[u8]>,
-        orig_volumes: &[PathBuf],
-        volume_size: u64,
-        base: &str,
-        parent: &Path,
-        tmp_base: &str,
-        saved_path: &Path,
-        defer_close: bool,
-    ) -> RarResult<()> {
+    fn write_staged_volume_set(&mut self, plan: &VolumeRewritePlan<'_>) -> RarResult<()> {
         // Write the new volume set. `self.path` is only used to place the
         // streamed payload spill (`.{base}.rar.tmp`, next to the final
         // archive); volume naming itself comes from the staged `pending`
@@ -316,20 +308,17 @@ impl RarArchive {
             chains,
             renames,
             ..
-        } = members;
-        self.path = parent.join(format!("{base}.rar"));
-        self.write_ctx_mut().output.volume_size = Some(volume_size);
-        self.volume_paths = vec![volume_path(parent, base, 1)];
+        } = plan.members;
+        self.path = plan.parent.join(format!("{}.rar", plan.base));
+        self.write_ctx_mut().output.volume_size = Some(plan.volume_size);
+        self.volume_paths = vec![volume_path(&plan.parent, &plan.base, 1)];
         self.write_ctx_mut().output.current_volume = 1;
         self.write_ctx_mut().output.bytes_written = 0;
         self.write_ctx_mut().output.pending = Some(PendingCommit::Volumes {
-            parent: parent.to_path_buf(),
-            tmp_base: tmp_base.to_string(),
-            final_base: base.to_string(),
+            parent: plan.parent.clone(),
+            tmp_base: plan.tmp_base.clone(),
+            final_base: plan.base.clone(),
         });
-        self.stream = Some(Box::new(read_write_create(&volume_path(
-            parent, tmp_base, 1,
-        ))?));
         self.write_signature()?;
         // A header-encrypted set repeats the plaintext encryption header at
         // the start of every volume (WinRAR convention); the first volume
@@ -338,7 +327,7 @@ impl RarArchive {
         self.write_archive_header_vol(None)?;
         self.write_ctx_mut().output.bytes_written =
             self.stream.as_mut().unwrap().stream_position()?;
-        if let Some(comment) = comment
+        if let Some(comment) = plan.comment
             && !comment.is_empty()
         {
             // Same rule as the single-volume writer: under `-hp` the comment
@@ -350,7 +339,7 @@ impl RarArchive {
                 self.on_disk_header_len(block.len() as u64) + payload.len() as u64;
             let eoa_size = self.on_disk_header_len(8);
             let prefix = self.write_ctx().output.bytes_written + comment_on_disk;
-            if prefix + eoa_size + self.recovery_volume_reserve(prefix) > volume_size {
+            if prefix + eoa_size + self.recovery_volume_reserve(prefix) > plan.volume_size {
                 return Err(RarError::unsupported(
                     "rewriting a multi-volume archive whose comment does not fit in one volume is not supported",
                 ));
@@ -361,7 +350,7 @@ impl RarArchive {
                 self.stream.as_mut().unwrap().stream_position()?;
         }
 
-        let mut readers = VolumeReaders::new(orig_volumes);
+        let mut readers = VolumeReaders::new(&plan.original_volumes);
         let mut chain_state: Option<super::solid_repack::SolidChainState> = None;
         let mut in_chain = false;
         let mut chain_end = usize::MAX;
@@ -478,20 +467,28 @@ impl RarArchive {
         if self.progress.is_some() {
             self.report_rewrite_progress(processed, total_bytes);
         }
-        if defer_close {
-            // Deferred multi-volume append: keep the staged last volume open
-            // so the caller can stream the appended members into it. The
-            // stream stays redirected (`self.path` is still the staged base)
-            // and `close` finishes the set, rescales the `.rev` protection and
-            // installs every volume through `commit_pending`.
-            return Ok(());
+        match plan.mode {
+            VolumeRewriteMode::Edit => self.commit_staged_volume_set(plan),
+            VolumeRewriteMode::DeferredAppend => {
+                // Keep the last volume open and pending armed for `close`.
+                // A failed parity probe must still abort the staged set.
+                if let Some(ratio) = plan.existing_recovery_volume_params()? {
+                    self.write_ctx_mut().output.recovery_ratio = Some(ratio);
+                }
+                Ok(())
+            }
         }
+    }
+
+    fn commit_staged_volume_set(&mut self, plan: &VolumeRewritePlan<'_>) -> RarResult<()> {
+        let parent = &plan.parent;
+        let base = plan.base.as_str();
         // The last volume finishes like every other one: its per-volume
         // recovery record (when the set carries one) is written here.
         self.finish_volume(false)?;
         self.stream = None;
         self.write_ctx_mut().output.volume_size = None;
-        self.path = saved_path.to_path_buf();
+        self.path = plan.original_path.clone();
 
         // Move the new volumes (and regenerated `.rev` recovery volumes)
         // into place as one journaled commit. `commit_files` parks every
@@ -507,19 +504,7 @@ impl RarArchive {
             let mut staged: Vec<(usize, PathBuf)> = Vec::new();
             for entry in fs::read_dir(parent)? {
                 let entry = entry?;
-                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                    continue;
-                };
-                let Some(rest) = name.strip_prefix(tmp_base) else {
-                    continue;
-                };
-                let Some(rest) = rest.strip_prefix(".part") else {
-                    continue;
-                };
-                let Some(num) = rest.strip_suffix(".rar") else {
-                    continue;
-                };
-                let Ok(n) = num.parse::<usize>() else {
+                let Some(n) = plan.staged_part_number(&entry.file_name(), ".rar") else {
                     continue;
                 };
                 let path = entry.path();
@@ -556,9 +541,7 @@ impl RarArchive {
             // files with the volume set's own padding (`part01.rev` for a
             // padded set), so probe the whole family like
             // `rev50::rebuild_missing_volumes` does.
-            if let Some((rec_count, _data_count)) =
-                existing_recovery_volume_params(orig_volumes, parent, base)?
-            {
+            if let Some((rec_count, _data_count)) = plan.existing_recovery_volume_params()? {
                 let staged_data: Vec<PathBuf> =
                     install.iter().map(|(staged, _)| staged.clone()).collect();
                 let rec_count = (rec_count as usize).min(staged_data.len());
@@ -603,26 +586,7 @@ impl RarArchive {
             for path in &staged_paths {
                 let _ = fs::remove_file(path);
             }
-            // A `.rev` generation failure may leave staged rev siblings that
-            // never made it into `staged_paths`; sweep them by their unique
-            // staged base.
-            Self::remove_staged_recovery_files(parent, tmp_base);
         }
         result
-    }
-}
-
-/// Remove every staged file of a multi-volume rewrite (the temporary volume
-/// base and its `.rev` siblings). Used when the rewrite fails before its own
-/// commit path runs, so no partial staged set is left next to the original.
-fn remove_staged_volume_set(parent: &Path, tmp_base: &str) {
-    let Ok(entries) = fs::read_dir(parent) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if name.to_string_lossy().starts_with(tmp_base) {
-            let _ = fs::remove_file(entry.path());
-        }
     }
 }

@@ -7,6 +7,13 @@ pub(crate) mod rar5;
 pub(crate) mod rename;
 pub(crate) mod volume_comment;
 
+/// Validation stops after planning, before any temporary output is created.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EditMode {
+    Validate,
+    Apply,
+}
+
 /// Structural counts shared by both rewrite engines. Renames count explicit
 /// pairs only, not descendants expanded by a directory rename.
 pub(crate) struct EditSummary {

@@ -22,6 +22,8 @@ mod solid_repack;
 mod tests;
 mod transaction;
 
+use super::EditSummary;
+pub(crate) use apply::edit_plan;
 use std::collections::HashMap;
 use std::time::SystemTime;
 
@@ -123,5 +125,3 @@ struct RewritePlan {
     /// main header.
     comment: Option<Vec<u8>>,
 }
-
-use super::EditSummary;

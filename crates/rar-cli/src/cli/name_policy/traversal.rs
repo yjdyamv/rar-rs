@@ -1,3 +1,5 @@
+//! Expand filesystem input arguments while respecting recursion and link policies.
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 

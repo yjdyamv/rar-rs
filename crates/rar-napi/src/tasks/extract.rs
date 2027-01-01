@@ -1,3 +1,5 @@
+//! Node tasks for extracting a whole archive or a selected member to disk.
+
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;

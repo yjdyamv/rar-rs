@@ -867,6 +867,28 @@ fn combined_plan_rejects_duplicate_archive_changes_and_erase_conflicts() {
 }
 
 #[test]
+fn preflight_restores_open_time_cancel_after_resolution_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scope.rar");
+    build_fixture(&path, dir.path());
+    let token = CancelToken::new();
+    let mut editor =
+        ArchiveEditor::open_with(&path, rar_rs::OpenOptions::new().with_cancel(token.clone()))
+            .unwrap();
+    let valid = EditPlan::new().set_comment("new");
+    let invalid = valid.clone().set_comment("duplicate");
+    let options = EditOptions::new().with_cancel(CancelToken::new());
+    token.cancel();
+    assert!(matches!(
+        editor.validate_with(&invalid, &options),
+        Err(RarError::InvalidOption(_))
+    ));
+    assert!(matches!(editor.validate(&valid), Err(RarError::Cancelled)));
+    editor.validate_with(&valid, &options).unwrap();
+    assert!(matches!(editor.apply(valid), Err(RarError::Cancelled)));
+}
+
+#[test]
 fn cancelled_replacement_keeps_the_original_catalog_for_retry() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cancelled.rar");

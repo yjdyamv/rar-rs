@@ -1,3 +1,5 @@
+//! Node tasks for listing entries, verifying payloads and reading members into buffers.
+
 use napi::bindgen_prelude::{AsyncTask, Buffer, Env, Result, Task};
 use napi_derive::napi;
 

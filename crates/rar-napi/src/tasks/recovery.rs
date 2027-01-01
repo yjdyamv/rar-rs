@@ -1,3 +1,5 @@
+//! Node tasks for archive repair and reconstruction of missing data volumes.
+
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;

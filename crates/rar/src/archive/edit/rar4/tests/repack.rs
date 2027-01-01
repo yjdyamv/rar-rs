@@ -358,6 +358,35 @@ fn solid_delete_with_rename_rr_and_comment_compose() {
 }
 
 #[test]
+fn solid_repack_validates_then_applies_staged_recovery_sectors() {
+    use crate::archive::edit::EditMode;
+    use crate::archive::edit::rar4::{RecoveryChange, ResolvedEdit, edit_plan};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("solid-sectors.rar");
+    build_solid(&path, &[("drop", b"first"), ("keep", &make_text(1000))]);
+    let before = fs::read(&path).unwrap();
+    let mut archive = RarArchive::open(&path).unwrap();
+    let edit = || ResolvedEdit {
+        deletes: vec![0],
+        recovery: Some(RecoveryChange::Sectors(2)),
+        ..Default::default()
+    };
+
+    let preview = edit_plan(&mut archive, edit(), EditMode::Validate).unwrap();
+    assert_eq!(preview.deleted, 1);
+    assert_eq!(archive.entries.len(), 2);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let applied = edit_plan(&mut archive, edit(), EditMode::Apply).unwrap();
+    assert_eq!(applied.deleted, preview.deleted);
+    assert_eq!(archive.entries.len(), 1);
+    assert_eq!(archive.entries[0].name(), "keep");
+    let scan = scan_protect(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(scan.protect.unwrap().rec_sectors, 2);
+}
+
+#[test]
 fn solid_delete_all_erases_the_archive() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("solid4.rar");

@@ -1,3 +1,5 @@
+//! Node tasks for member edits, comments, recovery records and archive locking.
+
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 

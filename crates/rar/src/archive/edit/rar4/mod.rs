@@ -1,16 +1,10 @@
 //! Header-level edits on existing RAR 1.5–4.x archives (ADR 0005, stage A).
 //!
-//! Three operations ship here: member rename (`rar rn`, and `rar ch` case
-//! conversion which routes through the same rename path), inline
-//! recovery-record add/replace (`rar rr`) and lock (`rar k`). All are pure
-//! header/block surgery — no member data is decoded or recompressed, so
-//! solid and non-solid archives are handled identically. Multi-volume sets
-//! are edited per volume for renames and lock (official `rar` rewrites each
-//! volume without rebalancing, so a volume may grow past `-v`); delete and
-//! append on a set are refused exactly like the official "Cannot modify
-//! volume", archive comments are supported (the `CMT` block lands right after
-//! the first volume's main header); recovery-record and per-member-comment
-//! edits on a set are refused (a volume set uses `.rev` recovery volumes).
+//! Member rename, archive comments and lock use header-level rewrites,
+//! including on multi-volume sets (official `rar` rewrites each volume
+//! without rebalancing, so a volume may grow past `-v`). Deleting or
+//! appending members of a solid archive or a volume set repacks it. Changing
+//! recovery strength or member comments on a set also repacks the set.
 //! RAR 3.x/4.x member comments use the official `CMT` sub-block (with the
 //! member bit in its attributes) after the member data; RAR 1.5–2.9 archives
 //! keep their nested layout and the reader accepts both.
@@ -54,10 +48,27 @@ mod transaction;
 
 pub(crate) use comment::read_comment;
 pub(crate) use layout::{archive_is_locked, lock_archive};
-pub(crate) use repack::{repack_multivolume_archive, repack_solid_archive};
-pub(crate) use transaction::{
-    append_prelude, apply_multivolume_edits, edit_rar4, edit_rar4_with_mode,
+pub(crate) use repack::{
+    RepackPlan, VolumeRepackPlan, repack_multivolume_archive, repack_solid_archive,
 };
+pub(crate) use transaction::{append_prelude, apply_multivolume_edits, edit_plan};
+
+/// Member IDs have already been resolved against the current catalog.
+#[derive(Default)]
+pub(crate) struct ResolvedEdit {
+    pub(crate) deletes: Vec<usize>,
+    pub(crate) renames: Vec<(usize, String)>,
+    pub(crate) member_comments: Vec<(usize, Option<Vec<u8>>)>,
+    pub(crate) comment: Option<Vec<u8>>,
+    pub(crate) recovery: Option<RecoveryChange>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RecoveryChange {
+    /// Zero removes the record.
+    Percent(u8),
+    Sectors(u32),
+}
 
 /// Header byte count of the NEWSUB `RR` recovery record built by
 /// `build_legacy_recovery_block` (32 fixed + 2-byte name + 20-byte tail);

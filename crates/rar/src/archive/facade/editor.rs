@@ -8,12 +8,14 @@ use std::time::SystemTime;
 use super::entries::{Entries, Entry, EntryId, EntryMatches};
 use super::info::ArchiveInfo;
 use super::open_options::{OpenOptions, ScanStrategy};
-use crate::archive::edit::EditSummary;
-use crate::archive::edit::rar5::{OriginChange, Replacement, ResolvedEdit};
+mod resolve;
+mod run;
+
 use crate::archive::{EditCommitState, EditFailure, RarArchive};
 use crate::error::{RarError, RarResult};
-use crate::hooks::{CallbackSlot, ProgressFn, ProgressHandle};
+use crate::hooks::{CallbackSlot, ProgressFn};
 use crate::options::CancelToken;
+use run::EditRequest;
 
 type EditProgressSlot = CallbackSlot<ProgressFn>;
 
@@ -559,7 +561,7 @@ impl ArchiveEditor {
         options: EditOptions,
     ) -> Result<EditReport, EditFailure> {
         self.archive.edit_commit = EditCommitState::NotStarted;
-        self.run_edit(plan, &options, false)
+        self.run_edit(EditRequest::Apply(plan), &options)
             .map_err(|error| EditFailure {
                 state: self.archive.edit_commit,
                 error,
@@ -577,269 +579,8 @@ impl ArchiveEditor {
     /// headers and derive keys. Does not decode all payloads, test output
     /// access, reserve files or guarantee success. Apply checks again.
     pub fn validate_with(&mut self, plan: &EditPlan, options: &EditOptions) -> RarResult<()> {
-        // Planning needs replacement membership and timestamps, never the
-        // plaintext bytes. Do not duplicate large replacement buffers.
-        let ops = plan
-            .ops
-            .iter()
-            .map(|op| match op {
-                EditOp::Replace {
-                    id,
-                    mtime,
-                    mtime_ns,
-                    ..
-                } => EditOp::Replace {
-                    id: *id,
-                    mtime: *mtime,
-                    mtime_ns: *mtime_ns,
-                    data: Vec::new(),
-                },
-                other => other.clone(),
-            })
-            .collect();
-        self.run_edit(EditPlan { ops }, options, true).map(|_| ())
-    }
-
-    fn run_edit(
-        &mut self,
-        mut plan: EditPlan,
-        options: &EditOptions,
-        validate_only: bool,
-    ) -> RarResult<EditReport> {
-        if options.archive_origin.is_some()
-            && plan
-                .ops
-                .iter()
-                .any(|op| matches!(op, EditOp::SetArchiveOrigin { .. }))
-        {
-            return Err(RarError::invalid_option(
-                "archive origin was requested both on the edit plan and in EditOptions",
-            ));
-        } else if let Some((enabled, time)) = options.archive_origin {
-            plan.ops.push(EditOp::SetArchiveOrigin { enabled, time });
-        }
-
-        let previous_cancel = options.cancel.as_ref().map(|token| {
-            let previous = self.archive.cancel.clone();
-            self.archive.cancel = Some(token.clone());
-            previous
-        });
-        let previous_progress = self.archive.progress.take();
-        let previous_progress_member = self.archive.progress_member;
-        if options.progress.is_installed() {
-            let slot = options.progress.clone();
-            self.archive.progress_member = 0;
-            self.archive.progress =
-                Some(ProgressHandle::new(Some(Box::new(move |done, total| {
-                    slot.with(|callback| callback(done, total));
-                }))));
-        }
-        let applied_ops = plan.len();
-        let result = self
-            .archive
-            .check_cancel()
-            .and_then(|()| self.apply_inner(plan, options, validate_only));
-        self.archive.progress = previous_progress;
-        self.archive.progress_member = previous_progress_member;
-        if let Some(previous) = previous_cancel {
-            self.archive.cancel = previous;
-        }
-        let summary = result?;
-        if !validate_only {
-            self.archive.reset_catalog_token()?;
-        }
-        Ok(EditReport {
-            deleted: summary.deleted,
-            renamed: summary.renamed,
-            applied_ops,
-        })
-    }
-
-    fn apply_inner(
-        &mut self,
-        plan: EditPlan,
-        options: &EditOptions,
-        validate_only: bool,
-    ) -> RarResult<EditSummary> {
-        if self.archive.is_rar15_to40() {
-            return self.apply_rar4(&plan, validate_only);
-        }
-        if self.archive.is_rar13() {
-            // RAR 1.3/1.4 has no editor: the fixed-width headers are not
-            // RAR5 blocks, so every rewrite path would misparse them.
-            return Err(RarError::unsupported(
-                "editing RAR 1.3/1.4 archives is not supported",
-            ));
-        }
-        let mut edit = self.resolve_rar5(plan)?;
-        edit.allow_replacement_password_change = options.allow_replacement_password_change;
-        self.archive.edit_plan(edit, validate_only)
-    }
-
-    /// Resolve every ID before I/O. Renames stay ordered for directory
-    /// expansion; repeated versions and replacements keep the last value.
-    fn resolve_rar5(&self, plan: EditPlan) -> RarResult<ResolvedEdit> {
-        let mut edit = ResolvedEdit::default();
-        for op in plan.ops {
-            match op {
-                EditOp::Delete { id } => edit.deletes.push(self.resolve_id(id)?),
-                EditOp::Rename { id, new_name } => {
-                    edit.renames.push((self.resolve_id(id)?, new_name))
-                }
-                EditOp::SetFileVersion { id, version } => {
-                    edit.versions.insert(self.resolve_id(id)?, version);
-                }
-                EditOp::Replace {
-                    id,
-                    data,
-                    mtime,
-                    mtime_ns,
-                } => {
-                    let idx = self.resolve_id(id)?;
-                    edit.replacements.insert(
-                        idx,
-                        Replacement {
-                            data,
-                            mtime,
-                            mtime_ns,
-                        },
-                    );
-                }
-                EditOp::SetComment { comment: bytes } => {
-                    if edit.archive.comment.replace(bytes).is_some() {
-                        return Err(RarError::invalid_option(
-                            "an edit plan can carry only one comment change",
-                        ));
-                    }
-                }
-                EditOp::SetMemberComment { .. } => {
-                    return Err(RarError::unsupported(
-                        "per-member comments are only supported for RAR 1.5-4.x archives",
-                    ));
-                }
-                EditOp::SetRecovery { percent } => {
-                    if edit.archive.force_rr.replace(percent).is_some() {
-                        return Err(RarError::invalid_option(
-                            "an edit plan can carry only one recovery-record change",
-                        ));
-                    }
-                }
-                EditOp::SetRecoverySectors { .. } => {
-                    // Parity sectors are the legacy RAR4 record's native unit;
-                    // a RAR5 record is sized by percent, so an exact count
-                    // would otherwise be dropped silently.
-                    return Err(RarError::invalid_option(
-                        "an exact recovery-sector count is a legacy RAR4 option; a RAR5 recovery record is sized by percent",
-                    ));
-                }
-                EditOp::SetArchiveOrigin { enabled, time } => {
-                    if edit.archive.origin.is_some() {
-                        return Err(RarError::invalid_option(
-                            "an edit plan can carry only one archive-origin change",
-                        ));
-                    }
-                    edit.archive.origin = Some(if enabled {
-                        OriginChange::Save(time)
-                    } else {
-                        OriginChange::Remove
-                    });
-                }
-            }
-        }
-        Ok(edit)
-    }
-
-    /// Apply an [`EditPlan`] to a RAR 1.5–4.x archive.
-    fn apply_rar4(&mut self, plan: &EditPlan, validate_only: bool) -> RarResult<EditSummary> {
-        let mut force_rr: Option<u8> = None;
-        let mut force_sectors: Option<u32> = None;
-        let mut comment: Option<Vec<u8>> = None;
-        let mut deletes: Vec<usize> = Vec::with_capacity(plan.ops().len());
-        let mut renames: Vec<(usize, String)> = Vec::with_capacity(plan.ops().len());
-        let mut member_comments: Vec<(usize, Option<Vec<u8>>)> = Vec::new();
-        for op in plan.ops() {
-            match op {
-                EditOp::Delete { id } => deletes.push(self.resolve_id(*id)?),
-                EditOp::Rename { id, new_name } => {
-                    // Resolve against the catalog like the RAR5 path: a
-                    // stale ID fails the whole plan before any rewrite.
-                    renames.push((self.resolve_id(*id)?, new_name.clone()));
-                }
-                EditOp::SetFileVersion { .. } => {
-                    // RAR 1.5–4.x has no VERSION extra record: WinRAR keeps
-                    // versions in the member name there.
-                    return Err(RarError::unsupported(
-                        "file versions are only supported for RAR5 archives; RAR 1.5-4.x keeps ;N in the name",
-                    ));
-                }
-                EditOp::Replace { .. } => {
-                    return Err(RarError::unsupported(
-                        "in-place member replacement is only supported for RAR5 archives",
-                    ));
-                }
-                EditOp::SetComment { comment: bytes } => {
-                    if comment.is_some() {
-                        return Err(RarError::invalid_option(
-                            "an edit plan can carry only one comment change",
-                        ));
-                    }
-                    comment = Some(bytes.clone());
-                }
-                EditOp::SetMemberComment { id, comment: bytes } => {
-                    // Empty bytes clear the member's comment; both the
-                    // non-solid rebuild and the solid repack honour the
-                    // override (see `edit_rar4`).
-                    let idx = self.resolve_id(*id)?;
-                    let value = if bytes.is_empty() {
-                        None
-                    } else {
-                        Some(bytes.clone())
-                    };
-                    member_comments.push((idx, value));
-                }
-                EditOp::SetRecovery { percent } => {
-                    if force_rr.is_some() || force_sectors.is_some() {
-                        return Err(RarError::invalid_option(
-                            "an edit plan can carry only one recovery-record change",
-                        ));
-                    }
-                    // 0% removes the record (same semantics as RAR5).
-                    force_rr = Some(*percent);
-                }
-                EditOp::SetRecoverySectors { count } => {
-                    if force_rr.is_some() || force_sectors.is_some() {
-                        return Err(RarError::invalid_option(
-                            "an edit plan can carry only one recovery-record change",
-                        ));
-                    }
-                    force_sectors = Some(*count);
-                }
-                EditOp::SetArchiveOrigin { .. } => {
-                    return Err(RarError::unsupported(
-                        "archive-origin metadata (-ams) is only supported for RAR5 archives",
-                    ));
-                }
-            }
-        }
-        if deletes.is_empty()
-            && renames.is_empty()
-            && comment.is_none()
-            && force_rr.is_none()
-            && force_sectors.is_none()
-            && member_comments.is_empty()
-        {
-            return Err(RarError::format("no members to edit"));
-        }
-        crate::archive::edit::rar4::edit_rar4_with_mode(
-            &mut self.archive,
-            &deletes,
-            &renames,
-            comment.as_deref(),
-            force_rr,
-            force_sectors,
-            &member_comments,
-            validate_only,
-        )
+        self.run_edit(EditRequest::Validate(plan), options)
+            .map(|_| ())
     }
 
     /// Delete exactly the listed members and return the number deleted.

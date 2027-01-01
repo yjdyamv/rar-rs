@@ -1,8 +1,8 @@
 //! Edit engine: the append prelude and the combined RAR4 edit transaction.
 //!
-//! [`append_prelude`] gates/positions an append (multi-volume and locked
-//! archives are refused; solid archives defer to [`super::repack`]);
-//! [`edit_rar4`] stages one rewrite that composes deletes, renames, the
+//! [`append_prelude`] gates/positions an append (locked archives are refused;
+//! solid and multi-volume archives defer to [`super::repack`]);
+//! [`edit_plan`] stages one rewrite that composes deletes, renames, the
 //! archive comment, recovery-record rebuilds and per-member comments, then
 //! replaces the archive atomically. Blocks are streamed through bounded
 //! buffers; only a rebuilt recovery record's protected prefix is retained
@@ -16,15 +16,17 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use super::RECOVERY_HEAD_SIZE;
 use super::headers::{file_header_name, rebuild_rar4_header, rename_file_header};
 use super::layout::{
     archive_is_locked, copy_range, emit_block, first_volume, header_password, locate_signature,
     main_flags, patch_main_header, scan_layout_stream,
 };
-use super::repack::{repack_multivolume_archive, repack_solid_archive};
+use super::repack::{
+    RepackPlan, VolumeRepackPlan, repack_multivolume_archive, repack_solid_archive,
+};
+use super::{RECOVERY_HEAD_SIZE, RecoveryChange, ResolvedEdit};
 use crate::archive::RarArchive;
-use crate::archive::edit::EditSummary;
+use crate::archive::edit::{EditMode, EditSummary};
 use crate::error::{RarError, RarResult};
 use crate::format::rar4::comment::{
     build_comment_block, comment_block_is_member, comment_block_name_is_cmt, encode_comment_text,
@@ -53,7 +55,6 @@ pub(crate) fn apply_multivolume_edits(
     archive: &mut RarArchive,
     rename_map: &HashMap<usize, String>,
     comment: Option<&[u8]>,
-    rescan: bool,
 ) -> RarResult<EditSummary> {
     let replace_comment = comment.is_some();
     let mut by_name: HashMap<String, String> = HashMap::new();
@@ -245,12 +246,6 @@ pub(crate) fn apply_multivolume_edits(
             }
         }
     }
-    // Re-scan the committed set so the in-memory catalog and every rebuilt
-    // header CRC reflect the new bytes. A caller that only needs the bytes on
-    // disk (a set with a missing part cannot be re-scanned) opts out.
-    if rescan {
-        crate::format::dispatch::read::open::open_read(archive)?;
-    }
     Ok(EditSummary {
         deleted: 0,
         renamed: matched.len(),
@@ -360,7 +355,7 @@ pub(crate) fn append_prelude(archive: &RarArchive) -> RarResult<AppendPrelude> {
 fn erase_rar4_archive(
     archive: &mut RarArchive,
     deleted: usize,
-    validate_only: bool,
+    mode: EditMode,
 ) -> RarResult<EditSummary> {
     let parent = archive
         .path
@@ -392,7 +387,7 @@ fn erase_rar4_archive(
             format!("{}: refusing to erase a non-file entry", conflict.display()),
         )));
     }
-    if !validate_only {
+    if mode == EditMode::Apply {
         archive
             .edit_commit
             .install(|| commit_files(&parent, &base, &[], &retire))?;
@@ -413,41 +408,21 @@ fn erase_rar4_archive(
 /// file (every volume of a set), matching `rar d`. `comment` mirrors the
 /// RAR5 engine's semantics: `None` keeps the existing comment untouched,
 /// `Some(bytes)` installs it (empty bytes remove it).
-pub(crate) fn edit_rar4(
-    archive: &mut RarArchive,
-    deletes: &[usize],
-    renames: &[(usize, String)],
-    comment: Option<&[u8]>,
-    force_rr: Option<u8>,
-    force_sectors: Option<u32>,
-    member_comments: &[(usize, Option<Vec<u8>>)],
-) -> RarResult<EditSummary> {
-    edit_rar4_with_mode(
-        archive,
-        deletes,
-        renames,
-        comment,
-        force_rr,
-        force_sectors,
-        member_comments,
-        false,
-    )
-}
-
 /// Preflight shares plan and layout checks with apply, but stops before
 /// staging, decoding members for a repack, or changing the catalog.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn edit_rar4_with_mode(
+pub(crate) fn edit_plan(
     archive: &mut RarArchive,
-    deletes: &[usize],
-    renames: &[(usize, String)],
-    comment: Option<&[u8]>,
-    force_rr: Option<u8>,
-    force_sectors: Option<u32>,
-    member_comments: &[(usize, Option<Vec<u8>>)],
-    validate_only: bool,
+    edit: ResolvedEdit,
+    mode: EditMode,
 ) -> RarResult<EditSummary> {
-    if force_sectors == Some(0) {
+    let ResolvedEdit {
+        deletes,
+        renames,
+        member_comments,
+        comment,
+        recovery,
+    } = edit;
+    if matches!(recovery, Some(RecoveryChange::Sectors(0))) {
         return Err(RarError::invalid_option(
             "recovery sector count must be greater than zero",
         ));
@@ -490,7 +465,7 @@ pub(crate) fn edit_rar4_with_mode(
     // repack of stage C (decode -> re-encode), matching WinRAR 7.21+.
     let mut deleted = vec![false; archive.entries.len()];
     let mut deleted_count = 0usize;
-    for &idx in deletes {
+    for idx in deletes {
         if idx >= deleted.len() {
             return Err(RarError::StaleEntryId);
         }
@@ -504,7 +479,7 @@ pub(crate) fn edit_rar4_with_mode(
     // they are refused too, exactly like the RAR5 engine. This applies to
     // solid archives as well (no repack needed when nothing survives) and
     // to multi-volume sets (every volume is removed).
-    for &(idx, _) in member_comments {
+    for &(idx, _) in &member_comments {
         if *deleted.get(idx).ok_or(RarError::StaleEntryId)? {
             return Err(RarError::invalid_option(
                 "cannot change the comment of a member that the same edit deletes",
@@ -512,24 +487,20 @@ pub(crate) fn edit_rar4_with_mode(
         }
     }
     if deleted_count > 0 && deleted_count == archive.entries.len() {
-        if force_rr.is_some() || force_sectors.is_some() || comment.is_some() || !renames.is_empty()
-        {
+        if recovery.is_some() || comment.is_some() || !renames.is_empty() {
             return Err(RarError::invalid_option(
                 "cannot combine comment, recovery-record or rename changes with deleting every member",
             ));
         }
-        return erase_rar4_archive(archive, deleted_count, validate_only);
+        return erase_rar4_archive(archive, deleted_count, mode);
     }
 
     let (rename_map, renamed) =
-        crate::archive::edit::rename::build_rename_map(&archive.entries, renames)?;
+        crate::archive::edit::rename::build_rename_map(&archive.entries, &renames)?;
     let multivolume = archive.volume_paths.len() > 1 || layout.main_flags & MHD_VOLUME != 0;
     let is_solid = layout.main_flags & MHD_SOLID != 0;
     let repack = if multivolume {
-        deleted_count > 0
-            || force_rr.is_some()
-            || force_sectors.is_some()
-            || !member_comments.is_empty()
+        deleted_count > 0 || recovery.is_some() || !member_comments.is_empty()
     } else {
         deleted_count > 0 && is_solid
     };
@@ -552,49 +523,52 @@ pub(crate) fn edit_rar4_with_mode(
             ));
         }
         if layout.files.is_empty()
-            && (deleted_count > 0 || rename_map.keys().next().is_some() || force_rr.is_some())
+            && (deleted_count > 0
+                || !rename_map.is_empty()
+                || matches!(recovery, Some(RecoveryChange::Percent(_))))
         {
             return Err(RarError::format("RAR4: archive has no members to edit"));
         }
     }
-    if validate_only {
-        return Ok(EditSummary {
-            deleted: deleted_count,
-            renamed,
-        });
+    let summary = EditSummary {
+        deleted: deleted_count,
+        renamed,
+    };
+    if mode == EditMode::Validate {
+        return Ok(summary);
     }
 
-    if multivolume {
-        if repack {
-            return repack_multivolume_archive(
-                archive,
-                &deleted,
-                &rename_map,
-                comment,
-                force_rr,
-                force_sectors,
-                renamed,
-                &[],
-                member_comments,
-                is_solid,
-                layout.main_flags & MHD_NEWNUMBERING == 0,
-                None,
-            );
-        }
-        return apply_multivolume_edits(archive, &rename_map, comment, true);
-    }
     if repack {
-        return repack_solid_archive(
-            archive,
-            &deleted,
-            &rename_map,
+        let plan = RepackPlan {
+            deleted,
+            rename_map,
             comment,
-            force_rr,
-            force_sectors,
-            renamed,
-            &[],
+            recovery,
             member_comments,
-        );
+            additions: Vec::new(),
+        };
+        if multivolume {
+            repack_multivolume_archive(
+                archive,
+                VolumeRepackPlan {
+                    members: plan,
+                    solid: is_solid,
+                    old_numbering: layout.main_flags & MHD_NEWNUMBERING == 0,
+                    volume_size_override: None,
+                },
+            )?;
+        } else {
+            repack_solid_archive(archive, plan)?;
+        }
+        return Ok(summary);
+    }
+    let comment = comment.as_deref();
+    if multivolume {
+        let applied = apply_multivolume_edits(archive, &rename_map, comment)?;
+        // Only full-set edits refresh the catalog; salvage comment updates
+        // can have missing volumes and cannot re-scan after committing.
+        crate::format::dispatch::read::open::open_read(archive)?;
+        return Ok(applied);
     }
 
     // `-hp`: the password that decrypts the layout also re-encrypts every
@@ -611,9 +585,6 @@ pub(crate) fn edit_rar4_with_mode(
     // skipped by the block walk and replaced wholesale, while a RAR 2.5
     // PROTECT_HEAD record placed *after* ENDARC is dropped byte-wise from the
     // tail so ENDARC and anything past the record survive.
-    let explicit_recovery = force_rr.is_some() || force_sectors.is_some();
-    let forced =
-        force_rr.is_some_and(|percent| percent > 0) || force_sectors.is_some_and(|count| count > 0);
     let (region_end, tail_from, keep_sectors, drop_tail_record) = match &layout.protect {
         Some(protect) if protect.block_offset >= layout.endarc_offset => (
             layout.endarc_offset,
@@ -629,8 +600,12 @@ pub(crate) fn edit_rar4_with_mode(
         ),
         None => (layout.endarc_offset, layout.endarc_offset, None, None),
     };
-    let wants_record = forced || (keep_sectors.is_some() && !explicit_recovery);
-    let patched_main = if wants_record {
+    let record = match recovery {
+        Some(RecoveryChange::Percent(0)) => None,
+        Some(change) => Some(change),
+        None => keep_sectors.map(RecoveryChange::Sectors),
+    };
+    let patched_main = if record.is_some() {
         patch_main_header(&layout.main_header, MHD_RECOVERY)?
     } else {
         layout.main_header.clone()
@@ -763,7 +738,7 @@ pub(crate) fn edit_rar4_with_mode(
         // at `percent`, or a rebuild keeping the original parity-sector
         // strength). The parity covers the whole new prefix, so it is read
         // back from the staged file instead of being held while writing.
-        if wants_record {
+        if let Some(record) = record {
             let out_len = out.stream_position().map_err(RarError::Io)? as usize;
             let prefix_len = out_len.checked_sub(layout.sfx_offset).ok_or_else(|| {
                 RarError::format("RAR4: rewritten prefix is shorter than the archive start")
@@ -782,12 +757,9 @@ pub(crate) fn edit_rar4_with_mode(
             // An explicit parity-sector count is used verbatim; the percent
             // form is sized over the rebuilt prefix, and a record that is
             // merely carried over keeps its original strength.
-            let rec_sectors = if let Some(count) = force_sectors.filter(|count| *count > 0) {
-                count
-            } else if let Some(percent) = force_rr.filter(|percent| *percent > 0) {
-                recovery_sector_count(prefix.len(), percent)
-            } else {
-                keep_sectors.expect("wants_record implies a source")
+            let rec_sectors = match record {
+                RecoveryChange::Sectors(count) => count,
+                RecoveryChange::Percent(percent) => recovery_sector_count(prefix.len(), percent),
             };
             let block = build_legacy_recovery_block(&prefix, rec_sectors)?;
             // `-hp`: only the 54-byte NEWSUB header is encrypted; the tag
@@ -864,10 +836,7 @@ pub(crate) fn edit_rar4_with_mode(
     // Re-scan the rewritten archive so the in-memory catalog matches the
     // file and every rebuilt header CRC is validated against the new bytes.
     crate::format::dispatch::read::open::open_read(archive)?;
-    Ok(EditSummary {
-        deleted: deleted_count,
-        renamed,
-    })
+    Ok(summary)
 }
 
 /// Whether a NEWSUB block is a `"RR"` / `"Protect+"` recovery record.

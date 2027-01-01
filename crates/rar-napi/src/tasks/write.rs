@@ -1,3 +1,5 @@
+//! Node tasks for creating archives and appending entries to existing archives.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

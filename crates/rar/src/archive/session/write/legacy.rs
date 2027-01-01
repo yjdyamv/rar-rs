@@ -153,6 +153,8 @@ impl RarArchive {
     }
 
     pub(crate) fn finish_writing_rar4(&mut self) -> RarResult<()> {
+        use crate::archive::edit::rar4::{self, RepackPlan, VolumeRepackPlan};
+
         if self
             .write
             .as_ref()
@@ -167,7 +169,6 @@ impl RarArchive {
             let comment = self.write_ctx_mut().rar4.writer_comment.take();
             self.write_ctx_mut().rar4.solid_append = false;
             self.write_ctx_mut().rar4.multivolume_append = false;
-            let none_deleted = vec![false; self.entries.len()];
             // New numbering names volumes `.partNN.rar`; old numbering uses
             // `.rar`/`.r00`. It is a property of an existing set's names, so a
             // single-file source (a `-v` reshape) defaults to the modern names.
@@ -182,22 +183,13 @@ impl RarArchive {
                         })
                         .unwrap_or(false)
                 });
-            let solid = self.archive_solid;
-            let volume_size_override = self.write_ctx().append_volume_size;
-            crate::archive::edit::rar4::repack_multivolume_archive(
-                self,
-                &none_deleted,
-                &std::collections::HashMap::new(),
-                comment.as_deref(),
-                None,
-                None,
-                0,
-                &additions,
-                &[],
-                solid,
+            let plan = VolumeRepackPlan {
+                members: RepackPlan::append(self.entries.len(), additions, comment),
+                solid: self.archive_solid,
                 old_numbering,
-                volume_size_override,
-            )?;
+                volume_size_override: self.write_ctx().append_volume_size,
+            };
+            rar4::repack_multivolume_archive(self, plan)?;
             self.mode = Mode::Read;
             return Ok(());
         }
@@ -209,18 +201,8 @@ impl RarArchive {
             // inside the repack.
             let additions = std::mem::take(&mut self.write_ctx_mut().rar4.solid_append_entries);
             self.write_ctx_mut().rar4.solid_append = false;
-            let none_deleted = vec![false; self.entries.len()];
-            crate::archive::edit::rar4::repack_solid_archive(
-                self,
-                &none_deleted,
-                &std::collections::HashMap::new(),
-                None,
-                None,
-                None,
-                0,
-                &additions,
-                &[],
-            )?;
+            let plan = RepackPlan::append(self.entries.len(), additions, None);
+            rar4::repack_solid_archive(self, plan)?;
             self.mode = Mode::Read;
             return Ok(());
         }

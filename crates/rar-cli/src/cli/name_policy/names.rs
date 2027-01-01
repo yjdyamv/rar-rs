@@ -1,3 +1,5 @@
+//! Convert source paths into stored member names under the selected path and case policy.
+
 use super::{CaseKind, NamePolicy};
 
 impl NamePolicy {

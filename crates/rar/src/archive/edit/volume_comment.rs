@@ -74,7 +74,6 @@ fn set_volume_comment_impl(path: &Path, comment: &[u8], password: Option<&str>) 
         &mut archive,
         &std::collections::HashMap::new(),
         Some(comment),
-        false,
     )?;
     Ok(())
 }

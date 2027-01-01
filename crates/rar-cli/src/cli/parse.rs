@@ -1,11 +1,11 @@
 //! Shared argument processing for `rar` and `unrar`: merge defaults, locate
 //! the command and reorder switches according to the clap command tree.
 
-mod misc;
+mod compatibility;
 mod sizes;
 mod switches;
 
-pub use misc::{MiscSwitches, mark_web, parse_mark_web, version_selection};
+pub use compatibility::{MiscSwitches, mark_web, parse_mark_web, version_selection};
 pub use sizes::{
     SizeSyntax, parse_dictionary_bytes, parse_size, parse_threads, rar5_dictionary_log,
 };

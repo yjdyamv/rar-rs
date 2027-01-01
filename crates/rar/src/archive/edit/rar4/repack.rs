@@ -12,13 +12,14 @@ use std::collections::HashMap;
 use std::fs;
 
 use super::comment::read_comment;
-use super::edit_rar4;
 use super::layout::{archive_is_header_encrypted, first_volume, header_password};
+use super::{RecoveryChange, ResolvedEdit, edit_plan};
 use crate::archive::RarArchive;
-use crate::archive::edit::EditSummary;
+use crate::archive::edit::EditMode;
 use crate::engine::SolidAppendEntry;
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::{create_temp, install_durable};
+use crate::options::RecoveryRecordChoice;
 use crate::recovery::legacy_rr::scan_protect_file;
 
 /// Member generation the repacked archive is written with, derived from the
@@ -52,14 +53,24 @@ fn solid_repack_version(archive: &RarArchive) -> RarResult<crate::version::Archi
     }
     Ok(target.unwrap_or(LegacyCodec::Rar29).writable_version())
 }
-/// Whole-archive repack of a solid RAR4 archive (ADR 0005 stage C): every
-/// member is decoded in chain order through the shared window and
-/// re-encoded into a fresh solid archive — same order, minus the deleted
-/// members, with renames and each member's original compression level and
-/// timestamp — then the comment and recovery record are applied
-/// structurally and the result replaces the original atomically. Mirrors
-/// WinRAR 7.21+'s full-archive repacking for solid RAR4 edits (the surgical
-/// partial reprocess of 7.20 is not reproduced).
+
+/// A validated deletion mask and expanded renames, or a deferred append.
+pub(crate) struct RepackPlan {
+    pub(super) deleted: Vec<bool>,
+    pub(super) rename_map: HashMap<usize, String>,
+    pub(super) comment: Option<Vec<u8>>,
+    pub(super) recovery: Option<RecoveryChange>,
+    pub(super) member_comments: Vec<(usize, Option<Vec<u8>>)>,
+    pub(super) additions: Vec<SolidAppendEntry>,
+}
+
+pub(crate) struct VolumeRepackPlan {
+    pub(crate) members: RepackPlan,
+    pub(crate) solid: bool,
+    pub(crate) old_numbering: bool,
+    pub(crate) volume_size_override: Option<u64>,
+}
+
 /// One surviving member of a solid repack: the metadata needed to re-emit it
 /// (name, level, timestamps, comment), captured before the decode loop borrows
 /// the archive mutably.
@@ -75,46 +86,83 @@ struct KeptMember {
     attr: crate::platform::Rar4Attributes,
 }
 
+impl RepackPlan {
+    pub(crate) fn append(
+        entry_count: usize,
+        additions: Vec<SolidAppendEntry>,
+        comment: Option<Vec<u8>>,
+    ) -> Self {
+        Self {
+            deleted: vec![false; entry_count],
+            rename_map: HashMap::new(),
+            comment,
+            recovery: None,
+            member_comments: Vec::new(),
+            additions,
+        }
+    }
+
+    fn final_comment(&self, archive: &RarArchive) -> RarResult<Option<Vec<u8>>> {
+        match self.comment.as_deref() {
+            Some([]) => Ok(None),
+            Some(bytes) => Ok(Some(bytes.to_vec())),
+            None => read_comment(archive),
+        }
+    }
+
+    fn kept_members(&self, archive: &RarArchive) -> Vec<KeptMember> {
+        let mut kept: Vec<KeptMember> = Vec::new();
+        for (i, entry) in archive.entries.iter().enumerate() {
+            if self.deleted[i] {
+                continue;
+            }
+            let name = self
+                .rename_map
+                .get(&i)
+                .cloned()
+                .unwrap_or_else(|| entry.header.name.clone());
+            let comment = self
+                .member_comments
+                .iter()
+                .find(|(idx, _)| *idx == i)
+                .map(|(_, comment)| comment.clone())
+                .unwrap_or_else(|| entry.header.comment.clone());
+            let mtime = if entry.header.format_version == 4 {
+                crate::format::dispatch::dos_time::local_civil_to_epoch(entry.header.mtime)
+            } else {
+                entry.header.mtime
+            };
+            kept.push(KeptMember {
+                index: i,
+                name,
+                level: entry.header.comp_method,
+                mtime,
+                mtime_ns: entry.header.mtime_ns.unwrap_or(0),
+                comment,
+                attr: crate::platform::Rar4Attributes {
+                    host_os: entry.header.host_os as u8,
+                    value: entry.header.attributes as u32,
+                },
+            });
+        }
+
+        kept
+    }
+}
+
 /// Repack a solid RAR4 archive (ADR 0005 stage C): every member is decoded
 /// in chain order and re-encoded into a fresh solid archive, then the
 /// comment and recovery record are applied structurally and the result
 /// replaces the original atomically. Mirrors WinRAR 7.21+'s full-archive
-/// repacking. `additions` (used by the deferred solid-append path) are
-/// emitted after the surviving members; `deleted`/`rename_map`/`comment`/
-/// `force_rr` carry the editor transaction.
-// One parameter per edit dimension the repack has to honour (deletes,
-// renames, archive comment, recovery, additions, member comments).
-#[allow(clippy::too_many_arguments)]
-// The repack drives the legacy create facade on purpose: it needs the RAR4
-// member writer (`add_rar4_data`) and the RAR4 comment queue
-// (`set_rar4_writer_comment`), neither of which the typed `ArchiveWriter`
-// exposes. Routing RAR4 writing through its own module is the breaking-release
-// boundary work (audit P1), not a deprecation fix.
-pub(crate) fn repack_solid_archive(
-    archive: &mut RarArchive,
-    deleted: &[bool],
-    rename_map: &HashMap<usize, String>,
-    comment: Option<&[u8]>,
-    force_rr: Option<u8>,
-    force_sectors: Option<u32>,
-    renamed: usize,
-    additions: &[SolidAppendEntry],
-    member_comments: &[(usize, Option<Vec<u8>>)],
-) -> RarResult<EditSummary> {
-    let deleted_count = deleted.iter().filter(|d| **d).count();
+/// repacking. Deferred additions follow all surviving members.
+pub(crate) fn repack_solid_archive(archive: &mut RarArchive, plan: RepackPlan) -> RarResult<()> {
     // The fresh archive is written with the source's member generation so
     // the matching legacy encoder reproduces the chain (RAR 1.5 adaptive
     // Huffman, RAR 2.x LZSS+Huffman, RAR 3.x+). A solid chain cannot mix
     // codecs, so a mixed archive keeps the clear refusal.
     let target_version = solid_repack_version(archive)?;
 
-    // The final comment text: the plan's value (empty removes), or the
-    // archive's original comment preserved by the repack.
-    let final_comment: Option<Vec<u8>> = match comment {
-        Some([]) => None,
-        Some(bytes) => Some(bytes.to_vec()),
-        None => read_comment(archive)?,
-    };
+    let final_comment = plan.final_comment(archive)?;
     // `-hp`: the fresh archive carries the same protection — the members are
     // re-encoded from their decrypted bytes, so both the data and the
     // headers are re-encrypted with the archive password. `-p` (without
@@ -143,73 +191,33 @@ pub(crate) fn repack_solid_archive(
     } else {
         None
     };
-    // Recovery record strength: the explicit count or percent, or an
-    // approximation of the original record's strength (the archive is a fresh
-    // whole, so the record is rebuilt over it).
-    let rr_percent: Option<u8> = if force_rr.is_some() {
-        force_rr.filter(|percent| *percent > 0)
-    } else {
-        let hp_bytes = if hp {
-            header_password(archive).map(str::as_bytes)
-        } else {
-            None
-        };
-        match scan_protect_file(&archive.path, hp_bytes)?.protect {
-            // Either record shape (NEWSUB `Protect+` or the RAR 2.5
-            // PROTECT_HEAD) is dropped by the repack; its strength is
-            // translated back into a percent for the fresh whole.
-            Some(protect) => {
-                let prefix_len = protect.block_offset.max(1) as u64;
-                let percent =
-                    ((u64::from(protect.rec_sectors) * 51_200) / prefix_len).clamp(1, 100);
-                Some(percent as u8)
+    // A percent overrides (zero removes). Otherwise solid repacks preserve
+    // an existing record's approximate strength, falling back to a requested
+    // sector count only when the source has no record.
+    let recovery = match plan.recovery {
+        Some(RecoveryChange::Percent(0)) => None,
+        Some(RecoveryChange::Percent(_)) => plan.recovery,
+        sectors => {
+            let hp_bytes = if hp {
+                header_password(archive).map(str::as_bytes)
+            } else {
+                None
+            };
+            match scan_protect_file(&archive.path, hp_bytes)?.protect {
+                Some(protect) => {
+                    let prefix_len = protect.block_offset.max(1) as u64;
+                    let percent =
+                        ((u64::from(protect.rec_sectors) * 51_200) / prefix_len).clamp(1, 100);
+                    Some(RecoveryChange::Percent(percent as u8))
+                }
+                None => sectors,
             }
-            None => None,
         }
     };
 
-    // Keep-list with the emit metadata captured up front (name, level,
-    // mtime, mtime_ns, comment) so the decode loop below can borrow the
-    // archive mutably without aliasing its catalog.
-    let mut kept: Vec<KeptMember> = Vec::new();
-    for (i, entry) in archive.entries.iter().enumerate() {
-        if !deleted[i] {
-            let name = rename_map
-                .get(&i)
-                .cloned()
-                .unwrap_or_else(|| entry.header.name.clone());
-            // A queued SetMemberComment overrides the stored comment for the
-            // solid repack (the non-solid path applies the same override in its
-            // own rebuild loop below).
-            let comment = member_comments
-                .iter()
-                .find(|(idx, _)| *idx == i)
-                .map(|(_, c)| c.clone())
-                .unwrap_or_else(|| entry.header.comment.clone());
-            // The catalog stores legacy DOS times as local-civil seconds;
-            // the writer re-packs from a Unix instant.
-            let mtime = if entry.header.format_version == 4 {
-                crate::format::dispatch::dos_time::local_civil_to_epoch(entry.header.mtime)
-            } else {
-                entry.header.mtime
-            };
-            kept.push(KeptMember {
-                index: i,
-                name,
-                level: entry.header.comp_method,
-                mtime,
-                mtime_ns: entry.header.mtime_ns.unwrap_or(0),
-                comment,
-                attr: crate::platform::Rar4Attributes {
-                    host_os: entry.header.host_os as u8,
-                    value: entry.header.attributes as u32,
-                },
-            });
-        }
-    }
-
+    let kept = plan.kept_members(archive);
     let (tmp_path, _) = create_temp(&archive.path)?;
-    let repack = (|| -> RarResult<EditSummary> {
+    let repack = (|| -> RarResult<()> {
         // Decode every member in chain order (deleted ones included — their
         // compressed data references the shared window) and re-encode the
         // kept members into a fresh solid archive.
@@ -227,10 +235,7 @@ pub(crate) fn repack_solid_archive(
             .map_err(|e| RarError::format(format!("repack: create staged archive: {e:?}")))?;
             // The comment is emitted by the writer (it must precede every
             // member and has to be header-encrypted on a `-hp` archive).
-            crate::format::rar4::write::add::set_rar4_writer_comment(
-                &mut writer,
-                final_comment.clone(),
-            );
+            crate::format::rar4::write::add::set_rar4_writer_comment(&mut writer, final_comment);
             for kept_member in &kept {
                 archive.check_cancel()?;
                 // Directory members are zero-byte placeholders: they contribute
@@ -266,12 +271,12 @@ pub(crate) fn repack_solid_archive(
                 )?;
             }
             // Deferred solid-append additions continue the same fresh chain.
-            for entry in additions {
+            for entry in plan.additions {
                 archive.check_cancel()?;
                 crate::format::rar4::write::add::add_rar4_data(
                     &mut writer,
-                    entry.name.clone(),
-                    entry.data.clone(),
+                    entry.name,
+                    entry.data,
                     entry.level,
                     entry.mtime,
                     entry.mtime_ns,
@@ -287,44 +292,31 @@ pub(crate) fn repack_solid_archive(
         // structural engine (it is header-level; the solid members are
         // untouched by it). The comment already came from the writer, so the
         // staged rewrite is only needed when a record has to be built.
-        let summary = match rr_percent {
-            Some(percent) => {
-                let mut staged = match password.as_deref() {
-                    Some(pw) => crate::archive::RarArchive::open_with_password(&tmp_path, pw),
-                    None => crate::archive::RarArchive::open(&tmp_path),
-                }
-                .map_err(|e| RarError::format(format!("repack: reopen staged archive: {e:?}")))?;
-                edit_rar4(&mut staged, &[], &[], None, Some(percent), None, &[])?
+        if let Some(recovery) = recovery {
+            let mut staged = match password.as_deref() {
+                Some(pw) => RarArchive::open_with_password(&tmp_path, pw),
+                None => RarArchive::open(&tmp_path),
             }
-            None => match force_sectors {
-                Some(count) => {
-                    let mut staged = match password.as_deref() {
-                        Some(pw) => crate::archive::RarArchive::open_with_password(&tmp_path, pw),
-                        None => crate::archive::RarArchive::open(&tmp_path),
-                    }
-                    .map_err(|e| {
-                        RarError::format(format!("repack: reopen staged archive: {e:?}"))
-                    })?;
-                    edit_rar4(&mut staged, &[], &[], None, None, Some(count), &[])?
-                }
-                None => EditSummary {
-                    deleted: 0,
-                    renamed: 0,
+            .map_err(|e| RarError::format(format!("repack: reopen staged archive: {e:?}")))?;
+            edit_plan(
+                &mut staged,
+                ResolvedEdit {
+                    recovery: Some(recovery),
+                    ..Default::default()
                 },
-            },
-        };
-        Ok(summary)
+                EditMode::Apply,
+            )?;
+        }
+        Ok(())
     })();
 
     match repack {
-        Ok(mut summary) => {
+        Ok(()) => {
             archive
                 .edit_commit
                 .install(|| install_durable(&tmp_path, &archive.path))?;
-            summary.deleted = deleted_count;
-            summary.renamed = renamed;
             crate::format::dispatch::read::open::open_read(archive)?;
-            Ok(summary)
+            Ok(())
         }
         Err(error) => {
             let _ = fs::remove_file(&tmp_path);
@@ -375,27 +367,21 @@ fn set_repack_version(archive: &RarArchive) -> RarResult<crate::version::Archive
 /// ("Cannot modify volume"); whole-set repacking is the only correct answer
 /// because removing bytes from one volume shifts every later member and the
 /// parity grid.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn repack_multivolume_archive(
     archive: &mut RarArchive,
-    deleted: &[bool],
-    rename_map: &HashMap<usize, String>,
-    comment: Option<&[u8]>,
-    force_rr: Option<u8>,
-    force_sectors: Option<u32>,
-    renamed: usize,
-    additions: &[SolidAppendEntry],
-    member_comments: &[(usize, Option<Vec<u8>>)],
-    solid: bool,
-    old_numbering: bool,
-    volume_size_override: Option<u64>,
-) -> RarResult<EditSummary> {
+    plan: VolumeRepackPlan,
+) -> RarResult<()> {
+    let VolumeRepackPlan {
+        members,
+        solid,
+        old_numbering,
+        volume_size_override,
+    } = plan;
     if archive.sfx_offset != 0 {
         return Err(RarError::unsupported(
             "repacking a multi-volume self-extracting RAR4 set is not supported",
         ));
     }
-    let deleted_count = deleted.iter().filter(|deleted| **deleted).count();
     let target_version = set_repack_version(archive)?;
     let hp = archive_is_header_encrypted(archive)? || archive.header_encryption;
     let member_encrypted = archive
@@ -417,11 +403,7 @@ pub(crate) fn repack_multivolume_archive(
     } else {
         None
     };
-    let final_comment: Option<Vec<u8>> = match comment {
-        Some([]) => None,
-        Some(bytes) => Some(bytes.to_vec()),
-        None => read_comment(archive)?,
-    };
+    let final_comment = members.final_comment(archive)?;
     let first = first_volume(archive).to_path_buf();
     let parent = crate::fs::atomic::parent_dir(&first);
     let base = crate::fs::volume::volume_base_of(&first);
@@ -442,59 +424,27 @@ pub(crate) fn repack_multivolume_archive(
 
     // Recovery shape: an explicit request wins, otherwise each volume keeps a
     // record of the first volume's strength (WinRAR writes one per volume).
-    let (rr_percent, rr_sectors) = match (force_rr, force_sectors) {
-        (Some(0), _) | (_, Some(0)) => (None, None),
-        (Some(percent), _) => (Some(percent), None),
-        (_, Some(count)) => (None, Some(count)),
-        _ => {
+    let recovery = match members.recovery {
+        Some(RecoveryChange::Percent(0)) => RecoveryRecordChoice::None,
+        Some(RecoveryChange::Percent(percent)) => RecoveryRecordChoice::Percent(percent),
+        Some(RecoveryChange::Sectors(count)) => RecoveryRecordChoice::Sectors(count),
+        None => {
             let hp_bytes = if hp {
                 header_password(archive).map(str::as_bytes)
             } else {
                 None
             };
             match scan_protect_file(&first, hp_bytes)?.protect {
-                Some(protect) => (None, Some(protect.rec_sectors)),
-                None => (None, None),
+                Some(protect) => RecoveryRecordChoice::Sectors(protect.rec_sectors),
+                None => RecoveryRecordChoice::None,
             }
         }
     };
 
-    let mut kept: Vec<KeptMember> = Vec::new();
-    for (i, entry) in archive.entries.iter().enumerate() {
-        if deleted[i] {
-            continue;
-        }
-        let name = rename_map
-            .get(&i)
-            .cloned()
-            .unwrap_or_else(|| entry.header.name.clone());
-        let comment = member_comments
-            .iter()
-            .find(|(idx, _)| *idx == i)
-            .map(|(_, comment)| comment.clone())
-            .unwrap_or_else(|| entry.header.comment.clone());
-        let mtime = if entry.header.format_version == 4 {
-            crate::format::dispatch::dos_time::local_civil_to_epoch(entry.header.mtime)
-        } else {
-            entry.header.mtime
-        };
-        kept.push(KeptMember {
-            index: i,
-            name,
-            level: entry.header.comp_method,
-            mtime,
-            mtime_ns: entry.header.mtime_ns.unwrap_or(0),
-            comment,
-            attr: crate::platform::Rar4Attributes {
-                host_os: entry.header.host_os as u8,
-                value: entry.header.attributes as u32,
-            },
-        });
-    }
-
+    let kept = members.kept_members(archive);
     let staging = crate::fs::atomic::create_dir_temp(&parent, &base).map_err(RarError::Io)?;
     let staged_path = staging.join(format!("{base}.rar"));
-    let result = (|| -> RarResult<EditSummary> {
+    let result = (|| -> RarResult<()> {
         {
             let mut writer = crate::archive::RarArchive::create_with_options(
                 &staged_path,
@@ -514,22 +464,11 @@ pub(crate) fn repack_multivolume_archive(
                     // set, not a fresh `-v` create (matching the RAR5 edit
                     // path, which installs its own names).
                     demote_single_volume: false,
-                    recovery: match (rr_percent, rr_sectors) {
-                        (Some(percent), _) => {
-                            crate::options::RecoveryRecordChoice::Percent(percent)
-                        }
-                        (None, Some(sectors)) => {
-                            crate::options::RecoveryRecordChoice::Sectors(sectors)
-                        }
-                        (None, None) => crate::options::RecoveryRecordChoice::None,
-                    },
+                    recovery,
                     ..Default::default()
                 },
             )?;
-            crate::format::rar4::write::add::set_rar4_writer_comment(
-                &mut writer,
-                final_comment.clone(),
-            );
+            crate::format::rar4::write::add::set_rar4_writer_comment(&mut writer, final_comment);
             for member in &kept {
                 archive.check_cancel()?;
                 let data = if archive.entries[member.index].is_dir() {
@@ -567,12 +506,12 @@ pub(crate) fn repack_multivolume_archive(
                         .map(|(secs, ns)| (secs as u32, ns)),
                 )?;
             }
-            for addition in additions {
+            for addition in members.additions {
                 archive.check_cancel()?;
                 crate::format::rar4::write::add::add_rar4_data(
                     &mut writer,
-                    addition.name.clone(),
-                    addition.data.clone(),
+                    addition.name,
+                    addition.data,
                     addition.level,
                     addition.mtime,
                     addition.mtime_ns,
@@ -685,10 +624,7 @@ pub(crate) fn repack_multivolume_archive(
         archive.path = finals[0].clone();
         archive.volume_paths = finals;
         crate::format::dispatch::read::open::open_read(archive)?;
-        Ok(EditSummary {
-            deleted: deleted_count,
-            renamed,
-        })
+        Ok(())
     })();
     let _ = fs::remove_dir_all(&staging);
     result

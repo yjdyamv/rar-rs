@@ -1,3 +1,5 @@
+//! Match archive selection masks and wildcard segments during input traversal.
+
 use super::{NamePolicy, arg_to_name};
 
 /// Wildcard mask match: the canonical implementation lives in

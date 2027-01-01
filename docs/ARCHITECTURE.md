@@ -87,6 +87,9 @@ Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选�
 - `crc32.rs` — crate 级 CRC32（`pub(crate)`）。
 - `archive/facade/reader.rs` / `writer.rs` / `editor.rs` — 读 / 写 /
   改三个角色门面（共用 `EntryId::resolve` 身份约定与单一 catalog token）。
+- `archive/facade/editor/resolve.rs` — 将兼容选项合入计划，再按格式把公开 `EditOp` 解析为使用目录索引的 `ResolvedEdit`。只做 ID、操作类型和单值配置检查；实际布局、锁与成员关系由格式引擎检查。
+- `archive/facade/editor/run.rs` — `EditRequest` 区分借用预检与消耗计划的执行；`EditScope` 在退出时恢复原取消令牌和进度回调。两个引擎均使用 `edit_plan(archive, edit, mode)`，`EditMode::Validate` 不进入暂存，只有 `Apply` 成功后才轮换目录 ID。
+- `archive/edit/outcome.rs` — 仅围绕主归档安装或移除记录状态，不能把暂存写入、恢复卷更新或目录刷新当成主归档提交。
 - `archive/mod.rs` — 薄的重导出 seam：子模块声明 + 门面/状态类型导出。
 - `archive/session/mod.rs` — `RarArchive` 共享状态、`stage_file` 与
   `Drop`；构造与访问器在
@@ -99,9 +102,8 @@ Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选�
 - `archive/session/format_ops.rs` — **方法形接缝**：角色门面与 crate
   内测试仍按方法调用，这里逐条转发到 `format` 的自由函数。
 - `archive/edit/rar5/` — `transaction` 根据原目录检查成员操作冲突，区分整包删除、单卷重写与分卷重建。`plan` 生成单卷块操作，`execute` 执行重写，`multivolume` 处理分卷。来源、注释和恢复记录变更属于本次编辑，不是编辑器的长期配置。
-- `archive/edit/rar4/` — RAR4 编辑（rename / delete / comment / RR / lock /
-  append / solid repack，含
-  `-hp`；`layout`/`headers`/`comment`/`transaction`/`repack` 角色模块）。
+- `archive/edit/rar4/` — `RecoveryChange` 区分百分比与精确扇区数。`RepackPlan` 汇集固实重压和追加需要的成员与元数据，`VolumeRepackPlan` 补充分卷布局。
+- `archive/edit/rar5/multivolume.rs` — `VolumeRewritePlan` 保存原路径、暂存路径与成员操作。编辑在重写结束后提交，追加留到关闭写入器时提交；两者共用失败清理。
 - `archive/edit/rename.rs` — RAR4/RAR5 编辑共用的 rename-map
   构建：目录重命名展开到全部后代、名字规范化（尾斜杠约定），陈旧索引报
   `StaleEntryId`。
