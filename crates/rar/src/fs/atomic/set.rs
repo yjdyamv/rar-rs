@@ -407,6 +407,10 @@ fn commit_files_impl(
     require_vacant(&journal)?;
     clear_stale_marker(parent, &marker)?;
     require_vacant(&marker)?;
+    #[cfg(unix)]
+    for (staged, dest) in install {
+        super::primitives::inherit_mode(staged, dest)?;
+    }
     write_commit_journal(parent, base, &backups, install, parks)?;
     #[cfg(test)]
     super::crash_tests::crash_at("journaled");

@@ -225,7 +225,63 @@ pub(super) fn emit_rar4_segment(
         written += block_bytes.len() as u64 + comment_data.len() as u64;
     }
     this.add_bytes_written(written);
+    if !split_after {
+        remember_tail(this, data_offset - header_on_disk, &hdr, data);
+    }
     Ok((data_offset, data.len() as u64))
+}
+
+pub(super) fn remember_tail(cx: &mut dyn WriteEngine, offset: u64, header: &[u8], data: &[u8]) {
+    if cx.write_ctx().solid.rar4_unp_ver < 29 && cx.write_ctx().output.volume_size.is_some() {
+        cx.write_ctx_mut().output.legacy_tail_patch = Some(crate::engine::LegacyTailPatch {
+            offset,
+            header: header.to_vec(),
+            packed_crc: crate::crc32::crc32(data),
+        });
+    }
+}
+
+fn split_header(header: &mut [u8], split: u16) {
+    let flags = u16::from_le_bytes([header[3], header[4]]) | split;
+    header[3..5].copy_from_slice(&flags.to_le_bytes());
+    let end = crate::format::rar4::file_header_crc_end(header);
+    let crc = crate::crc32::crc32(&header[2..end]) as u16;
+    header[..2].copy_from_slice(&crc.to_le_bytes());
+}
+
+/// Before RAR3 the only way to tell readers to advance at EOF is a split
+/// FILE_HEAD. Keep the unpacked checksum on the empty final fragment.
+pub(super) fn roll_volume(cx: &mut dyn WriteEngine, within_member: bool) -> RarResult<()> {
+    let tail = cx.write_ctx_mut().output.legacy_tail_patch.take();
+    if within_member || cx.write_ctx().solid.rar4_unp_ver >= 29 {
+        return cx.start_next_volume();
+    }
+    let patch =
+        tail.ok_or_else(|| RarError::invalid_option("first volume too small for a legacy member"))?;
+    let mut continuation = patch.header.clone();
+    continuation[7..11].fill(0);
+    split_header(&mut continuation, super::super::FHD_SPLIT_BEFORE);
+    let mut header = patch.header;
+    header[16..20].copy_from_slice(&patch.packed_crc.to_le_bytes());
+    split_header(&mut header, super::super::FHD_SPLIT_AFTER);
+    // The stored patch is the plaintext header. Under -hp the rewritten
+    // head must fill the same envelope; the continuation needs its own salt.
+    if cx.header_encryption() {
+        let password = cx
+            .password()
+            .ok_or_else(|| RarError::encrypted("header encryption requires a password"))?;
+        header = super::encrypt_block_header(&header, password)?.0;
+        continuation = super::encrypt_block_header(&continuation, password)?.0;
+    }
+    let stream = cx.stream_mut()?;
+    let end = stream.stream_position()?;
+    stream.seek(SeekFrom::Start(patch.offset))?;
+    stream.write_all(&header)?;
+    stream.seek(SeekFrom::Start(end))?;
+    cx.start_next_volume()?;
+    cx.stream_mut()?.write_all(&continuation)?;
+    cx.add_bytes_written(continuation.len() as u64);
+    Ok(())
 }
 
 /// Packed payload of a streamed RAR4 member: the bytes live in a file (the
@@ -381,7 +437,7 @@ pub(super) fn emit_rar4_split<'a>(
                     "volume size {volume_size} is too small for a RAR4 member header"
                 )));
             }
-            this.start_next_volume()?;
+            roll_volume(this, split_before)?;
             volume_size = this.write_ctx().output.volume_size.unwrap_or(volume_size);
             vol_index = this.current_volume_index();
             rolled = true;

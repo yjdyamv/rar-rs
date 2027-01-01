@@ -56,6 +56,22 @@ pub(crate) fn apply_multivolume_edits(
     rename_map: &HashMap<usize, String>,
     comment: Option<&[u8]>,
 ) -> RarResult<EditSummary> {
+    rewrite_volume_headers(archive, rename_map, comment, false)
+}
+
+pub(crate) fn lock_volume_set(archive: &mut RarArchive) -> RarResult<()> {
+    if !archive_is_locked(archive)? {
+        rewrite_volume_headers(archive, &HashMap::new(), None, true)?;
+    }
+    Ok(())
+}
+
+fn rewrite_volume_headers(
+    archive: &mut RarArchive,
+    rename_map: &HashMap<usize, String>,
+    comment: Option<&[u8]>,
+    lock: bool,
+) -> RarResult<EditSummary> {
     let replace_comment = comment.is_some();
     let mut by_name: HashMap<String, String> = HashMap::new();
     for (idx, new_name) in rename_map {
@@ -74,6 +90,15 @@ pub(crate) fn apply_multivolume_edits(
         let is_first = volume == first_path;
         let tmp = staging.volume_path(volume)?;
         let mut out = read_write_create(&tmp)?;
+        if lock && !is_first {
+            // Only part one is locked. Keep the exact bytes (even encrypted
+            // headers) of every later part when regenerating parity.
+            let mut src = File::open(volume)?;
+            let len = src.metadata()?.len();
+            copy_range(&mut src, &mut out, 0, len)?;
+            staged_volumes.push(tmp);
+            continue;
+        }
         {
             let mut src = File::open(volume).map_err(RarError::Io)?;
             // The first volume may carry an SFX stub; every later volume
@@ -111,7 +136,11 @@ pub(crate) fn apply_multivolume_edits(
                         hp_password = password;
                         hp = password.map(str::as_bytes);
                     }
-                    out.write_all(view.raw_header()).map_err(RarError::Io)?;
+                    if lock {
+                        out.write_all(&patch_main_header(&view.header, MHD_LOCK, 0)?)?;
+                    } else {
+                        out.write_all(view.raw_header())?;
+                    }
                     // A comment change inserts its CMT block right after the
                     // first volume's main header (WinRAR's placement).
                     if is_first
@@ -151,7 +180,25 @@ pub(crate) fn apply_multivolume_edits(
                     if let Some(rec_sectors) = rr_sectors {
                         append_volume_recovery_record(&tmp, &mut out, rec_sectors, hp_password)?;
                     }
-                    out.write_all(view.raw_header()).map_err(RarError::Io)?;
+                    // The ENDARC data CRC protects the entire volume before
+                    // this block, including the SFX stub and any new RR.
+                    if view.header[3] & 2 != 0 {
+                        let mut header = view.header.clone();
+                        let len = out.stream_position()?;
+                        let crc =
+                            crate::format::dispatch::legacy_checksum::volume_crc32(&tmp, len)?;
+                        header
+                            .get_mut(7..11)
+                            .ok_or_else(|| RarError::format("RAR4: short ENDARC data CRC"))?
+                            .copy_from_slice(&crc.to_le_bytes());
+                        let check = super::header_crc16(&header[2..]);
+                        header[..2].copy_from_slice(&check.to_le_bytes());
+                        let mut emitted = Vec::new();
+                        emit_block(&mut emitted, &header, &[], hp_password)?;
+                        out.write_all(&emitted)?;
+                    } else {
+                        out.write_all(view.raw_header())?;
+                    }
                     copy_range(&mut src, &mut out, view.data_offset(), view.add_size)?;
                     // WinRAR pads a non-final volume out to `volume_size`; the
                     // zero tail is not a block stream, so everything after the
@@ -314,6 +361,25 @@ pub(crate) fn edit_plan(
     edit: ResolvedEdit,
     mode: EditMode,
 ) -> RarResult<EditSummary> {
+    edit_ordered(archive, edit, mode, None)
+}
+
+pub(crate) fn restore_order(archive: &mut RarArchive, order: &[usize]) -> RarResult<()> {
+    edit_ordered(
+        archive,
+        ResolvedEdit::default(),
+        EditMode::Apply,
+        Some(order),
+    )
+    .map(drop)
+}
+
+fn edit_ordered(
+    archive: &mut RarArchive,
+    edit: ResolvedEdit,
+    mode: EditMode,
+    order: Option<&[usize]>,
+) -> RarResult<EditSummary> {
     let ResolvedEdit {
         deletes,
         renames,
@@ -398,6 +464,21 @@ pub(crate) fn edit_plan(
         crate::archive::edit::rename::build_rename_map(&archive.entries, &renames)?;
     let multivolume = archive.volume_paths.len() > 1 || layout.main_flags & MHD_VOLUME != 0;
     let is_solid = layout.main_flags & MHD_SOLID != 0;
+    if let Some(order) = order {
+        if is_solid || multivolume {
+            return Err(RarError::unsupported(
+                "cannot reorder dependent RAR4 members by copying blocks",
+            ));
+        }
+        let mut seen = vec![false; layout.files.len()];
+        if order.len() != seen.len()
+            || order
+                .iter()
+                .any(|&i| i >= seen.len() || std::mem::replace(&mut seen[i], true))
+        {
+            return Err(RarError::invalid_option("invalid legacy member order"));
+        }
+    }
     let repack = if multivolume {
         deleted_count > 0 || recovery.is_some() || !member_comments.is_empty()
     } else {
@@ -546,6 +627,22 @@ pub(crate) fn edit_plan(
         // was deleted: that block is dropped.
         let mut drop_standalone_comment = false;
         while pos < region_end as u64 {
+            if let Some(order) = order
+                && layout.files.first().is_some_and(|f| f.0 as u64 == pos)
+            {
+                // A member owns its following subblocks (comments, streams).
+                // Preserve the archive prelude and rebuild parity below.
+                for &index in order {
+                    let start = layout.files[index].0;
+                    let end = layout.files.get(index + 1).map_or(region_end, |f| f.0);
+                    if start >= end || end > region_end {
+                        return Err(RarError::format("invalid legacy file range"));
+                    }
+                    copy_range(&mut src, &mut out, start as u64, (end - start) as u64)?;
+                }
+                pos = region_end as u64;
+                break;
+            }
             let view = read_block(&mut src, hp_bytes.is_some(), hp_bytes, EnvelopePolicy::EDIT)?
                 .ok_or_else(|| RarError::format("RAR4: truncated block stream"))?;
             if view.head_type == FILE_HEAD {

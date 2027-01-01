@@ -22,6 +22,8 @@ mod staged;
 mod tests;
 
 pub(crate) use lock::ArchiveLock;
+#[cfg(unix)]
+pub(crate) use primitives::inherit_mode;
 pub use primitives::is_staging_name;
 pub(crate) use primitives::{
     VOLUME_TAIL, copy_prefix, create_dir_temp, create_staged_volume, create_temp, install_durable,

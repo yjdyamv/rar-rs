@@ -1,6 +1,7 @@
 //! Extended WinRAR CLI parity tests grouped by behavior.
 
-use std::path::{Path, PathBuf};
+use crate::support::copy_sfx_stub;
+use std::path::Path;
 
 mod archive_layout;
 mod create;
@@ -35,13 +36,4 @@ fn write_fixture_file(path: impl AsRef<Path>, data: &[u8]) {
     std::fs::write(path, data).unwrap();
     #[cfg(unix)]
     set_fixture_mode(path, 0o644);
-}
-
-// Cargo's executable can be group-writable. Only chmod a test-local copy.
-fn copy_sfx_stub(dir: &Path) -> PathBuf {
-    let path = dir.join("stub.sfx");
-    std::fs::copy(crate::support::sfx_stub(), &path).unwrap();
-    #[cfg(unix)]
-    set_fixture_mode(&path, 0o755);
-    path
 }

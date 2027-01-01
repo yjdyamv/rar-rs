@@ -61,6 +61,16 @@ pub(crate) fn open_editor_or_optional(
     open_editor_with(path, password, missing_code, BadArchivePolicy::NoOp, ctx)
 }
 
+pub(crate) fn require_mutable(version: rar_rs::ArchiveVersion) -> CliResult<()> {
+    if version.is_rar13() {
+        return Err(CliError::with_fixed_code(
+            "Cannot modify old format archive",
+            crate::error::EXIT_LOCKED,
+        ));
+    }
+    Ok(())
+}
+
 enum BadArchivePolicy {
     Fail,
     BadArchive,
@@ -76,7 +86,10 @@ fn open_editor_with(
 ) -> CliResult<Option<rar_rs::ArchiveEditor>> {
     let path = path.as_ref();
     match try_open_editor(path, password, ctx) {
-        Ok(editor) => Ok(Some(editor)),
+        Ok(editor) => {
+            require_mutable(editor.info().version)?;
+            Ok(Some(editor))
+        }
         Err(error) if error.is_not_rar_archive() => match bad_archive {
             BadArchivePolicy::Fail => Err(map_open_error(error, missing_code)),
             BadArchivePolicy::BadArchive => Err(CliError::bad_archive(path)),
@@ -149,24 +162,6 @@ fn try_open_editor(
         options = options.with_cancel(token.clone());
     }
     rar_rs::ArchiveEditor::open_with(path, options)
-}
-
-/// Member names already present in an existing archive, for `-o-` skips.
-pub(crate) fn existing_member_names(
-    ctx: &mut CliContext,
-    archive_path: &std::path::Path,
-    password: Option<&str>,
-) -> CliResult<std::collections::HashSet<String>> {
-    let opened = ctx.open(
-        archive_path,
-        password,
-        crate::archive_ops::OpenPurpose::Read,
-    )?;
-    Ok(opened
-        .reader
-        .entries()
-        .map(|entry| entry.name().to_string())
-        .collect())
 }
 
 /// Insert an inline recovery record into one volume, choosing the family and

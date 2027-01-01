@@ -2239,7 +2239,7 @@ fn validate_then_apply_tracks_installation_and_rechecks_ids() {
 }
 
 #[test]
-fn rar5_failed_post_commit_rescan_retires_the_catalog() {
+fn rar5_post_commit_rescan_stops_at_a_complete_archive() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("refresh.part1.rar");
     let mut writer = ArchiveWriter::create(&path).unwrap();
@@ -2248,17 +2248,15 @@ fn rar5_failed_post_commit_rescan_retires_the_catalog() {
     let mut editor = ArchiveEditor::open(&path).unwrap();
     let id = editor.unique_entry("old").unwrap();
 
-    // The single-file rewrite uses the open-time volume list. Only its
-    // post-install scan discovers this invalid second volume.
+    // An unrelated sibling appearing between scan and install cannot
+    // extend a complete single-file archive on the post-commit scan.
     let extra = dir.path().join("refresh.part2.rar");
     std::fs::write(&extra, b"not a volume").unwrap();
-    let failure = editor
+    editor
         .apply_detailed(EditPlan::new().rename(id, "new"), EditOptions::new())
-        .unwrap_err();
-    assert_eq!(failure.state(), rar_rs::EditCommitState::Committed);
-    assert!(matches!(failure.error(), RarError::Format(_)));
-    std::fs::remove_file(extra).unwrap();
-    assert_editor_requires_reopen(&mut editor, id, "old");
+        .unwrap();
+    assert!(editor.unique_entry("new").is_ok());
+    assert_eq!(std::fs::read(extra).unwrap(), b"not a volume");
     assert_eq!(names(&path), ["new"]);
 }
 

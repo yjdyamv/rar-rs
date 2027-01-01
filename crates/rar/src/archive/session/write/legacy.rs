@@ -57,7 +57,10 @@ impl RarArchive {
         Ok(())
     }
 
-    pub(crate) fn open_write_rar4(&mut self) -> RarResult<()> {
+    pub(crate) fn open_write_rar4(
+        &mut self,
+        prefix: Option<(std::fs::File, u64)>,
+    ) -> RarResult<()> {
         if let Some(volume_size) = self.write_ctx().output.volume_size {
             if volume_size == 0 {
                 return Err(RarError::format("volume size must be greater than zero"));
@@ -79,7 +82,7 @@ impl RarArchive {
                 tmp_base,
                 final_base: base,
             });
-            self.stream = Some(Box::new(f));
+            self.begin_output(f, prefix)?;
             self.write_rar4_signature()?;
             self.write_rar4_main_header()?;
             self.write_ctx_mut().output.bytes_written =
@@ -90,7 +93,7 @@ impl RarArchive {
         self.volume_paths = vec![self.path.clone()];
         let (tmp_path, f) = create_temp(&self.path)?;
         self.write_ctx_mut().output.pending = Some(PendingCommit::Single(tmp_path));
-        self.stream = Some(Box::new(f));
+        self.begin_output(f, prefix)?;
         self.write_rar4_signature()?;
         self.write_rar4_main_header()?;
         Ok(())
@@ -382,18 +385,10 @@ impl RarArchive {
     /// (like the recovery record's prefix) and hashed in bounded chunks, so a
     /// large volume is never buffered.
     pub(crate) fn rar4_prefix_crc32(&self, len: u64) -> RarResult<u32> {
-        let path = self.write_file_path();
-        let mut reader = std::fs::File::open(&path)?;
-        let mut hasher = crc32fast::Hasher::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut remaining = len;
-        while remaining > 0 {
-            let want = remaining.min(buf.len() as u64) as usize;
-            std::io::Read::read_exact(&mut reader, &mut buf[..want])?;
-            hasher.update(&buf[..want]);
-            remaining -= want as u64;
-        }
-        Ok(hasher.finalize())
+        Ok(crate::format::dispatch::legacy_checksum::volume_crc32(
+            &self.write_file_path(),
+            len,
+        )?)
     }
 
     /// Whether `-vn` (`old_numbering`) is in effect for this writer. Only the

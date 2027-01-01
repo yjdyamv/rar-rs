@@ -2,7 +2,8 @@
 
 #[allow(unused_imports)]
 use crate::support::{
-    RAR_CLI, UNRAR_CLI, make_temp_dir, pseudo_random_bytes, sfx_stub, status_retrying_busy,
+    RAR_CLI, UNRAR_CLI, copy_sfx_stub, make_temp_dir, pseudo_random_bytes, secure_module,
+    status_retrying_busy,
 };
 
 /// SFX archives take the platform's executable extension (`.exe` on Windows,
@@ -20,6 +21,7 @@ fn cli_sfx_roundtrip_with_module() {
     std::fs::write(dir.path().join("f.txt"), b"sfx payload").unwrap();
     let module = dir.path().join("module.sfx");
     std::fs::write(&module, b"DUMMY-SFX-STUB-BYTES").unwrap();
+    secure_module(&module);
 
     let archive = dir.path().join("base.rar");
     let status = std::process::Command::new(RAR_CLI)
@@ -81,6 +83,7 @@ fn cli_sfx_payload_past_legacy_scan_window_is_found() {
     let mut stub = vec![0u8; rar_rs::detect::SFX_SCAN_LIMIT + 4096];
     stub[..2].copy_from_slice(b"MZ");
     std::fs::write(&module, stub).unwrap();
+    secure_module(&module);
 
     let status = std::process::Command::new(RAR_CLI)
         .args(["a", "-idq", "base.rar", "f.txt"])
@@ -187,6 +190,7 @@ fn cli_sfx_asks_before_replacing_an_existing_exe() {
     std::fs::write(dir.path().join("f.txt"), b"sfx payload").unwrap();
     let module = dir.path().join("module.sfx");
     std::fs::write(&module, b"DUMMY-SFX-STUB-BYTES").unwrap();
+    secure_module(&module);
     let status = std::process::Command::new(RAR_CLI)
         .args(["a", "-idq"])
         .arg(dir.path().join("base.rar"))
@@ -270,6 +274,7 @@ fn cli_sfx_roundtrip_rar4() {
     std::fs::write(dir.path().join("f.txt"), b"rar4 sfx").unwrap();
     let module = dir.path().join("module.sfx");
     std::fs::write(&module, b"DUMMY-SFX-STUB-BYTES").unwrap();
+    secure_module(&module);
     let status = std::process::Command::new(RAR_CLI)
         .args(["a", "-ma4", "-idq"])
         .arg(dir.path().join("base.rar"))
@@ -316,7 +321,7 @@ fn cli_sfx_stub_self_extracts() {
 
     let status = std::process::Command::new(RAR_CLI)
         .args(["s", "--sfx-module"])
-        .arg(sfx_stub())
+        .arg(copy_sfx_stub(dir.path()))
         .arg("base.rar")
         .current_dir(dir.path())
         .status()
@@ -352,7 +357,7 @@ fn cli_sfx_family_follows_the_payload_not_the_stub() {
     assert!(status.success());
     let status = std::process::Command::new(RAR_CLI)
         .args(["s", "--sfx-module"])
-        .arg(sfx_stub())
+        .arg(copy_sfx_stub(dir.path()))
         .arg("base.rar")
         .current_dir(dir.path())
         .status()
@@ -376,7 +381,7 @@ fn cli_create_sfx_keeps_archive_comment() {
     std::fs::write(dir.path().join("c.txt"), b"hello-comment").unwrap();
     let status = std::process::Command::new(RAR_CLI)
         .args(["a", "-sfx", "-zc.txt", "-idq"])
-        .env("RAR_SFX_STUB", sfx_stub())
+        .env("RAR_SFX_STUB", copy_sfx_stub(dir.path()))
         .arg("cm.rar")
         .arg("f.txt")
         .current_dir(dir.path())
@@ -411,7 +416,7 @@ fn cli_sfx_convert_rejects_a_volume_set() {
 
     let out = std::process::Command::new(RAR_CLI)
         .args(["s", "-idq", "set.part1.rar"])
-        .env("RAR_SFX_STUB", sfx_stub())
+        .env("RAR_SFX_STUB", copy_sfx_stub(dir.path()))
         .current_dir(dir.path())
         .output()
         .unwrap();
@@ -431,7 +436,7 @@ fn cli_sfx_stub_handles_encrypted_archives() {
     std::fs::write(dir.path().join("s.txt"), b"secret payload").unwrap();
     let status = std::process::Command::new(RAR_CLI)
         .args(["a", "-sfx", "-ppw", "-idq"])
-        .env("RAR_SFX_STUB", sfx_stub())
+        .env("RAR_SFX_STUB", copy_sfx_stub(dir.path()))
         .arg("enc.rar")
         .arg("s.txt")
         .current_dir(dir.path())
@@ -494,7 +499,7 @@ fn cli_sfx_stub_test_list_and_help() {
     std::fs::write(dir.path().join("a.txt"), b"payload").unwrap();
     let status = std::process::Command::new(RAR_CLI)
         .args(["a", "-sfx", "-idq"])
-        .env("RAR_SFX_STUB", sfx_stub())
+        .env("RAR_SFX_STUB", copy_sfx_stub(dir.path()))
         .arg("plain.rar")
         .arg("a.txt")
         .current_dir(dir.path())
@@ -540,7 +545,7 @@ fn cli_sfx_stub_overwrite_prompt() {
     std::fs::write(dir.path().join("a.txt"), b"new payload").unwrap();
     let status = std::process::Command::new(RAR_CLI)
         .args(["a", "-sfx", "-idq"])
-        .env("RAR_SFX_STUB", sfx_stub())
+        .env("RAR_SFX_STUB", copy_sfx_stub(dir.path()))
         .arg("plain.rar")
         .arg("a.txt")
         .current_dir(dir.path())

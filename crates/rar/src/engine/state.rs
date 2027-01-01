@@ -180,6 +180,8 @@ pub(crate) struct ReadState {
     pub volume_set: bool,
     /// Leading data volumes linked by the scanned headers, not merely by name.
     pub confirmed_volumes: usize,
+    /// Discovery candidates beyond the format's end marker. Never read or retired.
+    pub ignored_volumes: Vec<PathBuf>,
 }
 
 impl Default for ReadState {
@@ -202,6 +204,7 @@ impl Default for ReadState {
             truncated_service: None,
             volume_set: false,
             confirmed_volumes: 0,
+            ignored_volumes: Vec::new(),
         }
     }
 }
@@ -473,6 +476,14 @@ pub(crate) struct Rar13TailPatch {
     pub continuation_header: Vec<u8>,
 }
 
+/// RAR 1.5/2.x have no ENDARC either. Keep only the last FILE_HEAD,
+/// not the payload, for a possible empty continuation on the next volume.
+pub(crate) struct LegacyTailPatch {
+    pub offset: u64,
+    pub header: Vec<u8>,
+    pub packed_crc: u32,
+}
+
 /// Staged-commit and volume counters.
 #[derive(Default)]
 pub(crate) struct OutputState {
@@ -512,6 +523,7 @@ pub(crate) struct OutputState {
     /// or close).
     pub rar13_header_pending: bool,
     pub rar13_tail_patch: Option<Rar13TailPatch>,
+    pub legacy_tail_patch: Option<LegacyTailPatch>,
 }
 
 /// An NTFS alternate data stream ("STM" service record) attached to an

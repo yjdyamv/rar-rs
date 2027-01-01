@@ -20,8 +20,8 @@ use crate::format::rar5::{
     END_FLAG_NEXT_VOLUME,
 };
 use crate::fs::atomic::{
-    commit_files_locked, create_staged_volume, create_temp, install_durable, parent_dir,
-    recover_interrupted_commit, with_commit_lock,
+    commit_files_locked, copy_prefix, create_staged_volume, create_temp, install_durable,
+    parent_dir, recover_interrupted_commit, with_commit_lock,
 };
 use crate::version::{ArchiveFamily, ContainerCapabilities};
 use crate::vint;
@@ -38,9 +38,13 @@ pub(crate) use crate::format::rar5::QUICK_OPEN_AUTO_THRESHOLD;
 /// single volume: WinRAR writes it as the plain archive you would get without
 /// `-v`. Clearing only the low bit cannot change the flags vint's width, so the
 /// header length (and every later offset) is stable.
-fn clear_volume_flag(path: &Path) -> RarResult<()> {
+fn clear_volume_flag(path: &Path, offset: u64) -> RarResult<()> {
     let mut bytes = std::fs::read(path)?;
-    let sig = RAR5_SIGNATURE.len();
+    let sig = usize::try_from(offset)
+        .ok()
+        .and_then(|n| n.checked_add(RAR5_SIGNATURE.len()))
+        .filter(|&n| n <= bytes.len())
+        .ok_or_else(|| RarError::format("invalid signature offset"))?;
     let (size, size_len) = vint::decode_from_slice(&bytes, sig + 4)
         .map_err(|e| RarError::format(format!("volume main header size: {e}")))?;
     let mut p = sig + 4 + size_len;
@@ -73,7 +77,58 @@ fn clear_volume_flag(path: &Path) -> RarResult<()> {
 impl RarArchive {
     // ── Lifecycle ──────────────────────────────────────────────────────────
 
-    pub(crate) fn open_write(&mut self) -> RarResult<()> {
+    /// The stub is part of volume one, including its capacity, locator
+    /// offsets, recovery record and parity. Never prepend it after close.
+    fn begin_output(
+        &mut self,
+        mut file: std::fs::File,
+        prefix: Option<(std::fs::File, u64)>,
+    ) -> RarResult<()> {
+        if let Some((mut input, len)) = prefix {
+            // An oversized stub still needs room for a first fragment and
+            // its envelope. Extend only that volume; subsequent parts keep
+            // the requested schedule (as with official self-extracting sets).
+            // Legacy REV does not record individual part sizes. Extending
+            // only the first volume would cause official repair to pad the
+            // middle volumes to the length of the SFX.
+            let legacy_parity = self.is_rar15_to40()
+                && (self.recovery_volumes_count.is_some()
+                    || self.recovery_volumes_percent.is_some());
+            // A legacy REV has no length table. Without a readable ENDARC
+            // even an intact parity row can only reconstruct a padded tail.
+            if legacy_parity && (self.header_encryption || self.write_ctx().solid.rar4_unp_ver < 29)
+            {
+                return Err(RarError::invalid_option(
+                    "legacy SFX recovery volumes require RAR4 with plaintext headers; use -p instead of -hp or select RAR5",
+                ));
+            }
+            let output = &mut self.write_ctx_mut().output;
+            if let Some(limit) = output.volume_size
+                && len.saturating_add(512) > limit
+            {
+                if legacy_parity {
+                    return Err(RarError::invalid_option(
+                        "RAR4 recovery volumes require enough first-volume space for the SFX module and headers",
+                    ));
+                }
+                if output.volume_sizes.len() < 2 {
+                    output.volume_sizes.resize(2, limit);
+                }
+                output.volume_size = Some(len.saturating_add(512));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+            }
+            copy_prefix(&mut input, &mut file, len)?;
+            self.sfx_offset = len;
+        }
+        self.stream = Some(Box::new(file));
+        Ok(())
+    }
+
+    pub(crate) fn open_write(&mut self, prefix: Option<(std::fs::File, u64)>) -> RarResult<()> {
         // Finish or roll back a multi-volume commit that a previous process
         // was killed in the middle of, before staging anything new.
         let parent = parent_dir(&self.path);
@@ -86,10 +141,13 @@ impl RarArchive {
             self.edit_commit.pending_volumes = Some(Box::new(inputs));
         }
         if self.is_rar13() {
+            if prefix.is_some() {
+                return Err(RarError::unsupported("RAR 1.3 cannot carry an SFX module"));
+            }
             return self.open_write_rar13();
         }
         if self.is_rar15_to40() {
-            return self.open_write_rar4();
+            return self.open_write_rar4(prefix);
         }
         if let Some(volume_size) = self.write_ctx().output.volume_size {
             if volume_size == 0 {
@@ -111,7 +169,7 @@ impl RarArchive {
                 tmp_base,
                 final_base: base,
             });
-            self.stream = Some(Box::new(f));
+            self.begin_output(f, prefix)?;
             self.write_signature()?;
             self.write_archive_encryption_header_if_needed()?;
             self.write_archive_header_vol(None)?;
@@ -126,7 +184,7 @@ impl RarArchive {
         self.volume_paths = vec![self.path.clone()];
         let (tmp_path, f) = create_temp(&self.path)?;
         self.write_ctx_mut().output.pending = Some(PendingCommit::Single(tmp_path));
-        self.stream = Some(Box::new(f));
+        self.begin_output(f, prefix)?;
         self.write_signature()?;
         self.write_archive_encryption_header_if_needed()?;
         self.write_archive_header()?;
@@ -482,16 +540,13 @@ fn recovery_install_paths(
     parent: &Path,
     final_base: &str,
     revs: &[PathBuf],
-    part_width: usize,
+    data_count: usize,
 ) -> RarResult<Vec<(PathBuf, PathBuf)>> {
     if revs.is_empty() {
         return Ok(Vec::new());
     }
-    let names = crate::recovery::volumes::rar4::canonical_recovery_names(
-        final_base,
-        revs,
-        Some(part_width),
-    )?;
+    let names =
+        crate::recovery::volumes::rar4::canonical_recovery_names(final_base, revs, data_count)?;
     Ok(revs
         .iter()
         .zip(names)

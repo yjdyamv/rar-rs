@@ -61,6 +61,42 @@ impl Layout {
     }
 }
 
+/// Keep actual case and reject two possible first volumes before repair.
+fn first_part(parent: &Path, base: &str, width: usize) -> RarResult<Option<PathBuf>> {
+    let directory = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let mut first = None;
+    let widths = part_width_candidates(width);
+    for item in std::fs::read_dir(directory)? {
+        let path = parent.join(item?.file_name());
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some((stem, ext)) = name.rsplit_once('.') else {
+            continue;
+        };
+        if !["rar", "sfx", "exe"]
+            .iter()
+            .any(|s| ext.eq_ignore_ascii_case(s))
+        {
+            continue;
+        }
+        if let Some(suffix) = stem
+            .strip_prefix(base)
+            .and_then(|s| s.strip_prefix(".part"))
+            && widths.contains(&suffix.len())
+            && suffix.trim_start_matches('0') == "1"
+            && first.replace(path).is_some()
+        {
+            return Err(RarError::format("ambiguous first volume"));
+        }
+    }
+    Ok(first)
+}
+
 /// First existing `.partN.rar` probe for a slot (padded or unpadded).
 pub(super) fn new_data_path(
     parent: &Path,
@@ -68,6 +104,14 @@ pub(super) fn new_data_path(
     width: usize,
     index: usize,
 ) -> Option<PathBuf> {
+    if index == 0 {
+        return part_width_candidates(width).into_iter().find_map(|w| {
+            ["rar", "sfx", "exe"]
+                .into_iter()
+                .map(|ext| parent.join(format!("{base}.part{:0w$}.{ext}", 1)))
+                .find(|p| p.exists())
+        });
+    }
     part_width_candidates(width)
         .into_iter()
         .map(|width| {
@@ -499,7 +543,7 @@ pub(super) fn resolve_data_slots(
     parent: &Path,
     layout: &Layout,
     data_count: usize,
-) -> (Vec<PathBuf>, Vec<usize>) {
+) -> RarResult<(Vec<PathBuf>, Vec<usize>)> {
     let old_path = |index: usize| volume_path_rar4(parent, &layout.base, index + 1);
 
     let mut slots: Vec<Option<PathBuf>> = Vec::with_capacity(data_count);
@@ -513,7 +557,11 @@ pub(super) fn resolve_data_slots(
     // So take the width from the first existing data volume instead.
     let mut new_width: Option<usize> = None;
     for index in 0..data_count {
-        let mut found = new_data_path(parent, &layout.base, layout.width, index);
+        let mut found = if index == 0 {
+            first_part(parent, &layout.base, layout.width)?
+        } else {
+            new_data_path(parent, &layout.base, layout.width, index)
+        };
         if let Some(path) = &found {
             new_hits += 1;
             if new_width.is_none() {
@@ -559,5 +607,5 @@ pub(super) fn resolve_data_slots(
             }
         }
     }
-    (paths, missing)
+    Ok((paths, missing))
 }

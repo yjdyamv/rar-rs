@@ -812,6 +812,10 @@ fn rebuild_catalog_capped(
     if cx.volume_paths().len() > 1 {
         let volume_paths = cx.volume_paths().to_vec();
         for (vol_idx, vol_path) in volume_paths.iter().enumerate() {
+            if vol_idx > 0 && saw_end_block && !builder.expects_next {
+                crate::format::dispatch::read::open::keep_volume_prefix(cx, vol_idx)?;
+                break;
+            }
             let mut stream = File::open(vol_path)?;
             // Bound declared data areas against this volume's real size
             // (see `seek_past_data_area`: an out-of-range skip seek fails

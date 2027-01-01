@@ -322,6 +322,18 @@ impl RarArchive {
             tmp_base: plan.tmp_base.clone(),
             final_base: plan.base.clone(),
         });
+        if self.sfx_offset != 0 {
+            if self.sfx_offset >= plan.volume_size {
+                return Err(RarError::unsupported(
+                    "SFX module does not fit the rewrite volume size",
+                ));
+            }
+            crate::fs::atomic::copy_prefix(
+                &mut File::open(&plan.original_volumes[0])?,
+                self.stream.as_mut().unwrap(),
+                self.sfx_offset,
+            )?;
+        }
         self.write_signature()?;
         // A header-encrypted set repeats the plaintext encryption header at
         // the start of every volume (WinRAR convention); the first volume
@@ -520,7 +532,15 @@ impl RarArchive {
             if fs::metadata(&tmp)?.len() == 0 {
                 return Err(RarError::format(format!("empty staged volume {n}")));
             }
-            let final_path = volume_path_padded(parent, base, n, width);
+            let mut final_path = volume_path_padded(parent, base, n, width);
+            if n == 1
+                && let Some(ext) = plan.original_volumes[0].extension()
+                && (ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("sfx"))
+            {
+                final_path.set_extension(ext);
+                #[cfg(unix)]
+                crate::fs::atomic::inherit_mode(&tmp, &plan.original_volumes[0])?;
+            }
             install.push((tmp, final_path.clone()));
             final_volumes.push(final_path);
         }

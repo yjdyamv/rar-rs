@@ -24,7 +24,7 @@ pub(crate) struct LinkRedirect {
     pub mtime: u32,
     /// Sub-second part of the modification time (0 when unavailable).
     pub mtime_ns: u32,
-    /// Declared size for a hard-link redirect (the target's file size); 0 for
+    /// Logical size for a hard link or file copy; 0 for
     /// symlinks/junctions, which WinRAR reports with size 0.
     pub size: u64,
 }
@@ -261,7 +261,7 @@ pub(crate) fn apply_identical_redirects(
                 RedirectType::FileCopy,
                 first.name.clone(),
                 &collected[i].path,
-                0,
+                std::fs::metadata(&first.path).map_or(0, |meta| meta.len()),
             ));
         }
     }

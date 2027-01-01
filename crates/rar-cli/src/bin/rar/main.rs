@@ -20,6 +20,7 @@ mod list;
 mod log;
 mod recovery;
 mod sfx;
+mod slots;
 mod transaction;
 mod update;
 

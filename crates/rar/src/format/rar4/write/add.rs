@@ -768,7 +768,7 @@ pub(crate) fn write_rar4_dir_entry(
                     "volume size {volume_size} is too small for a RAR4 directory header"
                 )));
             }
-            cx.start_next_volume()?;
+            super::emit::roll_volume(cx, false)?;
             volume_size = cx.write_ctx().output.volume_size.unwrap_or(volume_size);
             rolled = true;
         }
@@ -785,8 +785,10 @@ pub(crate) fn write_rar4_dir_entry(
         hdr.clone()
     };
     let stream = cx.stream_mut()?;
+    let offset = stream.stream_position()?;
     stream.write_all(&header_bytes)?;
     cx.add_bytes_written(header_on_disk);
+    super::emit::remember_tail(cx, offset, &hdr, &[]);
     let head_crc = u16::from_le_bytes([hdr[0], hdr[1]]);
     cx.push_entry(EntryMetadata {
         header: FileHeader {

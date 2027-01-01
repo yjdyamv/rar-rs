@@ -23,6 +23,22 @@ pub(crate) fn header_crc16(body: &[u8]) -> u16 {
     (crate::crc32::crc32(body) & 0xffff) as u16
 }
 
+/// CRC of exactly the bytes covered by a legacy volume's ENDARC.
+pub(crate) fn volume_crc32(path: &std::path::Path, len: u64) -> std::io::Result<u32> {
+    use std::io::Read;
+    let mut reader = std::fs::File::open(path)?;
+    let mut hasher = crc32fast::Hasher::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut remaining = len;
+    while remaining > 0 {
+        let want = remaining.min(buf.len() as u64) as usize;
+        reader.read_exact(&mut buf[..want])?;
+        hasher.update(&buf[..want]);
+        remaining -= want as u64;
+    }
+    Ok(hasher.finalize())
+}
+
 #[cfg(test)]
 mod tests {
     use super::rolling_sum_u16;

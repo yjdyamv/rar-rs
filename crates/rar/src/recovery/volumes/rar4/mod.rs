@@ -147,6 +147,22 @@ mod tests {
     }
 
     #[test]
+    fn installation_uses_actual_counts_and_preserves_legacy_numbering() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, expected) in [
+            ("stage.part12_1_1.rev", "set.part12_1_1.rev"),
+            ("stage312_1_1.rev", "set12_1_1.rev"),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"legacy parity").unwrap();
+            assert_eq!(
+                super::canonical_recovery_names("set", &[path], 12).unwrap(),
+                [expected]
+            );
+        }
+    }
+
+    #[test]
     fn rev_names_cover_all_four_shapes() {
         let cases = [
             ("s.part1.rev", NameKind::NewTrailer, "s", true, None),

@@ -393,9 +393,9 @@ fn rar4_recovery_record_interops_with_winrar() {
         "our repair must restore the archive byte-identically"
     );
 
-    // WinRAR repairs the same damage from our recovery record (6.23 only:
-    // 7.23 cannot repair RAR4 recovery records).
-    if let Some(rar) = rar4_623_bin() {
+    // The current RAR repairs the record; only the opposite direction
+    // below needs the historical writer for -ma4.
+    if let Some(rar) = rar_bin() {
         let (ok, out) = run(Command::new(&rar)
             .args(["r", "-y", "-idq"])
             .arg("our_rr4_damaged.rar")
@@ -452,6 +452,76 @@ fn rar4_recovery_record_interops_with_winrar() {
             std::fs::read(&src).unwrap(),
             "we repaired WinRAR's RAR4 RR archive to different bytes"
         );
+    }
+}
+
+/// Check entire volumes, not just the payload after the module. RAR4
+/// locking also changes bytes covered by both ENDARC and the parity row.
+#[test]
+fn sfx_recovery_covers_the_final_first_volume() {
+    let Some(rar) = rar_bin() else { return };
+    let module = rar.with_file_name(if cfg!(windows) {
+        "Default.SFX"
+    } else {
+        "default.sfx"
+    });
+    if !module.is_file() {
+        assert!(
+            std::env::var_os("SA_REQUIRE_WINRAR").is_none(),
+            "missing {}",
+            module.display()
+        );
+        eprintln!("SKIPPED (no official SFX module)");
+        return;
+    }
+    let module = std::path::absolute(module).unwrap();
+    let stub = std::fs::read(&module).unwrap();
+    let ours = std::path::Path::new(env!("CARGO_BIN_EXE_rar"));
+    for (producer, repair, version) in [
+        (ours, rar.as_path(), "-ma4"),
+        (ours, rar.as_path(), "-ma5"),
+        (rar.as_path(), ours, "-ma5"),
+    ] {
+        let dir = temp_dir();
+        let root = dir.path();
+        write_pattern_file(&root.join("data"), 1_500_000, 15);
+        let mut create = Command::new(producer);
+        create
+            .current_dir(root)
+            .args(["a", version, "-v1m", "-m0", "-rv1", "-idq"]);
+        if version == "-ma4" {
+            create.arg("-k");
+        }
+        let (ok, log) = run(create
+            .arg(format!("-sfx{}", module.display()))
+            .args(["set.rar", "data"]));
+        assert!(ok, "{version}: {log}");
+        let first = root.join(if cfg!(windows) {
+            "set.part1.exe"
+        } else {
+            "set.part1.sfx"
+        });
+        let bytes = std::fs::read(&first).unwrap();
+        assert!(bytes.starts_with(&stub));
+        assert_eq!(bytes.len(), 1 << 20);
+        for victim in [root.join("set.part2.rar"), first.clone()] {
+            let expected = file_sha256(&victim);
+            std::fs::remove_file(&victim).unwrap();
+            let (ok, log) =
+                run(Command::new(repair)
+                    .current_dir(root)
+                    .args(["rc", "-idq", "set.part1.rev"]));
+            assert!(ok, "{version}: {log}");
+            let rebuilt = if victim.exists() {
+                victim.clone()
+            } else {
+                victim.with_extension("rar")
+            };
+            assert_eq!(file_sha256(&rebuilt), expected, "{version}: {log}");
+            if victim != first {
+                assert!(!root.join("set.part1.rar").exists());
+            }
+        }
     }
 }
 
@@ -536,7 +606,7 @@ fn rar4_recovery_volumes_match_winrar_byte_for_byte() {
     assert_eq!(std::fs::read(&victim_theirs).unwrap(), saved);
 }
 
-/// WinRAR 6.23 creates a RAR4 set; WinRAR 7.23 writes the trailer-format
+/// WinRAR 6.23 creates a RAR4 set; WinRAR 7.30 writes the trailer-format
 /// `.rev` files (its zero-tailed `ENDARC` selects that layout); our `rv`
 /// output must match them byte-for-byte and our `rc` must rebuild both a
 /// missing middle and the short last volume.

@@ -6,8 +6,55 @@ use rar_rs::{
 };
 
 use crate::support::{
-    cached_tool, file_sha256, file_sha256_bytes, run, temp_dir, unrar_bin, write_correlated_pcm,
+    file_sha256, file_sha256_bytes, run, temp_dir, unrar_bin, write_correlated_pcm,
 };
+
+/// A successful UnRAR test can still omit everything after a member boundary.
+#[test]
+fn unrar_follows_pre_endarc_rolls_between_members() {
+    let Some(_) = unrar_bin() else { return };
+    for version in [ArchiveVersion::V15, ArchiveVersion::V20] {
+        for (len, extra, password, hp) in [
+            (971, None, None, false),
+            (950, None, Some("pw"), false),
+            (910, None, Some("pw"), true),
+            (931, Some("ee"), None, false),
+            (931, Some("d/"), None, false),
+        ] {
+            let dir = temp_dir();
+            let mut options = WriterOptions::new()
+                .compression(version)
+                .volume_size(1024)
+                .encrypt_headers(hp)
+                .old_numbering(password.is_some());
+            if let Some(pw) = password {
+                options = options.password(pw);
+            }
+            let mut writer =
+                ArchiveWriter::create_with(dir.path().join("boundary.rar"), options).unwrap();
+            let store = EntryWriteOptions::new()
+                .compression_level(CompressionLevel::try_from(0u8).unwrap());
+            let data = vec![b'x'; len];
+            writer.add_bytes_with("a", &data, store).unwrap();
+            if let Some(name) = extra {
+                writer.add_bytes(name, b"").unwrap();
+            }
+            writer.add_bytes("b", b"ok").unwrap();
+            let report = writer.finish().unwrap();
+            assert_eq!(report.count(), 2);
+            let dest = dir.path().join("out");
+            std::fs::create_dir(&dest).unwrap();
+            let (ok, log) = crate::support::unrar_extract(report.primary_path(), &dest, password);
+            assert!(ok, "{version:?} {extra:?}: {log}");
+            assert_eq!(std::fs::read(dest.join("a")).unwrap(), data);
+            if let Some(name) = extra {
+                assert!(dest.join(name).exists(), "{version:?}: {log}");
+            }
+            assert!(dest.join("b").is_file(), "{version:?} {extra:?}: {log}");
+            assert_eq!(std::fs::read(dest.join("b")).unwrap(), b"ok");
+        }
+    }
+}
 
 /// A Windows writer stores the file's real DOS attributes (read-only/hidden/
 /// system plus archive); a Unix writer stores the raw `st_mode` instead, which
@@ -108,17 +155,11 @@ fn rar4_stores_and_restores_dos_attributes() {
     }
 }
 
-/// (unp_ver 20) members via `ArchiveVersion::V15`/`V20`. WinRAR 6.23's
-/// UnRAR still carries the old unpack tables (versions 15..36) and tests and
-/// extracts such members byte-for-byte — an external cross-validation of the
-/// rars encoder ports beyond our own decoders. Pin 6-23 here: UnRAR 7.30
-/// rejects our RAR 1.5 output as corrupt, so the generic 7.30 tool would
-/// turn this legacy fixture check into a false failure.
+/// Check the 1.5 and 2.x encoder output with the same current UnRAR that
+/// validates the other formats, including extraction of all three payloads.
 #[test]
 fn winrar_validates_our_legacy_version_writers() {
-    let unrar_exe = if cfg!(windows) { "UnRAR.exe" } else { "unrar" };
-    let Some(unrar) = cached_tool("6-23", unrar_exe) else {
-        eprintln!("skipped: WinRAR 6.23 UnRAR not cached");
+    let Some(unrar) = unrar_bin() else {
         return;
     };
     let dir = temp_dir();

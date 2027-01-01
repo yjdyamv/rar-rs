@@ -96,6 +96,22 @@ pub(crate) fn sfx_stub() -> &'static str {
     })
 }
 
+// Cargo's executable can be group-writable. Only chmod a test-local copy.
+pub(crate) fn copy_sfx_stub(dir: &Path) -> std::path::PathBuf {
+    let path = dir.join("stub.sfx");
+    std::fs::copy(sfx_stub(), &path).unwrap();
+    secure_module(&path);
+    path
+}
+
+pub(crate) fn secure_module(_path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 pub(crate) fn make_tree(dir: &std::path::Path) {
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::write(dir.join("f1.txt"), b"one").unwrap();

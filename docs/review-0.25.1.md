@@ -203,7 +203,55 @@
 
 修复后 Linux 上强制官方工具的定向联测通过 `official_interop` 14 项、`winrar_interop` 13 项。发布脚本含可选消费者检查通过 80 项。32 位窗口用例在 i686 实际运行；Windows 文件身份、junction 和 WSL 环境仍需原生 CI，Linux 模拟不替代这些验证。日志故障用例不等于实机断电，卷号也不是卷集唯一标识。
 
+## `fdd0e3e7` 历史格式、分卷归属与 CLI 更新复审
+
+以下是修复前的 Linux 临时目录复现记录，勾选表示该复现已处理，差异与限制见本节末尾。除非另注，归档由本项目生成，官方读回及命令对照使用 RAR / UnRAR 7.30，6.23 仅用于生成旧格式。`-ma13` 和 `-ma14` 走同一个写入器，不代表两个独立的历史生产者。涉及删除的命令仅在可丢弃副本上验证。比较成员内容、顺序、实际提取文件和源文件存留，不只看退出码。
+
+### P0 · 操作成功但丢失原件或成员
+
+- [x] 111 显式指定的首卷被另一个文件替代。两个独立归档 `set.part1.rar` 含 `a`、`set.part1.sfx` 含 `b`。`rar lb set.part1.sfx` 显示 `a`，`d set.part1.sfx '*'` 和 `x -da set.part1.sfx` 均返回 0 并删除 `.rar`，留下 `.sfx`；7.30 操作的是 `b` 和 `.sfx`。`crates/rar/src/engine/discovery.rs:346–423` 首卷固定优先 `.rar`，还会将不存在的 `.part01.rar` 回退到 `.part1.rar`。区分显式入口与按基名推断，前者不应借用另一文件的删除权限。
+- [x] 112 已完结的卷集继续读取下一同名文件。用 `-ma4` 或 `-ma5 -m0 -v1k` 将 1450 字节的 `a` 写为两卷，再把只含另一份 70 字节 `a` 的独立归档放在 `set.part3.rar`。`x -o+ -da set.part1.rar` 返回 0，磁盘只剩 70 字节的 `a` 和第三卷，原两卷已删除。7.30 解出 1450 字节，但也会删除第三卷，不照搬其清理范围。`crates/rar/src/format/rar4/read/mod.rs:69–95`、`crates/rar/src/format/rar5/read/open.rs:812` 继续扫描目录候选；确认计数限制了删除路径，却没有限制进入目录及覆盖提取结果的成员。`-ma15/-ma2` 同样读入独立第三卷。回归应同时断言保留第三卷和正确输出。
+- [x] 113 `a/m/mf` 多删同名旧成员。用 `a -ep1 set.rar a/f b/f` 建立内容为 `aaaa`、`bbbb` 的两个 `f`，再用 `a -ep1 set.rar c/f` 写入 `cccc`。RAR4、RAR5 的 `a/m` 最终仅剩 `cccc`，RAR4 的 `mf` 亦复现；7.30 用 `p -inul` 读回 `ccccbbbb`。`crates/rar-cli/src/bin/rar/create.rs:843–942` 以名称集合选择全部匹配项，而不是消耗一个输入对应的一个槽位。与 #85 的多源对一旧成员方向相反。
+- [x] 114 `a -as -o-` 将明确要求保留的旧成员作为过期项删除。原归档有 `a=OLD`、`c`，磁盘有 `a=NEW`、`b=B`。执行 `a -as -o- set.rar a b` 后只剩 `b`；7.30 保留旧 `a`、新增 `b`、删除 `c`。只指定 `a` 时本项目返回 10 且没有同步删除 `c`。`crates/rar-cli/src/bin/rar/create.rs:401–423,1240–1265` 从过滤后的写入列表推导保留集，混淆跳过写入和同步删除。
+
+### P1 · 分卷、历史格式与 SFX
+
+- [x] 115 RAR 1.5/2.x 跨成员换卷缺少衔接。`a -ma15 -m0 -v1k -t -df set.rar a b`，`a` 为 971 字节、`b` 为 2 字节，创建成功并删除两份源。UnRAR 7.30 的 `t` 显示 `All OK`，`x` 返回 0，却只解出 `a`；本项目可以读回两份。`-ma2` 和两种编号均复现，首成员为 950、960、970 字节也可复现。`crates/rar/src/format/rar4/write/emit.rs:352–404` 直接换卷，`write/mod.rs:251` 对 v29 以前的格式不写 ENDARC。应为无 ENDARC 的卷集建立跨成员连接，并验证目录、空成员及加密分片。对照 #80 的 RAR13/14 995 字节样本及 RAR4 v29 均正常。
+- [x] 116 RAR13/14 读完最后一个分片还会解析下一邻卷。`a -ma14 -m0 -v1k set.rar a`（1450 字节），在 `set.rar`、`set.r00` 旁放 4 字节的 `set.r01`，本项目 `x` 返回 2；放另一套数据的第三片则返回 13。7.30 两种情况均正常提取 `a`。`crates/rar/src/format/rar13/read.rs:66–87` 在没有待续成员时仍先解析后续卷，应与 #115 的真实换卷信号一起验证，不能放宽中间缺片检查。
+- [x] 117 长度为 33 字节的合法 FILE_HEAD 无法改名。设 `a` 的 Unix mtime 为 1000000000，`a -ma4 -m0 set.rar a` 后执行 `rn set.rar a new` 返回 2，报 `RAR4: file header is missing its name field`。本项目和 6.23 生成的样本都复现，7.30 均能改名。`-ma15/-ma2` 同样失败，双字节名 `ab` 正常。`crates/rar/src/archive/edit/rar4/headers.rs:36–49` 在名称起点还要求两个字节，但长度字段已在偏移 26；应按声明长度校验。
+- [x] 118 RAR4 SFX 读取注释时从模块头开始读块。使用 7.30 `default.sfx` 创建，`t` 成功而 `cw`、替换已有文件的 `a/u/f` 报 `RAR4: block head_size 0 too small`。`-ma15/-ma2` 更新也复现。`crates/rar/src/archive/edit/rar4/comment.rs:35–43` 计算了 `sfx_offset + 7`，新打开的文件却没有定位到该偏移。回归需同时覆盖有无注释。
+- [x] 119 RAR5 SFX 的唯一成员被 `a` 同名替换后，命令成功，文件仍叫 `set.sfx`，开头却从 ELF 变成 `Rar!`，整个模块丢失。7.30 保留原模块。`crates/rar-cli/src/bin/rar/create.rs:984–1051` 全删重建没有保存原 SFX 前缀；不应依赖用户再传一次 `-sfx`。
+- [x] 120 Unix 下 SFX 后续编辑丢失可执行位。本项目单独 `a -sfx<模块>` 生成 `0700`，追加 `-z<注释文件>` 或 `-k` 后为 `0664`；普通 RAR5 SFX 仅执行 `u` 后也变成 `0664`，此时 ELF 仍在。7.30 对照保留可执行位。普通 `0600` 归档经 `a/u` 后两边也都变成 `0664`（本机 umask `0002`）。`crates/rar-cli/src/bin/rar/create.rs:1110–1148,1303–1326` 在最后一次替换前就完成 SFX 转换；应明确暂存替换的权限继承策略，不能只在创建时赋予执行位。
+- [x] 121 `-sfx -rv1` 保护的不是最终首卷。700000 字节 STORE 数据，`-v512k -sfx<7.30 default.sfx> -rv1 -t` 成功，但 RAR4、RAR5 首卷均为 789632 字节，即 524288 加 265344 字节模块。删掉第二卷后本项目和官方均无法用一份 REV 还原；删掉首卷则只还原模块之后的普通 RAR。`crates/rar-cli/src/bin/rar/create.rs:1069–1148` 先完成分卷及校验行，再插入模块。应预留模块空间并基于最终卷字节生成 REV；不能只测试数据成员。
+- [x] 122 `rc` 没有识别完好的 SFX 首卷。用官方 7.30 创建 #121 同参数的 RAR5 样本，首卷恰为 524288 字节。缺第二卷时本项目 `rc set.part1.rev` 报缺两卷并退出 2，官方逐字节恢复第二卷。全部卷完好时本项目仍新增与 `.part1.sfx` 内容相同的 `.part1.rar`。`crates/rar/src/recovery/volumes/rar5.rs:311–336,570–577` 只收 `.rar/.rev`，须与 #111 共用首卷身份规则；这与本项目自身的写入问题 #121 相互独立。
+
+### P1 · CLI 写入、引用与预算
+
+- [x] 123 RAR5 `a` 替换引用目标改变成员顺序。以 `-oi` 创建两个等内容的文件或以 `-oh` 创建一对硬链接，`b` 引用 `a`。再 `a set.rar a` 更新目标，返回 0；7.30 解压先遇到 `b`，文件复制报 6、硬链接报 9。由 7.30 更新的对照档均能正常提取。`crates/rar-cli/src/bin/rar/create.rs:930–983` 先删除再末尾追加；替换需保持目标在引用之前，不能只验证内容块。
+- [x] 124 校验将有逻辑长度、无独立负载的重定向当普通文件。用本项目或 7.30 创建含两个 69999 字节硬链接的 `-oh` 归档，未编辑就运行本项目 `t`，报 `b - checksum error`、退出 3；双方 `x` 都还原同 inode，官方 `t` 为 0。7.30 生成的 `-oi` 文件引用亦复现。本项目 `-oi` 写出的引用逻辑大小却为 0，掩盖了错误。检查 `crates/rar/src/archive/facade/reader.rs:615–668` 和 `crates/rar/src/format/rar5/write/add.rs:545`，分别验证串并行和官方生产的引用。
+- [x] 125 `rar` 将非分卷选项的无单位数值当成千字节。10 字节文件在 `rar x --max-unpacked 2` 和 `--max-total-unpacked 2` 下均写出，本项目 `unrar` 均返回 8。`a -sl2 -df` 会将 3 字节文件加入并删除源，7.30 只处理小于 2 字节的文件；`-sm2` 也有差异。`crates/rar-cli/src/bin/rar/args.rs:287–291,389–394,781–785,887–888` 不应复用 `WinRarVolume`，应按开关指定语法，保留 `-v` 的默认单位。
+- [x] 126 即使单位明确，两个 CLI 的 stdout 总限额仍可能超出。两个各 768 字节的文件，`p`、`x -so`、`e -so` 加 `--max-total-unpacked 1k` 均输出 1536 字节、返回 0；写磁盘时在第二项返回 8。若首项恰好为 1024 字节，第二项报 `max_total_unpacked_bytes must be greater than zero`、退出 7。`crates/rar-cli/src/cli/archive_ops/extract.rs:352–361,1171–1180,1249–1258` 将剩余额度传给单成员读取，没有在每次写 stdout 前落实累计约束。预算耗尽不应等同于参数非法。
+- [x] 127 RAR5 全删重建错误沿用 `-v`。已有单卷只含 `data`，将源改为 6000 字节后执行 `a -m0 -v2k -df set.rar data`。本项目返回 2，原归档和源还在，但留下四个 `.set.rar.tmp.partN.rar`；7.30 正常更新为单卷。`crates/rar-cli/src/bin/rar/create.rs:837–843,998–1003,1057–1070` 外层选择单文件事务，重建却克隆带分卷计划的创建选项。
+- [x] 128 RAR4 的 `u/f` 选对了重名槽位却改变其位置。沿用 #113，令 `c/f` 更新，执行 `u` 或 `f` 后成员序列为 `bbbbcccc`，7.30 为 `ccccbbbb`，因此同一 UnRAR `x -o+` 最终落盘分别为 `cccc` 和 `bbbb`。`crates/rar-cli/src/bin/rar/update.rs:430–461` 删除后追加与 RAR5 原位路径语义不同，不能只检查成员数量。
+
+### P2 · 元数据与兼容策略
+
+- [x] 129 `-ma15/-ma2/-ma4 -s` 两个压缩成员都更新后，`u` 返回成功但 `unrar lt` 不再显示 `solid`。由 7.30 更新时保留该属性。`crates/rar-cli/src/bin/rar/update.rs:337–357,484–526` 重建路径没有像 `create.rs` 一样记录并恢复原 Solid 模式。
+- [x] 130 `-ma14 -oh` 处理真实硬链接、`-ma14 -oi` 处理相同内容时均尝试写入不支持的重定向，返回 2；`-ma15/-ma2/-ma4` 则写入两份完整内容。`crates/rar-cli/src/bin/rar/create.rs:561,578` 只排除了 RAR 1.5–4.x。应按目标容器能力决定是否启用优化。`-ol` 明确请求保存符号链接，不应顺带改为跟随链接。
+- [x] 131 RAR13/14 拒绝修改时的退出码不一致。对已有条目执行 `a/u/f/d` 均返回 2，7.30 返回 4；`rn/k` 本项目返回 2，7.30 打印 `Cannot modify old format archive` 却返回 0。双方原档均逐字节未变。应决定哪些状态需要兼容，尤其不要直接把所有不支持的操作映射为成功。
+
+### 实现与回归结果
+
+- 111、112、116：显式首卷不再回退到另一种扩展名或补零宽度。扫描按 ENDARC、RAR5 结束块或旧格式待续成员停止，未采纳的邻卷在归属报告中单列。`x -da` 回归对六种 `-ma` 同时核对输出、原卷删除与相邻独立归档的完整字节。
+- 113、114、123、127–129：`slots.rs` 以同名序号和暂存编辑器的成员 ID 匹配；RAR5 的重复成员和引用目标原位替换。旧格式仅对非固实单卷做块重排；需要重排却不能保证顺序时终止暂存，不发布也不删源。`-as` 保留集包含 `-o-` 跳过项，只有同步删除也能生效；无变更返回 10。已有单卷不沿用新建的 `-v` 计划，重建保留原 Solid 设置。`add_members` 与 `cmd_update_freshen` 仍分别负责命令策略，没有合并为一个通用命令。
+- 115、117：文件名按声明长度检查。v15/v20 在跨成员边界补空续片，`-hp` 重新封装两片文件头。官方 UnRAR 7.30 实测两种版本 × 明文、`-p`、`-hp` × 九个长度，54 组均完整读回并核对 `-t -df` 源清理。自动回归另含空成员和目录；旧压缩样本也由 7.30 解出比对，不再固定 6.23 读回。
+- 118–122：创建时先写模块再写归档，卷预算和 REV 覆盖完整前缀。重建保留模块和注释；Unix 替换继承普通权限位，不复制特殊位。RAR4 分卷锁定和改头更新 ENDARC 数据校验并与 REV 一起提交。完整的 `.part1.sfx` / `.part1.exe` 是有效首卷，缺失时 REV 不记录原扩展名，按 `.rar` 恢复，内容含模块。7.30 官方模块实测两端双向恢复，分别删首卷和第二卷后逐字节核对。RAR4 分卷 SFX 不支持 `-vn`；旧式 REV 没有逐卷长度表，SFX 与 REV 组合要求 RAR4 有明文 ENDARC、首卷足够容纳模块和头部，或使用 RAR5。已有多卷 SFX 拒绝追加和更新，不降级为普通归档。
+- 124–126、130、131：无负载的硬链接、文件复制不再当独立压缩数据解码，仍计入逻辑大小，带引用的验证走串行；Linux 与官方 7.30 双向对照。非分卷大小按字节解析，stdout 在每个成员前检查累计额度。旧格式 `-oh/-oi` 退回完整数据。RAR13/14 修改命令统一拒绝并返回 4，不照搬官方 `rn/k` 的假成功。
+
 ## 定向验证入口
+
+- `crates/rar-cli/tests/cli_behavior/commands/integrity.rs`：显式入口、卷尾、槽位、同步、SFX、权限、恢复、引用、预算和旧格式拒绝策略。
+- `crates/rar-cli/tests/winrar_interop/rar4_create.rs`、`crates/rar-cli/tests/winrar_interop/links.rs`、`crates/rar-cli/tests/winrar_interop/recovery.rs`：官方跨卷提取、历史编码器、硬链接、文件复制及 SFX 整卷恢复。
 
 - `crates/rar-cli/tests/cli_behavior/commands/update.rs`：归档路径、筛选、源文件删除。
 - `crates/rar/tests/reconstruct.rs`：原地重建、取消、重复成员、损坏恢复；`crates/rar/src/archive/reconstruct.rs` 的单元测试检查压缩方式保留。

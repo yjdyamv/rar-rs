@@ -5,7 +5,6 @@ use crate::args::RecoveryVolumes;
 use crate::args::archive_version;
 use crate::args::resolve_dict_switch;
 use crate::args::{CreateArgs, collect_inputs, store_type_matches};
-use crate::edit::editor_delete_plan;
 use crate::edit::open_editor;
 use crate::error;
 use crate::error::CliError;
@@ -21,6 +20,7 @@ use crate::parse;
 use crate::runtime::CliContext;
 use crate::time;
 use rar_cli::info;
+use std::collections::HashSet;
 use std::process;
 fn with_cli_writer_progress(
     mut options: rar_rs::WriterOptions,
@@ -293,7 +293,11 @@ pub(crate) fn add_members(
         .filter(|s| *s > 0)
         .map(|s| s.max(1000))
         .collect();
-    let opts = if volumes.is_empty() {
+    // A set may be addressed by its base. -v only applies to fresh creates,
+    // even when replacement erases the entire staged archive.
+    let volume_set = rar_rs::discover_volumes(archive_path).len() > 1;
+    let existing = std::path::Path::new(archive_path).exists() || volume_set;
+    let opts = if existing || volumes.is_empty() {
         opts
     } else {
         opts.volume_sizes(volumes)
@@ -332,12 +336,6 @@ pub(crate) fn add_members(
             rar_rs::TimePrecision::Nanoseconds
         });
 
-    // A set is often addressed by its base name (`rar a set.rar …`) while the
-    // volumes on disk are `set.part1.rar` …; treat that as an existing archive
-    // so the append goes through the volume-set transaction instead of
-    // creating a fresh single-volume `set.rar` beside the parts.
-    let volume_set = rar_rs::discover_volumes(archive_path).len() > 1;
-    let existing = std::path::Path::new(archive_path).exists() || volume_set;
     // -tk: keep the archive's original modification time on update, or set
     // the archive time to the given local date.
     let keep_original_time = args.keep_time.as_deref() == Some("");
@@ -384,7 +382,9 @@ pub(crate) fn add_members(
     )?;
     let missing_args = collection.missing_args;
     let mut collected = collection.members;
-    let set_recovery_volumes = if volume_set {
+    let mut skipped = HashSet::new();
+    let mut sync_only = false;
+    let (set_recovery_volumes, target_version) = if existing {
         let source = ctx
             .open(
                 std::path::Path::new(archive_path),
@@ -392,28 +392,38 @@ pub(crate) fn add_members(
                 archive_ops::OpenPurpose::CreateSource,
             )?
             .reader;
-        let ownership = source.volume_ownership_report();
-        crate::args::exclude_volume_sources(&mut collected, ownership.confirmed_paths())?;
-        ownership.confirmed_recovery_paths().len()
+        let target_version = source.container_version();
+        crate::edit::require_mutable(target_version)?;
+        let count = if volume_set {
+            let ownership = source.volume_ownership_report();
+            crate::args::exclude_volume_sources(&mut collected, ownership.confirmed_paths())?;
+            ownership.confirmed_recovery_paths().len()
+        } else {
+            0
+        };
+        // -o- skips writing and cleaning an archived name, not retaining
+        // it. With -as there may still be other names to remove.
+        if args.overwrite.as_deref() == Some("never") && !collected.is_empty() {
+            let archived: HashSet<_> = source
+                .entries()
+                .map(|entry| entry.metadata().name())
+                .collect();
+            collected.retain(|item| {
+                if archived.contains(item.name.as_str()) {
+                    skipped.insert(item.name.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            sync_only = args.sync_archive && !skipped.is_empty() && skipped.len() < archived.len();
+        }
+        (count, target_version)
     } else {
-        0
+        (0, version)
     };
-    // `-o-` on an existing archive keeps the existing member untouched: new
-    // members are still appended, but a source whose name is already archived
-    // is skipped (WinRAR exits 10 when that leaves nothing to add).
-    let mut skipped_existing = false;
-    if existing && args.overwrite.as_deref() == Some("never") && !collected.is_empty() {
-        let archived = crate::edit::existing_member_names(
-            ctx,
-            std::path::Path::new(&archive_path),
-            password.as_deref(),
-        )?;
-        let before = collected.len();
-        collected.retain(|item| !archived.contains(&item.name));
-        skipped_existing = collected.len() < before;
-    }
-    if collected.is_empty() && missing_args.is_empty() && args.stdin_name.is_none() {
-        if skipped_existing {
+    if !sync_only && collected.is_empty() && missing_args.is_empty() && args.stdin_name.is_none() {
+        if !skipped.is_empty() {
             rar_cli::info!("Updating archive {archive_path}");
             rar_cli::info!("\nWARNING: No files");
         } else {
@@ -558,7 +568,7 @@ pub(crate) fn add_members(
     let (mut collected, mut redirects) = crate::links::split_link_redirects(
         collected,
         args.store_links,
-        args.store_hardlinks && !version.is_rar15_to40(),
+        args.store_hardlinks && target_version.is_rar50_plus(),
         misc.skip_links,
     );
     redirects.append(&mut directory_links);
@@ -575,7 +585,7 @@ pub(crate) fn add_members(
             crate::links::print_identical_groups(&collected, spec);
             return Ok(());
         }
-        if !version.is_rar15_to40() {
+        if target_version.is_rar50_plus() {
             let (kept, mut copies) = crate::links::apply_identical_redirects(collected, spec);
             collected = kept;
             redirects.append(&mut copies);
@@ -585,7 +595,7 @@ pub(crate) fn add_members(
     // archive untouched when every candidate was filtered out; since the
     // writer opens lazily, nothing has been created at this point. The
     // `Cannot open` warnings still reach `-ilog` (official 7.30 writes them).
-    if collected.is_empty() && args.stdin_name.is_none() && redirects.is_empty() {
+    if !sync_only && collected.is_empty() && args.stdin_name.is_none() && redirects.is_empty() {
         log_missing_args(misc, &missing_args);
         info!("WARNING: No files");
         process::exit(10);
@@ -635,13 +645,30 @@ pub(crate) fn add_members(
             .chain(args.stdin_name.iter().cloned())
             .collect()
     };
+    if !existing
+        && args.sfx_module.is_some()
+        && args.old_numbering
+        && target_version.is_rar15_to40()
+        && !args.volume_sizes.is_empty()
+    {
+        return Err("SFX volume sets require part-number naming; remove -vn".into());
+    }
+    if volume_set && args.sfx_module.is_some() {
+        return Err("cannot change the SFX module of an existing volume set".into());
+    }
     let created: Option<rar_rs::ArchiveWriter> = if existing {
         None
     } else {
-        Some(ctx.create_writer(
-            archive_path,
-            with_cli_writer_progress(opts.clone(), misc.pause_volumes),
-        )?)
+        Some(
+            ctx.create_with_prefix(
+                archive_path,
+                with_cli_writer_progress(opts.clone(), misc.pause_volumes),
+                args.sfx_module
+                    .as_deref()
+                    .map(crate::sfx::module_prefix)
+                    .transpose()?,
+            )?,
+        )
     };
     // Directory entries always come after the files, like WinRAR, deepest
     // first (see `sort_directories_deepest_first`).
@@ -721,7 +748,9 @@ pub(crate) fn add_members(
     }
     // The member write sequence is shared by the fresh-create and the
     // transactional replace paths.
-    let write_members = |mut writer: rar_rs::ArchiveWriter| -> CliResult<rar_rs::WriteReport> {
+    let write_members = |mut writer: rar_rs::ArchiveWriter,
+                         written: &HashSet<usize>|
+     -> CliResult<rar_rs::WriteReport> {
         // WinRAR prints the operation line before the members, then one
         // padded line per member. The batch indices the writer reports are
         // exactly the positions of `write_entries`, followed by the
@@ -778,8 +807,14 @@ pub(crate) fn add_members(
                 .set_archive_comment(data)
                 .map_err(|e| CliError::from(e).context("comment"))?;
         }
+        let pending: Vec<_> = write_entries
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !written.contains(i))
+            .map(|(_, entry)| *entry)
+            .collect();
         writer
-            .add_batch(&write_entries)
+            .add_batch(&pending)
             .map_err(|e| CliError::from(e).context("add"))?;
         // Link redirects are recorded after their data members (the
         // reference target name is what matters, not the order).
@@ -836,22 +871,30 @@ pub(crate) fn add_members(
     // (the update path's transaction), so a failed append never loses the
     // old member.
     let (write_report, mut outputs) = if existing {
-        use std::collections::HashSet;
-        // Official tools ignore `-v` when modifying an existing archive: a
-        // single file stays single and a set keeps its original volume size
-        // and numbering (measured on 6.23 and 7.30), so `-v` only applies to
-        // creation here too.
-        let requested_volume_size: Option<u64> = None;
-        let incoming: HashSet<String> = collected
+        let incoming: Vec<String> = collected
             .iter()
             .map(|c| c.name.clone())
             .chain(redirects.iter().map(|redirect| redirect.name.clone()))
-            .chain(args.stdin_name.iter().cloned())
+            .chain(args.stdin_name.iter().map(|n| {
+                if n.is_empty() {
+                    "stdin".to_string()
+                } else {
+                    n.replace('\\', "/")
+                }
+            }))
             .collect();
+        let sync_keep = args.sync_archive.then(|| {
+            incoming
+                .iter()
+                .chain(&skipped)
+                .cloned()
+                .collect::<HashSet<_>>()
+        });
         // `-ver` keeps the replaced member as an old version; the sort keeps
         // the per-name version walk deterministic.
-        let mut incoming_names: Vec<String> = incoming.iter().cloned().collect();
+        let mut incoming_names = incoming.clone();
         incoming_names.sort();
+        incoming_names.dedup();
         let version_spec = misc.version_control.clone();
         let apply = |staged_path: &std::path::Path| {
             // Capture the set's shape and the archive-level metadata before
@@ -917,41 +960,35 @@ pub(crate) fn add_members(
                 let old_numbering = staged_volumes.len() > 1 && !source.is_new_numbering();
                 (version, solid, headers, comment, recovery, old_numbering)
             };
+            let prefix = crate::sfx::existing_prefix(staged_path)?;
+            if prefix.is_some() && !set_volume_sizes.is_empty() {
+                return Err("cannot append to a multi-volume SFX archive".into());
+            }
             let mut editor = open_editor(staged_path, password.as_deref(), ctx)?;
-            let mut erased = false;
-            if let Some(spec) = &version_spec {
+            let outcome = if let Some(spec) = &version_spec {
                 let edits = crate::edit::version_edits(&editor, &incoming_names, spec)
                     .map_err(|e| CliError::from(e).context("replace"))?;
                 crate::edit::apply_version_edits(&mut editor, edits)
                     .map_err(|e| e.context("replace"))?;
+                crate::slots::sync_versions(&mut editor, sync_keep.as_ref())?
             } else {
-                let to_drop: Vec<String> = editor
-                    .entries()
-                    .map(|entry| entry.name().to_string())
-                    .filter(|n| incoming.contains(n))
-                    .collect();
-                if !to_drop.is_empty() {
-                    let refs: Vec<&str> = to_drop.iter().map(|s| s.as_str()).collect();
-                    let plan = editor_delete_plan(&editor, &refs)
-                        .map_err(|e| CliError::from(e).context("replace"))?;
-                    let report = editor
-                        .apply(plan)
-                        .map_err(|e| CliError::from(e).context("replace"))?;
-                    erased = report.deleted() != 0 && editor.entries().len() == 0;
-                }
-            }
+                crate::slots::apply_add(
+                    &mut editor,
+                    &collected,
+                    &incoming,
+                    sync_keep.as_ref(),
+                    ts.precision_seconds,
+                )?
+            };
             // The editor follows a repack from part01 to part1. A missing
             // original path alone is never evidence that the set was erased.
-            let (report, recreated) = if !erased {
+            let (report, recreated) = if !outcome.erased {
                 let mut append_opts = rar_rs::AppendOptions::new();
                 if let Some(pw) = &password {
                     append_opts = append_opts.password(pw.clone());
                 }
                 if let Some(size) = dictionary {
                     append_opts = append_opts.dictionary_size(size);
-                }
-                if let Some(size) = requested_volume_size {
-                    append_opts = append_opts.volume_size(size);
                 }
                 append_opts = append_opts
                     .save_archive_origin(misc.saves_archive_metadata())
@@ -977,7 +1014,7 @@ pub(crate) fn add_members(
                         with_cli_append_progress(append_opts, misc.pause_volumes),
                     )
                     .map_err(|e| CliError::from(e).context("open"))?;
-                (write_members(writer)?, false)
+                (write_members(writer, &outcome.written)?, false)
             } else {
                 // Rebuild with the shape and metadata captured above; plain
                 // `rar a` never changes an existing archive's format, volume
@@ -1036,12 +1073,16 @@ pub(crate) fn add_members(
                         None => {}
                     }
                 }
-                let writer = ctx.create_writer(
+                let writer = ctx.create_with_prefix(
                     staged_path,
                     with_cli_writer_progress(recreate, misc.pause_volumes),
+                    prefix,
                 )?;
-                (write_members(writer)?, true)
+                (write_members(writer, &outcome.written)?, true)
             };
+            outcome
+                .order
+                .restore(report.primary_path(), password.as_deref())?;
             if recreated && let Some(comment) = archive_comment {
                 let mut editor = open_editor(report.primary_path(), password.as_deref(), ctx)?;
                 editor
@@ -1050,9 +1091,7 @@ pub(crate) fn add_members(
             }
             Ok(report)
         };
-        // A requested `-v` can turn a single file into a set, so stage through
-        // the volume-set transaction then (it installs a changed volume count).
-        if volume_set || requested_volume_size.is_some() {
+        if volume_set {
             crate::transaction::update_volume_set_transactionally_with(
                 std::path::Path::new(archive_path),
                 password.as_deref(),
@@ -1066,7 +1105,7 @@ pub(crate) fn add_members(
             (report, vec![std::path::PathBuf::from(archive_path)])
         }
     } else {
-        let report = write_members(created.expect("new archive opened above"))?;
+        let report = write_members(created.expect("new archive opened above"), &HashSet::new())?;
         let mut paths = report.volume_paths().to_vec();
         // WriteReport lists data only. Include confirmed parity outputs in
         // protection without listing them as data volumes in -logA.
@@ -1100,44 +1139,20 @@ pub(crate) fn add_members(
     if data_count > outputs.len() {
         return Err("missing committed data volumes".into());
     }
-    // -sfx[name]: prepend the SFX module to the (first) archive volume. The
-    // replace path wrote through a staged copy that was installed over the
-    // archive on commit, so the original path is the final one there.
+    // Fresh archives already contain the module, covered by any recovery rows.
     // A created SFX archive is named like WinRAR names it: the first volume
     // takes the platform's executable extension (`{base}.exe`/`.part1.exe` on
     // Windows, `{base}.sfx`/`.part1.sfx` elsewhere), while the remaining
     // volumes keep their `.partN.rar` names.
     if let Some(module) = &args.sfx_module {
         let target = &outputs[0];
-        crate::sfx::prepend_module_in_place(target, Some(module.as_str()))?;
-        if !was_existing {
-            let base = std::path::Path::new(archive_path)
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "archive".to_string());
+        if was_existing {
+            crate::sfx::prepend_module_in_place(target, Some(module.as_str()))?;
+        } else {
+            // Keep the writer's actual numbering, including a single
+            // header-encrypted volume that could not be demoted.
             let first = target;
-            let exe = if data_count > 1 {
-                let width = first
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .and_then(|name| {
-                        let lower = name.to_ascii_lowercase();
-                        let digits = lower.rsplit_once(".part")?.1.trim_end_matches(".rar");
-                        digits
-                            .bytes()
-                            .all(|byte| byte.is_ascii_digit())
-                            .then_some(digits.len())
-                    })
-                    .unwrap_or(1)
-                    .max(1);
-                first.with_file_name(format!(
-                    "{base}.part{:0width$}.{}",
-                    1,
-                    crate::sfx::sfx_extension()
-                ))
-            } else {
-                first.with_file_name(format!("{base}.{}", crate::sfx::sfx_extension()))
-            };
+            let exe = first.with_extension(crate::sfx::sfx_extension());
             if exe != *first {
                 std::fs::hard_link(first, &exe)
                     .and_then(|()| std::fs::remove_file(first))
@@ -1235,32 +1250,6 @@ pub(crate) fn add_members(
             .map_err(|e| error::CliError::from(e).context("test failed"))?;
         if report.failed() != 0 {
             return Err(format!("test failed: {} member(s) failed", report.failed()).into());
-        }
-    }
-    // -as: synchronize the archive contents — drop members that are not
-    // part of the file list (only meaningful when appending to an
-    // existing archive; a freshly created archive only holds the list).
-    if args.sync_archive && was_existing {
-        use std::collections::HashSet;
-        let keep: HashSet<String> = collected
-            .iter()
-            .map(|c| c.name.clone())
-            .chain(redirects.iter().map(|redirect| redirect.name.clone()))
-            .chain(args.stdin_name.iter().cloned())
-            .collect();
-        let mut editor = open_editor(&outputs[0], password.as_deref(), ctx)?;
-        let stale: Vec<String> = editor
-            .entries()
-            .map(|entry| entry.name().to_string())
-            .filter(|n| !keep.contains(n))
-            .collect();
-        if !stale.is_empty() {
-            let refs: Vec<&str> = stale.iter().map(|s| s.as_str()).collect();
-            let plan = editor_delete_plan(&editor, &refs)
-                .map_err(|e| CliError::from(e).context("sync"))?;
-            editor
-                .apply(plan)
-                .map_err(|e| CliError::from(e).context("sync"))?;
         }
     }
     if moving {

@@ -39,7 +39,7 @@ fn file_head_fields(header: &[u8]) -> RarResult<FileHeadFields> {
     }
     let flags = u16::from_le_bytes([header[3], header[4]]);
     let name_start = 32 + if flags & FHD_LARGE != 0 { 8 } else { 0 };
-    if name_start + 2 > header.len() {
+    if name_start > header.len() {
         return Err(RarError::format(
             "RAR4: file header is missing its name field",
         ));

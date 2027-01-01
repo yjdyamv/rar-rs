@@ -222,7 +222,12 @@ pub(crate) fn repack_solid_archive(archive: &mut RarArchive, plan: RepackPlan) -
         // compressed data references the shared window) and re-encode the
         // kept members into a fresh solid archive.
         {
-            let mut writer = crate::archive::RarArchive::create_with_options(
+            let prefix = if archive.sfx_offset == 0 {
+                None
+            } else {
+                Some((fs::File::open(&archive.path)?, archive.sfx_offset))
+            };
+            let mut writer = crate::archive::RarArchive::create_prefixed(
                 output.path(),
                 crate::options::CreateOptions {
                     compression: target_version,
@@ -231,6 +236,7 @@ pub(crate) fn repack_solid_archive(archive: &mut RarArchive, plan: RepackPlan) -
                     encrypt_headers: hp,
                     ..Default::default()
                 },
+                prefix,
             )
             .map_err(|e| RarError::format(format!("repack: create staged archive: {e:?}")))?;
             // The comment is emitted by the writer (it must precede every

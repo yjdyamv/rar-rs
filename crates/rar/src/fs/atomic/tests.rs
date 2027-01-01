@@ -306,6 +306,26 @@ fn replace_installs_the_staged_file() {
     assert!(!src.exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn install_keeps_read_only_and_execute_access_but_not_special_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("archive.sfx");
+    let src = dir.path().join("stage.tmp");
+    for mode in [0o400, 0o600, 0o750, 0o4700] {
+        std::fs::write(&src, b"new").unwrap();
+        std::fs::File::create_new(&dest).unwrap();
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode)).unwrap();
+        install_durable(&src, &dest).unwrap();
+        assert_eq!(
+            dest.metadata().unwrap().permissions().mode() & 0o7777,
+            mode & 0o777
+        );
+        std::fs::remove_file(&dest).unwrap();
+    }
+}
+
 #[test]
 fn install_durable_replaces_the_destination_and_consumes_the_stage() {
     let dir = tempfile::tempdir().unwrap();

@@ -64,6 +64,10 @@ fn open_read_rar13_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()>
 
     let mut merge = SplitMerge::default();
     for (vol_idx, path) in cx.volume_paths().to_vec().iter().enumerate() {
+        if vol_idx > 0 && merge.pending_mut().is_none() {
+            crate::format::dispatch::read::open::keep_volume_prefix(cx, vol_idx)?;
+            break;
+        }
         // Discovery is name-based. A standalone archive does not own a
         // neighboring `.r00`, even when that file is also a RAR archive.
         if vol_idx != 0 && !cx.read_ctx().volume_set {
@@ -129,6 +133,19 @@ fn open_read_rar13_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()>
             }
             .map_err(map_rar13_split_error)?;
             if let Some(done) = merged {
+                // A lost SPLIT_AFTER flag must not make a partial STORE
+                // member look complete. Detect this on the current volume,
+                // without opening or merging a guessed next volume.
+                if !split_before
+                    && !split_after
+                    && cx.read_ctx().volume_set
+                    && done.header.comp_method == super::METHOD_STORE
+                    && done.header.packed_size < done.header.unpacked_size
+                {
+                    return Err(RarError::format(
+                        "RAR 1.3: short stored member without a continuation flag",
+                    ));
+                }
                 check_entry_cap(cx.entries().len() + 1, MAX_CATALOG_ENTRIES)?;
                 cx.push_entry(done);
             }

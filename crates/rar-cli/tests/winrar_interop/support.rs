@@ -100,11 +100,8 @@ pub(crate) fn cached_tool(version: &str, exe: &str) -> Option<PathBuf> {
     }
 }
 
-/// The WinRAR 6.23 console writer from the project's tool cache — the last
-/// release whose `Rar.exe` can both create (`-ma4`) and REPAIR RAR4
-/// archives. The default-install 7.23 reads RAR4 but neither writes it nor
-/// repairs its recovery records, so RAR4 write/repair interop must drive
-/// 6.23 explicitly. `None` skips those tests (e.g. on CI without the cache).
+/// Use 6.23 only for generating RAR4 input (`-ma4`). Read and repair
+/// with the same current tools as the RAR5 tests.
 pub(crate) fn rar4_623_bin() -> Option<PathBuf> {
     cached_tool("6-23", if cfg!(windows) { "Rar.exe" } else { "rar" })
 }

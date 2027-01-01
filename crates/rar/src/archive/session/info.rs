@@ -117,7 +117,11 @@ impl RarArchive {
         VolumeOwnershipReport {
             confirmed,
             data_len,
-            unconfirmed_data: unconfirmed_data.to_vec(),
+            unconfirmed_data: unconfirmed_data
+                .iter()
+                .chain(&self.read_ctx().ignored_volumes)
+                .cloned()
+                .collect(),
             unconfirmed_recovery: scan.candidates.into_iter().collect(),
             recovery_check_attempted,
             diagnostics: scan.diagnostics,

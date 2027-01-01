@@ -143,6 +143,18 @@ impl VerificationReport {
     }
 }
 
+// A copy or hard link has a logical length, not a second payload to decode.
+// Its header was checked during scanning. Never bypass a nonempty data area.
+fn is_payload_reference(entry: &crate::EntryMetadata) -> bool {
+    entry.packed_size() == 0
+        && entry.redirect().is_some_and(|r| {
+            matches!(
+                r.kind,
+                crate::RedirectType::Hardlink | crate::RedirectType::FileCopy
+            )
+        })
+}
+
 /// Verify `ids` on the pool.
 ///
 /// `None` means the archive is ineligible (solid chain, progress callbacks, or
@@ -160,7 +172,10 @@ fn verify_parallel(
     let Some(indices) = resolved else {
         return Ok(None);
     };
-    if indices.len() != ids.len() {
+    if indices
+        .iter()
+        .any(|&i| is_payload_reference(&reader.archive.entries[i]))
+    {
         return Ok(None);
     }
     let Some(results) = reader.archive.verify_members_parallel(&indices, spec)? else {
@@ -655,6 +670,11 @@ impl ArchiveReader {
                 }
             };
             let member_size = self.archive.entries[index].unpacked_size();
+            if is_payload_reference(&self.archive.entries[index]) {
+                self.archive.check_cancel()?;
+                crate::hooks::report_member_done(&spec.hooks.progress, member_size);
+                continue;
+            }
             let mut counted = crate::hooks::MemberByteCounter::new(
                 &mut sink,
                 bytes_sink.clone(),

@@ -321,6 +321,14 @@ pub(crate) fn is_legacy_rev_set(path: &Path) -> RarResult<bool> {
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("rev"));
+    // A staged SFX still has a .rar extension. Detect its payload, not
+    // the stub's magic or any embedded signature constants.
+    if !is_rev && let Some(offset) = crate::detect::sfx_offset_of_reader(&mut file)? {
+        use std::io::{Seek, SeekFrom};
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(&mut head[..7])?;
+        return Ok(head[..7] == *crate::detect::RAR4_SIGNATURE);
+    }
     // Let the legacy path try (and report a precise error if it is not
     // ours); REV5 files were already excluded by their signature.
     Ok(is_rev)
@@ -349,12 +357,12 @@ pub(super) fn old_legacy_name(base: &str, k: usize, data_count: usize, rec_count
 /// the names are derived from the staged files themselves rather than
 /// re-detecting the layout from the not-yet-installed final volumes.
 ///
-/// `part_width` is the zero-padding the final `.partN.rar` data volumes use
-/// (RAR5); `None` keeps the padding of the generated name.
+/// Use the installed data count to disambiguate bases ending in digits
+/// and derive the part padding, not the width of a temporary name.
 pub(crate) fn canonical_recovery_names(
     final_base: &str,
     staged_revs: &[PathBuf],
-    part_width: Option<usize>,
+    data_count: usize,
 ) -> RarResult<Vec<String>> {
     let Some(first) = staged_revs.first() else {
         return Ok(Vec::new());
@@ -370,8 +378,8 @@ pub(crate) fn canonical_recovery_names(
     // RAR5 recovery volumes (`REV5` signature) use the `.partN.rev` scheme
     // with the data set's padding; the legacy codec's `.rev` layout is only
     // chosen for a real legacy set.
+    let width = data_count.to_string().len();
     if is_rar5_recovery_volume(first) {
-        let width = part_width.unwrap_or(parsed.width).max(1);
         return Ok((1..=staged_revs.len())
             .map(|k| format!("{}.part{:0width$}.rev", final_base, k))
             .collect());
@@ -379,25 +387,31 @@ pub(crate) fn canonical_recovery_names(
     // The legacy layout is recognised from the staged file itself: trailer
     // bytes for the trailer layout, the name-encoded counts for the legacy
     // layout.
-    let trailer = trailer_style(first);
-    let legacy_name = candidates.iter().find_map(|candidate| candidate.meta);
-    if !trailer && legacy_name.is_none() {
-        return Err(RarError::format(format!(
-            "{name}: legacy recovery name without counts"
-        )));
-    }
-    Ok((0..staged_revs.len())
-        .map(|k| {
-            if trailer {
+    if trailer_style(first) {
+        return Ok((0..staged_revs.len())
+            .map(|k| {
                 if parsed.new_naming {
-                    let width = part_width.unwrap_or(parsed.width).max(1);
                     format!("{}.part{:0width$}.rev", final_base, k + 1)
                 } else {
                     old_trailer_name(final_base, k)
                 }
+            })
+            .collect());
+    }
+    let rec_count = staged_revs.len();
+    let legacy = candidates
+        .iter()
+        .find(|c| {
+            c.meta
+                .is_some_and(|m| m.data_count == data_count && m.rec_count == rec_count)
+        })
+        .ok_or_else(|| RarError::format(format!("{name}: inconsistent legacy recovery counts")))?;
+    Ok((0..rec_count)
+        .map(|k| {
+            if legacy.new_naming {
+                format!("{final_base}.part{data_count}_{rec_count}_{}.rev", k + 1)
             } else {
-                let meta = legacy_name.expect("checked above");
-                old_legacy_name(final_base, k, meta.data_count, meta.rec_count)
+                old_legacy_name(final_base, k, data_count, rec_count)
             }
         })
         .collect())

@@ -300,13 +300,15 @@ pub(crate) fn replace_file(src: &Path, dest: &Path) -> RarResult<()> {
 /// they are renamed into place: otherwise a power loss can persist the rename
 /// while the bytes it names are still only in the page cache.
 pub(crate) fn sync_file(path: &Path) -> RarResult<()> {
-    // A read-only handle is not enough on Windows (`FlushFileBuffers`
-    // requires write access), and staged files are always writable.
-    OpenOptions::new()
-        .write(true)
-        .open(path)?
-        .sync_all()
-        .map_err(RarError::Io)
+    // Windows FlushFileBuffers requires write access. On Unix the stage
+    // may already have inherited read-only permissions from the archive.
+    let handle = OpenOptions::new().write(true).open(path);
+    #[cfg(unix)]
+    let handle = match handle {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => File::open(path),
+        other => other,
+    };
+    handle?.sync_all().map_err(RarError::Io)
 }
 
 /// The directory holding `path`, with the empty parent that
@@ -347,11 +349,30 @@ pub(super) fn sync_parent_dir(_parent: &Path) -> RarResult<()> {
     Ok(())
 }
 
+/// Preserve ordinary Unix access bits, not set-id/sticky bits. A symlink
+/// replaced by the transaction does not donate its referent's permissions.
+#[cfg(unix)]
+pub(crate) fn inherit_mode(src: &Path, dest: &Path) -> RarResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+    match dest.symlink_metadata() {
+        Ok(meta) if meta.is_file() => {
+            let mode = meta.permissions().mode() & 0o777;
+            fs::set_permissions(src, fs::Permissions::from_mode(mode))?;
+        }
+        Ok(_) => (),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+        Err(err) => return Err(err.into()),
+    }
+    Ok(())
+}
+
 /// Install `src` over `dest` durably: flush the staged bytes first, replace
 /// the destination, then flush the parent directory entry (Unix), so a power
 /// loss cannot persist the rename ahead of the bytes it names or lose the new
 /// name. Used by the single-volume commit and the archive lock path.
 pub(crate) fn install_durable(src: &Path, dest: &Path) -> RarResult<()> {
+    #[cfg(unix)]
+    inherit_mode(src, dest)?;
     sync_file(src)?;
     replace_file(src, dest)?;
     sync_parent_dir(&parent_dir(dest))

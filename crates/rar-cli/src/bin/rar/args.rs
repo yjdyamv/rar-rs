@@ -609,7 +609,7 @@ pub(crate) struct CreateArgs {
         short = 'v',
         long = "volume-size",
         value_name = "SIZE",
-        value_parser = parse_size,
+        value_parser = |s: &str| parse::parse_size(s, parse::SizeSyntax::WinRarVolume),
         action = clap::ArgAction::Append
     )]
     pub(crate) volume_sizes: Vec<u64>,
@@ -885,7 +885,7 @@ pub(crate) fn solid_enabled(
 }
 
 pub(crate) fn parse_size(s: &str) -> Result<u64, String> {
-    parse::parse_size(s, parse::SizeSyntax::WinRarVolume)
+    parse::parse_size(s, parse::SizeSyntax::ByteSuffix)
 }
 
 /// Resolve a `-ma<ver>` archive-format request into the single version

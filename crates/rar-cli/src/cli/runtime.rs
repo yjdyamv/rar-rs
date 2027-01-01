@@ -111,9 +111,23 @@ impl CliContext {
         path: impl AsRef<std::path::Path>,
         options: WriterOptions,
     ) -> crate::cli::error::CliResult<ArchiveWriter> {
+        self.create_with_prefix(path, options, None)
+    }
+
+    /// Reserve any self-extractor in the writer, before the first file and parity.
+    pub fn create_with_prefix(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        options: WriterOptions,
+        prefix: Option<(std::fs::File, u64)>,
+    ) -> crate::cli::error::CliResult<ArchiveWriter> {
         let path = path.as_ref();
         let options = options.with_cancel(self.cancel.clone());
-        ArchiveWriter::create_with(path, options).map_err(|error| {
+        match prefix {
+            Some(prefix) => rar_rs::internal::staging::create_prefixed(path, options, prefix),
+            None => ArchiveWriter::create_with(path, options),
+        }
+        .map_err(|error| {
             crate::cli::error::CliError::with_fixed_code(
                 format!("Cannot create {}: {error}", path.display()),
                 crate::cli::error::EXIT_CREATE,

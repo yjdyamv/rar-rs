@@ -113,6 +113,7 @@ pub(crate) fn probe_header_encryption(cx: &dyn ReadEngine) -> bool {
 /// Discover the volume set, open the primary stream and verify the
 /// signature (setting the container family and SFX offset).
 fn open_common(cx: &mut dyn ReadEngine) -> RarResult<()> {
+    cx.read_ctx_mut().ignored_volumes.clear();
     let paths = discover_volumes(cx.path());
     cx.set_volume_paths(paths);
     let primary = cx.volume_paths()[0].clone();
@@ -174,13 +175,21 @@ fn standalone_main(cx: &mut dyn ReadEngine) -> RarResult<bool> {
 /// A standalone main header ends discovery, including when it was encrypted
 /// and only the catalog walk could read it.
 pub(crate) fn keep_standalone_path(cx: &mut dyn ReadEngine) -> RarResult<()> {
-    if cx.volume_paths().len() > 1 {
-        if requested_suffix(cx).is_some() {
+    keep_volume_prefix(cx, 1)
+}
+
+/// Stop at the format's final volume. Never redirect an explicit suffix
+/// outside that prefix to a different archive for editing or cleanup.
+pub(crate) fn keep_volume_prefix(cx: &mut dyn ReadEngine, count: usize) -> RarResult<()> {
+    if cx.volume_paths().len() > count {
+        if requested_suffix(cx).is_some_and(|p| cx.volume_paths()[count..].contains(&p)) {
             return Err(RarError::format(
                 "requested volume is not part of the archive",
             ));
         }
-        cx.set_volume_paths(vec![cx.volume_paths()[0].clone()]);
+        let mut paths = cx.volume_paths().to_vec();
+        cx.read_ctx_mut().ignored_volumes = paths.split_off(count);
+        cx.set_volume_paths(paths);
     }
     Ok(())
 }

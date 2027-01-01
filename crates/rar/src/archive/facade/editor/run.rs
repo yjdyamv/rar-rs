@@ -53,6 +53,30 @@ impl Drop for PublicationScope<'_> {
 }
 
 impl ArchiveEditor {
+    // No member moves, so IDs stay live. Publish the new source snapshot
+    // under the set's installation lock exactly as for a normal edit.
+    pub(super) fn lock_legacy_volume_set(&mut self) -> RarResult<()> {
+        use super::EditCommitState;
+        self.archive.edit_commit.verify_sources()?;
+        self.archive.edit_commit.state = EditCommitState::NotStarted;
+        self.archive.edit_commit.begin_publication();
+        let scope = PublicationScope(self);
+        let archive = &mut scope.0.archive;
+        let result = rar4::lock_volume_set(archive).and_then(|()| {
+            if archive.edit_commit.state == EditCommitState::Committed {
+                archive.stream = None;
+                archive.edit_commit.refresh(&archive.volume_paths)?;
+            }
+            Ok(())
+        });
+        if result.is_err() && archive.edit_commit.state != EditCommitState::NotStarted {
+            scope.0.requires_reopen = true;
+            archive.entries = Default::default();
+            archive.stream = None;
+        }
+        result
+    }
+
     pub(super) fn run_edit(
         &mut self,
         request: EditRequest<'_>,

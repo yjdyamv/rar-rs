@@ -200,6 +200,26 @@ pub(crate) fn cmd_sfx(args: &SfxArgs, assume_yes: bool) -> CliResult<()> {
     Ok(())
 }
 
+/// Keep a handle rather than copying an arbitrary-size stub into memory.
+/// The staged archive may be erased by replacement of its last member.
+pub(crate) fn existing_prefix(path: &Path) -> CliResult<Option<(File, u64)>> {
+    let mut input = File::open(path)?;
+    let Some(len) = rar_rs::detect::sfx_offset_of_reader(&mut input)?.filter(|&n| n > 0) else {
+        return Ok(None);
+    };
+    input.rewind()?;
+    Ok(Some((input, len)))
+}
+
+pub(crate) fn module_prefix(module: &str) -> CliResult<(File, u64)> {
+    let module = if module.is_empty() {
+        open_default_sfx_module()?
+    } else {
+        open_sfx_module(module, false)?
+    };
+    Ok((module.file, module.len))
+}
+
 /// Prepend the SFX module to an existing archive *in place* (create-time
 /// `-sfx[name]`). Idempotent for archives that already carry a module.
 pub(crate) fn prepend_module_in_place(

@@ -69,6 +69,13 @@ fn open_read_rar4_with(cx: &mut dyn ReadEngine, salvage: bool) -> RarResult<()> 
     }
     let volume_paths = cx.volume_paths().to_vec();
     for (vol_idx, vol_path) in volume_paths.iter().enumerate().skip(1) {
+        if !scan
+            .expects_next
+            .unwrap_or_else(|| scan.merge.pending_mut().is_some())
+        {
+            crate::format::dispatch::read::open::keep_volume_prefix(cx, vol_idx)?;
+            break;
+        }
         cx.check_cancel()?;
         let mut stream = File::open(vol_path)?;
         let mut sig = [0u8; 7];

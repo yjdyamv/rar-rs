@@ -329,9 +329,12 @@ fn scan_volume_parts(
     let mut recovery = BTreeMap::new();
     for item in fs::read_dir(crate::fs::atomic::parent_dir(entry))? {
         let path = item?.path();
+        let sfx = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("sfx"));
         let is_recovery = match path.extension() {
             Some(ext) if ext.eq_ignore_ascii_case("rev") => true,
-            Some(ext) if ext.eq_ignore_ascii_case("rar") => false,
+            Some(ext) if ext.eq_ignore_ascii_case("rar") || sfx => false,
             _ => continue,
         };
         let Some(suffix) = path
@@ -350,7 +353,7 @@ fn scan_volume_parts(
         let Ok(part) = digits.parse::<u16>() else {
             continue;
         };
-        if part == 0 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        if part == 0 || (sfx && part != 1) || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
             continue;
         }
         if infer_width && digits.len() <= width {
@@ -562,12 +565,11 @@ fn rebuild_missing_volumes_chunked(
     let mut survivors = Vec::with_capacity(data_count);
     let mut missing = Vec::new();
     let mut targets = Vec::new();
-    // A missing part inherits the suffix of the first data volume, even
-    // when recovery was started from a .rev file.
+    // Executable extensions belong only to an existing first volume.
     let extension = data
         .values()
-        .next()
-        .and_then(|path| path.extension())
+        .filter_map(|path| path.extension())
+        .find(|ext| ext.eq_ignore_ascii_case("rar"))
         .unwrap_or("rar".as_ref());
     for i in 0..data_count {
         check_cancel()?;

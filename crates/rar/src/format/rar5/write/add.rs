@@ -21,7 +21,9 @@ use crate::engine::MemberPlan;
 use crate::engine::WriteEngine;
 use crate::engine::{EntryMetadata, STREAM_COMPRESS_THRESHOLD};
 use crate::error::{RarError, RarResult};
-use crate::format::dispatch::entry_view::{REDIR_HARDLINK, REDIR_WINDOWS_JUNCTION};
+use crate::format::dispatch::entry_view::{
+    REDIR_FILE_COPY, REDIR_HARDLINK, REDIR_WINDOWS_JUNCTION,
+};
 use crate::format::dispatch::write::archive_name_from_path;
 use crate::format::rar5::headers::{
     file_time_extra_record, file_time_extra_record_windows, redirect_extra_bytes,
@@ -539,10 +541,8 @@ pub(crate) fn add_redirect_with_time(
     );
     let fh = FileHeader {
         name: name.replace('\\', "/"),
-        // WinRAR records a hard link's target file size as the member's
-        // unpacked size (the link shares the same data); symlinks, junctions
-        // and copies keep size 0.
-        unpacked_size: if redir_type == REDIR_HARDLINK {
+        // Both references carry the logical length but no packed payload.
+        unpacked_size: if matches!(redir_type, REDIR_HARDLINK | REDIR_FILE_COPY) {
             size
         } else {
             0

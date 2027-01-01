@@ -997,14 +997,11 @@ mod volume_ownership {
         );
         assert!(prefix.recovery_check_attempted());
         assert!(prefix.diagnostics().is_empty());
-        let reader = ArchiveReader::open(&suffix).unwrap();
-        let report = reader.volume_ownership_report();
-        assert!(report.confirmed_paths().is_empty());
-        assert!(reader.confirmed_volume_paths().is_empty());
-        assert_eq!(
-            report.unconfirmed_data_paths(),
-            [data, vec![suffix]].concat()
-        );
-        assert!(!report.recovery_check_attempted());
+        // An explicit suffix beyond the end block must never open or
+        // confer deletion rights over the completed prefix.
+        assert!(matches!(
+            ArchiveReader::open(&suffix),
+            Err(rar_rs::RarError::Format(_))
+        ));
     }
 }

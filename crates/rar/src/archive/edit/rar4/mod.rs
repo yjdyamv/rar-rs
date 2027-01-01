@@ -52,7 +52,9 @@ pub(crate) use layout::{archive_is_locked, lock_archive};
 pub(crate) use repack::{
     RepackPlan, VolumeRepackPlan, repack_multivolume_archive, repack_solid_archive,
 };
-pub(crate) use transaction::{append_prelude, apply_multivolume_edits, edit_plan};
+pub(crate) use transaction::{
+    append_prelude, apply_multivolume_edits, edit_plan, lock_volume_set, restore_order,
+};
 
 /// Member IDs have already been resolved against the current catalog.
 #[derive(Default)]

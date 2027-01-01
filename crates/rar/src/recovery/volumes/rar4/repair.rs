@@ -86,7 +86,16 @@ pub(super) fn rebuild_missing_volumes_chunked(
         rev_readers.push((source.index, fs::File::open(&source.path)?, source.len));
     }
 
-    let (data_paths, missing) = resolve_data_slots(&parent, &set_layout, meta.data_count);
+    let (data_paths, missing) = resolve_data_slots(&parent, &set_layout, meta.data_count)?;
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("rev"))
+        && !data_paths.iter().any(|p| p.file_name() == path.file_name())
+    {
+        return Err(RarError::format(
+            "requested data volume is not part of the recovery set",
+        ));
+    }
     let sizes: Vec<u64> = data_paths
         .iter()
         .map(|path| fs::metadata(path).map(|m| m.len()).unwrap_or(0))
@@ -378,12 +387,14 @@ pub(super) fn endarc_end(file: &mut fs::File) -> RarResult<Option<u64>> {
         return Ok(None);
     }
     let mut head = [0u8; 7];
-    file.seek(SeekFrom::Start(0))?;
+    let Some(offset) = crate::detect::sfx_offset_of_reader(file)? else {
+        return Ok(None);
+    };
+    file.seek(SeekFrom::Start(offset))?;
     file.read_exact(&mut head)?;
     if head != *crate::detect::RAR4_SIGNATURE {
         return Ok(None);
     }
-    file.seek(SeekFrom::Start(7))?;
     loop {
         let block = match crate::format::rar4::read_block(
             file,

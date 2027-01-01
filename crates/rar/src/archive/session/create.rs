@@ -17,9 +17,17 @@ impl RarArchive {
         path: impl AsRef<Path>,
         opts: crate::options::CreateOptions,
     ) -> RarResult<Self> {
-        let path = path.as_ref().to_path_buf();
+        Self::create_prefixed(path.as_ref(), opts, None)
+    }
+
+    pub(crate) fn create_prefixed(
+        path: &Path,
+        opts: crate::options::CreateOptions,
+        prefix: Option<(std::fs::File, u64)>,
+    ) -> RarResult<Self> {
+        let path = path.to_path_buf();
         let mut archive = Self::new_with_options(path.clone(), opts)?;
-        if let Err(error) = archive.open_write() {
+        if let Err(error) = archive.open_write(prefix) {
             archive.abort();
             return Err(with_io_path("create", &path, error));
         }
@@ -213,6 +221,7 @@ impl RarArchive {
                     bytes_written: 0,
                     rar13_header_pending: false,
                     rar13_tail_patch: None,
+                    legacy_tail_patch: None,
                 },
                 append_volume_size: None,
             }),

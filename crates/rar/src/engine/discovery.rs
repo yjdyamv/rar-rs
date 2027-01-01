@@ -344,7 +344,28 @@ pub fn discover_volumes(path: impl AsRef<Path>) -> Vec<PathBuf> {
     // the plain `.part1.rar` is absent, so any starting volume (and the base
     // name) resolves the set.
     if let Some((base, width)) = part_volume_base(file_name) {
+        let Some(requested_n) = part_volume_number(file_name).filter(|&n| n > 0) else {
+            return vec![path.to_owned()];
+        };
+        // A named data volume fixes both its spelling and its identity. Only
+        // a later part (or a REV lookup) may infer the first extension.
+        let data = !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rev"));
+        let requested = index.resolve(path);
+        if data
+            && (requested.is_none()
+                || (requested_n > 1
+                    && !path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("rar"))))
+        {
+            return vec![requested.unwrap_or_else(|| path.to_owned())];
+        }
         let first_volume = |width: usize| -> Option<PathBuf> {
+            if data && requested_n == 1 {
+                return requested.clone();
+            }
             let rar = part_volume_path(parent, &base, 1, width);
             if let Some(volume) = index.resolve(&rar) {
                 return Some(volume);
@@ -375,9 +396,6 @@ pub fn discover_volumes(path: impl AsRef<Path>) -> Vec<PathBuf> {
                 }
             }
             volumes
-        };
-        let Some(requested_n) = part_volume_number(file_name).filter(|&n| n > 0) else {
-            return vec![path.to_path_buf()];
         };
         // RAR 1.3/1.4 treats `set.part1` as a literal base if the old
         // continuation exists. Otherwise keep accepting part-numbered sets.
@@ -460,6 +478,12 @@ pub fn discover_volumes(path: impl AsRef<Path>) -> Vec<PathBuf> {
         if !volumes.is_empty() || legacy_volume_number(file_name) != Some(1) {
             return vec![path.to_path_buf()];
         }
+    }
+
+    // An existing, explicitly named standalone file (including an SFX)
+    // must never be redirected to a neighbouring .part1 archive.
+    if let Some(requested) = index.resolve(path) {
+        return vec![requested];
     }
 
     // Check if path itself names a single-volume file that has a

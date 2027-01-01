@@ -193,6 +193,10 @@ impl ArchiveEditor {
         Self::open_with(path, OpenOptions::new().password(password))
     }
 
+    pub(crate) fn restore_legacy_order(mut self, order: &[usize]) -> RarResult<()> {
+        crate::archive::edit::rar4::restore_order(&mut self.archive, order)
+    }
+
     /// Path the archive was opened from.
     pub fn path(&self) -> &Path {
         &self.archive.path
@@ -649,6 +653,9 @@ impl ArchiveEditor {
     pub fn lock(&mut self) -> RarResult<()> {
         self.ensure_usable()?;
         self.archive.family.capabilities().lock.require()?;
+        if self.archive.is_rar15_to40() && self.archive.volume_paths.len() > 1 {
+            return self.lock_legacy_volume_set();
+        }
         let parent = crate::fs::atomic::parent_dir(&self.archive.path);
         let base = crate::fs::volume::volume_base_of(&self.archive.volume_paths[0]);
         crate::fs::atomic::with_commit_lock(&parent, &base, || {

@@ -584,7 +584,9 @@ fn stdout_read_options(
 ) -> ReadOptions {
     let mut options = ReadOptions::new()
         .max_unpacked_bytes(max_unpacked_bytes)
-        .max_total_unpacked_bytes(max_total_unpacked_bytes)
+        // A zero remaining allowance still permits an empty member. The
+        // aggregate guard below checks the actual remaining allowance.
+        .max_total_unpacked_bytes(nonzero_limit(max_total_unpacked_bytes))
         .max_dict_size(max_dict_size.or(Some(ReadOptions::DEFAULT_MAX_DICT_SIZE)))
         .max_memory_bytes(nonzero_limit(memory_limit))
         .allow_truncated(true);
@@ -958,6 +960,14 @@ fn charge_stdout_disk_limit(
     written: u64,
     size: u64,
 ) -> CliResult<u64> {
+    if let Some(limit) = limits.max_total_unpacked_bytes
+        && size > limit.saturating_sub(written)
+    {
+        return Err(CliError::from(rar_rs::RarError::limit_exceeded(
+            limit,
+            format!("total unpacked size exceeds {limit} bytes"),
+        )));
+    }
     let current = written.saturating_add(size);
     if let Some(limit) = limits.disk_write_limit
         && current > limit

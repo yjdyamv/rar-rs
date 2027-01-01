@@ -297,7 +297,13 @@ opts into the CLI behavior.
   Directory records take part too, so `-n*` keeps the tree while `-n*.txt`
   stores no directory (official 6.23 behavior)
 - `-ed` / `-ed1` / `-as` — store no directory records at all / skip only empty
-  directories / sync
+  directories / sync. With `-as -o-`, names skipped because they already
+  exist remain in the archive. Their source files are not deleted by `-df`.
+- `-sl<size>` / `-sm<size>` — select files smaller / larger than the size.
+  Bare numbers are bytes, unlike the thousands of bytes used by `-v`.
+- When replacing duplicate names, each incoming file consumes at most one
+  old occurrence. A legacy solid or split archive that would need its blocks
+  reordered is left unchanged instead of silently changing extraction order.
 - `-ad` / `-ad1` / `-ad2` / `-am` — append the archive name to the destination;
   extract into each archive's own directory (with / without a per-archive
   subdirectory)
@@ -381,7 +387,14 @@ opts into the CLI behavior.
   summary and exits 0 instead of scanning its own executable image (PE, ELF, or
   Mach-O) and failing with a bogus header CRC; an appended payload with no
   readable header is still a real error (exit 3). A created SFX is marked
-  executable on Unix.
+  executable on Unix. Subsequent replacements retain ordinary Unix mode bits.
+  The module counts toward the first volume's size and is covered by `-rv`.
+  A missing first volume can be rebuilt with the complete module but a `.rar`
+  suffix: the recovery rows do not encode the original filename. Legacy split
+  SFX sets require part numbering (no `-vn`). With legacy `-rv`, use `-ma4`
+  with readable headers and enough room for the module plus 512 bytes in the
+  first volume, or choose RAR5. Appending to and updating an existing split
+  SFX set are not supported.
 - `-z<file>` / `-c-` — comment file / no comment (`-z` is accepted and ignored
   outside the create and comment commands)
 
@@ -488,7 +501,9 @@ opts into the CLI behavior.
 - `--max-unpacked <size>` / `--max-total-unpacked <size>` — optional bounds on
   how much an extraction may write or stream: the first rejects any member
   whose _declared_ uncompressed size exceeds `<size>`, the second rejects a run
-  whose total would. Sizes take an optional binary `k`/`m`/`g`/`t` suffix.
+  whose total would. Bare sizes are bytes; an optional `k`/`m`/`g`/`t` suffix
+  selects binary units. Stdout stops before the first over-budget member
+  (exit 8); data already written for earlier members stays on the stream.
   **Extraction is unlimited by default, matching WinRAR 7.30**; pass a positive
   size to opt in to a decompression-bomb guard, or `0` (or omit the switch) to
   leave it unlimited. They apply to `x`/`e` disk output, the `-so` stdout
@@ -604,7 +619,7 @@ or a locked archive instead of seeing every failure as exit 1.
 | 1    | Warning             | Non-fatal complaints: skipped members, an unsafe link target, archive members not found by a pattern that otherwise matched; also `l`/`t` on an archive that ends inside a member (`Unexpected end of archive` on stderr, matching official 6.23/7.30), and `d`/`rn` on such an archive (the rewrite produces a valid file, but the input was cut; official also exits 1). `a`/`u`/`f`/`m` refuse such an archive instead (exit 2) — official appends past the break and exits 1, leaving it truncated, which we do not copy                                    |
 | 2    | Fatal error         | Unclassified failure, including `Format`/`InvalidState`/`Unsupported`/`Security`/`Io` (a genuinely missing archive is 10, not 2)                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | 3    | CRC / hash mismatch | A member that fails CRC32 or BLAKE2sp verification, including a RAR4 stored payload its header still declares but the file no longer holds (`... - checksum error` with `Unexpected end of archive`); also `rar r` when members were dropped or nothing was produced                                                                                                                                                                                                                                                                                            |
-| 4    | Archive locked      | A write attempt on a `-k`-locked archive; also `a`/`u`/`f`/`d` on a volume set that lost a part (`ERROR: Cannot modify volume`); `ch`/`rr`/`cw` edit only the volume they are given and succeed there, like official 6.23/7.30; `k` on an already-locked archive and no-op `u`/`f`/`ch` on a locked archive also exit 4                                                                                                                                                                                                                                                                                                                                  |
+| 4    | Archive locked      | A write attempt on a `-k`-locked archive; editing an existing RAR 1.3/1.4 archive (`a`/`u`/`f`/`d`/`rn`/`k`, including the last two even though 7.30 reports success); also `a`/`u`/`f`/`d` on a volume set that lost a part (`ERROR: Cannot modify volume`); `ch`/`rr`/`cw` edit only the volume they are given and succeed there, like official 6.23/7.30; `k` on an already-locked archive and no-op `u`/`f`/`ch` on a locked archive also exit 4                                                                                                                                                                                                                                                                                                                                  |
 | 5    | Write error         | Reserved by the WinRAR table; no current path distinguishes it (see the note below)                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | 6    | Open error          | `d`/`m`/`mf`/`rn` on a read-only archive (`<name> is read-only` + `Cannot open <name>`, WinRAR Windows semantics on all hosts; Linux 7.30 allows `d` to unlink it); `d` on a missing archive (`Program aborted` in 6.23); an archive another program holds open or an ACL denies — for `t`/`l`/`x`/`p`/`d`/`ch`/`rr`/`c` (official 7.30 answers 6 there); `t`/`x`/`p` on a volume set with a missing part (`Cannot find volume <part>` + `<member> - checksum error`, official 6.23/7.30 both 6 while `l` lists what the present volumes carry — its own members when a non-first volume after a missing part is named — and exits 0; `p` streams the bytes the present volumes hold first, all formats) |
 | 7    | Bad command line    | Unknown command, unknown switch, a switch missing its value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |

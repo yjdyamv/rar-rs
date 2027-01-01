@@ -384,12 +384,13 @@ fn rar14_only_a_volume_boundary_can_join_fragments() {
     std::fs::write(&volumes[0], &first).unwrap();
     assert_invalid_split(&volumes[0], "not first");
 
-    // A continuation after a complete member is not a missing prefix.
+    // With SPLIT_AFTER lost, the current volume's STORE sizes must still
+    // catch the break, without consulting a name-matched neighbour.
     first.truncate(original_len);
     let header = first_file_header(&first);
     first[header + 17] &= !0x02;
     std::fs::write(&volumes[0], first).unwrap();
-    assert_invalid_split(&volumes[0], "without a start");
+    assert_invalid_split(&volumes[0], "short stored member");
 }
 
 #[test]

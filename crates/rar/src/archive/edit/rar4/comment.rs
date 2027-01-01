@@ -35,7 +35,7 @@ pub(crate) fn read_comment(archive: &RarArchive) -> RarResult<Option<Vec<u8>>> {
     let sfx_offset = first_volume_signature_offset(archive)?;
     let mut file = File::open(path).map_err(RarError::Io)?;
     let file_len = file.metadata().map_err(RarError::Io)?.len();
-    let mut pos = sfx_offset as u64 + 7;
+    let mut pos = file.seek(SeekFrom::Start(sfx_offset as u64 + 7))?;
     let mut saw_main = false;
     let mut hp: Option<&[u8]> = None;
     while pos < file_len {

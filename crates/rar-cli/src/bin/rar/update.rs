@@ -150,6 +150,9 @@ fn cmd_update_freshen(
         )
         .map_err(|error| error.context("open"))?;
     let mut archive = opened.reader;
+    let version = archive.container_version();
+    crate::edit::require_mutable(version)?;
+    let original_solid = archive.is_solid();
     if archive
         .is_locked()
         .map_err(|error| CliError::from(error).context("open"))?
@@ -358,7 +361,12 @@ fn cmd_update_freshen(
         // Refresh members in place when possible. A delete + append must
         // use the same slots, including gaps left by older source files.
         let mut replaced_in_place = false;
+        let mut order = crate::slots::LegacyOrder::default();
         let mut recreated = false;
+        let prefix = crate::sfx::existing_prefix(staged_path)?;
+        if prefix.is_some() && volume_set {
+            return Err("cannot update a multi-volume SFX archive".into());
+        }
         let mut current_path = staged_path.to_path_buf();
         if !replacements.is_empty() {
             let mut editor = open_editor(staged_path, password.as_deref(), ctx)
@@ -386,23 +394,7 @@ fn cmd_update_freshen(
                         usable = false;
                         break;
                     }
-                    let data = std::fs::read(&item.path).map_err(|error| {
-                        CliError::from(error)
-                            .context(format!("read source {}", item.path.display()))
-                    })?;
-                    let modified = std::fs::metadata(&item.path)
-                        .and_then(|metadata| metadata.modified())
-                        .map_err(|error| CliError::from(error).context("read source metadata"))?;
-                    let since = modified
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default();
-                    let secs = u32::try_from(since.as_secs()).unwrap_or(u32::MAX);
-                    let ns = if ts.precision_seconds {
-                        0
-                    } else {
-                        u64::from(since.subsec_nanos())
-                    };
-                    plan = plan.replace_raw(id, data, secs, ns);
+                    plan = crate::slots::replace_file(plan, id, item, ts.precision_seconds)?;
                 }
             }
             if usable && !plan.is_empty() {
@@ -430,6 +422,26 @@ fn cmd_update_freshen(
                 crate::edit::apply_version_edits(&mut editor, edits)
                     .map_err(|error| error.context("version staged members"))?;
             } else {
+                if !editor.is_rar50_plus() {
+                    let positions: std::collections::HashMap<_, _> = to_add
+                        .iter()
+                        .enumerate()
+                        .map(|(i, item)| ((&item.path, &item.name), i))
+                        .collect();
+                    let replaced = slots
+                        .iter()
+                        .filter_map(|(item, id)| {
+                            positions.get(&(&item.path, &item.name)).map(|&i| (*id, i))
+                        })
+                        .collect();
+                    let deleted = slots.iter().map(|(_, id)| *id).collect();
+                    order = crate::slots::LegacyOrder::capture(
+                        &editor,
+                        &replaced,
+                        &deleted,
+                        to_add.len() + redirects.len(),
+                    );
+                }
                 let mut plan = rar_rs::EditPlan::new();
                 for (_, id) in slots {
                     plan = plan.delete(id);
@@ -506,6 +518,9 @@ fn cmd_update_freshen(
                     } else {
                         rar_rs::TimePrecision::Nanoseconds
                     });
+                if original_solid {
+                    writer_opts = writer_opts.solid_mode(rar_rs::SolidMode::Continuous);
+                }
                 if let Some(value) = password {
                     writer_opts = writer_opts.password(value.clone());
                 }
@@ -558,7 +573,7 @@ fn cmd_update_freshen(
                     writer_opts =
                         writer_opts.with_volume_start(crate::progress::pause_before_volume);
                 }
-                ctx.create_writer(staged_path, writer_opts)?
+                ctx.create_with_prefix(staged_path, writer_opts, prefix)?
             };
             let mut write_entries: Vec<rar_rs::WriteEntry<'_>> =
                 Vec::with_capacity(write_items.len());
@@ -605,6 +620,7 @@ fn cmd_update_freshen(
                 .finish()
                 .map_err(|error| CliError::from(error).context("close staged archive"))?;
             current_path = report.primary_path().to_path_buf();
+            order.restore(&current_path, password.as_deref())?;
             if recreated && let Some(comment) = archived_comment {
                 let mut editor = open_editor(&current_path, password.as_deref(), ctx)
                     .map_err(|error| error.context("restore comment"))?;

@@ -64,7 +64,7 @@ fn we_rename_members_in_a_winrar_rar4_volume_set() {
 }
 
 /// Official 6.23 creates the volume set and its archive comment; we read it,
-/// replace it, and 6.23 reads our replacement back. UnRAR still validates.
+/// replace it, and current RAR reads our replacement back. UnRAR still validates.
 #[test]
 fn we_edit_the_comment_of_a_winrar_rar4_volume_set() {
     let Some(rar623) = rar4_623_bin() else {
@@ -116,11 +116,12 @@ fn we_edit_the_comment_of_a_winrar_rar4_volume_set() {
     let (ok, out) = run(&mut ours);
     assert!(ok, "our c failed:\n{out}");
 
-    // ...and 6.23 reads ours back.
-    let mut cw623 = Command::new(&rar623);
-    cw623.args(["cw"]).arg(&first);
-    let (ok, out) = run(&mut cw623);
-    assert!(ok && out.contains("our volume comment"), "6.23 cw:\n{out}");
+    // Only the input producer needs the old writer.
+    let Some(rar) = crate::support::rar_bin() else {
+        return;
+    };
+    let (ok, out) = run(Command::new(rar).arg("cw").arg(&first));
+    assert!(ok && out.contains("our volume comment"), "RAR cw:\n{out}");
 
     if let Some(unrar) = unrar_bin() {
         let mut test = Command::new(&unrar);

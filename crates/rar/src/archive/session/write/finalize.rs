@@ -334,7 +334,7 @@ impl RarArchive {
                         volume_path_padded(parent, final_base, n, width)
                     };
                     if rar5_demote {
-                        clear_volume_flag(&tmp)?;
+                        clear_volume_flag(&tmp, self.sfx_offset)?;
                     }
                     data_paths.push(final_path.clone());
                     install.push((tmp, final_path));
@@ -344,7 +344,7 @@ impl RarArchive {
                 // committed set always carries matching `.rev` files and a
                 // failure before the commit leaves the previous set intact.
                 *recovery = self.stage_recovery_volumes(parent, tmp_base, nd)?;
-                let rev_install = recovery_install_paths(parent, final_base, recovery, width)?;
+                let rev_install = recovery_install_paths(parent, final_base, recovery, nd)?;
                 install.extend(rev_install);
                 let inputs = self
                     .edit_commit
