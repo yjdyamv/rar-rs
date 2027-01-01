@@ -2,7 +2,6 @@
 //! Check the final catalog after metadata edits, independently of `-t`.
 use super::{Members, Policy, Selection};
 use crate::error::CliResult;
-use crate::slots::EditOutcome;
 use rar_rs::ArchiveReader;
 use std::collections::HashMap;
 
@@ -47,7 +46,7 @@ impl Protection {
         reader: &ArchiveReader,
         data_volumes: usize,
         members: &Members,
-        outcome: &EditOutcome,
+        positions: &[usize],
     ) -> CliResult<()> {
         if self.headers && rar_rs::internal::staging::protected_volumes(reader) != data_volumes {
             return Err("not all staged data volumes have encrypted headers".into());
@@ -55,26 +54,12 @@ impl Protection {
         if !self.payloads {
             return Ok(());
         }
-        // In-place replacements precede the appended tail. A legacy reorder
-        // maps the physical append order back into the final catalog order.
         let entries: Vec<_> = reader.entries().collect();
-        let appended = members.names().count() - outcome.written.len();
-        let mut next = entries
-            .len()
-            .checked_sub(appended)
-            .ok_or("missing staged members")?;
-        let positions = outcome.order.final_positions();
         for (i, name) in members.names().enumerate() {
-            let index = outcome.written.get(&i).copied().unwrap_or_else(|| {
-                let index = next;
-                next += 1;
-                index
-            });
             if !members.has_payload(i) {
                 continue;
             }
-            let index = positions.get(index).copied().unwrap_or(index);
-            let entry = entries.get(index).ok_or("missing staged payload")?;
+            let entry = entries.get(positions[i]).ok_or("missing staged payload")?;
             if entry.name() != name || !entry.is_encrypted() {
                 return Err(
                     format!("staged member is missing requested encryption: {name}").into(),

@@ -64,6 +64,7 @@ impl Target {
     pub fn publish(
         self,
         ctx: &mut CliContext,
+        track: bool,
         operation: impl FnOnce(&Path, &mut CliContext) -> CliResult<Vec<PathBuf>>,
     ) -> CliResult<Published> {
         let fresh = self.inputs().is_empty();
@@ -82,7 +83,11 @@ impl Target {
             return Err(RarError::Cancelled.into());
         }
         let data_count = data.len();
-        let mut paths = staged.commit_written(data)?;
+        let (mut paths, proofs) = if track {
+            staged.commit_tracked(data)?
+        } else {
+            (staged.commit_written(data)?, Vec::new())
+        };
         if !ctx.protected_log_paths.is_empty() {
             ctx.protected_log_paths.extend_from_slice(&paths);
         }
@@ -92,16 +97,44 @@ impl Target {
                 .path
                 .with_file_name(path.file_name().expect("installed volume"));
         }
-        Ok(Published { paths, data_count })
+        Ok(Published {
+            paths,
+            data_count,
+            proofs,
+        })
     }
 }
 
 pub(crate) struct Published {
     paths: Vec<PathBuf>,
     data_count: usize,
+    proofs: Vec<rar_rs::internal::staging::FileProof>,
 }
 
 impl Published {
+    pub fn cleanup(
+        &self,
+        verify_sources: impl FnOnce() -> CliResult<()>,
+        action: impl FnOnce() -> CliResult<()>,
+    ) -> CliResult<()> {
+        if self.proofs.is_empty() {
+            return action();
+        }
+        crate::cleanup::locked(&self.paths[0], || {
+            for (path, proof) in self.paths.iter().zip(&self.proofs) {
+                proof.verify(path).map_err(|e| {
+                    crate::cleanup::refused(format!("published volume {}: {e}", path.display()))
+                })?;
+            }
+            verify_sources()?;
+            // The source pass can be long. Recheck all installed names
+            // before permitting the first deletion.
+            for (path, proof) in self.paths.iter().zip(&self.proofs) {
+                proof.check_entry(path).map_err(crate::cleanup::refused)?;
+            }
+            action()
+        })
+    }
     pub fn data(&self) -> &[PathBuf] {
         &self.paths[..self.data_count]
     }

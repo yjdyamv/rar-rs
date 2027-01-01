@@ -99,7 +99,7 @@ impl WritePlan<'_> {
             .map_or(policy.version, ArchiveReader::container_version);
         let sources = match &inputs {
             Inputs::Stream(_) => Sources::default(),
-            Inputs::Disk(files) => Sources::capture(files, &policy)?,
+            Inputs::Disk(files) => Sources::capture(files, &policy, &selection)?,
         };
         let Some(mut members) = Members::select(inputs, &policy, version, selection.moving())?
         else {
@@ -150,6 +150,7 @@ impl WritePlan<'_> {
             protection,
             policy: &policy,
             members: &members,
+            sources: &sources,
             selection: &selection,
             original,
             comment,
@@ -164,9 +165,9 @@ impl WritePlan<'_> {
             crate::progress::begin(label, &format!("{verb} archive {}", path.display()));
             crate::progress::FinishGuard::new("Done")
         });
-        let outputs = target.publish(ctx, |staged, ctx| {
+        let outputs = target.publish(ctx, sources.tracking(), |staged, ctx| {
             let paths = batch.write(staged, ctx)?;
-            sources.verify()?;
+            sources.verify(false)?;
             Ok(paths)
         })?;
         if let Some(guard) = progress {
@@ -195,13 +196,19 @@ impl WritePlan<'_> {
             outputs.all(),
             &ctx.protected_log_paths,
         )?;
-        sources.verify()?;
-        drop(sources);
         let summary = Summary {
             volumes: outputs.data().len(),
             files: members.names().count(),
         };
-        members.cleanup(selection, &policy, &outputs)?;
+        outputs.cleanup(
+            || sources.verify(true),
+            || {
+                if ctx.cancel().is_some_and(rar_rs::CancelToken::is_cancelled) {
+                    return Err(rar_rs::RarError::Cancelled.into());
+                }
+                members.cleanup(selection, &policy, &outputs, &sources)
+            },
+        )?;
         Ok(Some(summary))
     }
 }
@@ -247,6 +254,7 @@ struct Batch<'a> {
     protection: Protection,
     policy: &'a Policy<'a>,
     members: &'a Members,
+    sources: &'a Sources,
     selection: &'a Selection,
     original: Option<Layout>,
     comment: Option<Vec<u8>>,
@@ -399,13 +407,21 @@ impl Batch<'_> {
                 .lock()
                 .map_err(|e| CliError::from(e).context("lock"))?;
         }
-        if self.policy.args.test_after || self.protection.payloads {
+        if self.policy.args.test_after || self.protection.payloads || self.sources.tracking() {
             let mut reader = ctx
                 .open(first, password, archive_ops::OpenPurpose::CreateSource)?
                 .reader;
             archive_ops::refuse_damaged(&reader)?;
-            self.protection
-                .verify(&reader, paths.len(), self.members, outcome)?;
+            if self.protection.payloads || self.sources.tracking() {
+                let positions =
+                    outcome.positions(reader.entries().len(), self.members.names().count())?;
+                self.protection
+                    .verify(&reader, paths.len(), self.members, &positions)?;
+                if self.sources.tracking() {
+                    self.members
+                        .verify_sources(&mut reader, &positions, self.sources)?;
+                }
+            }
             if self.policy.args.test_after {
                 let report = reader
                     .verify_with(archive_ops::verify_options(None, None))

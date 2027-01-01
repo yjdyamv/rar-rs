@@ -391,33 +391,14 @@ pub(crate) fn file_identity(path: &Path) -> std::io::Result<(u64, u64)> {
     std::fs::metadata(path).map(|m| (m.dev(), m.ino()))
 }
 
-#[cfg(unix)]
-pub(crate) fn handle_identity(file: &std::fs::File) -> std::io::Result<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    file.metadata().map(|m| (m.dev(), m.ino()))
-}
+#[cfg(any(unix, windows))]
+pub(crate) use rar_rs::internal::staging::handle_identity;
 
 #[cfg(windows)]
 pub(crate) fn file_identity(path: &Path) -> std::io::Result<(u64, u64)> {
     use std::os::windows::fs::OpenOptionsExt;
     let file = std::fs::File::options().access_mode(0).open(path)?;
     handle_identity(&file)
-}
-
-#[cfg(windows)]
-pub(crate) fn handle_identity(file: &std::fs::File) -> std::io::Result<(u64, u64)> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-    };
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok((
-        u64::from(info.dwVolumeSerialNumber),
-        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-    ))
 }
 
 #[cfg(not(any(unix, windows)))]

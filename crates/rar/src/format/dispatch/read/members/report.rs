@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::RarError;
+use crate::fs::evidence::{FileProof, WriteReceipt};
 
 /// What one extraction operation wrote and which members it left alone, each
 /// in archive order.
@@ -28,12 +29,20 @@ use crate::error::RarError;
 #[non_exhaustive]
 pub struct ExtractionReport {
     written: Vec<PathBuf>,
+    outputs: Vec<TrackedOutput>,
     skipped: Vec<PathBuf>,
     refused: Vec<PathBuf>,
     corrected: Vec<String>,
     create_refused: Vec<PathBuf>,
     create_corrected: Vec<String>,
     failures: Vec<ExtractionFailure>,
+}
+
+#[derive(Debug)]
+struct TrackedOutput {
+    index: usize,
+    path: PathBuf,
+    proof: std::io::Result<FileProof>,
 }
 
 /// One member an extraction could not produce, under
@@ -194,6 +203,46 @@ impl ExtractionReport {
         self.written.push(path);
     }
 
+    /// Track directories as well. An explicit selection may include all files
+    /// but omit an empty directory, which never enters the public write count.
+    pub(crate) fn track_output(
+        &mut self,
+        index: usize,
+        path: &Path,
+        receipt: Option<WriteReceipt>,
+    ) {
+        let proof = match receipt {
+            Some(file) => file.installed(path),
+            // Directories and redirections have no decoded byte stream.
+            None => FileProof::capture(path),
+        };
+        self.outputs.push(TrackedOutput {
+            index,
+            path: path.to_owned(),
+            proof,
+        });
+    }
+
+    pub(crate) fn verify_outputs(&self, entries: usize) -> std::io::Result<bool> {
+        if self.outputs.len() != entries
+            || self
+                .outputs
+                .iter()
+                .enumerate()
+                .any(|(i, out)| out.index != i)
+        {
+            return Ok(false);
+        }
+        for TrackedOutput { path, proof, .. } in &self.outputs {
+            let check = proof
+                .as_ref()
+                .map_err(|e| std::io::Error::other(e.to_string()))
+                .and_then(|p| p.verify(path));
+            check.map_err(|e| std::io::Error::other(format!("{}: {e}", path.display())))?;
+        }
+        Ok(true)
+    }
+
     pub(crate) fn record_skipped(&mut self, path: PathBuf) {
         self.skipped.push(path);
     }
@@ -227,6 +276,7 @@ pub(crate) enum MemberOutcome {
     /// A file or link was produced at `path`.
     Written {
         path: PathBuf,
+        receipt: Option<WriteReceipt>,
         corrected: Option<String>,
         create_corrected: Option<String>,
     },

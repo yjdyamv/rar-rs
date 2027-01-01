@@ -839,6 +839,7 @@ impl ExtractRequest {
 pub fn extract(
     rar: &mut ArchiveReader,
     request: &ExtractRequest,
+    track_outputs: bool,
 ) -> CliResult<Option<ExtractionReport>> {
     if request.stdout {
         extract_to_stdout(
@@ -856,6 +857,9 @@ pub fn extract(
         return Ok(None);
     }
     let mut options = request.options();
+    if track_outputs {
+        options = rar_rs::internal::staging::track_extraction(options);
+    }
     if request.wants_prompt() {
         if output::quiet() && request.quiet_answers_yes {
             // `rar -idq` answers its prompts with Yes: an existing destination

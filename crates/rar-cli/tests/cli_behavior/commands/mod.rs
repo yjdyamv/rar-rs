@@ -1,5 +1,6 @@
 //! Command-oriented CLI behavior suites.
 
+mod cleanup;
 mod create;
 mod edit;
 mod extract;

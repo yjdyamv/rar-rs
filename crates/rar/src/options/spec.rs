@@ -82,6 +82,7 @@ pub(crate) struct ExtractPlan {
     pub(crate) error_policy: ExtractErrorPolicy,
     pub(crate) ignore_attributes: bool,
     pub(crate) max_disk_write_bytes: Option<u64>,
+    pub(crate) track_outputs: bool,
 }
 
 impl ExtractPlan {
@@ -104,6 +105,7 @@ impl ExtractPlan {
             error_policy: options.error_policy,
             ignore_attributes: options.ignore_attributes,
             max_disk_write_bytes: options.max_disk_write_bytes,
+            track_outputs: options.track_outputs,
         }
     }
 

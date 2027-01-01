@@ -153,7 +153,24 @@ impl StagedVolumeSet {
 
     /// Use the writer's actual data paths, including any renamed first part.
     /// Do not infer the output set from the spelling of the original archive.
-    pub fn commit_written(self, mut staged: Vec<PathBuf>) -> RarResult<Vec<PathBuf>> {
+    pub fn commit_written(self, staged: Vec<PathBuf>) -> RarResult<Vec<PathBuf>> {
+        self.install(staged, false).map(|(paths, _)| paths)
+    }
+
+    /// Bind the staged bytes to the installed names before releasing the
+    /// publication lock. Only callers planning destructive cleanup pay for it.
+    pub fn commit_tracked(
+        self,
+        staged: Vec<PathBuf>,
+    ) -> RarResult<(Vec<PathBuf>, Vec<crate::fs::evidence::FileProof>)> {
+        self.install(staged, true)
+    }
+
+    fn install(
+        self,
+        mut staged: Vec<PathBuf>,
+        track: bool,
+    ) -> RarResult<(Vec<PathBuf>, Vec<crate::fs::evidence::FileProof>)> {
         if staged.is_empty()
             || staged.iter().any(|p| {
                 p.parent() != Some(&self.dir) || !p.symlink_metadata().is_ok_and(|m| m.is_file())
@@ -196,8 +213,20 @@ impl StagedVolumeSet {
                 (path, dest)
             })
             .collect();
-        EditCommit::default().install_set(&self.parent, &self.base, &install, &self.inputs)?;
-        Ok(install.into_iter().map(|(_, dest)| dest).collect())
+        let mut commit = EditCommit::default();
+        let mut proofs = Vec::new();
+        if track {
+            for (path, _) in &install {
+                proofs.push(crate::fs::evidence::FileProof::capture(path)?);
+            }
+            commit.begin_publication();
+        }
+        commit.install_set(&self.parent, &self.base, &install, &self.inputs)?;
+        let paths: Vec<_> = install.into_iter().map(|(_, dest)| dest).collect();
+        for (path, proof) in paths.iter().zip(&proofs) {
+            proof.check_entry(path)?;
+        }
+        Ok((paths, proofs))
     }
 }
 

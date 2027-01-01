@@ -189,11 +189,85 @@ impl Members {
             .into_volume_paths())
     }
 
-    pub fn cleanup(
+    /// Re-read the actual staged slots, not selection paths. This covers
+    /// in-place edits, deferred appends and all streaming writers equally.
+    pub(super) fn verify_sources(
+        &self,
+        reader: &mut rar_rs::ArchiveReader,
+        positions: &[usize],
+        sources: &super::Sources,
+    ) -> CliResult<()> {
+        use crate::cleanup::refused;
+        use rar_rs::RedirectType::{FileCopy, Hardlink};
+        let ids: Vec<_> = reader.entries().map(|e| e.id()).collect();
+        let mut payloads = HashMap::new();
+        for (i, (path, name)) in self.sources().enumerate() {
+            let id = *ids
+                .get(positions[i])
+                .ok_or_else(|| refused("missing staged source"))?;
+            let entry = reader.entry(id)?;
+            // RAR 1.3/1.4 encode the directory marker in the name itself.
+            let stored = if entry.is_dir() {
+                entry.name().trim_end_matches('/')
+            } else {
+                entry.name()
+            };
+            if stored != name {
+                return Err(refused(format!("wrong staged slot for {name}")));
+            }
+            let payload = if let Some(file) = self.files.get(i) {
+                if file.is_dir != entry.is_dir() || entry.redirect().is_some() {
+                    return Err(refused(format!("wrong staged type for {name}")));
+                }
+                if file.is_dir {
+                    continue;
+                }
+                id
+            } else {
+                let link = &self.redirects[i - self.files.len()];
+                let record = entry
+                    .redirect()
+                    .ok_or_else(|| refused("missing staged redirect"))?;
+                if link.kind != record.kind || link.target != record.target {
+                    return Err(refused(format!("wrong staged link for {name}")));
+                }
+                if !matches!(record.kind, FileCopy | Hardlink) {
+                    if sources.link(path).and_then(|p| p.to_str()) != Some(&record.target) {
+                        return Err(refused(format!("link changed: {name}")));
+                    }
+                    continue;
+                }
+                reader.unique_entry(&record.target).map_err(refused)?
+            };
+            let digest = sources.digest(path)?;
+            if payloads
+                .insert(payload, digest)
+                .is_some_and(|prior| prior != digest)
+            {
+                return Err(refused(format!("redirect content differs: {name}")));
+            }
+        }
+        // Decode in archive order so solid chains can reuse their state.
+        for id in ids {
+            if let Some(expected) = payloads.get(&id)
+                && rar_rs::internal::staging::payload_digest(reader, id).map_err(refused)?
+                    != *expected
+            {
+                return Err(refused(format!(
+                    "staged content differs: {}",
+                    reader.entry(id)?.name()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn cleanup(
         mut self,
         selection: Selection,
         policy: &Policy<'_>,
         outputs: &Published,
+        sources: &super::Sources,
     ) -> CliResult<()> {
         if policy.misc.clear_attr {
             for file in self.files.iter().filter(|f| !f.is_dir) {
@@ -225,6 +299,7 @@ impl Members {
             dirs,
             args.recycle_bin,
             outputs.all(),
+            |path| sources.check_entry(path),
         )
     }
 }

@@ -19,7 +19,7 @@ pub(crate) struct EditSourceSnapshot {
 
 #[derive(PartialEq)]
 struct SourceStamp {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     identity: (u64, u64),
     len: u64,
     sample: u64,
@@ -28,8 +28,6 @@ struct SourceStamp {
 
 impl SourceStamp {
     fn read(path: &Path) -> std::io::Result<Self> {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
         let mut file = File::open(path)?;
         let meta = file.metadata()?;
         // Bound the cost independently of payload size. Small archives are
@@ -53,8 +51,8 @@ impl SourceStamp {
             position = stop;
         }
         Ok(Self {
-            #[cfg(unix)]
-            identity: (meta.dev(), meta.ino()),
+            #[cfg(any(unix, windows))]
+            identity: crate::fs::evidence::handle_identity(&file)?,
             len: meta.len(),
             sample: hash.finish(),
             modified: meta.modified().ok(),

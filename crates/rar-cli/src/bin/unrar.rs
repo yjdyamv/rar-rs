@@ -576,21 +576,19 @@ fn extract_one(
     misc: &parse::MiscSwitches,
     ctx: &mut crate::runtime::CliContext,
 ) -> CliResult<()> {
-    let opened = ctx.open(
+    let (mut rar, cleanup) = cleanup::ArchiveCleanup::open(
+        ctx,
         std::path::Path::new(archive),
         password,
-        archive_ops::OpenPurpose::Read,
+        args.delete_archive && !args.stdout && args.stdin_name.is_none(),
     )?;
-    let mut rar = opened.reader;
     archive_ops::report_damage(&rar, &mut ctx.diagnostics);
     if archive_ops::report_truncated_service(&rar, true, &mut ctx.diagnostics) > 0 {
         crate::archive_ops::report_truncated_service(&rar, false, &mut ctx.diagnostics);
         rar_cli::info!("No files to extract");
         return Err(error::CliError::silent(error::EXIT_WARNING));
     }
-    let cleanup = (args.delete_archive && args.stdin_name.is_none())
-        .then(|| cleanup::ArchiveCleanup::snapshot(&rar));
-    let extracted = match archive_ops::extract(&mut rar, request) {
+    let extracted = match archive_ops::extract(&mut rar, request, cleanup.is_some()) {
         Ok(extracted) => extracted,
         Err(error) => {
             // Same mapping as the `rar` binary: a wrong password is 11 with
@@ -649,11 +647,6 @@ fn extract_one(
         if misc.ntfs_compressed {
             crate::attrs::compress_extracted(report.written());
         }
-        if report.failed_count() == 0
-            && let Some(cleanup) = cleanup
-        {
-            cleanup.delete(report.written())?;
-        }
         if report.written_count() == 0 && report.skipped_count() > 0 {
             // Every member was skipped: official `UnRAR.exe x -o-` reports
             // "No files to extract" and exits 10, whether the skip came from
@@ -670,6 +663,9 @@ fn extract_one(
         archive_ops::create_refused_exit(&report)?;
         archive_ops::create_corrected_exit(&report)?;
         ctx.finish_read()?;
+        if let Some(cleanup) = cleanup {
+            cleanup.delete(&report, ctx.cancel())?;
+        }
     }
     Ok(())
 }

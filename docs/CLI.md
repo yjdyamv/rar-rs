@@ -439,6 +439,17 @@ checks inspect the stored flags; use `-t` for a full integrity test.
   sources / keep broken / stdin member. A delete failure exits 14 (WinRAR
   7.30). Mixed RAR 1.3/1.4 numbering such as `set.part1.rar` plus
   `set.part1.r00` is readable but not eligible for `-da`.
+- Unlike official 7.30, `rar` and `unrar` keep the archive on a partial or
+  skipped extraction, including a selection that omits an empty directory.
+  `-da` requires at least one file or link written to disk. It checks the
+  actual destinations and the confirmed archive set before deleting any part.
+  A member extracted over a recovery volume is kept as an output.
+- `-df`, `-dr`, `m` and `mf` check the selected bytes against the decoded
+  staged members and recheck the published volumes and sources after logging.
+  Reading through a directory link does not grant permission to delete its
+  children. These checks cost extra I/O. A failed preflight exits 14 without
+  starting deletion; it does not roll back a published archive. Individual
+  deletions are not atomic as a group. Do not modify these paths concurrently.
 - `u` and `f` pair transformed source names with existing members in occurrence
   order, even when a timestamp or `-o-` skips a pair. `u` adds unmatched
   sources; `f` leaves them on disk. `m` and `mf` use the same transformed

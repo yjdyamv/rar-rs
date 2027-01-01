@@ -4,6 +4,7 @@
 //! defining their own.
 
 pub(crate) mod atomic;
+pub(crate) mod evidence;
 pub(crate) mod safe_path;
 #[cfg(unix)]
 pub(crate) mod unix;

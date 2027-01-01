@@ -18,7 +18,7 @@ fn failed_archive_transaction_preserves_original_bytes() {
     let before = std::fs::read(&archive).unwrap();
     let mut ctx = CliContext::new(None);
     let (target, _) = Target::inspect(&archive, None, &mut ctx).unwrap();
-    let result = target.publish(&mut ctx, |staged, _| {
+    let result = target.publish(&mut ctx, false, |staged, _| {
         std::fs::write(staged, b"damaged staged copy").unwrap();
         Err("injected append failure".into())
     });
@@ -42,7 +42,7 @@ fn successful_archive_transaction_replaces_original_bytes() {
     writer.finish().unwrap();
     let (target, _) = Target::inspect(&archive, None, &mut ctx).unwrap();
     target
-        .publish(&mut ctx, |staged, _| {
+        .publish(&mut ctx, true, |staged, _| {
             assert_eq!(staged.file_name(), archive.file_name());
             assert_eq!(std::fs::read(staged)?, std::fs::read(&archive)?);
             std::fs::write(staged, b"replacement")?;
@@ -59,7 +59,7 @@ fn publication_refuses_a_partial_output_manifest() {
     let dir = tempfile::tempdir().unwrap();
     let archive = dir.path().join("archive.rar");
     let mut ctx = CliContext::new(None);
-    let result = Target::fresh(&archive).publish(&mut ctx, |staged, _| {
+    let result = Target::fresh(&archive).publish(&mut ctx, true, |staged, _| {
         let first = staged.with_file_name("archive.part1.rar");
         std::fs::write(&first, b"first")?;
         std::fs::write(staged.with_file_name("archive.part2.rar"), b"last")?;
@@ -83,7 +83,7 @@ fn archive_transaction_never_overwrites_a_concurrent_writer() {
         } else {
             Target::fresh(&archive)
         };
-        let result = target.publish(&mut ctx, |staged, _| {
+        let result = target.publish(&mut ctx, true, |staged, _| {
             std::fs::write(staged, b"our rewrite")?;
             std::fs::write(&archive, b"other writer")?;
             Ok(vec![staged.to_owned()])

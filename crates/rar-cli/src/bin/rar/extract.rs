@@ -155,12 +155,12 @@ fn extract_archive(
         || std::path::PathBuf::from(&args.archive),
         |spool| spool.path().to_path_buf(),
     );
-    let opened = ctx.open(
+    let (mut rar, cleanup) = crate::cleanup::ArchiveCleanup::open(
+        ctx,
         &source,
         args.password.read_password(),
-        archive_ops::OpenPurpose::Read,
+        args.delete_archive && !args.stdout && stdin_archive.is_none(),
     )?;
-    let mut rar = opened.reader;
     archive_ops::report_damage(&rar, &mut ctx.diagnostics);
     archive_ops::report_truncated_catalog(&rar, &mut ctx.diagnostics);
     let service_truncated =
@@ -179,9 +179,7 @@ fn extract_archive(
         }
         return Err(error::CliError::silent(error::EXIT_WARNING));
     }
-    let cleanup = (args.delete_archive && stdin_archive.is_none())
-        .then(|| crate::cleanup::ArchiveCleanup::snapshot(&rar));
-    let extracted = match archive_ops::extract(&mut rar, &request) {
+    let extracted = match archive_ops::extract(&mut rar, &request, cleanup.is_some()) {
         Ok(extracted) => extracted,
         Err(error) => {
             if !args.stdout {
@@ -258,9 +256,6 @@ fn extract_archive(
             return Err(error::CliError::silent(code));
         }
         info!("{}", extract_summary(report.written_count(), &request.dest));
-        if let Some(cleanup) = cleanup {
-            cleanup.delete(report.written())?;
-        }
         if report.written_count() == 0 && report.skipped_count() > 0 {
             // Every selected member was left untouched: official `Rar.exe
             // 6.23/7.30 x -o-` and `UnRAR.exe x -o-` both report "No files to
@@ -274,6 +269,9 @@ fn extract_archive(
         // A damaged header still lets the members extract; the report above
         // already explained why the exit code is 3.
         ctx.finish_read()?;
+        if let Some(cleanup) = cleanup {
+            cleanup.delete(&report, ctx.cancel())?;
+        }
     }
     Ok(())
 }

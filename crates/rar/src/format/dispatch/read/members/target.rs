@@ -372,6 +372,15 @@ pub(super) fn resolve_member_target(
             Destination::Skip(path) => {
                 let outcome = if reports {
                     MemberOutcome::Skipped(path)
+                } else if plan.track_outputs
+                    && is_directory_entry(entry)
+                    && path.is_dir()
+                    && !dest::is_directory_link(&path)
+                {
+                    // A child written earlier may already have created this
+                    // directory. Preserve its identity for complete-set checks
+                    // without counting a directory as a written file.
+                    MemberOutcome::Directory(path)
                 } else {
                     MemberOutcome::Ignored(path)
                 };
@@ -413,6 +422,7 @@ pub(super) fn resolve_member_target(
         )? {
             Some(path) => Ok(MemberTarget::Done(MemberOutcome::Written {
                 path,
+                receipt: None,
                 corrected,
                 create_corrected,
             })),

@@ -15,6 +15,7 @@ use crate::engine::ReadEngine;
 use crate::engine::{EntryMetadata, MAX_DICT_SIZE_LOG};
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::{create_temp, replace_file};
+use crate::fs::evidence::WriteReceipt;
 use crate::hooks::{MemberByteCounter, ProgressHandle};
 use crate::options::{
     DecodeSpec, DiskWriteBudget, ExtractErrorPolicy, ExtractPlan, UnpackedLimitPhase,
@@ -111,10 +112,22 @@ fn install_member_file(tmp_path: &Path, dest_path: &Path) -> RarResult<()> {
 /// directly keeps the observable outcome for a fresh path — a failed member
 /// still leaves no file — and the staged sibling stays for the case that
 /// actually needs an atomic replace: a destination that already exists.
-fn materialize_member_file<F>(dest_path: &Path, keep_broken: bool, produce: F) -> RarResult<()>
-where
-    F: FnOnce(&mut File) -> RarResult<()>,
-{
+fn materialize_member_file(
+    dest_path: &Path,
+    plan: &ExtractPlan,
+    produce: impl FnOnce(&mut dyn Write) -> RarResult<()>,
+) -> RarResult<Option<WriteReceipt>> {
+    let keep_broken = plan.keep_broken();
+    let write = |file: &mut File| -> RarResult<_> {
+        let receipt = if plan.track_outputs {
+            Some(WriteReceipt::record(file, produce)?)
+        } else {
+            produce(file)?;
+            None
+        };
+        file.flush()?;
+        Ok(receipt)
+    };
     // A directory where the file belongs cannot be opened at all: Windows
     // answers `ERROR_ACCESS_DENIED` (not `ERROR_ALREADY_EXISTS`) for
     // `CREATE_NEW` on an existing directory, so probing unconditionally
@@ -128,19 +141,12 @@ where
             .open(dest_path)
         {
             Ok(mut file) => {
-                let result = (|| -> RarResult<()> {
-                    produce(&mut file)?;
-                    file.flush()?;
-                    Ok(())
-                })();
+                let result = write(&mut file);
                 drop(file);
-                if let Err(e) = result {
-                    if !keep_broken {
-                        let _ = fs::remove_file(dest_path);
-                    }
-                    return Err(e);
+                if result.is_err() && !keep_broken {
+                    let _ = fs::remove_file(dest_path);
                 }
-                return Ok(());
+                return result;
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             // The destination cannot be created (a directory that denies
@@ -155,16 +161,12 @@ where
     // I/O error (exit 6, the code for a failed open).
     let (tmp_path, mut file) =
         create_temp(dest_path).map_err(|error| RarError::create(dest_path, error.to_string()))?;
-    let result = (|| -> RarResult<()> {
-        produce(&mut file)?;
-        file.flush()?;
-        Ok(())
-    })();
+    let result = write(&mut file);
     // Release the handle before installing: on Windows the replacement fails
     // while another handle still has the staged file open.
     drop(file);
     match result {
-        Ok(()) => install_member_file(&tmp_path, dest_path),
+        Ok(receipt) => install_member_file(&tmp_path, dest_path).map(|()| receipt),
         Err(e) => {
             if keep_broken {
                 // `-kb`: keep the partially extracted file.
@@ -328,10 +330,14 @@ impl<'a> ExtractRun<'a> {
         match outcome {
             MemberOutcome::Written {
                 path,
+                receipt,
                 corrected,
                 create_corrected,
             } => {
                 self.record_corrections(corrected, create_corrected);
+                if self.plan.track_outputs {
+                    self.report.track_output(index, &path, receipt);
+                }
                 self.report.record_written(path);
                 if let Some(progress) = &self.progress {
                     let size = entry.header.unpacked_size;
@@ -349,6 +355,10 @@ impl<'a> ExtractRun<'a> {
             }
             MemberOutcome::CreateRefused(path) => {
                 self.report.record_create_refused(path);
+                Ok(())
+            }
+            MemberOutcome::Directory(path) if self.plan.track_outputs => {
+                self.report.track_output(index, &path, None);
                 Ok(())
             }
             MemberOutcome::Directory(_) | MemberOutcome::Ignored(_) => Ok(()),
@@ -564,25 +574,21 @@ fn extract_entry(
             }
         };
 
-    let keep_broken = plan.keep_broken();
     let bytes = plan.decode.hooks.member_progress.clone();
     let member_total = entry.header.unpacked_size;
-    let materialized = materialize_member_file(&dest_path, keep_broken, |file| {
+    let materialized = materialize_member_file(&dest_path, plan, |file| {
         let mut counted = MemberByteCounter::new(file, bytes, idx, member_total);
         crate::format::dispatch::read::decode_entry_to(cx, idx, &mut counted, &plan.decode)
             .map(|_| ())
     });
-    if let Err(error) = materialized {
-        return Ok(MemberOutcome::Failed {
-            error,
-            corrected,
-            create_corrected,
-        });
-    }
     Ok(
-        match post_process_member(cx, idx, entry, &dest_path, plan) {
-            Ok(()) => MemberOutcome::Written {
+        match materialized.and_then(|receipt| {
+            post_process_member(cx, idx, entry, &dest_path, plan)?;
+            Ok(receipt)
+        }) {
+            Ok(receipt) => MemberOutcome::Written {
                 path: dest_path,
+                receipt,
                 corrected,
                 create_corrected,
             },
@@ -1030,7 +1036,6 @@ pub(crate) fn extract_all_parallel(
         // of order; `pending` re-orders them and holds at most a small window
         // because the workers block on the bounded channel.
         let plan = run.plan;
-        let keep_broken = plan.keep_broken();
         let payload_count = payloads.len();
         let window = crate::parallel::pool_threads(4).max(1) * 2;
         let (tx, rx) = std::sync::mpsc::sync_channel::<DecodedMember>(window);
@@ -1064,14 +1069,14 @@ pub(crate) fn extract_all_parallel(
                 // `materialize_member_file` apply the `-kb` policy to the
                 // decoded bytes (returning `Ok` here would install them even
                 // without `-kb`). A staging I/O error would win over `err`.
-                let staged = materialize_member_file(&dest_path, keep_broken, |file| {
+                let staged = materialize_member_file(&dest_path, plan, |file| {
                     file.write_all(&member.data)?;
                     Err(err)
                 });
                 let error = match staged {
                     Err(error) => error,
                     // Unreachable: the closure above never reports success.
-                    Ok(()) => RarError::invalid_state("failed member staged as complete"),
+                    Ok(_) => RarError::invalid_state("failed member staged as complete"),
                 };
                 run.finish_member(
                     idx,
@@ -1084,25 +1089,17 @@ pub(crate) fn extract_all_parallel(
                 )?;
                 return Ok(());
             }
-            let written = materialize_member_file(&dest_path, keep_broken, |file| {
+            let written = materialize_member_file(&dest_path, plan, |file| {
                 file.write_all(&member.data)?;
                 Ok(())
             });
-            if let Err(error) = written {
-                run.finish_member(
-                    idx,
-                    &entry,
-                    MemberOutcome::Failed {
-                        error,
-                        corrected,
-                        create_corrected,
-                    },
-                )?;
-                return Ok(());
-            }
-            let outcome = match post_process_member(cx, idx, &entry, &dest_path, plan) {
-                Ok(()) => MemberOutcome::Written {
+            let outcome = match written.and_then(|receipt| {
+                post_process_member(cx, idx, &entry, &dest_path, plan)?;
+                Ok(receipt)
+            }) {
+                Ok(receipt) => MemberOutcome::Written {
                     path: dest_path,
+                    receipt,
                     corrected,
                     create_corrected,
                 },

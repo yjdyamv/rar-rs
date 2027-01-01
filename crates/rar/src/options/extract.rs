@@ -112,6 +112,7 @@ pub struct ExtractOptions {
     /// WinRAR `-limd`: cumulative bytes allowed to be written to disk.
     /// `None` means unlimited (no default cap).
     pub(crate) max_disk_write_bytes: Option<u64>,
+    pub(crate) track_outputs: bool,
 }
 
 /// Which operation is charging the total-unpacked budget, for error text.
@@ -501,6 +502,7 @@ impl PartialEq for ExtractOptions {
             error_policy,
             ignore_attributes,
             max_disk_write_bytes,
+            track_outputs,
             // Not comparable by design.
             hooks: _,
         } = self;
@@ -521,6 +523,7 @@ impl PartialEq for ExtractOptions {
             && *strip_path_prefix == other.strip_path_prefix
             && *ignore_attributes == other.ignore_attributes
             && *max_disk_write_bytes == other.max_disk_write_bytes
+            && *track_outputs == other.track_outputs
             && *error_policy == other.error_policy
     }
 }
@@ -608,6 +611,7 @@ impl Default for ExtractOptions {
             hooks: Hooks::default(),
             ignore_attributes: false,
             max_disk_write_bytes: None,
+            track_outputs: false,
         }
     }
 }

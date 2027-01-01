@@ -111,6 +111,28 @@ pub(crate) struct EditOutcome {
     pub order: LegacyOrder,
 }
 
+impl EditOutcome {
+    /// Input index -> final catalog slot, after in-place replacement,
+    /// appending the remaining members and any legacy slot restoration.
+    pub fn positions(&self, entries: usize, inputs: usize) -> CliResult<Vec<usize>> {
+        let appended = inputs - self.written.len();
+        let mut next = entries
+            .checked_sub(appended)
+            .ok_or("missing staged members")?;
+        let positions = self.order.final_positions();
+        let mut slots = Vec::with_capacity(inputs);
+        for i in 0..inputs {
+            let slot = self.written.get(&i).copied().unwrap_or_else(|| {
+                let slot = next;
+                next += 1;
+                slot
+            });
+            slots.push(positions.get(slot).copied().unwrap_or(slot));
+        }
+        Ok(slots)
+    }
+}
+
 /// Version edits already moved the current members into history. Only
 /// prune unrelated names; never match the incoming files a second time.
 fn sync_versions(
