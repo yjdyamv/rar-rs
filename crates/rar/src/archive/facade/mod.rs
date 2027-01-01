@@ -6,6 +6,7 @@ pub(crate) mod editor;
 pub(crate) mod entries;
 pub(crate) mod info;
 pub(crate) mod open_options;
+mod operation;
 pub(crate) mod reader;
 pub(crate) mod writer;
 

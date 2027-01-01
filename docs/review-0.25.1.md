@@ -109,6 +109,13 @@
 - 49：`VolumeOwnershipReport` 区分已确认数据卷、恢复卷、未确认候选和扫描诊断。只处理实际发现的路径，不能从结果推断缺失卷总数。
 - 51：Node `verifyArchive` 返回通过和失败计数及按目录顺序排列的 `{ index, name, code }`。索引从零开始、包含目录，不能用名称代替；旧 `testArchive` 保留计数元组。
 
+## 6ef998d4 会话与事务设计跟进
+
+- [x] 61 P1：`Session` 按角色拥有装箱的读写上下文，移除 `RarArchive` 上独立的 `read`、`write` 字段。读取会话只在 RAR5 编辑期间临时持有写上下文；`Parts` 不再暴露读状态的所有权槽。
+- [x] 62 P1：`commit_pending` 统一处理安装失败，`abort` 和 `Drop` 共用 `discard_pending`。修复 RAR5 分卷降为单卷时改头失败遗留临时卷，以及 RAR4 `-vn` 中止按错误卷名清理的问题。回归：`failed_demotion_keeps_the_staged_volume_owned_until_drop`、`abort_removes_old_numbered_rar4_volumes`。
+- [x] 63 P1：RAR4 显式扇区数或百分比优先于继承，修复 Solid 重压忽略指定扇区数。百分比为零时移除记录并清除 `MHD_RECOVERY`，零扇区仍为 `InvalidOption`。未指定时结构编辑沿用扇区数，Solid 重压按比例继承，分卷重排沿用首卷扇区数。
+- [ ] 64 P2：已用 `OperationScope` 隔离单次读取、校验和编辑的取消令牌及编辑进度，覆盖错误返回与 panic 展开。后续按实际共享范围迁移资源限制与诊断，保留写入器会话级回调。
+
 ## 定向验证入口
 
 - `crates/rar-cli/tests/cli_behavior/commands/update.rs`：归档路径、筛选、源文件删除。

@@ -889,6 +889,35 @@ fn preflight_restores_open_time_cancel_after_resolution_error() {
 }
 
 #[test]
+fn apply_restores_open_time_cancel_and_releases_progress_after_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("apply-scope.rar");
+    build_fixture(&path, dir.path());
+    let token = CancelToken::new();
+    let mut editor =
+        ArchiveEditor::open_with(&path, rar_rs::OpenOptions::new().with_cancel(&token)).unwrap();
+    let id = editor.unique_entry("other.txt").unwrap();
+    let progress = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorder = progress.clone();
+    let options = EditOptions::new()
+        .with_cancel(CancelToken::new())
+        .with_progress(move |done, total| {
+            recorder.lock().unwrap().push((done, total));
+        });
+    token.cancel();
+    editor
+        .apply_with(EditPlan::new().rename(id, "renamed.txt"), options)
+        .unwrap();
+    assert!(!progress.lock().unwrap().is_empty());
+    assert_eq!(std::sync::Arc::strong_count(&progress), 1);
+    let id = editor.unique_entry("renamed.txt").unwrap();
+    assert!(matches!(
+        editor.apply(EditPlan::new().delete(id)),
+        Err(RarError::Cancelled)
+    ));
+}
+
+#[test]
 fn cancelled_replacement_keeps_the_original_catalog_for_retry() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cancelled.rar");

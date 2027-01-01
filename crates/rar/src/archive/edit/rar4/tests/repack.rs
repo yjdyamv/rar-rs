@@ -387,6 +387,45 @@ fn solid_repack_validates_then_applies_staged_recovery_sectors() {
 }
 
 #[test]
+fn solid_repack_recovery_overrides_or_inherits_an_existing_record() {
+    use crate::archive::facade::editor::{ArchiveEditor, EditPlan};
+    use crate::format::rar4::MHD_RECOVERY;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("solid-recovery.rar");
+    // Six sectors over ~32 KiB imply 9% inherited strength. After deleting
+    // half the stored data this gives four sectors, distinct from either override.
+    for (plan, expected) in [
+        (EditPlan::new(), Some(4)),
+        (EditPlan::new().set_recovery_sectors(3), Some(3)),
+        (EditPlan::new().set_recovery(25), Some(9)),
+        (EditPlan::new().set_recovery(0), None),
+    ] {
+        let mut writer = RarArchive::create_with_options(
+            &path,
+            crate::options::CreateOptions {
+                compression: crate::version::ArchiveVersion::V29,
+                solid: crate::options::compression::SolidMode::Continuous,
+                recovery: crate::options::RecoveryRecordChoice::Sectors(6),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        writer.add_bytes("drop", &[1; 16_384], 0).unwrap();
+        writer.add_bytes("keep", &[2; 16_384], 0).unwrap();
+        writer.close().unwrap();
+        let mut editor = ArchiveEditor::open(&path).unwrap();
+        let deleted = editor.unique_entry("drop").unwrap();
+        editor.apply(plan.delete(deleted)).unwrap();
+
+        let layout = scan_layout(&fs::read(&path).unwrap(), 0, None).unwrap();
+        assert_ne!(layout.main_flags & MHD_SOLID, 0);
+        assert_eq!(layout.main_flags & MHD_RECOVERY != 0, expected.is_some());
+        assert_eq!(layout.protect.map(|record| record.rec_sectors), expected);
+    }
+}
+
+#[test]
 fn solid_delete_all_erases_the_archive() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("solid4.rar");

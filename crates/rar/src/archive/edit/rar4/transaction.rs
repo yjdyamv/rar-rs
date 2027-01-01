@@ -606,7 +606,9 @@ pub(crate) fn edit_plan(
         None => keep_sectors.map(RecoveryChange::Sectors),
     };
     let patched_main = if record.is_some() {
-        patch_main_header(&layout.main_header, MHD_RECOVERY)?
+        patch_main_header(&layout.main_header, MHD_RECOVERY, 0)?
+    } else if matches!(recovery, Some(RecoveryChange::Percent(0))) {
+        patch_main_header(&layout.main_header, 0, MHD_RECOVERY)?
     } else {
         layout.main_header.clone()
     };

@@ -624,6 +624,29 @@ fn multivolume_rr_strength_change_rebuilds_records() {
     );
 }
 
+#[test]
+fn multivolume_recovery_sectors_then_disable_override_existing_records() {
+    use crate::archive::edit::rar4::layout::scan_layout;
+    use crate::format::rar4::MHD_RECOVERY;
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = build_set(dir.path())[0].clone();
+    for (plan, expected) in [
+        (EditPlan::new().set_recovery_sectors(6), Some(6)),
+        (EditPlan::new().set_recovery_sectors(3), Some(3)),
+        (EditPlan::new().set_recovery(0), None),
+    ] {
+        ArchiveEditor::open(&base).unwrap().apply(plan).unwrap();
+        let volumes = discover_volumes(&base);
+        assert!(volumes.len() > 1);
+        for volume in &volumes {
+            let layout = scan_layout(&std::fs::read(volume).unwrap(), 0, None).unwrap();
+            assert_eq!(layout.main_flags & MHD_RECOVERY != 0, expected.is_some());
+            assert_eq!(layout.protect.map(|record| record.rec_sectors), expected);
+        }
+    }
+}
+
 /// A bare volume set gains per-volume records when a strength is requested.
 #[test]
 fn multivolume_rr_added_to_bare_set() {

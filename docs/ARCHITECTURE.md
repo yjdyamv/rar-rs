@@ -98,6 +98,9 @@ Rust 基础依赖（CRC / AES / HMAC / SHA / rand / zeroize，`parallel` 可选�
 - `archive/session/services.rs` — 供 `WriteEngine` trait
   实现转发的**固有行为**方法（`write_block_header`、`on_disk_header_len`、`handle_archive_encrypt_header`、`start_next_volume[_rar13]`、`reset_catalog_token`、`check_cancel`、`report_rewrite_progress`、`effective_threads`、`is_rar15_to40`/`is_rar13`/`is_rar13_to40`/`is_rar50_plus`
   等）；`archive/session/engine_impl.rs` 是它的 trait 侧接口，两者都只是接缝。
+- `archive/session/lifecycle.rs` — 会话角色直接持有上下文：读取器持有读状态和编辑专用的临时写槽，创建器只持有写状态，追加器同时持有读写状态。读状态必须装箱以限制 Windows 栈占用。格式层的 `Parts` 只能借用读状态，不能替换其所有者。编辑时不授予新增成员或自动收尾权限。
+- 暂存安装按借用执行：单文件替换和分卷日志提交共用一个结果边界，任何准备或安装错误都须保留清理责任。中止和析构先关闭流，再消费尚未安装的输出；提交成功后不能再清理已安装的文件。
+- `archive/facade/operation.rs` — 读取和编辑门面通过 `OperationScope` 临时覆盖会话取消令牌，退出时恢复原值。编辑进度按次隔离，读取进度随解码选项传递，写入器回调覆盖整个写入会话。
 - `archive/session/lifecycle.rs` — `Session` 区分读取、创建和追加。只有创建和追加持有 `WritePhase`；只有 `Active` 允许新增成员和在 `Drop` 时自动收尾。首次写尾部记录前进入 `Attempted`，失败后也不能重试；`Aborted` 禁止提交。结束写入不会把会话变成读取器。编辑器借用暂存写上下文时仍是读取会话。
 - `archive/session/write.rs` — 执行各格式收尾，关闭流后提交暂存输出。
 - `archive/session/format_ops.rs` — **方法形接缝**：角色门面与 crate

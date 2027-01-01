@@ -113,7 +113,6 @@ impl RarArchive {
 
         let archive = RarArchive {
             path,
-            session: Session::Create(WritePhase::Active(Self::close)),
             edit_commit: Default::default(),
             entries: crate::engine::Catalog::new(),
             sfx_offset: 0,
@@ -140,8 +139,7 @@ impl RarArchive {
             progress: None,
             progress_member: 0,
             volume_start: None,
-            read: None,
-            write: Some(WriteState {
+            session: Session::create(WriteState {
                 solid: SolidChain {
                     mode: opts.solid.is_solid(),
                     reset: match opts.solid {

@@ -191,27 +191,25 @@ pub(crate) fn repack_solid_archive(archive: &mut RarArchive, plan: RepackPlan) -
     } else {
         None
     };
-    // A percent overrides (zero removes). Otherwise solid repacks preserve
-    // an existing record's approximate strength, falling back to a requested
-    // sector count only when the source has no record.
+    // Only inherited strength scales with the repacked prefix. An explicit
+    // sector count must reach the staged structural edit unchanged.
     let recovery = match plan.recovery {
         Some(RecoveryChange::Percent(0)) => None,
-        Some(RecoveryChange::Percent(_)) => plan.recovery,
-        sectors => {
+        Some(change) => Some(change),
+        None => {
             let hp_bytes = if hp {
                 header_password(archive).map(str::as_bytes)
             } else {
                 None
             };
-            match scan_protect_file(&archive.path, hp_bytes)?.protect {
-                Some(protect) => {
+            scan_protect_file(&archive.path, hp_bytes)?
+                .protect
+                .map(|protect| {
                     let prefix_len = protect.block_offset.max(1) as u64;
                     let percent =
                         ((u64::from(protect.rec_sectors) * 51_200) / prefix_len).clamp(1, 100);
-                    Some(RecoveryChange::Percent(percent as u8))
-                }
-                None => sectors,
-            }
+                    RecoveryChange::Percent(percent as u8)
+                })
         }
     };
 

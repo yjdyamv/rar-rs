@@ -1532,6 +1532,52 @@ fn dropped_write_is_finalized_and_committed() {
 }
 
 #[test]
+fn failed_demotion_keeps_the_staged_volume_owned_until_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.rar");
+    std::fs::write(&path, b"original").unwrap();
+    let mut ar = RarArchive::create_with_options(
+        &path,
+        crate::options::CreateOptions {
+            volume_size: Some(64 * 1024),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    ar.add_bytes("one", b"data", 0).unwrap();
+    ar.finish_writing().unwrap();
+    ar.stream = None;
+    let staged = temp_leftovers(dir.path());
+    assert_eq!(staged.len(), 1);
+    // Fail the header patch before the journaled installation starts.
+    std::fs::write(dir.path().join(&staged[0]), b"").unwrap();
+    assert!(ar.commit_pending().is_err());
+    drop(ar);
+    assert!(temp_leftovers(dir.path()).is_empty());
+    assert_eq!(std::fs::read(path).unwrap(), b"original");
+}
+
+#[test]
+fn abort_removes_old_numbered_rar4_volumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ar = RarArchive::create_with_options(
+        dir.path().join("old.rar"),
+        crate::options::CreateOptions {
+            compression: crate::version::ArchiveVersion::V29,
+            volume_size: Some(64 * 1024),
+            old_numbering: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    ar.add_bytes("data", &vec![1; 160 * 1024], 0).unwrap();
+    assert!(ar.volume_paths.len() > 1);
+    ar.abort();
+    ar.abort();
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn failed_commit_leaves_no_archive_or_temp() {
     let dir = tempfile::tempdir().unwrap();
     // A directory at the target path: the final rename must fail.

@@ -1,11 +1,21 @@
 //! Session role is fixed at open time. Only a writer has a finalization lifecycle.
 
-use super::{RarArchive, RarError, RarResult};
+use super::{RarArchive, RarError, RarResult, ReadState, WriteState};
 
+// Keep the decoder's ~19 KiB of inline Huffman tables off the stack: passing
+// RarArchive by value during append otherwise overflows Windows debug builds.
 pub(super) enum Session {
-    Read,
-    Create(WritePhase),
-    Append(WritePhase),
+    Read {
+        read: Box<ReadState>,
+        staged: Option<Box<WriteState>>,
+    },
+    Create(Writer),
+    Append(Box<ReadState>, Writer),
+}
+
+pub(super) struct Writer {
+    state: Box<WriteState>,
+    phase: WritePhase,
 }
 
 #[derive(Clone, Copy)]
@@ -19,27 +29,78 @@ pub(super) enum WritePhase {
 }
 
 impl Session {
+    pub(super) fn reader() -> Self {
+        Self::Read {
+            read: Box::default(),
+            staged: None,
+        }
+    }
+
+    pub(super) fn create(state: WriteState) -> Self {
+        Self::Create(Writer {
+            state: Box::new(state),
+            phase: WritePhase::Active(RarArchive::close),
+        })
+    }
+
+    pub(super) fn append() -> Self {
+        Self::Append(
+            Box::default(),
+            Writer {
+                state: Box::default(),
+                phase: WritePhase::Active(RarArchive::close),
+            },
+        )
+    }
+
+    pub(super) fn read(&self) -> Option<&ReadState> {
+        match self {
+            Self::Read { read, .. } | Self::Append(read, _) => Some(read),
+            Self::Create(_) => None,
+        }
+    }
+
+    pub(super) fn read_mut(&mut self) -> &mut ReadState {
+        match self {
+            Self::Read { read, .. } | Self::Append(read, _) => read,
+            Self::Create(_) => panic!("read context not available"),
+        }
+    }
+
+    pub(super) fn write(&self) -> Option<&WriteState> {
+        match self {
+            Self::Read { staged, .. } => staged.as_deref(),
+            Self::Create(w) | Self::Append(_, w) => Some(&w.state),
+        }
+    }
+
+    pub(super) fn write_mut(&mut self) -> Option<&mut WriteState> {
+        match self {
+            Self::Read { staged, .. } => staged.as_deref_mut(),
+            Self::Create(w) | Self::Append(_, w) => Some(&mut w.state),
+        }
+    }
+
     pub(super) fn phase(&self) -> Option<WritePhase> {
         match self {
-            Self::Read => None,
-            Self::Create(phase) | Self::Append(phase) => Some(*phase),
+            Self::Read { .. } => None,
+            Self::Create(w) | Self::Append(_, w) => Some(w.phase),
         }
     }
 
     pub(super) fn abort(&mut self) {
-        if let Self::Create(phase) | Self::Append(phase) = self {
-            *phase = WritePhase::Aborted;
+        if let Self::Create(w) | Self::Append(_, w) = self {
+            w.phase = WritePhase::Aborted;
         }
     }
 
-    /// A reader or explicitly aborted writer has nothing to finalize.
     pub(super) fn begin_finalize(&mut self) -> RarResult<bool> {
-        let (Self::Create(phase) | Self::Append(phase)) = self else {
+        let (Self::Create(w) | Self::Append(_, w)) = self else {
             return Ok(false);
         };
-        match phase {
+        match w.phase {
             WritePhase::Active(_) => {
-                *phase = WritePhase::Attempted;
+                w.phase = WritePhase::Attempted;
                 Ok(true)
             }
             WritePhase::Attempted => Err(RarError::invalid_state(
@@ -52,7 +113,26 @@ impl Session {
 
 impl RarArchive {
     pub(crate) fn is_reader(&self) -> bool {
-        matches!(self.session, Session::Read)
+        matches!(self.session, Session::Read { .. })
+    }
+
+    pub(in crate::archive) fn with_edit_context<T>(
+        &mut self,
+        writer: WriteState,
+        run: impl FnOnce(&mut Self) -> RarResult<T>,
+    ) -> RarResult<T> {
+        let Session::Read { staged, .. } = &mut self.session else {
+            return Err(RarError::invalid_state("editing requires a reader"));
+        };
+        if staged.is_some() {
+            return Err(RarError::invalid_state("edit already in progress"));
+        }
+        *staged = Some(Box::new(writer));
+        let result = run(self);
+        if let Session::Read { staged, .. } = &mut self.session {
+            *staged = None;
+        }
+        result
     }
 
     pub(super) fn require_active_writer(&self) -> RarResult<()> {

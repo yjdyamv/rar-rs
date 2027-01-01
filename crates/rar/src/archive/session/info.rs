@@ -28,8 +28,8 @@ impl RarArchive {
             };
         }
         let endarc = self
-            .read
-            .as_ref()
+            .session
+            .read()
             .is_some_and(|read| read.legacy.saw_endarc);
         let newest = self
             .entries

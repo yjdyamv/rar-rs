@@ -27,20 +27,20 @@ use crate::fs::atomic::copy_prefix;
 /// coverage stops at 13 bytes when it is set.
 pub(crate) use crate::format::rar4::MHD_COMMENT;
 
-/// Patch the main-header flags: OR `set_bits` into the flags word at
-/// bytes 3..5 and recompute the CRC16 over the reader's coverage. The
-/// fixed main header is 13 bytes, but RAR 1.5–2.9 embeds an archive
-/// comment (`MHD_COMMENT`) right after it: the full header bytes are kept
+/// Patch the main-header flags at bytes 3..5 and recompute the CRC16
+/// over the reader's coverage. The fixed main header is 13 bytes,
+/// but RAR 1.5–2.9 embeds an archive comment (`MHD_COMMENT`) right
+/// after it: the full header bytes are kept
 /// (the following blocks must stay aligned), while the CRC still covers
 /// only `[2..13]` — the reader stops there when the comment flag is set
 /// (see `format::rar4::header_crc_end`).
-pub(crate) fn patch_main_header(main: &[u8], set_bits: u16) -> RarResult<Vec<u8>> {
+pub(crate) fn patch_main_header(main: &[u8], set_bits: u16, clear_bits: u16) -> RarResult<Vec<u8>> {
     if main.len() < 13 || main[2] != MAIN_HEAD {
         return Err(RarError::format("RAR4: main header block is malformed"));
     }
     let flags = u16::from_le_bytes([main[3], main[4]]);
     let mut patched = main.to_vec();
-    let new_flags = flags | set_bits;
+    let new_flags = (flags & !clear_bits) | set_bits;
     patched[3..5].copy_from_slice(&new_flags.to_le_bytes());
     let crc_end = if new_flags & MHD_COMMENT != 0 {
         13
@@ -160,7 +160,7 @@ pub(crate) fn lock_archive(archive: &RarArchive) -> RarResult<()> {
     if flags & MHD_LOCK != 0 {
         return Ok(()); // already locked; nothing to do
     }
-    let patched = patch_main_header(&main_header, MHD_LOCK)?;
+    let patched = patch_main_header(&main_header, MHD_LOCK, 0)?;
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)

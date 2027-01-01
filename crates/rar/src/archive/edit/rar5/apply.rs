@@ -87,9 +87,7 @@ impl RarArchive {
     ) -> RarResult<()> {
         let original_len = self.entries.len();
         let recovery = self.recovery_percent;
-        let previous = self.write.replace(writer);
-        let result = rewrite(self);
-        self.write = previous;
+        let result = self.with_edit_context(writer, rewrite);
         self.entries.discard_emitted_since(original_len);
         if result.is_err() {
             self.recovery_percent = recovery;

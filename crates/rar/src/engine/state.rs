@@ -6,13 +6,10 @@
 //! and the staged-commit target. The `RarArchive` engine facade and its
 //! constructors live in `super`.
 
-use std::fs;
 use std::path::PathBuf;
 
 use crate::codec::lzss_huff::DecoderState;
 use crate::crypto;
-
-use crate::fs::volume::volume_path;
 
 /// Decrypted member payload plus the key material needed for integrity
 /// verification.
@@ -544,31 +541,4 @@ pub(crate) enum PendingCommit {
         tmp_base: String,
         final_base: String,
     },
-}
-
-impl PendingCommit {
-    /// Remove staged files that were never committed.
-    pub(crate) fn cleanup(&self, volume_count: usize) {
-        match self {
-            PendingCommit::Single(tmp) => {
-                let _ = fs::remove_file(tmp);
-            }
-            PendingCommit::Volumes {
-                parent, tmp_base, ..
-            } => {
-                for n in 1..=volume_count {
-                    let _ = fs::remove_file(volume_path(parent, tmp_base, n));
-                }
-                if let Ok(entries) = fs::read_dir(parent) {
-                    for entry in entries.flatten() {
-                        let name = entry.file_name();
-                        let name = name.to_string_lossy();
-                        if name.starts_with(tmp_base.as_str()) && name.ends_with(".rev") {
-                            let _ = fs::remove_file(entry.path());
-                        }
-                    }
-                }
-            }
-        }
-    }
 }

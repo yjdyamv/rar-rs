@@ -111,16 +111,6 @@ pub struct RarArchive {
     /// create/extract/repair operations abort at their next check point
     /// with [`crate::RarError::Cancelled`]. `None` = never cancelled.
     pub(crate) cancel: Option<crate::hooks::CancelToken>,
-    /// Read-side state (solid decode, extract options, NTFS streams).
-    /// Present when the archive is opened for reading or appending.
-    /// Boxed: it inlines the decoder's Huffman tables (~19 KiB), and a
-    /// `RarArchive` is passed by value throughout the open/write paths — left
-    /// unboxed, an unoptimized build's many by-value copies overflow the
-    /// ~1 MiB main-thread stack (STATUS_STACK_OVERFLOW) on `rar a`'s append.
-    pub(crate) read: Option<Box<ReadState>>,
-    /// Write-side state (solid mode, compression, quick-open, recovery).
-    /// Present when the archive is opened for writing or appending.
-    pub(crate) write: Option<WriteState>,
 }
 
 use lifecycle::{Session, WritePhase};
@@ -173,8 +163,6 @@ impl Drop for RarArchive {
         // staged files that were not committed so a failed or interrupted
         // write leaves no garbage behind and never a partial archive at
         // the final path. A read-only archive has no write context.
-        if let Some(pending) = self.write.as_mut().and_then(|w| w.output.pending.take()) {
-            pending.cleanup(self.volume_paths.len());
-        }
+        self.discard_pending();
     }
 }

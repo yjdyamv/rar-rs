@@ -63,10 +63,14 @@ pub(crate) struct ResolvedEdit {
     pub(crate) recovery: Option<RecoveryChange>,
 }
 
+/// An explicit change always overrides any existing record. Only an absent
+/// change inherits: structural edits keep the sector count, single-volume solid
+/// repacks approximate the old percentage, and set repacks use the first part's count.
 #[derive(Clone, Copy)]
 pub(crate) enum RecoveryChange {
     /// Zero removes the record.
     Percent(u8),
+    /// Exact count; zero sectors are invalid even though zero percent removes the record.
     Sectors(u32),
 }
 

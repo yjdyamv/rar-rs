@@ -35,16 +35,16 @@ impl EngineCore for RarArchive {
 
 impl ReadStateOps for RarArchive {
     fn read_ctx(&self) -> &ReadState {
-        self.read.as_ref().expect("read context not available")
+        RarArchive::read_ctx(self)
     }
 
     fn read_ctx_mut(&mut self) -> &mut ReadState {
-        self.read.as_mut().expect("read context not available")
+        RarArchive::read_ctx_mut(self)
     }
 
     fn parts(&mut self) -> Parts<'_> {
         Parts {
-            read: &mut self.read,
+            read: self.session.read_mut(),
             entries: self.entries.as_slice(),
             stream: &mut self.stream,
             volume_paths: &self.volume_paths,
@@ -56,11 +56,11 @@ impl ReadStateOps for RarArchive {
 
 impl WriteStateOps for RarArchive {
     fn write_ctx(&self) -> &WriteState {
-        self.write.as_ref().expect("write context not available")
+        RarArchive::write_ctx(self)
     }
 
     fn write_ctx_mut(&mut self) -> &mut WriteState {
-        self.write.as_mut().expect("write context not available")
+        RarArchive::write_ctx_mut(self)
     }
 }
 

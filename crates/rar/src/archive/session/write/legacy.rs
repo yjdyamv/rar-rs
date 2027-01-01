@@ -154,11 +154,7 @@ impl RarArchive {
     pub(crate) fn finish_writing_rar4(&mut self) -> RarResult<()> {
         use crate::archive::edit::rar4::{self, RepackPlan, VolumeRepackPlan};
 
-        if self
-            .write
-            .as_ref()
-            .is_some_and(|w| w.rar4.multivolume_append)
-        {
+        if self.write_ctx().rar4.multivolume_append {
             // Deferred multi-volume append: close repacks the whole set
             // (surviving members + buffered additions) at the set's original
             // volume size — or a requested one (`-v` on an existing archive) —
@@ -190,7 +186,7 @@ impl RarArchive {
             };
             return rar4::repack_multivolume_archive(self, plan);
         }
-        if self.write.as_ref().is_some_and(|w| w.rar4.solid_append) {
+        if self.write_ctx().rar4.solid_append {
             // Deferred solid append: close repacks the whole archive
             // (surviving members re-encoded in chain order + the buffered
             // additions), preserving the original comment and rebuilding

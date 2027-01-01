@@ -56,8 +56,8 @@ use super::{ArchiveStream, EntryMetadata, ReadState, WriteState};
 /// whole `&mut dyn WriteEngine`, so a `Parts` borrow must end before one is
 /// called.
 pub(crate) struct Parts<'a> {
-    /// Read-side state; `None` when the archive is not open for reading.
-    pub read: &'a mut Option<Box<ReadState>>,
+    /// Borrow the decoder, not the session's owning slot.
+    pub read: &'a mut ReadState,
     /// The member catalog, in archive order (read-only through `Parts`; all
     /// mutations go through `CatalogOps`).
     pub entries: &'a [EntryMetadata],
@@ -72,9 +72,8 @@ pub(crate) struct Parts<'a> {
 }
 
 impl Parts<'_> {
-    /// Read-side state. Panics if the archive was not opened for reading.
     pub(crate) fn read_ctx(&self) -> &ReadState {
-        self.read.as_ref().expect("read context not available")
+        self.read
     }
 }
 

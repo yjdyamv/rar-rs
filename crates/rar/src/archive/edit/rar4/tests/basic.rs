@@ -49,13 +49,35 @@ fn archive_bytes(member_blocks: &[Vec<u8>]) -> Vec<u8> {
 fn patch_main_header_sets_bits_and_keeps_crc_valid() {
     let main = crate::format::rar4::write::build_main_header(0);
     assert_eq!(main.len(), 13);
-    let patched = patch_main_header(&main, MHD_LOCK | MHD_RECOVERY).unwrap();
+    let patched = patch_main_header(&main, MHD_LOCK | MHD_RECOVERY, 0).unwrap();
     let flags = u16::from_le_bytes([patched[3], patched[4]]);
     assert_ne!(flags & MHD_LOCK, 0);
     assert_ne!(flags & MHD_RECOVERY, 0);
     let crc = header_crc16(&patched[2..]);
     assert_eq!(u16::from_le_bytes([patched[0], patched[1]]), crc);
     assert_eq!(&patched[5..], &main[5..]);
+}
+
+#[test]
+fn recovery_override_then_disable_restores_the_original_header() {
+    use crate::archive::facade::editor::{ArchiveEditor, EditPlan};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("recovery.rar");
+    let original = archive_bytes(&[file_block("a.bin", &[7; 16_384])]);
+    std::fs::write(&path, &original).unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    editor.apply(EditPlan::new().set_recovery(10)).unwrap();
+    editor
+        .apply(EditPlan::new().set_recovery_sectors(3))
+        .unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let layout = scan_layout(&bytes, 0, None).unwrap();
+    assert_eq!(layout.protect.unwrap().rec_sectors, 3);
+    assert_ne!(layout.main_flags & MHD_RECOVERY, 0);
+
+    editor.apply(EditPlan::new().set_recovery(0)).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
 }
 
 /// A RAR 2.9-era archive carries no ENDARC block; the layout scan must still
@@ -99,7 +121,7 @@ fn patch_main_header_preserves_an_embedded_comment() {
     assert_ne!(u16::from_le_bytes([main[3], main[4]]) & MHD_COMMENT, 0);
     assert!(size > 13, "the writer embedded the comment: {size} bytes");
 
-    let patched = patch_main_header(main, MHD_RECOVERY).unwrap();
+    let patched = patch_main_header(main, MHD_RECOVERY, 0).unwrap();
     assert_eq!(patched.len(), main.len(), "the embedded comment must stay");
     assert_eq!(&patched[13..], &main[13..], "comment bytes byte-identical");
     let flags = u16::from_le_bytes([patched[3], patched[4]]);

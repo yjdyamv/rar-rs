@@ -212,13 +212,24 @@ impl RarArchive {
     /// successful close only; on failure the staged files are left in
     /// place for [`Drop`] to clean up.
     pub(crate) fn commit_pending(&mut self) -> RarResult<()> {
-        // An archive opened purely for reading has no write context (and no
-        // staged pending commit); `close` runs on every `Drop`, so this
-        // must be a no-op there rather than panic in `write_ctx_mut`.
-        let Some(pending) = self.write.as_mut().and_then(|w| w.output.pending.take()) else {
+        let Some(pending) = self
+            .session
+            .write_mut()
+            .and_then(|w| w.output.pending.take())
+        else {
             return Ok(());
         };
-        let result = match &pending {
+        // Every fallible preparation step, including single-volume demotion,
+        // must return through this boundary so abort/Drop can reclaim the set.
+        let result = self.install_pending(&pending);
+        if result.is_err() {
+            self.write_ctx_mut().output.pending = Some(pending);
+        }
+        result
+    }
+
+    fn install_pending(&mut self, pending: &PendingCommit) -> RarResult<()> {
+        match pending {
             PendingCommit::Single(tmp) => install_durable(tmp, &self.path),
             PendingCommit::Volumes {
                 parent,
@@ -266,26 +277,8 @@ impl RarArchive {
                 // volumes and installed by the same journaled commit, so a
                 // committed set always carries matching `.rev` files and a
                 // failure before the commit leaves the previous set intact.
-                let revs = match self.stage_recovery_volumes(parent, tmp_base, nd) {
-                    Ok(revs) => revs,
-                    Err(error) => {
-                        // The builder writes the `.rev` files one by one;
-                        // drop the ones it managed to write before failing
-                        // so no partial parity set is left next to the
-                        // staged volumes.
-                        Self::remove_staged_recovery_files(parent, tmp_base);
-                        self.write_ctx_mut().output.pending = Some(pending);
-                        return Err(error);
-                    }
-                };
-                let rev_install = match recovery_install_paths(parent, final_base, &revs, width) {
-                    Ok(install) => install,
-                    Err(error) => {
-                        Self::remove_staged_recovery_files(parent, tmp_base);
-                        self.write_ctx_mut().output.pending = Some(pending);
-                        return Err(error);
-                    }
-                };
+                let revs = self.stage_recovery_volumes(parent, tmp_base, nd)?;
+                let rev_install = recovery_install_paths(parent, final_base, &revs, width)?;
                 install.extend(rev_install);
                 // A shorter overwrite must not leave parts of the previous,
                 // longer set behind: retire every existing volume the new
@@ -315,15 +308,6 @@ impl RarArchive {
                 }
                 result
             }
-        };
-        match result {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                // Keep the pending state so the drop guard removes any
-                // staged files that were not committed.
-                self.write_ctx_mut().output.pending = Some(pending);
-                Err(e)
-            }
         }
     }
 
@@ -349,23 +333,6 @@ impl RarArchive {
             return true;
         }
         !self.header_encryption
-    }
-
-    /// Remove the staged `.rev` files the recovery-volume builder may have
-    /// written before failing. Called with the staged volume base; the
-    /// builder names every file after it, so the sweep cannot match
-    /// anything else.
-    pub(crate) fn remove_staged_recovery_files(parent: &Path, tmp_base: &str) {
-        let Ok(entries) = std::fs::read_dir(parent) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with(tmp_base) && name.ends_with(".rev") {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
     }
 
     /// Append the `"RR"` service header with parity over the archive

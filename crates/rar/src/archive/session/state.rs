@@ -7,14 +7,6 @@ impl RarArchive {
     /// Every field is at its zero/default; the caller must call the
     /// appropriate open/prepare method afterward.
     pub(super) fn new_session(path: PathBuf, session: Session, password: Option<Password>) -> Self {
-        let (read, write) = match session {
-            Session::Read => (Some(Box::default()), None),
-            Session::Create(_) => (None, Some(WriteState::default())),
-            Session::Append(_) => (
-                Some(Box::new(ReadState::default())),
-                Some(WriteState::default()),
-            ),
-        };
         RarArchive {
             path,
             session,
@@ -40,8 +32,6 @@ impl RarArchive {
             progress_member: 0,
             volume_start: None,
             cancel: None,
-            read,
-            write,
         }
     }
 
@@ -65,11 +55,7 @@ impl RarArchive {
                 "compression threads can only be set while writing or appending",
             ));
         }
-        let write = self
-            .write
-            .as_mut()
-            .ok_or_else(|| RarError::invalid_state("write context is not available"))?;
-        write.compression.threads = threads;
+        self.write_ctx_mut().compression.threads = threads;
         Ok(())
     }
 
@@ -129,12 +115,12 @@ impl RarArchive {
 
     /// Immutable access to the read-side state. Panics if not opened for reading.
     pub(crate) fn read_ctx(&self) -> &ReadState {
-        self.read.as_ref().expect("read context not available")
+        self.session.read().expect("read context not available")
     }
 
     /// Mutable access to the read-side state. Panics if not opened for reading.
     pub(crate) fn read_ctx_mut(&mut self) -> &mut ReadState {
-        self.read.as_mut().expect("read context not available")
+        self.session.read_mut()
     }
 
     /// Identity token of the current entry catalog (`0` until a catalog has
@@ -145,12 +131,14 @@ impl RarArchive {
 
     /// Immutable access to the write-side state. Panics if not opened for writing.
     pub(crate) fn write_ctx(&self) -> &WriteState {
-        self.write.as_ref().expect("write context not available")
+        self.session.write().expect("write context not available")
     }
 
     /// Mutable access to the write-side state. Panics if not opened for writing.
     pub(crate) fn write_ctx_mut(&mut self) -> &mut WriteState {
-        self.write.as_mut().expect("write context not available")
+        self.session
+            .write_mut()
+            .expect("write context not available")
     }
 
     /// Abort an in-progress staged write and disarm the legacy auto-commit
@@ -158,23 +146,51 @@ impl RarArchive {
     /// explicit abort-on-drop and poison-on-error semantics.
     pub(crate) fn abort(&mut self) {
         self.session.abort();
-        self.stream = None;
+        self.discard_pending();
         self.recovery_volumes_percent = None;
         self.recovery_volumes_count = None;
         self.recovery_percent = None;
-        if let Some(write) = self.write.as_mut() {
+        if let Some(write) = self.session.write_mut() {
             write.output.recovery_ratio = None;
             // A deferred solid append must not repack on the abort path.
             write.rar4.solid_append = false;
             write.rar4.multivolume_append = false;
             write.rar4.solid_append_entries.clear();
         }
-        if let Some(pending) = self
-            .write
-            .as_mut()
-            .and_then(|write| write.output.pending.take())
-        {
-            pending.cleanup(self.volume_paths.len());
+    }
+
+    pub(super) fn discard_pending(&mut self) {
+        // Release open handles before unlinking staged output on Windows.
+        self.stream = None;
+        let Some(pending) = self
+            .session
+            .write_mut()
+            .and_then(|w| w.output.pending.take())
+        else {
+            return;
+        };
+        match pending {
+            PendingCommit::Single(tmp) => {
+                let _ = std::fs::remove_file(tmp);
+            }
+            PendingCommit::Volumes {
+                parent, tmp_base, ..
+            } => {
+                // Match the install path, including RAR4 -vn (.rar/.rNN).
+                for n in 1..=self.volume_paths.len() {
+                    let path = self.rar4_staged_volume_path(&parent, &tmp_base, n);
+                    let _ = std::fs::remove_file(path);
+                }
+                if let Ok(entries) = std::fs::read_dir(parent) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        let name = name.to_string_lossy();
+                        if name.starts_with(&tmp_base) && name.ends_with(".rev") {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }
+            }
         }
     }
 

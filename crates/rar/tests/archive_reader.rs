@@ -2,9 +2,9 @@ use std::fs::OpenOptions as FsOpenOptions;
 use std::io::{Seek, SeekFrom, Write};
 
 use rar_rs::{
-    ArchiveReader, ArchiveVersion, ArchiveWriter, CompressionLevel, EntryWriteOptions, ErrorCode,
-    ExtractErrorPolicy, ExtractOptions, OpenOptions, RarError, SalvageOptions, ScanStrategy,
-    SolidMode, WriterOptions,
+    ArchiveReader, ArchiveVersion, ArchiveWriter, CancelToken, CompressionLevel, EntryWriteOptions,
+    ErrorCode, ExtractErrorPolicy, ExtractOptions, OpenOptions, RarError, ReadOptions,
+    SalvageOptions, ScanStrategy, SolidMode, WriterOptions,
 };
 
 struct FailAfter {
@@ -419,6 +419,88 @@ fn create_numbered_archive(path: &std::path::Path) {
             .expect("add member");
     }
     archive.finish().expect("close archive");
+}
+
+#[test]
+fn copy_restores_open_time_cancel_when_the_writer_panics() {
+    struct PanickingWriter;
+    impl Write for PanickingWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            panic!("injected writer panic");
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("copy-scope.rar");
+    create_numbered_archive(&path);
+    let token = CancelToken::new();
+    let mut reader =
+        ArchiveReader::open_with(&path, OpenOptions::new().with_cancel(&token)).unwrap();
+    let id = reader.unique_entry("f0.bin").unwrap();
+    token.cancel();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        reader.copy_entry_to_with(
+            id,
+            &mut PanickingWriter,
+            ReadOptions::new().with_cancel(CancelToken::new()),
+        )
+    }));
+    let panic = result.unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"injected writer panic"));
+    assert!(matches!(
+        reader.extract_all(dir.path().join("out")),
+        Err(RarError::Cancelled)
+    ));
+}
+
+#[test]
+fn verify_scopes_cancel_and_progress_to_one_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("verify-scope.rar");
+    create_numbered_archive(&path);
+    let token = CancelToken::new();
+    let mut reader =
+        ArchiveReader::open_with(&path, OpenOptions::new().with_cancel(&token)).unwrap();
+    let seen = ProgressLog::default();
+    let recorder = seen.clone();
+    let options = ReadOptions::new()
+        .with_cancel(CancelToken::new())
+        .with_progress(move |done, total| {
+            recorder.lock().unwrap().push((done, total));
+        });
+    token.cancel();
+    let report = reader.verify_with(options).unwrap();
+    assert_eq!(report.passed(), 3);
+    assert!(matches!(
+        reader.extract_all(dir.path().join("out")),
+        Err(RarError::Cancelled)
+    ));
+    token.reset();
+    assert_eq!(reader.verify().unwrap().passed(), 3);
+    assert_eq!(*seen.lock().unwrap(), [(400, 400), (700, 700), (900, 900)]);
+}
+
+#[test]
+fn cancelled_extraction_does_not_arm_the_next_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("extract-scope.rar");
+    create_numbered_archive(&path);
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    let ids = [reader.unique_entry("f1.bin").unwrap()];
+    let out = dir.path().join("out");
+    let token = CancelToken::new();
+    token.cancel();
+    let options = ExtractOptions::new().with_cancel(token);
+    assert!(matches!(
+        reader.extract_ids_with(&ids, &out, options),
+        Err(RarError::Cancelled)
+    ));
+    reader.extract_ids(&ids, &out).unwrap();
+    assert_eq!(std::fs::read(out.join("f1.bin")).unwrap(), vec![b'x'; 700]);
 }
 
 /// Every `(committed, total)` a counting sink was handed.

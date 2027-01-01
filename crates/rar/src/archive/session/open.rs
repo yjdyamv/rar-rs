@@ -6,7 +6,7 @@ impl RarArchive {
     /// Open an existing RAR archive for reading.
     pub fn open(path: impl AsRef<Path>) -> RarResult<Self> {
         let path = path.as_ref();
-        let mut archive = Self::new_session(path.to_path_buf(), Session::Read, None);
+        let mut archive = Self::new_session(path.to_path_buf(), Session::reader(), None);
         crate::format::dispatch::read::open::open_read(&mut archive)
             .map_err(|error| with_io_path("open", path, error))?;
         Ok(archive)
@@ -17,7 +17,7 @@ impl RarArchive {
         let path = path.as_ref();
         let mut archive = Self::new_session(
             path.to_path_buf(),
-            Session::Read,
+            Session::reader(),
             Some(Password::from(password)),
         );
         crate::format::dispatch::read::open::open_read(&mut archive)
@@ -44,7 +44,7 @@ impl RarArchive {
         let path = path.as_ref();
         let mut archive = Self::new_session(
             path.to_path_buf(),
-            Session::Read,
+            Session::reader(),
             password.map(Password::from),
         );
         archive.cancel = cancel;
@@ -84,7 +84,7 @@ impl RarArchive {
         let path = path.as_ref();
         let mut archive = Self::new_session(
             path.to_path_buf(),
-            Session::Read,
+            Session::reader(),
             password.map(Password::from),
         );
         archive.cancel = cancel;
@@ -146,10 +146,7 @@ impl RarArchive {
                 "RAR4 does not support byte-sized RAR7 dictionaries",
             ));
         }
-        let write = self
-            .write
-            .as_mut()
-            .ok_or_else(|| RarError::invalid_state("write context is not available"))?;
+        let write = self.write_ctx_mut();
         write.compression.dict_size_log = dict_size_log;
         write.compression.dict_size_bytes = dict_size_bytes;
         Ok(())
@@ -196,14 +193,11 @@ impl RarArchive {
         }
         let mut archive = Self::new_session(
             path.as_ref().to_path_buf(),
-            Session::Append(WritePhase::Active(Self::close)),
+            Session::append(),
             settings.password.clone(),
         );
         {
-            let write = archive
-                .write
-                .as_mut()
-                .ok_or_else(|| RarError::invalid_state("write context is not available"))?;
+            let write = archive.write_ctx_mut();
             write.meta.save_archive_metadata = settings.save_archive_metadata;
             write.meta.archive_metadata_time = settings.archive_metadata_time;
             write.meta.archive_metadata_base = settings.archive_metadata_base.clone();
