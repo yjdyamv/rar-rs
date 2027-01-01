@@ -1,12 +1,11 @@
 //! Journal data and recovery volumes together for both RAR4 edit paths.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::archive::RarArchive;
 use crate::archive::edit::volumes::VolumeInputs;
 use crate::error::{RarError, RarResult};
-use crate::fs::atomic::{create_dir_temp, parent_dir, recover_interrupted_commit};
+use crate::fs::atomic::{PrivateDirectory, parent_dir, recover_interrupted_commit};
 use crate::fs::volume::volume_base_of;
 use crate::recovery::volumes::rar4::stage_recovery_volumes_for_set;
 
@@ -21,13 +20,7 @@ pub(super) enum VolumeEdit {
 pub(super) struct VolumeStage {
     parent: PathBuf,
     base: String,
-    dir: PathBuf,
-}
-
-impl Drop for VolumeStage {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
+    dir: PrivateDirectory,
 }
 
 impl VolumeStage {
@@ -35,19 +28,19 @@ impl VolumeStage {
         let parent = parent_dir(first);
         let base = volume_base_of(first);
         recover_interrupted_commit(&parent, &base)?;
-        let dir = create_dir_temp(&parent, &base)?;
+        let dir = PrivateDirectory::create(&parent, &base)?;
         Ok(Self { parent, base, dir })
     }
 
     pub(super) fn writer_path(&self) -> PathBuf {
-        self.dir.join(format!("{}.rar", self.base))
+        self.dir.path().join(format!("{}.rar", self.base))
     }
 
     pub(super) fn volume_path(&self, volume: &Path) -> RarResult<PathBuf> {
         let name = volume
             .file_name()
             .ok_or_else(|| RarError::format("missing volume name"))?;
-        Ok(self.dir.join(name))
+        Ok(self.dir.path().join(name))
     }
 
     pub(super) fn commit(

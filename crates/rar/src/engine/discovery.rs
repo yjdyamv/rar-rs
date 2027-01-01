@@ -505,16 +505,13 @@ pub fn discover_volumes(path: impl AsRef<Path>) -> Vec<PathBuf> {
                 return discover_volumes(&first);
             }
         }
-        // Padded first volumes ({stem}.part01.rar … part0001.rar) exist too:
-        // sets written with 10+ volumes carry the padding themselves.
-        for width in 2..=4 {
-            let rar = format!(".part{:0width$}.rar", 1, width = width);
-            if let Some(first) = first_volume(&rar) {
-                return discover_volumes(&first);
-            }
-            let exe = format!(".part{:0width$}.exe", 1, width = width);
-            if let Some(first) = first_volume(&exe) {
-                return discover_volumes(&first);
+        // The maximum 16384-part set needs five digits.
+        for width in 2..=5 {
+            for extension in ["rar", "exe", "sfx"] {
+                let suffix = format!(".part{:0width$}.{extension}", 1, width = width);
+                if let Some(first) = first_volume(&suffix) {
+                    return discover_volumes(&first);
+                }
             }
         }
     }
@@ -558,14 +555,23 @@ mod tests {
     }
 
     #[test]
-    fn padded_sfx_first_volume_exe_is_discovered() {
-        let dir = tempfile::tempdir().unwrap();
-        for name in ["set.part01.exe", "set.part02.rar", "set.part03.rar"] {
-            std::fs::write(dir.path().join(name), b"x").unwrap();
-        }
-        let expected = ["set.part01.exe", "set.part02.rar", "set.part03.rar"];
-        for start in ["set.part01.exe", "set.part02.rar", "set.rar"] {
-            assert_eq!(names(&dir.path().join(start)), expected, "{start}");
+    fn padded_sfx_first_volume_is_discovered() {
+        for expected in [
+            ["set.part01.exe", "set.part02.rar", "set.part03.rar"],
+            ["set.part01.sfx", "set.part02.rar", "set.part03.rar"],
+            [
+                "set.part00001.sfx",
+                "set.part00002.rar",
+                "set.part00003.rar",
+            ],
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            for name in expected {
+                std::fs::write(dir.path().join(name), b"x").unwrap();
+            }
+            for start in [expected[0], expected[1], "set.rar"] {
+                assert_eq!(names(&dir.path().join(start)), expected, "{start}");
+            }
         }
     }
 

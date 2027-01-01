@@ -96,9 +96,23 @@ mod rar5_erase_volume_errors {
         assert!(staging_leftovers(dir.path()).is_empty());
     }
 
-    /// A recovery file that cannot be removed (here: a directory occupying a
-    /// `.rev` name, which `remove_file` refuses on every platform) must surface
-    /// as an error and must not be silently skipped while reporting success.
+    /// A directory matching another padding width is not a recovery volume.
+    #[test]
+    fn erase_preserves_an_unrelated_directory_named_like_a_rev() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stuck.rar");
+        create_set(&path);
+        let unrelated = dir.path().join("stuck.part01.rev");
+        std::fs::create_dir(&unrelated).unwrap();
+        std::fs::write(unrelated.join("keep"), b"user data").unwrap();
+        let mut editor = ArchiveEditor::open(&path).unwrap();
+        assert_eq!(editor.delete_entries(&entry_ids(&editor)).unwrap(), 3);
+        assert_eq!(set_files(dir.path()), ["stuck.part01.rev"]);
+        assert_eq!(std::fs::read(unrelated.join("keep")).unwrap(), b"user data");
+    }
+
+    /// Block the parking slot of an actual recovery row. No part of the
+    /// original set may disappear when the erase cannot complete.
     #[test]
     fn erase_surfaces_a_recovery_file_that_cannot_be_removed() {
         let dir = tempfile::tempdir().unwrap();
@@ -107,7 +121,9 @@ mod rar5_erase_volume_errors {
 
         let volumes = rar_rs::discover_volumes(&path);
         assert!(volumes.len() > 1, "precondition: multi-volume set");
-        let stuck = dir.path().join("stuck.part01.rev");
+        let before = set_files(dir.path());
+        let row = before.iter().find(|name| name.ends_with(".rev")).unwrap();
+        let stuck = dir.path().join(format!(".{row}.bak"));
         std::fs::create_dir(&stuck).unwrap();
 
         let mut editor = ArchiveEditor::open(&volumes[0]).unwrap();
@@ -118,7 +134,8 @@ mod rar5_erase_volume_errors {
                 panic!("an unremovable recovery file must surface an I/O error, got {other:?}")
             }
         }
-        assert!(stuck.is_dir(), "the unremovable path must remain");
+        assert_eq!(set_files(dir.path()), before);
+        assert!(stuck.is_dir(), "the occupied parking slot must remain");
     }
 
     /// Windows lock regression: a volume held open without sharing must surface

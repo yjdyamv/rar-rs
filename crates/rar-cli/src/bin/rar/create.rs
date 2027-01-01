@@ -60,7 +60,10 @@ pub(crate) fn add_members(
     let policy = Policy::parse(args, misc)?;
     let archive = archive_name(args, mode);
     let path = Path::new(&archive);
-    let existing = path.exists() || rar_rs::discover_volumes(path).len() > 1;
+    // Recover before even expanding a wildcard: parked originals, half a
+    // set and the transaction directory must not become input members.
+    let (target, reader) = Target::inspect(path, policy.password.as_deref(), ctx)?;
+    let existing = reader.is_some();
     if mode == AddMode::Freshen && !existing {
         return Err(crate::update::missing_archive(path));
     }
@@ -96,18 +99,17 @@ pub(crate) fn add_members(
     filter_members(args, &mut collected)?;
     let mut skipped = HashSet::new();
     let mut refresh = None;
-    let (target, reader) = if existing {
-        let (target, reader) = Target::inspect(path, policy.password.as_deref(), ctx)?;
+    if let Some(reader) = reader.as_ref() {
         crate::args::exclude_volume_sources(&mut collected, target.inputs())?;
         let never = args.overwrite.as_deref() == Some("never");
         if let Some(name) = stream.as_deref() {
-            if !crate::update::select_stream(&reader, name, mode, never) {
+            if !crate::update::select_stream(reader, name, mode, never) {
                 info!("WARNING: No files");
                 return Err(CliError::silent(EXIT_NO_FILES));
             }
         } else if mode.refresh() {
             let (selected, replacements) = crate::update::select(
-                &reader,
+                reader,
                 collected,
                 args,
                 mode == AddMode::Freshen,
@@ -129,10 +131,7 @@ pub(crate) fn add_members(
                 }
             });
         }
-        (target, Some(reader))
-    } else {
-        (Target::fresh(path), None)
-    };
+    }
     let sync_only = args.sync_archive
         && !skipped.is_empty()
         && reader

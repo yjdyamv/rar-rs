@@ -7,9 +7,7 @@ use super::edit::outcome::EditCommit;
 use super::edit::volumes::VolumeInputs;
 use super::{ArchiveReader, OpenOptions};
 use crate::error::{RarError, RarResult};
-use crate::fs::atomic::{
-    acquire_archive_lock, create_dir_temp, parent_dir, recover_interrupted_commit,
-};
+use crate::fs::atomic::{PrivateDirectory, parent_dir, recover_and_lock};
 use crate::fs::volume::volume_base_of;
 
 /// Bind the catalog used for selection to the inputs verified at publication.
@@ -21,31 +19,40 @@ pub struct PreparedVolumeSet {
 }
 
 impl PreparedVolumeSet {
-    /// A fresh create has no authority to replace any existing output.
-    pub fn fresh(dest: &Path) -> Self {
-        Self {
-            first: dest.to_owned(),
-            base: volume_base_of(dest),
-            inputs: VolumeInputs::default(),
-        }
-    }
-
-    /// Scan and snapshot under the same publication lock. The opener supplies
-    /// the caller's password, cancellation and diagnostic policy.
+    /// Require an existing set (used by operations that cannot create).
     pub fn inspect<E: From<RarError>>(
         dest: &Path,
         open: impl FnOnce(&Path) -> Result<ArchiveReader, E>,
     ) -> Result<(Self, ArchiveReader), E> {
+        let (source, reader) = Self::prepare(dest, open)?;
+        let reader = reader
+            .ok_or_else(|| RarError::from(std::io::Error::from(std::io::ErrorKind::NotFound)))?;
+        Ok((source, reader))
+    }
+
+    /// Decide create vs update only after recovery. The catalog (or absence
+    /// of a target) and the set of competing names share one lock interval.
+    pub fn prepare<E: From<RarError>>(
+        dest: &Path,
+        open: impl FnOnce(&Path) -> Result<ArchiveReader, E>,
+    ) -> Result<(Self, Option<ArchiveReader>), E> {
         let parent = parent_dir(dest);
-        let base = volume_base_of(&crate::discover_volumes(dest)[0]);
-        recover_interrupted_commit(&parent, &base)?;
-        let _guard = acquire_archive_lock(&parent, &base)?;
-        // Metadata queries reopen the supplied path, not just the first
-        // data stream. Resolve an absent set base, never an explicit file.
+        let base = volume_base_of(dest);
+        let _guard = recover_and_lock(&parent, &base)?;
+        let paths = crate::discover_volumes(dest);
         let candidate = if dest.try_exists().map_err(RarError::from)? {
             dest.to_owned()
+        } else if paths.len() > 1 {
+            paths[0].clone()
         } else {
-            crate::discover_volumes(dest)[0].clone()
+            return Ok((
+                Self {
+                    first: dest.to_owned(),
+                    base,
+                    inputs: VolumeInputs::vacant(dest)?,
+                },
+                None,
+            ));
         };
         let reader = open(&candidate)?;
         let inputs = VolumeInputs::capture(&reader.archive)?;
@@ -59,7 +66,7 @@ impl PreparedVolumeSet {
                 base,
                 inputs,
             },
-            reader,
+            Some(reader),
         ))
     }
 
@@ -77,16 +84,13 @@ impl PreparedVolumeSet {
     /// never see a temporary filename, even for a single-file archive.
     pub fn stage(self) -> RarResult<StagedVolumeSet> {
         let parent = parent_dir(&self.first);
-        if self.inputs.paths().is_empty() {
-            recover_interrupted_commit(&parent, &self.base)?;
-        }
         let leaf = self
             .first
             .file_name()
             .ok_or_else(|| RarError::format("missing volume name"))?;
-        let dir = create_dir_temp(&parent, &self.base)?;
+        let dir = PrivateDirectory::create(&parent, &self.base)?;
         let staged = StagedVolumeSet {
-            first: dir.join(leaf),
+            first: dir.path().join(leaf),
             dir,
             parent,
             base: self.base,
@@ -96,7 +100,7 @@ impl PreparedVolumeSet {
             let name = path
                 .file_name()
                 .ok_or_else(|| RarError::format("missing volume name"))?;
-            fs::copy(path, staged.dir.join(name))?;
+            fs::copy(path, staged.dir.path().join(name))?;
         }
         Ok(staged)
     }
@@ -106,7 +110,7 @@ impl PreparedVolumeSet {
 /// change numbering, shrink the set or expand a single file into a set.
 /// Publication must still compare against the original, not the staged set.
 pub struct StagedVolumeSet {
-    dir: PathBuf,
+    dir: PrivateDirectory,
     first: PathBuf,
     parent: PathBuf,
     base: String,
@@ -146,7 +150,7 @@ impl StagedVolumeSet {
         let path = if self.first.is_file() {
             self.first.clone()
         } else {
-            self.dir.join(format!("{}.rar", self.base))
+            self.dir.path().join(format!("{}.rar", self.base))
         };
         self.commit_written(crate::discover_volumes(path))
     }
@@ -173,7 +177,8 @@ impl StagedVolumeSet {
     ) -> RarResult<(Vec<PathBuf>, Vec<crate::fs::evidence::FileProof>)> {
         if staged.is_empty()
             || staged.iter().any(|p| {
-                p.parent() != Some(&self.dir) || !p.symlink_metadata().is_ok_and(|m| m.is_file())
+                p.parent() != Some(self.dir.path())
+                    || !p.symlink_metadata().is_ok_and(|m| m.is_file())
             })
         {
             return Err(RarError::format("invalid staged data paths"));
@@ -186,8 +191,11 @@ impl StagedVolumeSet {
         }
         // A later edit can resplit a set. Never publish a prefix even if
         // verification could read all of the parts in the private directory.
-        for entry in fs::read_dir(&self.dir)? {
+        for entry in fs::read_dir(self.dir.path())? {
             let entry = entry?;
+            if self.dir.owns_marker(&entry) {
+                continue;
+            }
             let path = entry.path();
             if data.remove(&path) {
                 continue;
@@ -230,8 +238,78 @@ impl StagedVolumeSet {
     }
 }
 
-impl Drop for StagedVolumeSet {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::atomic::write_commit_journal;
+    use crate::{
+        ArchiveVersion, ArchiveWriter, CompressionLevel, EntryWriteOptions, WriterOptions,
+    };
+
+    #[test]
+    fn first_retry_rediscovers_the_target_after_rollback() {
+        for version in [
+            ArchiveVersion::V14,
+            ArchiveVersion::V29,
+            ArchiveVersion::V50,
+        ] {
+            for existing in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let parent = dir.path();
+                let dest = parent.join("set.rar");
+                let mut writer = ArchiveWriter::create_with(
+                    &dest,
+                    WriterOptions::new().compression(version).volume_size(4096),
+                )
+                .unwrap();
+                writer
+                    .add_bytes_with(
+                        "old",
+                        &[5; 12000],
+                        EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
+                    )
+                    .unwrap();
+                let paths = writer.finish().unwrap().into_volume_paths();
+                assert!(paths.len() >= 3);
+                let originals: Vec<_> = paths.iter().map(|path| fs::read(path).unwrap()).collect();
+                let workspace = PrivateDirectory::create(parent, "set").unwrap();
+                let mut install = Vec::new();
+                let mut backups = Vec::new();
+                for (i, path) in paths.iter().enumerate() {
+                    let stage = workspace.path().join(path.file_name().unwrap());
+                    if existing {
+                        backups.push((parent.join(format!("backup-{i}")), path.clone()));
+                        fs::write(&stage, b"replacement").unwrap();
+                    } else {
+                        fs::rename(path, &stage).unwrap();
+                    }
+                    install.push((stage, path.clone()));
+                }
+                write_commit_journal(parent, "set", &backups, &install, &[]).unwrap();
+                if existing {
+                    // An update interrupted after the last park looks vacant.
+                    for (backup, original) in backups {
+                        fs::rename(original, backup).unwrap();
+                    }
+                } else {
+                    // Two visible parts of a fresh create look like an existing set.
+                    for (stage, path) in &install[..2] {
+                        fs::rename(stage, path).unwrap();
+                    }
+                }
+                let (prepared, reader) =
+                    PreparedVolumeSet::prepare(&dest, |p| ArchiveReader::open(p)).unwrap();
+                assert_eq!(reader.is_some(), existing, "{version:?}");
+                assert!(!workspace.path().exists());
+                if existing {
+                    assert_eq!(prepared.inputs(), paths);
+                    for (path, bytes) in paths.iter().zip(originals) {
+                        assert_eq!(fs::read(path).unwrap(), bytes);
+                    }
+                } else {
+                    assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
+                }
+            }
+        }
     }
 }

@@ -609,7 +609,10 @@ jobs:
         env:
           RUSTFLAGS: -C linker=rust-lld
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER: qemu-aarch64
-        run: cargo test -p rar-rs --lib --all-features --locked --no-fail-fast --target aarch64-unknown-linux-musl
+        # Re-exec the crash/lock test children with the same runner as Cargo.
+        run: |
+          export SA_TEST_RUNNER="$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER"
+          cargo test -p rar-rs --lib --all-features --locked --no-fail-fast --target aarch64-unknown-linux-musl
   # The 32-bit *big-endian* word size, which neither x86_64 nor i686 reaches:
   # `powerpc-unknown-linux-gnu` is `usize == u32` *and* big-endian, so
   # `test-i686`'s `#[cfg(target_pointer_width = "32")]` regression tests are
@@ -658,7 +661,10 @@ jobs:
         env:
           CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_LINKER: powerpc-linux-gnu-gcc
           CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_RUNNER: qemu-ppc -L /usr/powerpc-linux-gnu
-        run: cargo test -p rar-rs --lib --all-features --locked --no-fail-fast --target powerpc-unknown-linux-gnu
+        # Direct re-exec through binfmt would lose qemu's loader prefix.
+        run: |
+          export SA_TEST_RUNNER="$CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_RUNNER"
+          cargo test -p rar-rs --lib --all-features --locked --no-fail-fast --target powerpc-unknown-linux-gnu
       - name: Cargo test (rar-cli bin unit tests, powerpc under qemu)
         # In-process unit tests only — not `--test cli_behavior`, whose binaries
         # spawn `CARGO_BIN_EXE_*` children qemu will not wrap. Covers `rar_sfx`'s

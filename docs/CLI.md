@@ -573,6 +573,17 @@ set untouched and does not delete inputs. If a comment changes the split
 points, the final data and recovery volumes are installed together under the
 new numbering. Concurrent readers can still see intermediate renames.
 
+**Interrupted writes.** The next `a`, `m`, `mf`, `u` or `f` for the same
+archive recovers a pending transaction before expanding input masks or
+choosing between creation and update. A competing writer can cause the
+later publication to fail even if the two sets use different numbering.
+If recovery reports a conflict, preserve the archive, backups, staging
+directory, journal and marker together. Do not delete the journal to force a
+retry. Old journals (v1–v3) lack file identities and require manual recovery.
+Recursive input scans skip registered private workspaces, including those
+left before a journal was written. Check that no writer is active before
+manually cleaning up such a directory.
+
 `-log` runs after publication, before source cleanup. A log failure leaves the
 published archive in place and skips cleanup. Log files cannot alias the
 collected inputs or installed volumes. `-ilog` is best effort and skips a

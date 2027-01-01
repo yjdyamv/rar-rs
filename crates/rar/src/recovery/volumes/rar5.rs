@@ -1443,19 +1443,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let volumes = write_fake_volumes(dir.path(), &[1500, 900]);
         let revs = build_recovery_volumes_for_set_chunked(&volumes, 2, 64).unwrap();
-        let mut journal = String::from("rar5commit v3\n");
+        let mut backups = Vec::new();
+        let mut installs = Vec::new();
         let mut originals = Vec::new();
         for path in revs.iter().chain(&volumes[1..]) {
-            let name = path.file_name().unwrap().to_str().unwrap();
             originals.push(fs::read(path).unwrap());
+            backups.push((path.with_added_extension("bak"), path.clone()));
+            installs.push((path.with_added_extension("tmp"), path.clone()));
             fs::rename(path, path.with_added_extension("bak")).unwrap();
-            journal.push_str(&format!(
-                "backup\t{name}.bak\t{name}\ninstall\t{name}.tmp\t{name}\n"
-            ));
         }
         fs::write(&volumes[1], vec![3; 900]).unwrap();
         build_recovery_volumes_for_set_chunked(&volumes, 2, 64).unwrap();
-        fs::write(dir.path().join(".set.commit.j"), journal).unwrap();
+        // Put the two generations back at their pre-publication paths so
+        // the real journal captures the identities of both sets.
+        for (temp, dest) in &installs {
+            fs::rename(dest, temp).unwrap();
+        }
+        for (old, dest) in &backups {
+            fs::rename(old, dest).unwrap();
+        }
+        crate::fs::atomic::write_commit_journal(dir.path(), "set", &backups, &installs, &[])
+            .unwrap();
+        for (old, dest) in &backups {
+            fs::rename(dest, old).unwrap();
+        }
+        for (temp, dest) in &installs {
+            fs::rename(temp, dest).unwrap();
+        }
         let rebuilt = rebuild_missing_volumes_chunked(&revs[0], None, None, 64).unwrap();
         assert!(rebuilt.is_empty());
         for (path, original) in revs.iter().chain(&volumes[1..]).zip(originals) {
@@ -1470,13 +1484,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let volumes = write_fake_volumes(dir.path(), &[1500, 900]);
         let expected = buffered_reference(&volumes, 1);
-        fs::rename(&volumes[1], dir.path().join("data.bak")).unwrap();
-        fs::write(&volumes[1], vec![3; 900]).unwrap();
-        fs::write(
-            dir.path().join(".set.commit.j"),
-            "rar5commit v3\nbackup\tdata.bak\tset.part2.rar\n",
+        let stage = dir.path().join("stage");
+        let backup = dir.path().join("data.bak");
+        fs::write(&stage, vec![3; 900]).unwrap();
+        crate::fs::atomic::write_commit_journal(
+            dir.path(),
+            "set",
+            &[(backup.clone(), volumes[1].clone())],
+            &[(stage.clone(), volumes[1].clone())],
+            &[],
         )
         .unwrap();
+        fs::rename(&volumes[1], backup).unwrap();
+        fs::rename(stage, &volumes[1]).unwrap();
         let rows = build_recovery_volumes_for_set_chunked(&volumes, 1, 64).unwrap();
         assert_eq!(fs::read(&rows[0]).unwrap(), expected[0]);
     }
@@ -1488,12 +1508,15 @@ mod tests {
         let revs = build_recovery_volumes_for_set_chunked(&volumes, 1, 64).unwrap();
         let original = fs::read(&volumes[1]).unwrap();
         fs::remove_file(&volumes[1]).unwrap();
-        fs::rename(&revs[0], dir.path().join("row.bak")).unwrap();
-        fs::write(
-            dir.path().join(".set.commit.j"),
-            "rar5commit v3\nbackup\trow.bak\tset.part1.rev\n",
+        crate::fs::atomic::write_commit_journal(
+            dir.path(),
+            "set",
+            &[(dir.path().join("row.bak"), revs[0].clone())],
+            &[],
+            &[],
         )
         .unwrap();
+        fs::rename(&revs[0], dir.path().join("row.bak")).unwrap();
         rebuild_missing_volumes_chunked(&revs[0], None, None, 64).unwrap();
         assert_eq!(fs::read(&volumes[1]).unwrap(), original);
     }
@@ -1670,12 +1693,16 @@ mod tests {
         build_recovery_volumes_for_set_chunked(&volumes, 1, 64).unwrap();
         let upper = volumes[1].with_extension("RAR");
         let parked = upper.with_added_extension("bad");
-        fs::rename(&volumes[1], &parked).unwrap();
-        fs::write(
-            dir.path().join(".set.commit.j"),
-            "rar5commit v3\npark\tset.part2.RAR.bad\tset.part2.RAR\n",
+        fs::rename(&volumes[1], &upper).unwrap();
+        crate::fs::atomic::write_commit_journal(
+            dir.path(),
+            "set",
+            &[],
+            &[],
+            &[(parked.clone(), upper.clone())],
         )
         .unwrap();
+        fs::rename(&upper, &parked).unwrap();
         let rebuilt = rebuild_missing_volumes_chunked(&volumes[0], None, None, 64).unwrap();
         assert!(rebuilt.is_empty());
         assert!(upper.exists());

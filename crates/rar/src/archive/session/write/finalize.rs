@@ -294,6 +294,9 @@ impl RarArchive {
             PendingCommit::Single(tmp) => {
                 with_commit_lock(&parent_dir(&self.path), &volume_base_of(&self.path), || {
                     self.edit_commit.verify_sources()?;
+                    if let Some(inputs) = &self.edit_commit.pending_volumes {
+                        inputs.verify_candidates()?;
+                    }
                     install_durable(tmp, &self.path).map(|()| None)
                 })
             }

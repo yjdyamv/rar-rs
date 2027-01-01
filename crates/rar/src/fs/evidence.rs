@@ -102,6 +102,49 @@ impl Entry {
     }
 }
 
+pub(crate) fn digest_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut digest = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(digest, "{byte:02x}").unwrap();
+    }
+    digest
+}
+
+/// Stable across rename. Bind recovery to the entry, not merely the bytes:
+/// an independently created, byte-identical replacement is not ours either.
+#[cfg(any(unix, windows))]
+pub(crate) fn journal_stamp(path: &Path, directory: bool) -> io::Result<String> {
+    let proof = FileProof::capture(path)?;
+    let entry = &proof.entry;
+    if entry.kind.is_dir() != directory || entry.link.is_some() {
+        return Err(io::Error::other("unexpected transaction entry type"));
+    }
+    let mut hash = Sha256::new();
+    hash.update(entry.id.0.to_le_bytes());
+    hash.update(entry.id.1.to_le_bytes());
+    if let Some((len, time)) = entry.size_time {
+        let delta = time.duration_since(SystemTime::UNIX_EPOCH);
+        hash.update(len.to_le_bytes());
+        hash.update([u8::from(delta.is_err())]);
+        hash.update(
+            delta
+                .unwrap_or_else(|e| e.duration())
+                .as_nanos()
+                .to_le_bytes(),
+        );
+        hash.update(proof.digest.expect("regular file"));
+    }
+    Ok(digest_hex(&hash.finalize()))
+}
+
+// These targets can publish, but cannot automatically replay an interrupted
+// commit without a persistent, platform-provided object identity.
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn journal_stamp(_: &Path, _: bool) -> io::Result<String> {
+    Ok("unavailable".into())
+}
+
 #[derive(Default)]
 pub(crate) struct HashSink(Sha256);
 

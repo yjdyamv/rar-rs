@@ -214,12 +214,10 @@ impl RarArchive {
         // until the catalog and its source snapshot agree.
         let parent = crate::fs::atomic::parent_dir(&archive.path);
         let base = crate::fs::volume::volume_base_of(&archive.path);
-        let appended = crate::fs::atomic::recover_interrupted_commit(&parent, &base)
-            .and_then(|()| {
-                crate::fs::atomic::with_commit_lock(&parent, &base, || {
-                    crate::format::dispatch::read::open::open_read(&mut archive)?;
-                    archive.edit_commit.refresh(&archive.volume_paths)
-                })
+        let appended = crate::fs::atomic::recover_and_lock(&parent, &base)
+            .and_then(|_guard| {
+                crate::format::dispatch::read::open::open_read(&mut archive)?;
+                archive.edit_commit.refresh(&archive.volume_paths)
             })
             .and_then(|()| {
                 crate::archive::session::write::validate_append_settings(

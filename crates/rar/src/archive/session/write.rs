@@ -21,7 +21,7 @@ use crate::format::rar5::{
 };
 use crate::fs::atomic::{
     commit_files_locked, copy_prefix, create_staged_volume, create_temp, install_durable,
-    parent_dir, recover_interrupted_commit, with_commit_lock,
+    parent_dir, recover_and_lock, with_commit_lock,
 };
 use crate::version::{ArchiveFamily, ContainerCapabilities};
 use crate::vint;
@@ -129,16 +129,23 @@ impl RarArchive {
     }
 
     pub(crate) fn open_write(&mut self, prefix: Option<(std::fs::File, u64)>) -> RarResult<()> {
-        // Finish or roll back a multi-volume commit that a previous process
-        // was killed in the middle of, before staging anything new.
-        let parent = parent_dir(&self.path);
-        recover_interrupted_commit(&parent, &volume_base_of(&self.path))?;
-        if self.write_ctx().output.volume_size.is_some() {
-            let inputs = crate::archive::edit::volumes::VolumeInputs::for_create(
-                &self.path,
-                self.password.as_deref(),
-            )?;
-            self.edit_commit.pending_volumes = Some(Box::new(inputs));
+        use crate::archive::edit::volumes::VolumeInputs;
+        // Capture absence under the recovery lock too: even a one-file
+        // writer can race a disjoint set of part-numbered volumes.
+        {
+            let parent = parent_dir(&self.path);
+            let _guard = recover_and_lock(&parent, &volume_base_of(&self.path))?;
+            let inputs = if self.write_ctx().output.volume_size.is_some() {
+                Some(VolumeInputs::for_create(
+                    &self.path,
+                    self.password.as_deref(),
+                )?)
+            } else if !self.path.try_exists()? {
+                Some(VolumeInputs::vacant(&self.path)?)
+            } else {
+                None
+            };
+            self.edit_commit.pending_volumes = inputs.map(Box::new);
         }
         if self.is_rar13() {
             if prefix.is_some() {

@@ -13,8 +13,19 @@ thread_local! {
     static CRASH_AT: std::cell::OnceCell<String> = const { std::cell::OnceCell::new() };
 }
 
-pub(super) fn test_exe() -> std::io::Result<std::path::PathBuf> {
-    env::current_exe()
+/// Cargo wraps the harness, not its children. CI passes the same runner for
+/// re-exec (including any loader prefix); native tests need no runner.
+pub(super) fn test_command() -> std::io::Result<Command> {
+    let exe = env::current_exe()?;
+    if let Ok(runner) = env::var("SA_TEST_RUNNER") {
+        let mut args = runner.split_whitespace();
+        if let Some(program) = args.next() {
+            let mut command = Command::new(program);
+            command.args(args).arg(exe);
+            return Ok(command);
+        }
+    }
+    Ok(Command::new(exe))
 }
 const CRASH_EXIT: i32 = 86;
 const OLD: [(&str, &str); 3] = [("one", "old-1"), ("two", "old-2"), ("three", "old-3")];
@@ -37,7 +48,11 @@ fn crash_child() {
     let Ok(stage) = fs::read_to_string(REQUEST) else {
         return;
     };
-    CRASH_AT.with(|slot| slot.set(stage.clone()).unwrap());
+    let (nested, point) = match stage.strip_prefix("nested:") {
+        Some(point) => (true, point),
+        None => (false, stage.as_str()),
+    };
+    CRASH_AT.with(|slot| slot.set(point.to_owned()).unwrap());
     let dir = env::current_dir().unwrap();
     let parent = dir.as_path();
     match stage.as_str() {
@@ -54,8 +69,12 @@ fn crash_child() {
                 fs::write(parent.join(name), bytes).unwrap();
             }
             set.park(&parent.join("three"), parent.join("three.bad"));
+            let workspace = nested.then(|| super::PrivateDirectory::create(parent, BASE).unwrap());
             for (name, bytes) in NEW {
-                let staged = parent.join(format!(".{name}.tmp"));
+                let staged = match &workspace {
+                    Some(dir) => dir.path().join(name),
+                    None => parent.join(format!(".{name}.tmp")),
+                };
                 fs::write(&staged, bytes).unwrap();
                 set.track(staged, &parent.join(name));
             }
@@ -67,7 +86,8 @@ fn crash_child() {
 
 fn interrupt(parent: &Path, stage: &str) {
     fs::write(parent.join(REQUEST), stage).unwrap();
-    let output = Command::new(test_exe().unwrap())
+    let output = test_command()
+        .unwrap()
         .args([
             "--exact",
             "--ignored",
@@ -122,6 +142,120 @@ fn interrupted_install_and_rollback_restore_the_old_set() {
 }
 
 #[test]
+fn nested_replay_cleans_only_the_identified_workspace() {
+    for stage in ["journaled", "installed", "before_marker", "committed"] {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path();
+        interrupt(parent, &format!("nested:{stage}"));
+        let workspace = parent.join(".set.tmp");
+        assert!(super::is_private_stage(&workspace));
+        let extra = workspace.join("unrelated");
+        fs::write(&extra, b"keep").unwrap();
+        assert!(recover_interrupted_commit(parent, BASE).is_err());
+        assert_eq!(fs::read(&extra).unwrap(), b"keep");
+        fs::remove_file(extra).unwrap();
+        let saved = parent.join("aside");
+        fs::rename(&workspace, &saved).unwrap();
+        fs::create_dir(&workspace).unwrap();
+        assert!(recover_interrupted_commit(parent, BASE).is_err());
+        fs::remove_dir(&workspace).unwrap();
+        fs::rename(&saved, &workspace).unwrap();
+        if stage == "committed" {
+            let mut expected = NEW.to_vec();
+            expected.push(("three.bad", "old-3"));
+            recover_twice(parent, &expected);
+        } else {
+            recover_twice(parent, &OLD);
+        }
+    }
+}
+
+#[test]
+fn committed_workspace_is_removed_before_the_journal() {
+    for stage in ["registration_removed", "journal_removed"] {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path();
+        interrupt(parent, &format!("nested:{stage}"));
+        assert_eq!(
+            parent.join(".set.tmp").exists(),
+            stage == "registration_removed"
+        );
+        assert_eq!(
+            journal_path(parent, BASE).exists(),
+            stage == "registration_removed"
+        );
+        let mut expected = NEW.to_vec();
+        expected.push(("three.bad", "old-3"));
+        recover_twice(parent, &expected);
+    }
+}
+
+#[test]
+fn recovery_rejects_a_foreign_decision_or_a_same_file_rewrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path();
+    interrupt(parent, "before_marker");
+    let file = parent.join("two");
+    let time = file.metadata().unwrap().modified().unwrap();
+    let marker = commit_done_path(parent, BASE);
+    fs::write(&marker, super::journal::decision("other transaction")).unwrap();
+    assert!(recover_interrupted_commit(parent, BASE).is_err());
+    fs::remove_file(marker).unwrap();
+    fs::write(&file, b"other").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    assert!(recover_interrupted_commit(parent, BASE).is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"other");
+    assert_eq!(fs::read(parent.join(".one.bak")).unwrap(), b"old-1");
+    assert_eq!(fs::read(parent.join("fresh")).unwrap(), b"added");
+    assert!(journal_path(parent, BASE).exists());
+}
+
+#[test]
+fn replay_preflights_every_identity_before_mutating_either_set() {
+    for (stage, leaf) in [
+        ("installed", "fresh"),
+        ("installed", ".two.tmp"),
+        ("before_marker", "two"),
+        ("before_marker", "three.bad"),
+        ("committed", ".two.bak"),
+        ("committed", "two"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path();
+        interrupt(parent, stage);
+        let victim = parent.join(leaf);
+        let saved = parent.join("saved");
+        let time = victim.metadata().unwrap().modified().unwrap();
+        fs::rename(&victim, &saved).unwrap();
+        fs::copy(&saved, &victim).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&victim)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        for _ in 0..2 {
+            assert!(
+                recover_interrupted_commit(parent, BASE).is_err(),
+                "{stage}/{leaf}"
+            );
+            assert_eq!(fs::read(&victim).unwrap(), fs::read(&saved).unwrap());
+            assert_eq!(fs::read(parent.join("fresh")).unwrap(), b"added");
+            assert_eq!(fs::read(parent.join(".one.bak")).unwrap(), b"old-1");
+            assert!(journal_path(parent, BASE).is_file());
+        }
+        fs::remove_file(victim.clone()).unwrap();
+        fs::rename(saved, victim).unwrap();
+        recover_interrupted_commit(parent, BASE).unwrap();
+    }
+}
+
+#[test]
 fn interrupted_committed_cleanup_keeps_the_new_set_and_explicit_park() {
     let dir = tempfile::tempdir().unwrap();
     let parent = dir.path();
@@ -158,7 +292,8 @@ fn interrupted_commit_lock_initialization_does_not_block_recovery() {
         let lock = super::lock::lock_path(parent, BASE);
         // Force recovery through acquisition even if publication never ran.
         let writing = super::journal::journal_writing_path(parent, BASE);
-        fs::write(&writing, b"partial").unwrap();
+        super::write_commit_journal(parent, BASE, &[], &[], &[]).unwrap();
+        fs::rename(journal_path(parent, BASE), &writing).unwrap();
         interrupt(parent, stage);
         if cfg!(unix) && matches!(stage, "lock_published" | "lock_held") {
             assert_eq!(fs::read(&lock).unwrap(), b"rar-rs commit lock v1\n");

@@ -9,10 +9,12 @@ use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use super::primitives::parent_dir;
 use super::primitives::{
     COMMIT_DONE_TAIL, COMMIT_JOURNAL_TAIL, COMMIT_JOURNAL_WRITING_TAIL, COMPONENT_MAX, fixed_name,
 };
 use crate::error::RarResult;
+use crate::fs::evidence::{digest_hex, journal_stamp};
 
 /// Hidden sibling used to park a destination file during [`super::commit_files_locked`].
 ///
@@ -24,20 +26,6 @@ pub(super) fn backup_sibling_path(dest: &Path, _suffix: &str) -> PathBuf {
         &super::primitives::base_name(dest),
         super::primitives::BACKUP_TAIL,
     ))
-}
-
-/// Move `src` onto `dest`, replacing an existing destination. Only the
-/// rollback path uses this, where discarding the newer bytes is the point,
-/// so a plain rename plus a remove-retry is correct.
-pub(super) fn restore_file(src: &Path, dest: &Path) -> io::Result<()> {
-    match fs::rename(src, dest) {
-        Ok(()) => Ok(()),
-        Err(_) if dest.exists() => {
-            fs::remove_file(dest)?;
-            fs::rename(src, dest)
-        }
-        Err(error) => Err(error),
-    }
 }
 
 // The legacy marker had room for 242 bytes, but truncating before a
@@ -52,11 +40,7 @@ fn commit_path(parent: &Path, base: &str, tail: &str) -> PathBuf {
     if base.len() < FIRST_AMBIGUOUS_BASE_LEN {
         return parent.join(fixed_name(base, tail));
     }
-    use std::fmt::Write as _;
-    let mut digest = String::with_capacity(64);
-    for byte in Sha256::digest(base.as_bytes()) {
-        write!(digest, "{byte:02x}").unwrap();
-    }
+    let digest = digest_hex(&Sha256::digest(base.as_bytes()));
     parent.join(format!(".{digest}{tail}.hashed"))
 }
 
@@ -87,13 +71,22 @@ pub(super) fn journal_writing_path(parent: &Path, base: &str) -> PathBuf {
 /// Versioned so a foreign or truncated journal is never misread as a commit
 /// plan, and so a reader that does not know a record kind keeps the journal
 /// instead of guessing.
-pub(super) const COMMIT_JOURNAL_VERSION: &str = "rar5commit v3";
-/// Escaped layout without `park` records, written by earlier builds; still
-/// parsed so an in-flight journal survives an upgrade.
-pub(super) const COMMIT_JOURNAL_VERSION_V2: &str = "rar5commit v2";
-/// Header of the unescaped format written by earlier builds; still parsed
-/// (fields taken verbatim) so an in-flight journal survives an upgrade.
-pub(super) const COMMIT_JOURNAL_VERSION_V1: &str = "rar5commit v1";
+pub(super) const VERSION: &str = "rar5commit v4";
+pub(super) const DONE: &str = "rar5done v4 ";
+
+pub(super) fn decision(body: &str) -> String {
+    format!("{DONE}{}\n", digest_hex(&Sha256::digest(body.as_bytes())))
+}
+
+pub(super) fn namespace(parent: &Path, base: &str) -> io::Result<String> {
+    #[cfg(any(unix, windows))]
+    let parent = &parent.canonicalize()?;
+    let id = journal_stamp(parent, true)?;
+    Ok(format!(
+        "{VERSION}\t{id}\t{}\t",
+        digest_hex(&Sha256::digest(base.as_bytes()))
+    ))
+}
 
 /// Escape one journal field so the tab-separated, one-record-per-line format
 /// stays unambiguous: `\`, `\t` and `\n` get a backslash form, and every
@@ -294,48 +287,95 @@ pub(super) fn plain_journal_name(name: &OsStr) -> bool {
     }
 }
 
+pub(crate) struct WrittenJournal {
+    pub(super) token: String,
+    pub(super) workspace: Option<(PathBuf, String)>,
+}
+
 /// Serialize the commit plan: one record per file — `backup` (hidden, dropped
 /// on success), `park` (kept on success) or `install` — with names relative to
 /// `parent` and escaped. Written before anything moves, via a sibling rename
 /// so a torn write cannot leave a half journal for recovery to misread.
-pub(super) fn write_commit_journal(
+pub(crate) fn write_commit_journal(
     parent: &Path,
     base: &str,
     backups: &[(PathBuf, PathBuf)],
     install: &[(PathBuf, PathBuf)],
     parks: &[(PathBuf, PathBuf)],
-) -> RarResult<()> {
-    let mut text = String::from(COMMIT_JOURNAL_VERSION);
-    text.push('\n');
-    let mut push = |kind: &str, from: &Path, to: &Path| {
-        if let (Some(from), Some(to)) = (from.file_name(), to.file_name()) {
-            let from = escape_journal_name(from);
-            let to = escape_journal_name(to);
-            text.push_str(kind);
-            text.push('\t');
-            text.push_str(&from);
-            text.push('\t');
-            text.push_str(&to);
-            text.push('\n');
+) -> RarResult<WrittenJournal> {
+    fn leaf(path: &Path) -> io::Result<String> {
+        let name = path
+            .file_name()
+            .filter(|name| plain_journal_name(name))
+            .ok_or_else(|| io::Error::other("invalid journal leaf"))?;
+        Ok(escape_journal_name(name))
+    }
+    let mut body = format!(
+        "{}{:032x}\n",
+        namespace(parent, base)?,
+        rand::random::<u128>()
+    );
+    let mut private = None;
+    let mut slots = std::collections::HashSet::new();
+    let mut originals = std::collections::HashSet::new();
+    let mut outputs = std::collections::HashSet::new();
+    for (kind, records) in [("backup", backups), ("park", parks), ("install", install)] {
+        for (from, to) in records {
+            let installing = kind == "install";
+            let destinations = if installing {
+                &mut outputs
+            } else {
+                &mut originals
+            };
+            let dir = parent_dir(from);
+            let nested = dir != parent;
+            if parent_dir(to) != parent
+                || !destinations.insert(leaf(to)?)
+                || !slots.insert((nested, leaf(from)?))
+                || (nested && (!installing || parent_dir(&dir) != parent))
+            {
+                return Err(io::Error::other("conflicting journal paths").into());
+            }
+            if nested {
+                if let Some((previous, _)) = &private {
+                    if previous != &dir {
+                        return Err(io::Error::other("multiple staging directories").into());
+                    }
+                } else {
+                    let id = super::workspace::registration(&dir)?;
+                    body.push_str(&format!("dir\t{}\t{id}\n", leaf(&dir)?));
+                    private = Some((dir, id));
+                }
+            }
+            let stamp = journal_stamp(if installing { from } else { to }, false)?;
+            let kind = if nested { "nested" } else { kind };
+            body.push_str(&format!(
+                "{kind}\t{}\t{}\t{stamp}\n",
+                leaf(from)?,
+                leaf(to)?
+            ));
         }
-    };
-    for (backup, final_path) in backups {
-        push("backup", backup, final_path);
     }
-    for (parked, final_path) in parks {
-        push("park", parked, final_path);
+    if originals
+        .union(&outputs)
+        .any(|leaf| slots.contains(&(false, leaf.clone())))
+    {
+        return Err(io::Error::other("overlapping journal paths").into());
     }
-    for (staged, final_path) in install {
-        push("install", staged, final_path);
-    }
+    let marker = decision(&body);
+    body.push_str(&marker);
     let path = journal_path(parent, base);
     let tmp = journal_writing_path(parent, base);
     // Persist both the complete plan and its published name before the
     // first park. Syncing only after installation can strand the backups.
-    let mut file = fs::File::create(&tmp)?;
-    file.write_all(text.as_bytes())?;
+    let mut file = fs::File::create_new(&tmp)?;
+    file.write_all(body.as_bytes())?;
     file.sync_all()?;
     drop(file);
     fs::rename(&tmp, &path)?;
-    super::primitives::sync_parent_dir(parent)
+    super::primitives::sync_parent_dir(parent)?;
+    Ok(WrittenJournal {
+        token: marker,
+        workspace: private,
+    })
 }

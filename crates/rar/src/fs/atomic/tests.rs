@@ -107,6 +107,47 @@ fn commit_files_replaces_and_retires_a_set() {
     assert!(leftovers.is_empty(), "commit leftovers: {leftovers:?}");
 }
 
+/// Write the real plan, then simulate a crash after the chosen prefix of
+/// park/install renames. No hand-built journal can stand in for file IDs.
+fn interrupted(
+    parent: &Path,
+    base: &str,
+    backups: &[(&Path, &Path)],
+    installs: &[(&Path, &Path)],
+    parks: &[(&Path, &Path)],
+    moves: usize,
+) -> String {
+    let pairs = |rows: &[(&Path, &Path)]| {
+        rows.iter()
+            .map(|(from, to)| (from.to_path_buf(), to.to_path_buf()))
+            .collect::<Vec<_>>()
+    };
+    let marker = super::write_commit_journal(
+        parent,
+        base,
+        &pairs(backups),
+        &pairs(installs),
+        &pairs(parks),
+    )
+    .unwrap();
+    for (from, to) in parks
+        .iter()
+        .chain(backups)
+        .map(|&(to, from)| (from, to))
+        .chain(installs.iter().copied())
+        .take(moves)
+    {
+        fs::rename(from, to).unwrap();
+    }
+    marker.token
+}
+
+fn swapped(parent: &Path, dest: &Path, backup: &Path, staged: &Path) -> String {
+    fs::write(dest, b"old").unwrap();
+    fs::write(staged, b"new").unwrap();
+    interrupted(parent, "set", &[(backup, dest)], &[(staged, dest)], &[], 2)
+}
+
 #[test]
 fn recovery_rolls_back_a_prepared_commit() {
     let dir = tempfile::tempdir().unwrap();
@@ -116,19 +157,7 @@ fn recovery_rolls_back_a_prepared_commit() {
     // was killed before the done marker was written.
     let backup = parent.join(".set.part1.rar.rar5bak-x");
     let staged = parent.join(".set.part1.rar.rar5tmp-x.part1.rar");
-    std::fs::write(&backup, b"old").unwrap();
-    std::fs::write(&final_path, b"new").unwrap();
-    std::fs::write(
-        super::journal_path(parent, "set"),
-        format!(
-            "rar5commit v1\nbackup\t{}\t{}\ninstall\t{}\t{}\n",
-            backup.file_name().unwrap().to_string_lossy(),
-            final_path.file_name().unwrap().to_string_lossy(),
-            staged.file_name().unwrap().to_string_lossy(),
-            final_path.file_name().unwrap().to_string_lossy(),
-        ),
-    )
-    .unwrap();
+    swapped(parent, &final_path, &backup, &staged);
 
     super::recover_interrupted_commit(parent, "set").unwrap();
 
@@ -144,20 +173,8 @@ fn recovery_keeps_the_new_set_when_committed() {
     let final_path = parent.join("set.part1.rar");
     let backup = parent.join(".set.part1.rar.rar5bak-y");
     let staged = parent.join(".set.part1.rar.rar5tmp-y.part1.rar");
-    std::fs::write(&backup, b"old").unwrap();
-    std::fs::write(&final_path, b"new").unwrap();
-    std::fs::write(
-        super::journal_path(parent, "set"),
-        format!(
-            "rar5commit v1\nbackup\t{}\t{}\ninstall\t{}\t{}\n",
-            backup.file_name().unwrap().to_string_lossy(),
-            final_path.file_name().unwrap().to_string_lossy(),
-            staged.file_name().unwrap().to_string_lossy(),
-            final_path.file_name().unwrap().to_string_lossy(),
-        ),
-    )
-    .unwrap();
-    std::fs::write(super::commit_done_path(parent, "set"), b"").unwrap();
+    let token = swapped(parent, &final_path, &backup, &staged);
+    fs::write(super::commit_done_path(parent, "set"), token).unwrap();
 
     super::recover_interrupted_commit(parent, "set").unwrap();
 
@@ -175,7 +192,6 @@ fn recovery_keeps_the_new_set_when_committed() {
 fn recovery_leaves_an_unparked_final_alone_when_the_park_was_interrupted() {
     let dir = tempfile::tempdir().unwrap();
     let parent = dir.path();
-    let name = |path: &std::path::Path| path.file_name().unwrap().to_string_lossy().into_owned();
     let first = parent.join("set.part1.rar");
     let second = parent.join("set.part2.rar");
     let first_backup = parent.join(".set.part1.rar.rar5bak-x");
@@ -183,29 +199,18 @@ fn recovery_leaves_an_unparked_final_alone_when_the_park_was_interrupted() {
     let planned_second_backup = parent.join(".set.part2.rar.rar5bak-x");
     let first_staged = parent.join(".set.part1.rar.rar5tmp-x");
     let second_staged = parent.join(".set.part2.rar.rar5tmp-x");
-    std::fs::write(&first_backup, b"old-1").unwrap();
+    fs::write(&first, b"old-1").unwrap();
     std::fs::write(&second, b"old-2").unwrap();
     std::fs::write(&first_staged, b"new-1").unwrap();
     std::fs::write(&second_staged, b"new-2").unwrap();
-    std::fs::write(
-        super::journal_path(parent, "set"),
-        format!(
-            "rar5commit v1\n\
-             backup\t{}\t{}\n\
-             backup\t{}\t{}\n\
-             install\t{}\t{}\n\
-             install\t{}\t{}\n",
-            name(&first_backup),
-            name(&first),
-            name(&planned_second_backup),
-            name(&second),
-            name(&first_staged),
-            name(&first),
-            name(&second_staged),
-            name(&second),
-        ),
-    )
-    .unwrap();
+    interrupted(
+        parent,
+        "set",
+        &[(&first_backup, &first), (&planned_second_backup, &second)],
+        &[(&first_staged, &first), (&second_staged, &second)],
+        &[],
+        1,
+    );
 
     super::recover_interrupted_commit(parent, "set").unwrap();
 
@@ -225,36 +230,24 @@ fn recovery_leaves_an_unparked_final_alone_when_the_park_was_interrupted() {
 fn recovery_restores_every_parked_final_when_no_install_ran() {
     let dir = tempfile::tempdir().unwrap();
     let parent = dir.path();
-    let name = |path: &std::path::Path| path.file_name().unwrap().to_string_lossy().into_owned();
     let first = parent.join("set.part1.rar");
     let second = parent.join("set.part2.rar");
     let first_backup = parent.join(".set.part1.rar.rar5bak-x");
     let second_backup = parent.join(".set.part2.rar.rar5bak-x");
     let first_staged = parent.join(".set.part1.rar.rar5tmp-x");
     let second_staged = parent.join(".set.part2.rar.rar5tmp-x");
-    std::fs::write(&first_backup, b"old-1").unwrap();
-    std::fs::write(&second_backup, b"old-2").unwrap();
+    fs::write(&first, b"old-1").unwrap();
+    fs::write(&second, b"old-2").unwrap();
     std::fs::write(&first_staged, b"new-1").unwrap();
     std::fs::write(&second_staged, b"new-2").unwrap();
-    std::fs::write(
-        super::journal_path(parent, "set"),
-        format!(
-            "rar5commit v1\n\
-             backup\t{}\t{}\n\
-             backup\t{}\t{}\n\
-             install\t{}\t{}\n\
-             install\t{}\t{}\n",
-            name(&first_backup),
-            name(&first),
-            name(&second_backup),
-            name(&second),
-            name(&first_staged),
-            name(&first),
-            name(&second_staged),
-            name(&second),
-        ),
-    )
-    .unwrap();
+    interrupted(
+        parent,
+        "set",
+        &[(&first_backup, &first), (&second_backup, &second)],
+        &[(&first_staged, &first), (&second_staged, &second)],
+        &[],
+        2,
+    );
 
     super::recover_interrupted_commit(parent, "set").unwrap();
 
@@ -275,16 +268,8 @@ fn recovery_removes_an_installed_final_with_no_parked_original() {
     let parent = dir.path();
     let final_path = parent.join("set.part1.rar");
     let staged = parent.join(".set.part1.rar.rar5tmp-x");
-    std::fs::write(&final_path, b"new").unwrap();
-    std::fs::write(
-        super::journal_path(parent, "set"),
-        format!(
-            "rar5commit v1\ninstall\t{}\t{}\n",
-            staged.file_name().unwrap().to_string_lossy(),
-            final_path.file_name().unwrap().to_string_lossy(),
-        ),
-    )
-    .unwrap();
+    fs::write(&staged, b"new").unwrap();
+    interrupted(parent, "set", &[], &[(&staged, &final_path)], &[], 1);
 
     super::recover_interrupted_commit(parent, "set").unwrap();
 
@@ -411,34 +396,32 @@ fn recovery_ignores_bad_records_and_keeps_the_journal() {
     let backup = parent.join(".set.part1.rar.rar5bak-x");
     std::fs::write(&backup, b"old").unwrap();
 
-    // The forward-slash traversal stays rejected on every platform; the
-    // escaped backslash traversal is only a traversal on Windows (on Unix
-    // it is an ordinary, harmless sibling name). The over-long and
-    // unknown-kind records are malformed everywhere.
-    let escaped_traversal = "..\\\\..\\\\victim";
-    std::fs::write(
-        super::journal_path(&parent, "set"),
-        format!(
-            "rar5commit v2\n\
-             install\t../../victim\t../../victim\n\
-             install\t{escaped_traversal}\t{escaped_traversal}\n\
-             install\thas\textra\tfields\n\
-             bogus\tone\ttwo\n\
-             backup\t{}\t{}\n",
-            backup.file_name().unwrap().to_string_lossy(),
-            final_path.file_name().unwrap().to_string_lossy(),
-        ),
-    )
-    .unwrap();
-
-    super::recover_interrupted_commit(&parent, "set").unwrap();
-
+    // A well-formed v4 envelope must not cause malformed rows to be trusted.
+    let prefix = super::journal::namespace(&parent, "set").unwrap();
+    let journal = super::journal_path(&parent, "set");
+    let id = "a".repeat(64);
+    for record in [
+        format!("install\t../../victim\tfile\t{id}"),
+        format!("install\tfile\t../../victim\t{id}"),
+        format!("nested\tfile\tfile\t{id}"),
+        format!("install\tfile\tfile\t{id}"),
+        format!("install\thas\textra\tfields\t{id}"),
+        format!("bogus\tone\ttwo\t{id}"),
+    ] {
+        let body = format!("{prefix}{:032x}\n{record}\n", 42);
+        fs::write(
+            &journal,
+            format!("{body}{}", super::journal::decision(&body)),
+        )
+        .unwrap();
+        assert!(
+            super::recover_interrupted_commit(&parent, "set").is_err(),
+            "{record}"
+        );
+    }
     assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
-    // The valid backup record still rolled the parked original back.
-    assert_eq!(std::fs::read(&final_path).unwrap(), b"old");
-    assert!(!backup.exists());
-    // Skipped records keep the journal for inspection instead of being
-    // silently forgotten and deleted.
+    assert_eq!(fs::read(&final_path).unwrap(), b"new");
+    assert_eq!(fs::read(&backup).unwrap(), b"old");
     assert!(super::journal_path(&parent, "set").exists());
 }
 
@@ -450,13 +433,20 @@ fn recovery_leaves_an_unknown_version_untouched() {
     std::fs::write(&final_path, b"new").unwrap();
     let journal = super::journal_path(parent, "set");
 
-    for header in ["rar5commit v9", "rar5commit v1x", "not a journal"] {
+    for header in [
+        "rar5commit v1",
+        "rar5commit v2",
+        "rar5commit v3",
+        "rar5commit v9",
+        "rar5commit v1x",
+        "not a journal",
+    ] {
         std::fs::write(
             &journal,
             format!("{header}\ninstall\tset.part1.rar\tset.part1.rar\n"),
         )
         .unwrap();
-        super::recover_interrupted_commit(parent, "set").unwrap();
+        assert!(super::recover_interrupted_commit(parent, "set").is_err());
         assert_eq!(std::fs::read(&final_path).unwrap(), b"new");
         assert!(journal.exists(), "journal with {header:?} must be kept");
     }
@@ -469,11 +459,12 @@ fn write_commit_journal_escapes_control_characters() {
     let from = parent.join("bad\rname\x01");
     let to = parent.join("final.rar");
 
+    fs::write(&to, b"old").unwrap();
     super::write_commit_journal(parent, "set", &[(from, to)], &[], &[]).unwrap();
     let text = std::fs::read_to_string(super::journal_path(parent, "set")).unwrap();
     assert_eq!(
         text.lines().count(),
-        2,
+        3,
         "records must stay on one line: {text:?}"
     );
     assert!(text.contains("bad\\rname\\x01"), "{text:?}");
@@ -487,26 +478,12 @@ fn journal_round_trips_control_and_backslash_names_on_disk() {
     let backup = parent.join(".set.part1.rar.rar5bak-\t\n\r\x01\\");
     let final_path = parent.join("set.part1.rar");
     let staged = parent.join(".set.part1.rar.rar5tmp-x");
-    std::fs::write(&backup, b"old").unwrap();
-    std::fs::write(&final_path, b"new").unwrap();
-
-    let install = vec![(staged, final_path.clone())];
-    super::write_commit_journal(
-        parent,
-        "set",
-        &[(backup.clone(), final_path.clone())],
-        &install,
-        &[],
-    )
-    .unwrap();
+    swapped(parent, &final_path, &backup, &staged);
     let text = std::fs::read_to_string(super::journal_path(parent, "set")).unwrap();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 3, "records must stay on one line: {text:?}");
+    assert_eq!(lines.len(), 4, "records must stay on one line: {text:?}");
     assert!(
-        lines
-            .iter()
-            .skip(1)
-            .all(|line| line.split('\t').count() == 3),
+        lines[1..3].iter().all(|line| line.split('\t').count() == 4),
         "malformed record: {text:?}"
     );
     assert_eq!(
@@ -538,19 +515,8 @@ fn journal_round_trips_non_utf8_names_on_disk() {
     // A different file at the lossy (U+FFFD) spelling: the old
     // journal encoded this name, so recovery must not touch it.
     let decoy = parent.join("caf\u{FFFD}.part1.rar");
-    std::fs::write(&backup, b"old").unwrap();
-    std::fs::write(&final_path, b"new").unwrap();
     std::fs::write(&decoy, b"decoy").unwrap();
-
-    let install = vec![(staged.clone(), final_path.clone())];
-    super::write_commit_journal(
-        parent,
-        "set",
-        &[(backup.clone(), final_path.clone())],
-        &install,
-        &[],
-    )
-    .unwrap();
+    swapped(parent, &final_path, &backup, &staged);
     // The journal stays valid UTF-8 and carries the raw byte escaped,
     // never the U+FFFD replacement character.
     let text = std::fs::read_to_string(super::journal_path(parent, "set")).unwrap();
@@ -854,19 +820,16 @@ fn recovery_restores_a_journaled_park() {
     let final_path = parent.join("set.part2.rar");
     let parked = parent.join("set.part2.rar.bad");
     let staged = parent.join(".set.part2.rar.rar5tmp-x");
-    std::fs::write(&parked, b"damaged").unwrap();
-    std::fs::write(&final_path, b"rebuilt").unwrap();
-    std::fs::write(
-        super::journal_path(parent, "set"),
-        format!(
-            "rar5commit v3\npark\t{}\t{}\ninstall\t{}\t{}\n",
-            parked.file_name().unwrap().to_string_lossy(),
-            final_path.file_name().unwrap().to_string_lossy(),
-            staged.file_name().unwrap().to_string_lossy(),
-            final_path.file_name().unwrap().to_string_lossy(),
-        ),
-    )
-    .unwrap();
+    fs::write(&final_path, b"damaged").unwrap();
+    fs::write(&staged, b"rebuilt").unwrap();
+    interrupted(
+        parent,
+        "set",
+        &[],
+        &[(&staged, &final_path)],
+        &[(&parked, &final_path)],
+        2,
+    );
 
     super::recover_interrupted_commit(parent, "set").unwrap();
 
@@ -884,20 +847,17 @@ fn recovery_keeps_a_journaled_park_when_committed() {
     let final_path = parent.join("set.part2.rar");
     let parked = parent.join("set.part2.rar.bad");
     let staged = parent.join(".set.part2.rar.rar5tmp-x");
-    std::fs::write(&parked, b"damaged").unwrap();
-    std::fs::write(&final_path, b"rebuilt").unwrap();
-    std::fs::write(
-        super::journal_path(parent, "set"),
-        format!(
-            "rar5commit v3\npark\t{}\t{}\ninstall\t{}\t{}\n",
-            parked.file_name().unwrap().to_string_lossy(),
-            final_path.file_name().unwrap().to_string_lossy(),
-            staged.file_name().unwrap().to_string_lossy(),
-            final_path.file_name().unwrap().to_string_lossy(),
-        ),
-    )
-    .unwrap();
-    std::fs::write(super::commit_done_path(parent, "set"), b"").unwrap();
+    fs::write(&final_path, b"damaged").unwrap();
+    fs::write(&staged, b"rebuilt").unwrap();
+    let token = interrupted(
+        parent,
+        "set",
+        &[],
+        &[(&staged, &final_path)],
+        &[(&parked, &final_path)],
+        2,
+    );
+    fs::write(super::commit_done_path(parent, "set"), token).unwrap();
 
     super::recover_interrupted_commit(parent, "set").unwrap();
 
@@ -917,15 +877,7 @@ fn recovery_leaves_the_final_alone_when_the_park_never_ran() {
     let final_path = parent.join("set.part2.rar");
     let parked = parent.join("set.part2.rar.bad");
     std::fs::write(&final_path, b"damaged").unwrap();
-    std::fs::write(
-        super::journal_path(parent, "set"),
-        format!(
-            "rar5commit v3\npark\t{}\t{}\n",
-            parked.file_name().unwrap().to_string_lossy(),
-            final_path.file_name().unwrap().to_string_lossy(),
-        ),
-    )
-    .unwrap();
+    interrupted(parent, "set", &[], &[], &[(&parked, &final_path)], 0);
 
     super::recover_interrupted_commit(parent, "set").unwrap();
 
@@ -994,14 +946,17 @@ fn recovery_sync_failure_preserves_both_sets_until_the_decision_is_durable() {
         let parent = dir.path();
         let journal = super::journal_path(parent, "set");
         let marker = super::commit_done_path(parent, "set");
-        let plan = "rar5commit v3\nbackup\t.one.bak\tone\ninstall\tstage\tone\n";
-        fs::write(&journal, plan).unwrap();
-        fs::write(parent.join("one"), b"new").unwrap();
-        fs::write(parent.join(".one.bak"), b"old").unwrap();
+        let token = swapped(
+            parent,
+            &parent.join("one"),
+            &parent.join(".one.bak"),
+            &parent.join("stage"),
+        );
+        let plan = fs::read_to_string(&journal).unwrap();
         // A process died just after creating the marker, or unlinking it
         // to undo a failed commit, before syncing the directory.
         if committed {
-            fs::write(&marker, b"").unwrap();
+            fs::write(&marker, token).unwrap();
         }
         for _ in 0..2 {
             FAIL_PARENT_SYNC.set(true);
@@ -1028,7 +983,7 @@ fn recovery_clears_a_stale_done_marker_without_a_journal() {
     let dir = tempfile::tempdir().unwrap();
     let parent = dir.path();
     let marker = super::commit_done_path(parent, "set");
-    fs::write(&marker, b"").unwrap();
+    fs::write(&marker, super::journal::decision("finished")).unwrap();
     #[cfg(unix)]
     {
         FAIL_PARENT_SYNC.set(true);
@@ -1133,16 +1088,15 @@ fn recovery_never_commits_on_a_marker_directory() {
     let journal = super::journal_path(parent, "set");
     let dest = parent.join("set.part1.rar");
     fs::create_dir(&marker).unwrap();
-    fs::write(&dest, b"new").unwrap();
-    fs::write(parent.join("original"), b"old").unwrap();
-    fs::write(
-        &journal,
-        "rar5commit v3\nbackup\toriginal\tset.part1.rar\ninstall\tstage\tset.part1.rar\n",
-    )
-    .unwrap();
+    swapped(
+        parent,
+        &dest,
+        &parent.join("original"),
+        &parent.join("stage"),
+    );
     for _ in 0..2 {
         assert!(super::recover_interrupted_commit(parent, "set").is_err());
-        assert_eq!(fs::read(&dest).unwrap(), b"old");
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
         assert!(journal.exists());
     }
     fs::remove_dir(marker).unwrap();
@@ -1165,15 +1119,19 @@ fn recovery_does_not_follow_a_marker_symlink() {
     fs::write(parent.join("new"), b"new").unwrap();
     assert!(commit_files(parent, "set", &[], &[parent.join("new")]).is_err());
     assert!(marker.is_symlink());
-    fs::write(
-        super::journal_path(parent, "set"),
-        "rar5commit v3\ninstall\tstage\tnew\n",
-    )
-    .unwrap();
+    fs::rename(parent.join("new"), parent.join("stage")).unwrap();
+    interrupted(
+        parent,
+        "set",
+        &[],
+        &[(&parent.join("stage"), &parent.join("new"))],
+        &[],
+        1,
+    );
     assert!(super::recover_interrupted_commit(parent, "set").is_err());
     assert!(marker.is_symlink());
     assert!(target.exists());
-    assert!(!parent.join("new").exists());
+    assert!(parent.join("new").exists());
     fs::remove_file(marker).unwrap();
     super::recover_interrupted_commit(parent, "set").unwrap();
     assert!(!super::journal_path(parent, "set").exists());
@@ -1184,24 +1142,31 @@ fn recovery_retries_blocked_backups_and_parks_without_losing_restored_files() {
     let dir = tempfile::tempdir().unwrap();
     let parent = dir.path();
     let journal = super::journal_path(parent, "set");
-    let plan = "rar5commit v3\n\
-                backup\t.one.bak\tone\n\
-                backup\t.two.bak\ttwo\n\
-                park\tthree.bad\tthree\n\
-                install\ttmp0\tzero\n\
-                install\tone\tone\n\
-                install\ttmp2\ttwo\n\
-                install\ttmp3\tthree\n";
-    fs::write(&journal, plan).unwrap();
-    // Installation stopped after a fresh volume and a replacement. The
-    // two remaining stages must be discarded even if restoration stalls.
-    fs::write(parent.join("zero"), b"fresh").unwrap();
-    fs::write(parent.join("one"), b"new").unwrap();
+    // Stop after two installs. A blocked restore prevents the entire batch.
+    fs::write(parent.join("tmp0"), b"fresh").unwrap();
+    fs::write(parent.join("tmp1"), b"new").unwrap();
     fs::write(parent.join("tmp2"), b"new-2").unwrap();
     fs::write(parent.join("tmp3"), b"new-3").unwrap();
-    fs::write(parent.join(".one.bak"), b"first").unwrap();
-    fs::write(parent.join(".two.bak"), b"second").unwrap();
-    fs::write(parent.join("three.bad"), b"third").unwrap();
+    fs::write(parent.join("one"), b"first").unwrap();
+    fs::write(parent.join("two"), b"second").unwrap();
+    fs::write(parent.join("three"), b"third").unwrap();
+    interrupted(
+        parent,
+        "set",
+        &[
+            (&parent.join(".one.bak"), &parent.join("one")),
+            (&parent.join(".two.bak"), &parent.join("two")),
+        ],
+        &[
+            (&parent.join("tmp0"), &parent.join("zero")),
+            (&parent.join("tmp1"), &parent.join("one")),
+            (&parent.join("tmp2"), &parent.join("two")),
+            (&parent.join("tmp3"), &parent.join("three")),
+        ],
+        &[(&parent.join("three.bad"), &parent.join("three"))],
+        5,
+    );
+    let plan = fs::read_to_string(&journal).unwrap();
     fs::create_dir(parent.join("two")).unwrap();
     fs::create_dir(parent.join("three")).unwrap();
 
@@ -1211,9 +1176,9 @@ fn recovery_retries_blocked_backups_and_parks_without_losing_restored_files() {
     ] {
         for _ in 0..2 {
             assert!(super::recover_interrupted_commit(parent, "set").is_err());
-            assert_eq!(fs::read(parent.join("one")).unwrap(), b"first");
-            for discarded in ["zero", "tmp2", "tmp3"] {
-                assert!(!parent.join(discarded).exists());
+            assert_eq!(fs::read(parent.join("one")).unwrap(), b"new");
+            for untouched in ["zero", "tmp2", "tmp3"] {
+                assert!(parent.join(untouched).exists());
             }
             assert_eq!(fs::read(parent.join(source)).unwrap(), bytes.as_bytes());
             assert_eq!(fs::read_to_string(&journal).unwrap(), plan);
@@ -1236,24 +1201,29 @@ fn committed_cleanup_keeps_the_marker_and_journal_until_it_can_finish() {
     let journal = super::journal_path(parent, "set");
     let marker = super::commit_done_path(parent, "set");
     let retired = parent.join(".retired.bak");
-    fs::write(&retired, b"old").unwrap();
+    fs::write(parent.join("retired"), b"old").unwrap();
     let blocked = parent.join(".one.bak");
     let installed = parent.join("two");
+    fs::write(parent.join("one"), b"old").unwrap();
+    fs::write(parent.join("stage"), b"new").unwrap();
+    let token = interrupted(
+        parent,
+        "set",
+        &[
+            (&retired, &parent.join("retired")),
+            (&blocked, &parent.join("one")),
+        ],
+        &[(&parent.join("stage"), &installed)],
+        &[],
+        3,
+    );
+    fs::remove_file(&blocked).unwrap();
     fs::create_dir(&blocked).unwrap();
-    fs::write(&installed, b"new").unwrap();
-    fs::write(
-        &journal,
-        "rar5commit v3\n\
-         backup\t.retired.bak\tretired\n\
-         backup\t.one.bak\tone\n\
-         install\tstage\ttwo\n",
-    )
-    .unwrap();
-    fs::write(&marker, b"").unwrap();
+    fs::write(&marker, token).unwrap();
 
     for _ in 0..2 {
         assert!(super::recover_interrupted_commit(parent, "set").is_err());
-        assert!(!retired.exists());
+        assert!(retired.exists());
         assert_eq!(fs::read(&installed).unwrap(), b"new");
         assert!(journal.exists());
         assert!(marker.is_file());
@@ -1442,7 +1412,7 @@ fn commit_lock_excludes_other_processes() {
         fs::write(&writing, b"partial")?;
         let sentinel = parent.join(".rar-rs-test-contender");
         fs::write(&sentinel, b"child")?;
-        let output = std::process::Command::new(super::crash_tests::test_exe()?)
+        let output = super::crash_tests::test_command()?
             .args([
                 "--exact",
                 "--ignored",
@@ -1458,8 +1428,9 @@ fn commit_lock_excludes_other_processes() {
         Ok(())
     })
     .unwrap();
-    super::recover_interrupted_commit(parent, "set").unwrap();
-    assert!(!writing.exists());
+    assert!(super::recover_interrupted_commit(parent, "set").is_err());
+    assert_eq!(fs::read(&writing).unwrap(), b"partial");
+    fs::remove_file(writing).unwrap();
     commit_files(parent, "set", &[], &[one]).unwrap();
     assert_eq!(fs::read_dir(parent).unwrap().count(), 1);
 }
@@ -1474,9 +1445,9 @@ fn commit_lock_covers_recovery_of_a_published_journal_and_staged_sets() {
     set.track(staged_sibling(&one, b"other"), &one);
     super::with_commit_lock(parent, "set", || {
         assert!(set.commit().is_err());
-        let plan = b"rar5commit v3\ninstall\tstage\tone\n";
-        fs::write(&journal, plan)?;
-        fs::write(&one, b"new")?;
+        fs::write(parent.join("stage"), b"new")?;
+        interrupted(parent, "set", &[], &[(&parent.join("stage"), &one)], &[], 1);
+        let plan = fs::read(&journal)?;
         assert!(super::recover_interrupted_commit(parent, "set").is_err());
         assert_eq!(fs::read(&one)?, b"new");
         assert_eq!(fs::read(&journal)?, plan);
@@ -1566,13 +1537,16 @@ fn long_commit_recovery_keeps_the_neighbors_decision() {
         let installed = parent.join(format!("{first}.rar"));
         let marker = super::commit_done_path(parent, &first);
         let journal = super::journal_path(parent, &first);
-        fs::write(&installed, b"committed").unwrap();
-        fs::write(
-            &journal,
-            format!("rar5commit v3\ninstall\tstage\t{first}.rar\n"),
-        )
-        .unwrap();
-        fs::write(&marker, b"").unwrap();
+        fs::write(parent.join("stage"), b"committed").unwrap();
+        let token = interrupted(
+            parent,
+            &first,
+            &[],
+            &[(&parent.join("stage"), &installed)],
+            &[],
+            1,
+        );
+        fs::write(&marker, token).unwrap();
         super::recover_interrupted_commit(parent, &second).unwrap();
         assert!(marker.is_file() && journal.is_file());
         let other = parent.join(format!("{second}.rar"));
@@ -1629,15 +1603,15 @@ fn legacy_long_marker_cannot_commit_a_new_unfinished_install() {
     let writing = parent.join(format!(".{}.commit.j.tmp", &common[..241]));
     fs::write(&marker, b"").unwrap();
     fs::write(&writing, b"legacy").unwrap();
-    super::write_commit_journal(
+    fs::write(parent.join("stage"), b"partial").unwrap();
+    interrupted(
         parent,
         &base,
         &[],
-        &[(parent.join("stage"), installed.clone())],
+        &[(&parent.join("stage"), &installed)],
         &[],
-    )
-    .unwrap();
-    fs::write(&installed, b"partial").unwrap();
+        1,
+    );
     super::recover_interrupted_commit(parent, &base).unwrap();
     assert!(!installed.exists());
     assert!(marker.is_file());

@@ -16,19 +16,18 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    pub fn fresh(path: &Path) -> Self {
-        Self {
-            path: path.to_owned(),
-            source: PreparedVolumeSet::fresh(path),
-        }
-    }
-
     pub fn inspect(
         path: &Path,
         password: Option<&str>,
         ctx: &mut CliContext,
-    ) -> CliResult<(Self, ArchiveReader)> {
-        let (source, reader) = PreparedVolumeSet::inspect(path, |path| -> CliResult<_> {
+    ) -> CliResult<(Self, Option<ArchiveReader>)> {
+        if path
+            .parent()
+            .is_some_and(|p| !p.as_os_str().is_empty() && !p.is_dir())
+        {
+            return Err(crate::update::missing_archive(path));
+        }
+        let (source, reader) = PreparedVolumeSet::prepare(path, |path| -> CliResult<_> {
             let mut reader = ctx.open(path, password, OpenPurpose::CreateSource)?.reader;
             crate::edit::require_mutable(reader.container_version())?;
             if reader.is_locked()? {

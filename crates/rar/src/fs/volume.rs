@@ -263,6 +263,33 @@ pub(crate) fn present_volume_paths(path: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, name)| dir.join(name)).collect()
 }
 
+/// Detect another publisher even when the two output manifests have no
+/// common leaves. Do not infer authority from these names. Unlike best-effort
+/// discovery, a failed scan cannot prove a namespace is still vacant.
+pub(crate) fn publication_candidates(dest: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let dir = super::atomic::parent_dir(dest);
+    let base = volume_base_of(dest);
+    let mut candidates = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let leaf = entry.file_name();
+        if Some(leaf.as_os_str()) == dest.file_name()
+            || leaf
+                .to_str()
+                .and_then(VolumeName::parse)
+                .is_some_and(|name| {
+                    name.part
+                        .map_or(name.stem, |part| part.base)
+                        .eq_ignore_ascii_case(&base)
+                })
+        {
+            candidates.push(entry.path());
+        }
+    }
+    candidates.sort();
+    Ok(candidates)
+}
+
 /// Candidate files outside `keep`. Names detect changes to a directory;
 /// they never grant permission to install over or retire a file.
 ///

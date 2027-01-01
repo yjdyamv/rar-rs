@@ -78,6 +78,29 @@ struct WalkCtx<'a> {
     ancestors: HashSet<PathBuf>,
 }
 
+/// A stage can belong to a different (even still running) operation. Skip
+/// only registered directories, not arbitrary user files named `.foo.tmp`.
+fn children_of(dir: &Path) -> Result<Vec<std::fs::DirEntry>, String> {
+    let mut children: Vec<_> = std::fs::read_dir(dir)
+        .map_err(|e| format!("read dir {}: {e}", dir.display()))?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                return true;
+            }
+            let path = entry.path();
+            let path = if is_link_like(&path) {
+                path.canonicalize().unwrap_or(path)
+            } else {
+                path
+            };
+            !rar_rs::internal::staging::is_private_stage(&path)
+        })
+        .collect();
+    children.sort_by_key(|e| e.file_name());
+    Ok(children)
+}
+
 impl WalkCtx<'_> {
     fn stored_name(&self, rel: &str) -> String {
         self.policy.stored_name(&rel[self.base_len..])
@@ -121,11 +144,7 @@ impl WalkCtx<'_> {
     }
 
     fn walk_directory_inner(&mut self, dir: &Path, rel_dir: &str) -> Result<(), String> {
-        let mut children: Vec<_> = std::fs::read_dir(dir)
-            .map_err(|e| format!("read dir {}: {e}", dir.display()))?
-            .filter_map(|e| e.ok())
-            .collect();
-        children.sort_by_key(|e| e.file_name());
+        let children = children_of(dir)?;
         let level = self.level;
         let store_links = self.store_links;
         let skip_links = self.skip_links;
@@ -406,12 +425,7 @@ impl MaskWalk<'_, '_> {
         let last = i + 1 == self.segs.len();
         match seg {
             Seg::Lit(lit) => {
-                let mut children: Vec<_> = std::fs::read_dir(dir)
-                    .map_err(|e| format!("read dir {}: {e}", dir.display()))?
-                    .filter_map(|e| e.ok())
-                    .collect();
-                children.sort_by_key(|e| e.file_name());
-                for child in children {
+                for child in children_of(dir)? {
                     let name = child.file_name().to_string_lossy().into_owned();
                     if name != *lit {
                         continue;
@@ -452,11 +466,7 @@ impl MaskWalk<'_, '_> {
                             self.deep_pass(dir, rel, "", pat, seen, prev_wild)?;
                         }
                         _ => {
-                            let mut children: Vec<_> = std::fs::read_dir(dir)
-                                .map_err(|e| format!("read dir {}: {e}", dir.display()))?
-                                .filter_map(|e| e.ok())
-                                .collect();
-                            children.sort_by_key(|e| e.file_name());
+                            let children = children_of(dir)?;
                             // Subdirectories to cross into when the previous
                             // segment was a wildcard: the final wildcard also
                             // applies to their contents (`*/d*` stores
@@ -502,12 +512,7 @@ impl MaskWalk<'_, '_> {
                         }
                     }
                 } else {
-                    let mut children: Vec<_> = std::fs::read_dir(dir)
-                        .map_err(|e| format!("read dir {}: {e}", dir.display()))?
-                        .filter_map(|e| e.ok())
-                        .collect();
-                    children.sort_by_key(|e| e.file_name());
-                    for child in children {
+                    for child in children_of(dir)? {
                         let name = child.file_name().to_string_lossy().into_owned();
                         if !component_match(pat, &name) {
                             continue;
@@ -626,12 +631,7 @@ impl MaskWalk<'_, '_> {
         i: usize,
         pat: &str,
     ) -> Result<(), String> {
-        let mut children: Vec<_> = std::fs::read_dir(dir)
-            .map_err(|e| format!("read dir {}: {e}", dir.display()))?
-            .filter_map(|e| e.ok())
-            .collect();
-        children.sort_by_key(|e| e.file_name());
-        for child in children {
+        for child in children_of(dir)? {
             let name = child.file_name().to_string_lossy().into_owned();
             let rel_child = join_rel(rel, &name);
             let pass_child = join_rel(pass_rel, &name);
@@ -675,12 +675,7 @@ impl MaskWalk<'_, '_> {
         pat: &str,
         dirs_only: bool,
     ) -> Result<(), String> {
-        let mut children: Vec<_> = std::fs::read_dir(dir)
-            .map_err(|e| format!("read dir {}: {e}", dir.display()))?
-            .filter_map(|e| e.ok())
-            .collect();
-        children.sort_by_key(|e| e.file_name());
-        for child in children {
+        for child in children_of(dir)? {
             let name = child.file_name().to_string_lossy().into_owned();
             if !component_match(pat, &name) {
                 continue;
@@ -736,12 +731,7 @@ impl MaskWalk<'_, '_> {
         prev_wild: bool,
     ) -> Result<(), String> {
         let allow_cross = pat.starts_with('*') || prev_wild;
-        let mut children: Vec<_> = std::fs::read_dir(dir)
-            .map_err(|e| format!("read dir {}: {e}", dir.display()))?
-            .filter_map(|e| e.ok())
-            .collect();
-        children.sort_by_key(|e| e.file_name());
-        for child in children {
+        for child in children_of(dir)? {
             let name = child.file_name().to_string_lossy().into_owned();
             let rel_child = join_rel(rel, &name);
             let pass_child = join_rel(pass_rel, &name);

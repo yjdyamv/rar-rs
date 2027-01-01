@@ -289,6 +289,33 @@ fn failed_add_poisons_and_aborts_the_transaction() {
 }
 
 #[test]
+fn competing_creates_cannot_publish_disjoint_single_and_split_sets() {
+    for single_wins in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("set.rar");
+        let mut single = ArchiveWriter::create(&path).unwrap();
+        let mut split =
+            ArchiveWriter::create_with(&path, WriterOptions::new().volume_size(4096)).unwrap();
+        single.add_bytes("single", b"one").unwrap();
+        split
+            .add_bytes_with("split", &[9; 12000], stored())
+            .unwrap();
+        let (winner, loser) = if single_wins {
+            (single, split)
+        } else {
+            (split, single)
+        };
+        let installed = winner.finish().unwrap().into_volume_paths();
+        assert!(loser.finish().is_err());
+        assert_eq!(rar_rs::discover_volumes(&path), installed);
+        assert_eq!(
+            std::fs::read_dir(temp.path()).unwrap().count(),
+            installed.len()
+        );
+    }
+}
+
+#[test]
 fn write_report_uses_final_single_and_multivolume_paths() {
     let dir = tempfile::tempdir().unwrap();
     let single = dir.path().join("single.rar");

@@ -27,6 +27,35 @@ fn ok(dir: &Path, args: &[&str]) {
 }
 
 #[test]
+fn recursive_input_skips_registered_stages_but_keeps_user_tmp_directories() {
+    use rar_rs::internal::staging::PreparedVolumeSet;
+    for mask in ["*", ".", "*/*"] {
+        let temp = make_temp_dir();
+        let dir = temp.path();
+        let (target, _) =
+            PreparedVolumeSet::prepare(&dir.join("set.rar"), |p| rar_rs::ArchiveReader::open(p))
+                .unwrap();
+        let stage = target.stage().unwrap();
+        fs::write(stage.path(), b"unfinished").unwrap();
+        let user = dir.join(".mine.tmp");
+        fs::create_dir(&user).unwrap();
+        fs::write(user.join("keep"), b"user data").unwrap();
+        // A copied registration is not proof of this directory's identity.
+        fs::copy(
+            stage.path().with_file_name(".rar-rs.stage"),
+            user.join(".rar-rs.stage"),
+        )
+        .unwrap();
+        ok(dir, &["a", "-r", "new.rar", mask]);
+        let names = run_rar(&["lb", "new.rar"], dir);
+        let listing = String::from_utf8_lossy(&names.stdout);
+        assert!(listing.contains("keep"), "{mask}: {listing}");
+        assert!(!listing.contains(".set.tmp"), "{mask}: {listing}");
+        assert_eq!(fs::read(stage.path()).unwrap(), b"unfinished");
+    }
+}
+
+#[test]
 fn failed_verification_keeps_every_old_byte_and_source() {
     for verb in ["a", "m", "mf", "u", "f"] {
         let temp = make_temp_dir();

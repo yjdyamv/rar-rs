@@ -59,7 +59,8 @@ fn publication_refuses_a_partial_output_manifest() {
     let dir = tempfile::tempdir().unwrap();
     let archive = dir.path().join("archive.rar");
     let mut ctx = CliContext::new(None);
-    let result = Target::fresh(&archive).publish(&mut ctx, true, |staged, _| {
+    let (target, _) = Target::inspect(&archive, None, &mut ctx).unwrap();
+    let result = target.publish(&mut ctx, true, |staged, _| {
         let first = staged.with_file_name("archive.part1.rar");
         std::fs::write(&first, b"first")?;
         std::fs::write(staged.with_file_name("archive.part2.rar"), b"last")?;
@@ -70,19 +71,48 @@ fn publication_refuses_a_partial_output_manifest() {
 }
 
 #[test]
+fn fresh_publication_refuses_a_concurrent_disjoint_volume_layout() {
+    for (ours, theirs) in [
+        ("archive.rar", "archive.part1.rar"),
+        ("archive.part1.rar", "archive.rar"),
+        ("archive.part1.rar", "archive.part01.rar"),
+        ("archive.part001.rar", "archive.r00"),
+        ("archive.rar", "archive.part01.sfx"),
+        ("archive.rar", "archive.part1.rev"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut ctx = CliContext::new(None);
+        let (target, reader) = Target::inspect(&dir.join("archive.rar"), None, &mut ctx).unwrap();
+        assert!(reader.is_none());
+        let result = target.publish(&mut ctx, true, |staged, _| {
+            let output = staged.with_file_name(ours);
+            std::fs::write(&output, b"our set")?;
+            std::fs::write(dir.join(theirs), b"winning publication")?;
+            Ok(vec![output])
+        });
+        assert!(result.is_err(), "{ours} / {theirs}");
+        assert_eq!(
+            std::fs::read(dir.join(theirs)).unwrap(),
+            b"winning publication"
+        );
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn archive_transaction_never_overwrites_a_concurrent_writer() {
     for existing in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let archive = dir.path().join("archive.rar");
         let mut ctx = CliContext::new(None);
-        let target = if existing {
+        if existing {
             let mut writer = rar_rs::ArchiveWriter::create(&archive).unwrap();
             writer.add_bytes("file", b"original").unwrap();
             writer.finish().unwrap();
-            Target::inspect(&archive, None, &mut ctx).unwrap().0
-        } else {
-            Target::fresh(&archive)
-        };
+        }
+        let (target, reader) = Target::inspect(&archive, None, &mut ctx).unwrap();
+        assert_eq!(reader.is_some(), existing);
         let result = target.publish(&mut ctx, true, |staged, _| {
             std::fs::write(staged, b"our rewrite")?;
             std::fs::write(&archive, b"other writer")?;

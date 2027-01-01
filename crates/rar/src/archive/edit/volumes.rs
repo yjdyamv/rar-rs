@@ -9,7 +9,7 @@ use super::source::EditSourceSnapshot;
 use crate::archive::RarArchive;
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::parent_dir;
-use crate::fs::volume::{stale_volume_paths, volume_base_of};
+use crate::fs::volume::{publication_candidates, stale_volume_paths, volume_base_of};
 
 #[derive(Default)]
 pub(crate) struct VolumeInputs {
@@ -18,6 +18,7 @@ pub(crate) struct VolumeInputs {
     snapshot: EditSourceSnapshot,
     // Also watch the destination family when a single archive becomes a set.
     candidates: Vec<PathBuf>,
+    vacant: Option<PathBuf>,
     legacy: bool,
 }
 
@@ -52,10 +53,19 @@ impl VolumeInputs {
             data_count: data.len(),
             snapshot,
             legacy: archive.is_rar13_to40(),
+            vacant: None,
             candidates: Vec::new(),
         };
         inputs.candidates = inputs.other_candidates();
         Ok(inputs)
+    }
+
+    pub(crate) fn vacant(dest: &Path) -> RarResult<Self> {
+        Ok(Self {
+            vacant: Some(dest.to_owned()),
+            candidates: publication_candidates(dest)?,
+            ..Self::default()
+        })
     }
 
     /// A create may replace its exact target, or a previous, confirmed set
@@ -65,7 +75,7 @@ impl VolumeInputs {
         let paths = crate::engine::discover_volumes(dest);
         let first = &paths[0];
         if !first.try_exists()? {
-            return Ok(Self::default());
+            return Self::vacant(dest);
         }
         if paths.len() > 1 {
             let previous = RarArchive::open_with_password(first, password.unwrap_or_default())?;
@@ -74,7 +84,7 @@ impl VolumeInputs {
             }
         }
         if dest != first {
-            return Ok(Self::default());
+            return Self::vacant(dest);
         }
         let mut inputs = Self {
             paths: vec![dest.to_owned()],
@@ -107,16 +117,25 @@ impl VolumeInputs {
         self.paths.len() - self.data_count
     }
 
+    pub(crate) fn verify_candidates(&self) -> RarResult<()> {
+        let current = match &self.vacant {
+            Some(dest) => publication_candidates(dest)?,
+            None => self.other_candidates(),
+        };
+        if self.candidates != current {
+            return Err(RarError::invalid_state(
+                "archive volume set changed; reopen it",
+            ));
+        }
+        Ok(())
+    }
+
     /// Called with the publication lock held, before any journal or rename.
     /// An existing output must be one of the actual inputs. Conversely an
     /// input can only be retired if the output no longer uses its leaf name.
     pub(crate) fn retire_for(&self, install: &[(PathBuf, PathBuf)]) -> RarResult<Vec<PathBuf>> {
         self.snapshot.verify(None)?;
-        if self.candidates != self.other_candidates() {
-            return Err(RarError::invalid_state(
-                "archive volume set changed; reopen it",
-            ));
-        }
+        self.verify_candidates()?;
         let mut retire: HashSet<_> = self.paths.iter().map(|p| p.file_name()).collect();
         for path in &self.paths {
             if !path.symlink_metadata()?.is_file() {

@@ -2,18 +2,17 @@
 //! (park, install, mark committed) and the recovery that rolls an interrupted
 //! commit back or forward.
 
-use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::error::RarResult;
 
 use super::ArchiveLock;
 use super::journal::{
-    COMMIT_JOURNAL_VERSION, COMMIT_JOURNAL_VERSION_V1, COMMIT_JOURNAL_VERSION_V2,
-    backup_sibling_path, commit_done_path, journal_path, journal_writing_path, legacy_journal_path,
-    plain_journal_name, restore_file, unescape_journal_name, write_commit_journal,
+    DONE, backup_sibling_path, commit_done_path, journal_path, journal_writing_path,
+    legacy_journal_path, write_commit_journal,
 };
 use super::lock::{acquire, lock_path, with_commit_lock};
 use super::primitives::{replace_file, sync_file, sync_parent_dir};
@@ -103,7 +102,7 @@ impl Drop for StagedSet {
 
 // A missing entry can mean an earlier recovery already handled it. Other
 // errors must leave the journal in place for another attempt.
-fn if_present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+pub(super) fn if_present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -121,6 +120,15 @@ pub(crate) fn acquire_archive_lock(parent: &Path, base: &str) -> RarResult<Archi
     Ok(guard)
 }
 
+/// Recover and keep the lock through discovery. A second writer must not
+/// be able to publish (or die mid-install) between those two steps.
+pub(crate) fn recover_and_lock(parent: &Path, base: &str) -> RarResult<ArchiveLock> {
+    let guard = acquire(lock_path(parent, base))?;
+    recover_locked(parent, base)?;
+    require_vacant(&journal_path(parent, base))?;
+    Ok(guard)
+}
+
 pub(crate) fn with_archive_lock<T>(
     parent: &Path,
     base: &str,
@@ -130,7 +138,7 @@ pub(crate) fn with_archive_lock<T>(
     f()
 }
 
-fn require_vacant(path: &Path) -> io::Result<()> {
+pub(super) fn require_vacant(path: &Path) -> io::Result<()> {
     if if_present(path.symlink_metadata())?.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -162,13 +170,19 @@ fn file_present(path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-// v1–v3 publish an empty regular file. Neither follow links nor remove a
-// different kind of entry just because it occupies the reserved name.
+// Only reclaim a recognizable v4 decision left after journal removal.
 fn is_commit_marker(marker: &Path) -> io::Result<bool> {
-    Ok(
-        if_present(marker.symlink_metadata())?
-            .is_some_and(|meta| meta.is_file() && meta.len() == 0),
-    )
+    let Some(meta) = if_present(marker.symlink_metadata())? else {
+        return Ok(false);
+    };
+    if !meta.is_file() || meta.len() != (DONE.len() + 65) as u64 {
+        return Ok(false);
+    }
+    let bytes = fs::read(marker)?;
+    Ok(bytes
+        .strip_prefix(DONE.as_bytes())
+        .and_then(|b| b.strip_suffix(b"\n"))
+        .is_some_and(|digest| digest.len() == 64 && digest.iter().all(u8::is_ascii_hexdigit)))
 }
 
 fn clear_stale_marker(parent: &Path, marker: &Path) -> RarResult<()> {
@@ -182,7 +196,7 @@ fn clear_stale_marker(parent: &Path, marker: &Path) -> RarResult<()> {
     Ok(())
 }
 
-fn finish_committed(
+pub(super) fn finish_committed(
     parent: &Path,
     journal: &Path,
     marker: &Path,
@@ -193,6 +207,7 @@ fn finish_committed(
         #[cfg(test)]
         super::crash_tests::crash_at("backup_removed");
     }
+    sync_parent_dir(parent)?;
     // Never leave a journal without its commit decision after dropping backups.
     fs::remove_file(journal)?;
     #[cfg(test)]
@@ -210,11 +225,8 @@ fn finish_committed(
 /// installed files are removed, parked originals (and explicit parks) are
 /// restored, and leftover staged files are discarded. A recorded original
 /// with no backup was never parked or has already been restored: never
-/// delete that final. Malformed records (unknown escapes, wrong field
-/// counts, names that are not plain siblings) and unknown record kinds are
-/// skipped and keep the journal in place, so nothing skipped is silently
-/// forgotten; a journal with an unknown version header is left untouched
-/// (recovery never guesses).
+/// delete that final. Legacy plans, malformed records and identity conflicts
+/// stop the entire replay before any planned path is changed.
 pub(crate) fn recover_interrupted_commit(parent: &Path, base: &str) -> RarResult<()> {
     // A clean directory needs no write access. This probe can only skip a
     // no-op; never act on a snapshot taken before acquiring the lock.
@@ -237,91 +249,19 @@ pub(crate) fn recover_interrupted_commit(parent: &Path, base: &str) -> RarResult
 fn recover_locked(parent: &Path, base: &str) -> RarResult<()> {
     require_no_legacy_journal(parent, base)?;
     let journal = journal_path(parent, base);
-    // A crash between writing and renaming the journal leaves only this.
-    let _ = fs::remove_file(journal_writing_path(parent, base));
     let marker = commit_done_path(parent, base);
-    let Some(text) = if_present(fs::read_to_string(&journal))? else {
-        return clear_stale_marker(parent, &marker);
-    };
-    let mut lines = text.lines();
-    let escaped = match lines.next() {
-        Some(COMMIT_JOURNAL_VERSION) | Some(COMMIT_JOURNAL_VERSION_V2) => true,
-        Some(COMMIT_JOURNAL_VERSION_V1) => false,
-        _ => return Ok(()),
-    };
-    let mut backups: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut installs: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut parks: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut malformed = false;
-    for line in lines {
-        if line.is_empty() {
-            continue;
+    if let Some(meta) = if_present(journal.symlink_metadata())? {
+        if !meta.is_file() {
+            return Err(io::Error::other("not a commit journal").into());
         }
-        let mut fields = line.split('\t');
-        // Exactly three fields: a raw tab or newline in a name makes the
-        // record malformed, and it is skipped rather than guessed at.
-        let (Some(kind), Some(from), Some(to), None) =
-            (fields.next(), fields.next(), fields.next(), fields.next())
-        else {
-            malformed = true;
-            continue;
-        };
-        let (from, to): (Option<OsString>, Option<OsString>) = if escaped {
-            (unescape_journal_name(from), unescape_journal_name(to))
-        } else {
-            (Some(OsString::from(from)), Some(OsString::from(to)))
-        };
-        let (Some(from), Some(to)) = (from, to) else {
-            malformed = true;
-            continue;
-        };
-        if !plain_journal_name(&from) || !plain_journal_name(&to) {
-            malformed = true;
-            continue;
-        }
-        match kind {
-            "backup" => backups.push((parent.join(from), parent.join(to))),
-            "park" => parks.push((parent.join(from), parent.join(to))),
-            "install" => installs.push((parent.join(from), parent.join(to))),
-            _ => malformed = true,
-        }
+        return super::replay::recover(parent, base, &journal, &marker);
     }
-    // The writer may have died just after creating or removing the marker.
-    // Persist that decision before consuming either side of the swap.
-    sync_parent_dir(parent)?;
-    if is_commit_marker(&marker)? {
-        if !malformed {
-            finish_committed(parent, &journal, &marker, &backups)?;
-        }
-        return Ok(());
+    // Never unlink an unknown sibling merely because it has a reserved name.
+    let writing = journal_writing_path(parent, base);
+    if if_present(writing.symlink_metadata())?.is_some_and(|m| m.is_file()) {
+        super::replay::discard_unpublished(parent, base, &writing)?;
     }
-    for (staged, final_path) in &installs {
-        if !backups
-            .iter()
-            .chain(&parks)
-            .any(|(_, path)| path == final_path)
-        {
-            if_present(fs::remove_file(final_path))?;
-        }
-        // A volume staged in a subdirectory may have the same leaf name
-        // as its final. The journal only records leaves, not directories.
-        if staged != final_path {
-            if_present(fs::remove_file(staged))?;
-        }
-    }
-    for (original, final_path) in backups.iter().chain(&parks) {
-        if file_present(original)? {
-            restore_file(original, final_path)?;
-            #[cfg(test)]
-            super::crash_tests::crash_at("restored");
-        }
-    }
-    if !malformed {
-        require_vacant(&marker)?;
-        sync_parent_dir(parent)?;
-        fs::remove_file(&journal)?;
-    }
-    Ok(())
+    clear_stale_marker(parent, &marker)
 }
 
 /// Commit a multi-file write as one unit, journaled so a process kill between
@@ -411,7 +351,7 @@ fn commit_files_impl(
     for (staged, dest) in install {
         super::primitives::inherit_mode(staged, dest)?;
     }
-    write_commit_journal(parent, base, &backups, install, parks)?;
+    let plan = write_commit_journal(parent, base, &backups, install, parks)?;
     #[cfg(test)]
     super::crash_tests::crash_at("journaled");
 
@@ -435,6 +375,7 @@ fn commit_files_impl(
         }
         for (staged, final_path) in install {
             sync_file(staged)?;
+            require_vacant(final_path)?;
             replace_file(staged, final_path)?;
             #[cfg(test)]
             super::crash_tests::crash_at("installed");
@@ -445,19 +386,21 @@ fn commit_files_impl(
         super::crash_tests::crash_at("before_marker");
 
         // The decision must be durable before any original is discarded.
-        let file = fs::File::create_new(&marker)?;
+        let mut file = fs::File::create_new(&marker)?;
         marker_created = true;
+        file.write_all(plan.token.as_bytes())?;
         file.sync_all()?;
         sync_parent_dir(parent)
     })();
     if let Err(error) = result {
-        if marker_created && is_commit_marker(&marker)? {
+        if marker_created {
             // Never let a crash resurrect a commit decision over a partly
             // undone set. On sync failure leave both sets for recovery.
             if_present(fs::remove_file(&marker))?;
             sync_parent_dir(parent)?;
         }
         for (from, to) in undo.into_iter().rev() {
+            require_vacant(to)?;
             fs::rename(from, to)?;
         }
         sync_parent_dir(parent)?;
@@ -469,6 +412,13 @@ fn commit_files_impl(
     // the journal and marker for recovery rather than reporting a failed swap.
     #[cfg(test)]
     super::crash_tests::crash_at("committed");
+    // Retire the workspace while its identity is still journaled. A crash
+    // after journal removal must not strand a registered directory.
+    if let Some((dir, id)) = plan.workspace
+        && super::workspace::remove_empty(&dir, &id).is_err()
+    {
+        return Ok(());
+    }
     let _ = finish_committed(parent, &journal, &marker, &backups);
     Ok(())
 }

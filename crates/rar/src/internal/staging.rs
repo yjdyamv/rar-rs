@@ -3,7 +3,7 @@
 /// Replacement of a whole archive volume set.
 pub use crate::archive::volume_set::{PreparedVolumeSet, StagedVolumeSet};
 /// Replacement of a single archive file.
-pub use crate::fs::atomic::StagedCopy;
+pub use crate::fs::atomic::{StagedCopy, is_private_stage};
 pub use crate::fs::evidence::{FileProof, handle_identity};
 
 /// Reacquire publication exclusion, refusing a pending recovery journal.
