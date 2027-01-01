@@ -132,6 +132,14 @@ pub(super) fn emit_rar4_segment(
     let window_bits = if directory {
         window_bits
     } else {
+        // UnRAR 7.30 rejects RAR 1.5 windows above 256 KiB (bits 2).
+        // Cap both batch and single-add defaults; the RAR15 encoder's
+        // longest match distance is only 0x7fff.
+        let window_bits = if unp_ver == 15 {
+            window_bits.min(2)
+        } else {
+            window_bits
+        };
         match this.write_ctx().solid.rar4_dict_bits_cap {
             Some(cap) => window_bits.min(cap),
             None => window_bits,

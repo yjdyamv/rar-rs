@@ -53,16 +53,28 @@ pub(super) fn track_rar4_solid_member(
     continuation
 }
 
-/// Whether a member of `level` in the current RAR29 solid chain must be written
-/// with its compressed stream even when that grows: WinRAR's `-ma4 -s` never
-/// stores (a `-m3` archive keeps `method 0x33`, packed > unpacked, and the
-/// chain's `FHD_SOLID`). Non-solid members, RAR 2.x and RAR 1.5 keep the STORE
-/// fallback.
-pub(super) fn rar4_solid_never_stores(cx: &dyn WriteEngine, level: u8) -> bool {
+/// RAR29 solid runs keep every compressed stream. RAR 1.5 only needs
+/// the first one: UnRAR 7.30 treats every file after the first as a
+/// continuation under MHD_SOLID, but STORE initializes no decoder state.
+/// Directories do not count as files. Honor an explicit STORE request,
+/// but refuse to start compression later in such an archive.
+fn rar4_solid_requires_compression(cx: &dyn WriteEngine, level: u8) -> RarResult<bool> {
     let solid = &cx.write_ctx().solid;
-    solid.mode
-        && (1..=5).contains(&level)
-        && LegacyCodec::from_unp_ver(solid.rar4_unp_ver) == Some(LegacyCodec::Rar29)
+    if !solid.mode || !(1..=5).contains(&level) {
+        return Ok(false);
+    }
+    match LegacyCodec::from_unp_ver(solid.rar4_unp_ver) {
+        Some(LegacyCodec::Rar29) => Ok(true),
+        Some(LegacyCodec::Rar15) if solid.legacy_encoder.is_none() => {
+            if cx.entries().iter().any(|entry| !entry.header.is_directory) {
+                return Err(RarError::invalid_option(
+                    "RAR 1.5 solid compression cannot start after a stored file",
+                ));
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 /// Push the catalog entry for one emitted RAR4 member. Shared by the
@@ -181,32 +193,33 @@ pub(crate) fn add_file_rar4(
         // emit literals for minutes only for the pipeline to fall back to
         // STORE, so probe first (the buffered path does the same through
         // `whole_member_is_incompressible`).
-        let compressible = match streaming_codec {
-            // RAR 3.x streams with its LZ engine (solid chains included).
-            Some(LegacyCodec::Rar29) => true,
-            // RAR 2.x streams as a sequence of LZ blocks. Its solid chains
-            // have no streaming form yet, so those members stream STORE
-            // instead (bounded memory, no ratio).
-            Some(LegacyCodec::Rar20) if !solid_mode => {
-                !crate::codec::primitives::incompressible::sample_is_incompressible_stream(
-                    &mut fs::File::open(path)?,
-                    file_size,
-                    level,
-                )?
-            }
-            // RAR 1.5's adaptive stream now encodes incrementally, so its
-            // large members compress in bounded memory too, solid chain
-            // included.
-            Some(LegacyCodec::Rar15) => {
-                !crate::codec::primitives::incompressible::sample_is_incompressible_stream(
-                    &mut fs::File::open(path)?,
-                    file_size,
-                    level,
-                )?
-            }
-            // Anything without a streaming encoder.
-            _ => false,
-        };
+        let keep_compressed = rar4_solid_requires_compression(cx, level)?;
+        let compressible =
+            match streaming_codec {
+                // RAR 3.x streams with its LZ engine (solid chains included).
+                Some(LegacyCodec::Rar29) => true,
+                // RAR 2.x streams as a sequence of LZ blocks. Its solid chains
+                // have no streaming form yet, so those members stream STORE
+                // instead (bounded memory, no ratio).
+                Some(LegacyCodec::Rar20) if !solid_mode => {
+                    !crate::codec::primitives::incompressible::sample_is_incompressible_stream(
+                        &mut fs::File::open(path)?,
+                        file_size,
+                        level,
+                    )?
+                }
+                // RAR 1.5's adaptive stream now encodes incrementally, so its
+                // large members compress in bounded memory too, solid chain
+                // included.
+                Some(LegacyCodec::Rar15) => keep_compressed
+                    || !crate::codec::primitives::incompressible::sample_is_incompressible_stream(
+                        &mut fs::File::open(path)?,
+                        file_size,
+                        level,
+                    )?,
+                // Anything without a streaming encoder.
+                _ => false,
+            };
         let stream_level = if compressible { level } else { 0 };
         return add_rar4_file_streaming(
             cx,
@@ -216,6 +229,7 @@ pub(crate) fn add_file_rar4(
             mtime,
             mtime_ns,
             stream_level,
+            keep_compressed,
             attr,
             ctime,
             atime,
@@ -603,15 +617,15 @@ pub(crate) fn add_rar4_data(
     if cx.write_ctx().solid.mode {
         crate::format::dispatch::write::reset_solid_chain_on_extension_change(cx, &name);
     }
-    let (packed, method) = if !rar4_solid_never_stores(cx, level)
+    let keep_compressed = rar4_solid_requires_compression(cx, level)?;
+    let (packed, method) = if !keep_compressed
         && crate::format::dispatch::write::whole_member_is_incompressible(&data, level)
     {
         // Random-data members would only build an O(input) token
-        // vector: store them (the RAR5 path stores them too). A RAR29
-        // solid chain is the exception — it must never store.
+        // vector, so skip the trial when STORE is permitted.
         (data, crate::format::rar4::RAR4_METHOD_STORE)
     } else {
-        encode_rar4_member(cx, &data, level)?
+        encode_rar4_member(cx, &data, level, keep_compressed)?
     };
     // Solid-chain bookkeeping: a member continues the run once the run has
     // emitted one. A RAR29 chain never stores, so it never breaks

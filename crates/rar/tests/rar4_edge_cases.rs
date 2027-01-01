@@ -7,6 +7,19 @@ mod support;
 #[allow(unused_imports)]
 use support::*;
 
+fn cached_unrar() -> Option<std::path::PathBuf> {
+    let exe = if cfg!(windows) { "UnRAR.exe" } else { "unrar" };
+    ["../..", "..", "."]
+        .iter()
+        .map(|base| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(base)
+                .join(".cache/winrar/7-30")
+                .join(exe)
+        })
+        .find(|bin| bin.is_file())
+}
+
 mod rar4_edit_embedded_comment {
     //! Official-tool regression for RR-bearing edits on RAR 1.5–2.9 archives
     //! whose archive comment is embedded in the main header.
@@ -28,25 +41,12 @@ mod rar4_edit_embedded_comment {
         corpus::rar2_main_comment().map(|made| made.path().to_path_buf())
     }
 
-    /// `SA_OFFICIAL_UNRAR`, else the project's WinRAR cache (6.23 first: the
-    /// last RAR4-producing release named in the bug report). `None` skips the
-    /// official check.
+    /// `SA_OFFICIAL_UNRAR`, else the project's current UnRAR.
     fn official_unrar() -> Option<PathBuf> {
         if let Some(path) = std::env::var_os("SA_OFFICIAL_UNRAR") {
             return Some(PathBuf::from(path));
         }
-        let exe = if cfg!(windows) { "UnRAR.exe" } else { "unrar" };
-        [
-            "../../.cache/winrar/6-23",
-            "../.cache/winrar/6-23",
-            ".cache/winrar/6-23",
-            "../../.cache/winrar/7-23",
-            "../.cache/winrar/7-23",
-            ".cache/winrar/7-23",
-        ]
-        .iter()
-        .map(|dir| Path::new(env!("CARGO_MANIFEST_DIR")).join(dir).join(exe))
-        .find(|bin| bin.exists())
+        super::cached_unrar()
     }
 
     /// `unrar t` result: exit code and the merged stdout+stderr text. `None`
@@ -500,7 +500,7 @@ mod rar4_solid_store_fallback {
         ArchiveReader, ArchiveVersion, ArchiveWriter, CompressionLevel, EntryWriteOptions,
         SolidMode, WriterOptions,
     };
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     fn ewo(level: u8) -> EntryWriteOptions {
         EntryWriteOptions::new().compression_level(CompressionLevel::try_from(level).unwrap())
@@ -608,26 +608,14 @@ mod rar4_solid_store_fallback {
         (dir, path)
     }
 
-    /// `SA_OFFICIAL_UNRAR`, else the project's WinRAR cache (7.23 prefers the
-    /// last release that reads pre-RAR5; 6.23 as fallback). When no binary is
-    /// found the test skips with a visible marker; `SA_REQUIRE_OFFICIAL=1` turns
-    /// that skip into a hard failure, matching `official_interop.rs`.
+    /// `SA_OFFICIAL_UNRAR`, else cached UnRAR 7.30. The test skips with a visible
+    /// marker; `SA_REQUIRE_OFFICIAL=1` turns that skip into a hard failure,
+    /// matching `official_interop.rs`.
     fn official_unrar() -> Option<PathBuf> {
         if let Some(path) = std::env::var_os("SA_OFFICIAL_UNRAR") {
             return Some(PathBuf::from(path));
         }
-        let exe = if cfg!(windows) { "UnRAR.exe" } else { "unrar" };
-        let cached = [
-            "../../.cache/winrar/7-23",
-            "../.cache/winrar/7-23",
-            ".cache/winrar/7-23",
-            "../../.cache/winrar/6-23",
-            "../.cache/winrar/6-23",
-            ".cache/winrar/6-23",
-        ]
-        .iter()
-        .map(|dir| Path::new(env!("CARGO_MANIFEST_DIR")).join(dir).join(exe))
-        .find(|bin| bin.exists());
+        let cached = super::cached_unrar();
         if cached.is_none() {
             assert!(
                 std::env::var_os("SA_REQUIRE_OFFICIAL").is_none(),
@@ -639,6 +627,22 @@ mod rar4_solid_store_fallback {
     }
 
     #[test]
+    fn rar15_solid_rejects_compression_after_explicit_store() {
+        let dir = make_temp_dir();
+        let path = dir.path().join("store-first.rar");
+        let mut writer = ArchiveWriter::create_with(
+            &path,
+            WriterOptions::new()
+                .compression(ArchiveVersion::V15)
+                .solid_mode(SolidMode::Continuous),
+        )
+        .unwrap();
+        writer.add_bytes_with("a", b"stored", ewo(0)).unwrap();
+        let err = writer.add_bytes_with("b", &[42; 4096], ewo(3)).unwrap_err();
+        assert_eq!(err.code(), rar_rs::ErrorCode::InvalidOption);
+    }
+
+    #[test]
     fn old_format_solid_store_fallback_roundtrip() {
         for version in [ArchiveVersion::V15, ArchiveVersion::V20] {
             for (case, level, members) in cases() {
@@ -647,24 +651,22 @@ mod rar4_solid_store_fallback {
                     .unwrap_or_else(|e| panic!("open {version} {case}: {e}"));
                 let entries: Vec<_> = reader.entries().collect();
                 assert_eq!(entries.len(), members.len(), "{version} {case}");
-                // Every case with an incompressible member must actually have
-                // taken the STORE fallback; a compressed output would make the
-                // case vacuous.
-                if let Some(random_idx) = members
-                    .iter()
-                    .position(|(name, _)| name.starts_with("random"))
-                {
-                    let methods: Vec<u8> = entries.iter().map(|e| e.metadata().method()).collect();
-                    assert_eq!(
-                        methods[random_idx], 0,
-                        "{version} {case}: incompressible member must STORE"
-                    );
+                // A V15 solid stream must initialize the decoder on file 0;
+                // other incompressible members still fall back to STORE.
+                let methods: Vec<u8> = entries.iter().map(|e| e.metadata().method()).collect();
+                for (i, (name, _)) in members.iter().enumerate() {
+                    if name.starts_with("random") {
+                        assert_eq!(
+                            methods[i] != 0,
+                            version == ArchiveVersion::V15 && i == 0,
+                            "{version} {case}: unexpected method for {name}"
+                        );
+                    }
                 }
                 // RAR 2.x flags every compressed continuation with FHD_SOLID
                 // (official UnRAR feeds the flag to `Unpack20` and resets its
                 // tables without it); RAR 1.5 is position-derived and never
                 // flags. STORE members never carry the flag.
-                let methods: Vec<u8> = entries.iter().map(|e| e.metadata().method()).collect();
                 let solids: Vec<bool> = entries.iter().map(|e| e.metadata().comp_solid()).collect();
                 let mut seen_compressed = false;
                 for (i, method) in methods.iter().enumerate() {

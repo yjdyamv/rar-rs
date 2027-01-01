@@ -271,16 +271,18 @@ fn deleting_every_member_erases_the_archive_like_rar_d() {
 #[test]
 fn solid_chain_delete_roundtrips_and_refreshes_catalog() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("solid.rar");
     let payloads = [
         vec![b'a'; 48 * 1024],
         vec![b'b'; 48 * 1024],
         vec![b'c'; 48 * 1024],
     ];
-    {
+    for quick_open in [false, true] {
+        let path = dir.path().join(format!("solid-{quick_open}.rar"));
         let mut archive = ArchiveWriter::create_with(
             &path,
-            WriterOptions::new().solid_mode(SolidMode::Continuous),
+            WriterOptions::new()
+                .solid_mode(SolidMode::Continuous)
+                .quick_open(quick_open),
         )
         .unwrap();
         for (index, payload) in payloads.iter().enumerate() {
@@ -289,21 +291,60 @@ fn solid_chain_delete_roundtrips_and_refreshes_catalog() {
                 .unwrap();
         }
         archive.finish().unwrap();
+
+        for (deleted, first) in [(0, 1), (1, 0)] {
+            let edited = dir
+                .path()
+                .join(format!("delete-{quick_open}-{deleted}.rar"));
+            std::fs::copy(&path, &edited).unwrap();
+            let mut editor = ArchiveEditor::open(&edited).unwrap();
+            let id = editor.unique_entry(&format!("m{deleted}.bin")).unwrap();
+            editor.delete_entries(&[id]).unwrap();
+            assert_eq!(editor.entries().count(), 2);
+
+            // Our decoder accepts a solid flag on the first survivor, but
+            // UnRAR 7.30 requires a chain head with no predecessor.
+            let mut reader = ArchiveReader::open(&edited).unwrap();
+            let flags: Vec<_> = reader
+                .entries()
+                .map(|e| e.metadata().comp_solid())
+                .collect();
+            assert_eq!(
+                flags,
+                [false, true],
+                "quick_open={quick_open}, deleted={deleted}"
+            );
+            for index in [first, 2] {
+                let id = reader.unique_entry(&format!("m{index}.bin")).unwrap();
+                assert_eq!(reader.read_entry(id).unwrap(), payloads[index]);
+            }
+        }
     }
+}
+
+#[test]
+fn delete_empty_directory_keeps_following_file_standalone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("directory.rar");
+    let empty = dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let payload = b"standalone".repeat(4096);
+    let mut archive = ArchiveWriter::create(&path).unwrap();
+    archive.add_directory_as(&empty, "empty").unwrap();
+    archive
+        .add_bytes_with("file.bin", &payload, level(1))
+        .unwrap();
+    archive.finish().unwrap();
 
     let mut editor = ArchiveEditor::open(&path).unwrap();
-    let middle = editor.unique_entry("m1.bin").unwrap();
-    editor.delete_entries(&[middle]).unwrap();
+    let directory = editor.unique_entry("empty").unwrap();
+    editor.delete_entries(&[directory]).unwrap();
 
-    // The remaining members survive the chain recompression.
     let mut reader = ArchiveReader::open(&path).unwrap();
-    assert_eq!(reader.entries().count(), 2);
-    let first = reader.unique_entry("m0.bin").unwrap();
-    let last = reader.unique_entry("m2.bin").unwrap();
-    assert_eq!(reader.read_entry(first).unwrap(), payloads[0]);
-    assert_eq!(reader.read_entry(last).unwrap(), payloads[2]);
-    // The editor's own catalog was refreshed by the rewrite.
-    assert_eq!(editor.entries().count(), 2);
+    assert_eq!(reader.entries().count(), 1);
+    let id = reader.unique_entry("file.bin").unwrap();
+    assert!(!reader.entry(id).unwrap().comp_solid());
+    assert_eq!(reader.read_entry(id).unwrap(), payload);
 }
 
 /// A solid-chain recompression must keep each survivor's metadata records

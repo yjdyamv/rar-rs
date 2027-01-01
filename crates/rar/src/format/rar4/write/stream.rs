@@ -7,9 +7,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use super::add::{
-    emit_pending_rar4_comment, push_rar4_entry, rar4_solid_never_stores, track_rar4_solid_member,
-};
+use super::add::{emit_pending_rar4_comment, push_rar4_entry, track_rar4_solid_member};
 use super::cbc::{Rar4RangeEmitter, Rar15RangeEmitter, Rar20RangeEmitter, Rar30RangeEmitter};
 use super::emit::{Rar4PayloadSource, Rar4SplitParams, emit_rar4_segment, emit_rar4_split};
 use super::encode::{legacy_rar15_options, legacy_rar20_options};
@@ -78,6 +76,7 @@ pub(super) fn add_rar4_file_streaming(
     mtime: u32,
     mtime_ns: u32,
     level: u8,
+    keep_compressed: bool,
     attr: crate::platform::Rar4Attributes,
     ctime: Option<(u32, u32)>,
     atime: Option<(u32, u32)>,
@@ -214,7 +213,7 @@ pub(super) fn add_rar4_file_streaming(
             )));
         }
         let compressed = counter.written();
-        if compressed < file_size || rar4_solid_never_stores(cx, level) {
+        if compressed < file_size || keep_compressed {
             source_path = created;
             spill_guard = guard;
             file_crc = checksum;

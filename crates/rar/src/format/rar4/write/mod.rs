@@ -144,8 +144,14 @@ pub(crate) fn build_file_header(p: &FileHeaderParams<'_>) -> RarResult<Vec<u8>> 
     buf.push(p.method);
     // name_size
     buf.extend_from_slice(&(name_len as u16).to_le_bytes());
-    // file_attr (host-styled: DOS bits on Windows, raw st_mode elsewhere)
-    buf.extend_from_slice(&p.attr.to_le_bytes());
+    // For RAR 1.5 UnRAR also reads the DOS directory bit on Unix hosts.
+    // It aliases group-write, so 0664 files would be decoded as directories.
+    let attr = if p.unp_ver == 15 && p.host_os == 3 && p.window_bits != 7 {
+        p.attr & !0x10
+    } else {
+        p.attr
+    };
+    buf.extend_from_slice(&attr.to_le_bytes());
     // name
     buf.extend_from_slice(p.name);
     // salt

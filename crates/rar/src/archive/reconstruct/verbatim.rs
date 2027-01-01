@@ -93,13 +93,10 @@ impl Reconstruction<'_> {
                 BLOCK_TYPE_ARCHIVE_HEADER => main = Some(ArchiveHeader::from_raw(&meta.raw)?),
                 BLOCK_TYPE_FILE_HEADER => {
                     let header = FileHeader::from_raw(&meta.raw, meta.block_start)?;
-                    if header.is_directory {
-                        continue;
-                    }
                     if self
                         .members
                         .get(spans.len())
-                        .is_none_or(|m| m.name != header.name)
+                        .is_none_or(|m| m.name != header.name || m.is_dir != header.is_directory)
                     {
                         return Ok(None);
                     }
@@ -162,8 +159,13 @@ impl Reconstruction<'_> {
         }
         for (id, block) in ids.into_iter().zip(kept) {
             self.check_cancel()?;
-            if check.entry(id)?.name() != self.members[block.index].name {
+            let member = &self.members[block.index];
+            let entry = check.entry(id)?;
+            if entry.name() != member.name || entry.is_dir() != member.is_dir {
                 return Ok(None);
+            }
+            if member.is_dir {
+                continue;
             }
             match check.read_entry_with(id, self.read.clone()) {
                 Ok(_) => {}

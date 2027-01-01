@@ -167,6 +167,9 @@ impl SolidChainState {
             },
         )?;
 
+        // The solid bit describes the window on entry, not the one this
+        // member leaves for its successor. STORE uses neither window.
+        let has_predecessor = self.enc_active;
         let (method, dict_size_log, dict_size_bytes, payload) = if packed.len() >= data.len() {
             // Compression is a net loss: STORE resets the chain, matching
             // the sequential add_file path.
@@ -238,7 +241,7 @@ impl SolidChainState {
                 extra_data,
                 attrs: hdr.attributes,
                 mtime: new_time.map_or(hdr.mtime, |(mtime, _)| mtime),
-                solid: self.enc_active,
+                solid: has_predecessor && self.enc_active,
                 stored_hash,
             },
             &payload,

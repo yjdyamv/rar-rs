@@ -14,9 +14,9 @@ use crate::version::LegacyCodec;
 /// member version (`rar4_unp_ver`). RAR29 (the default) keeps the full
 /// engine set — LZSS with auto VM filters and a PPMd trial on m4/m5.
 /// RAR 1.5/2.x members (`v15`/`v20`) mirror the `rars` legacy writers'
-/// level ladders, and STORE wins whenever the configured codec cannot
-/// shrink the data. In solid archives the legacy encoder instance is
-/// reused across the members of a run so its adaptive tables (and the
+/// level ladders, and STORE wins unless a solid chain requires the
+/// compressed stream or the codec shrinks the data. Solid archives reuse
+/// the legacy encoder across members so its adaptive tables (and the
 /// RAR 2.x window) carry over — historical WinRAR produced solid
 /// RAR 1.5/2.x archives this way too.
 ///
@@ -29,6 +29,7 @@ pub(super) fn encode_rar4_member(
     cx: &mut dyn WriteEngine,
     data: &[u8],
     level: u8,
+    keep_compressed: bool,
 ) -> RarResult<(Vec<u8>, u8)> {
     let Some(codec) = LegacyCodec::from_unp_ver(cx.write_ctx().solid.rar4_unp_ver) else {
         return Err(RarError::unsupported(format!(
@@ -56,14 +57,14 @@ pub(super) fn encode_rar4_member(
             LegacySolidEncoder::Rar15(encoder) => encoder.encode_member(data)?,
             LegacySolidEncoder::Rar20(encoder) => encoder.encode_member(data)?,
         };
-        if packed.len() < data.len() {
+        if keep_compressed || packed.len() < data.len() {
             cx.write_ctx_mut().solid.legacy_encoder = Some(trial);
         }
         packed
     } else {
         encode_legacy_codec_member(data, level, codec, cx.effective_threads())?
     };
-    if packed.len() < data.len() {
+    if keep_compressed || packed.len() < data.len() {
         Ok((packed, method))
     } else {
         Ok((data.to_vec(), crate::format::rar4::RAR4_METHOD_STORE))

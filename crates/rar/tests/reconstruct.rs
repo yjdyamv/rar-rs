@@ -76,14 +76,16 @@ fn reconstruct_keeps_locked_blocks_without_a_password() {
     let dst = dir.path().join("copy.rar");
     let mut writer =
         ArchiveWriter::create_with(&src, rar_rs::WriterOptions::new().password("pw")).unwrap();
+    writer.add_directory_as(dir.path(), "empty").unwrap();
     writer
         .add_bytes_with("locked", b"private", store())
         .unwrap();
     writer.finish().unwrap();
 
     let report = rar_rs::reconstruct_archive(&src, &dst).unwrap();
-    assert_eq!(names(report.recovered()), ["locked"]);
+    assert_eq!(names(report.recovered()), ["empty", "locked"]);
     let mut reader = ArchiveReader::open_with_password(&dst, "pw").unwrap();
+    assert!(reader.entries().next().unwrap().is_dir());
     let id = reader.unique_entry("locked").unwrap();
     assert!(reader.entry(id).unwrap().is_encrypted());
     assert_eq!(reader.read_entry(id).unwrap(), b"private");
@@ -138,7 +140,82 @@ fn reconstruct_reads_password_protected_archives() {
     assert_eq!(names(report.recovered()), ["secret.txt"]);
     let mut reader = ArchiveReader::open_with_password(&dst, "pw").unwrap();
     let id = reader.unique_entry("secret.txt").unwrap();
+    assert!(reader.entry(id).unwrap().is_encrypted());
     assert_eq!(reader.read_entry(id).unwrap(), b"secret");
+}
+
+#[test]
+fn reconstruct_refuses_plaintext_store_for_encrypted_archives() {
+    for (version, headers, directory_only) in [
+        (ArchiveVersion::V29, false, false),
+        (ArchiveVersion::V50, true, false),
+        (ArchiveVersion::V50, true, true),
+    ] {
+        let dir = make_temp_dir();
+        let src = dir.path().join("encrypted.rar");
+        let dst = dir.path().join("existing.rar");
+        std::fs::write(&dst, b"previous output").unwrap();
+        let options = rar_rs::WriterOptions::new()
+            .compression(version)
+            .password("pw")
+            .encrypt_headers(headers);
+        let mut writer = ArchiveWriter::create_with(&src, options).unwrap();
+        if directory_only {
+            writer.add_directory_as(dir.path(), "private").unwrap();
+        } else {
+            writer
+                .add_bytes_with("private", b"secret", store())
+                .unwrap();
+        }
+        writer.finish().unwrap();
+
+        let options = rar_rs::RecoveryOptions::new().password("pw");
+        assert!(matches!(
+            rar_rs::reconstruct_archive_with(&src, &dst, options),
+            Err(rar_rs::RarError::Unsupported(_))
+        ));
+        assert_eq!(std::fs::read(&dst).unwrap(), b"previous output");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn reconstruct_keeps_directory_members_without_file_progress() {
+    for version in [ArchiveVersion::V50, ArchiveVersion::V29] {
+        for with_file in [false, true] {
+            let dir = make_temp_dir();
+            let src = dir.path().join("directories.rar");
+            let dst = dir.path().join("rebuilt.rar");
+            let options = rar_rs::WriterOptions::new().compression(version);
+            let mut writer = ArchiveWriter::create_with(&src, options).unwrap();
+            writer.add_directory_as(dir.path(), "folder").unwrap();
+            if with_file {
+                writer.add_bytes_with("file", b"abc", store()).unwrap();
+            }
+            writer.add_directory_as(dir.path(), "folder/empty").unwrap();
+            writer.finish().unwrap();
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            let options = rar_rs::RecoveryOptions::new()
+                .with_progress(move |done, total| tx.send((done, total)).unwrap());
+            let report = rar_rs::reconstruct_archive_with(&src, &dst, options).unwrap();
+            let mut expected = vec!["folder"];
+            if with_file {
+                expected.push("file");
+                assert_eq!(rx.try_recv().unwrap(), (3, 3));
+            }
+            expected.push("folder/empty");
+            assert!(rx.try_recv().is_err());
+            assert!(report.is_ok());
+            assert_eq!(names(report.recovered()), expected);
+            let reader = ArchiveReader::open(&dst).unwrap();
+            assert_eq!(reader.entries().count(), expected.len());
+            for (entry, name) in reader.entries().zip(expected) {
+                assert_eq!(entry.name(), name);
+                assert_eq!(entry.is_dir(), name != "file");
+            }
+        }
+    }
 }
 
 fn store() -> EntryWriteOptions {

@@ -92,9 +92,11 @@ impl ReconstructReport {
 ///
 /// Where possible, RAR5 file blocks are copied verbatim, retaining compression
 /// and metadata. Encrypted blocks may be kept without a working password;
-/// their contents cannot be verified in that case. Otherwise, decodable files
-/// are stored uncompressed without their original attributes or timestamps,
-/// in RAR4 (legacy sources) or RAR5. A whole member may be held in memory.
+/// their contents cannot be verified in that case. The fallback preserves
+/// directory entries and stores decodable files uncompressed without their
+/// original attributes or timestamps, in RAR4 (legacy sources) or RAR5.
+/// It returns an unsupported-format error rather than writing encrypted
+/// headers or members in plaintext. A whole member may be held in memory.
 pub fn reconstruct_archive(
     src: impl AsRef<Path>,
     dst: impl AsRef<Path>,
@@ -126,6 +128,7 @@ struct Member {
     id: EntryId,
     name: String,
     encrypted: bool,
+    is_dir: bool,
     end: u64,
 }
 
@@ -142,6 +145,7 @@ struct Reconstruction<'a> {
 
 /// Only a verbatim copy can keep a locked member without decoding it.
 enum Payload {
+    Directory,
     Decoded(Vec<u8>),
     Locked,
 }
@@ -171,12 +175,15 @@ fn reconstruct_archive_impl(
             version = ArchiveVersion::V29;
         }
         // Never bake an untrusted name from a damaged header into the output.
-        if !entry.is_dir() && !entry.damaged() {
-            end = end.saturating_add(entry.unpacked_size());
+        if !entry.damaged() {
+            if !entry.is_dir() {
+                end = end.saturating_add(entry.unpacked_size());
+            }
             members.push(Member {
                 id: entry.id(),
                 name: entry.name().to_owned(),
                 encrypted: entry.is_encrypted(),
+                is_dir: entry.is_dir(),
                 end,
             });
         }
@@ -265,20 +272,26 @@ impl Reconstruction<'_> {
         };
         for (index, member) in self.members.iter().enumerate() {
             self.check_cancel()?;
-            let kept = match reader.read_entry_with(member.id, self.read.clone()) {
-                Ok(data) => accept(index, member, Payload::Decoded(data))?,
-                Err(RarError::Encrypted(_) | RarError::WrongPassword) if member.encrypted => {
-                    accept(index, member, Payload::Locked)?
+            let kept = if member.is_dir {
+                accept(index, member, Payload::Directory)?
+            } else {
+                match reader.read_entry_with(member.id, self.read.clone()) {
+                    Ok(data) => accept(index, member, Payload::Decoded(data))?,
+                    Err(RarError::Encrypted(_) | RarError::WrongPassword) if member.encrypted => {
+                        accept(index, member, Payload::Locked)?
+                    }
+                    Err(error) if error.code() == ErrorCode::Cancelled => return Err(error),
+                    Err(_) => false,
                 }
-                Err(error) if error.code() == ErrorCode::Cancelled => return Err(error),
-                Err(_) => false,
             };
             if kept {
                 report.recovered.push(member.name.clone());
             } else {
                 report.dropped.push(member.name.clone());
             }
-            progress(member.end);
+            if !member.is_dir {
+                progress(member.end);
+            }
         }
         self.check_cancel()?;
         Ok(report)
@@ -289,7 +302,16 @@ impl Reconstruction<'_> {
         reader: &mut ArchiveReader,
         progress: &mut impl FnMut(u64),
     ) -> RarResult<ReconstructReport> {
-        let mut options = WriterOptions::default().compression(self.version);
+        // STORE cannot preserve encrypted headers or payloads. Refuse before
+        // creating even a staged plaintext archive, including after a failed copy.
+        if reader.headers_encrypted() || self.members.iter().any(|member| member.encrypted) {
+            return Err(RarError::unsupported(
+                "STORE reconstruction cannot preserve archive encryption",
+            ));
+        }
+        let mut options = WriterOptions::default()
+            .compression(self.version)
+            .ignore_attributes(true);
         if let Some(cancel) = self.cancel.clone() {
             options = options.with_cancel(cancel);
         }
@@ -299,11 +321,15 @@ impl Reconstruction<'_> {
                 other => other,
             })?;
         let store = EntryWriteOptions::new().compression_level(CompressionLevel::STORE);
+        // The directory writer needs a real metadata source. Use a known
+        // directory with default attributes, never a path from the catalog.
+        let parent = crate::fs::atomic::parent_dir(self.dst);
         let report = self.recover(reader, progress, |_, member, payload| {
-            let Payload::Decoded(data) = payload else {
-                return Ok(false);
-            };
-            writer.add_bytes_with(&member.name, &data, store)?;
+            match payload {
+                Payload::Directory => writer.add_directory_as(&parent, &member.name)?,
+                Payload::Decoded(data) => writer.add_bytes_with(&member.name, &data, store)?,
+                Payload::Locked => return Ok(false),
+            }
             Ok(true)
         })?;
         // ArchiveWriter aborts on drop; finish is the only commit point.

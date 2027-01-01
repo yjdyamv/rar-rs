@@ -224,23 +224,18 @@ impl RarArchive {
         idx: usize,
         for_replace: bool,
     ) -> Option<(usize, usize)> {
-        // Anchor the walk at `idx` when it participates in a window, or at
-        // the next non-directory when the edit removes a directory.
-        let mut p = idx;
-        while p < self.entries.len() && self.entries[p].is_dir() {
-            p += 1;
-        }
-        if p >= self.entries.len() {
+        // Removing a directory changes no window, even inside a chain.
+        if self.entries[idx].is_dir() {
             return None;
         }
-        let mut s = p;
+        let mut s = idx;
         while self.entries[s].header.comp_solid {
             let Some(previous) = (0..s).rev().find(|&i| !self.entries[i].is_dir()) else {
                 break;
             };
             s = previous;
         }
-        let mut e = p;
+        let mut e = idx;
         while let Some(next) = (e + 1..self.entries.len()).find(|&i| !self.entries[i].is_dir()) {
             if self.entries[next].header.comp_solid {
                 e = next;
