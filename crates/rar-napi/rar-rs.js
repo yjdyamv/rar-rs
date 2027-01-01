@@ -111,6 +111,16 @@ function rehydrate(error) {
   return rebased
 }
 
+// Only these arguments are napi-rs progress callbacks (zero-based).
+const PROGRESS_INDEX = {
+  appendEntries: 1,
+  createArchive: 1,
+  deleteEntries: 3,
+  extractArchive: 2,
+  rebuildMissingVolumes: 1,
+  repairArchive: 2,
+}
+
 /**
  * Wrap a binding export so a thrown error becomes a `RarError`.
  *
@@ -118,10 +128,15 @@ function rehydrate(error) {
  * re-mapped in the same way as a synchronous throw, so a caller never sees a
  * raw binding error on either path.
  */
-function guard(fn) {
+function guard(fn, progressIndex) {
   return function guarded(...args) {
     let result
     try {
+      // napi-rs emits (null, event). Preserve explicitly error-first callbacks.
+      const progress = progressIndex === undefined ? undefined : args[progressIndex]
+      if (typeof progress === 'function' && progress.length < 2) {
+        args[progressIndex] = (_err, event) => progress(event)
+      }
       result = fn.apply(this, args)
     } catch (error) {
       throw rehydrate(error)
@@ -196,7 +211,7 @@ function installExports(target, source) {
         `rar-rs: the binding does not export \`${name}\`; rebuild with \`npm run build\``,
       )
     }
-    target[name] = guard(value)
+    target[name] = guard(value, PROGRESS_INDEX[name])
   }
 }
 

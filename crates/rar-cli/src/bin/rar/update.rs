@@ -129,17 +129,15 @@ fn cmd_update_freshen(
         args.files.clone()
     };
     let collection = collect_inputs(
-        &crate::name_policy::NamePolicy::default(),
+        crate::name_policy::NamePolicy::default(),
         &crate::listfile::expand(&source_specs, misc.list_files.as_deref())?,
         args.level,
-        &args.archive,
+        &resolved_archive,
         args.store_links,
-        misc.skip_links,
+        misc,
     )?;
     let missing_args = collection.missing_args;
-    let mut collected = collection.members;
-    let attr_filter = crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?;
-    crate::attrs::retain_collected(&mut collected, attr_filter, misc.archive_attr);
+    let collected = collection.members;
     let opened = ctx
         .open(
             archive_path,

@@ -1087,31 +1087,44 @@ pub(crate) fn as_create_args(args: &FilesArgs) -> CreateArgs {
     }
 }
 
-/// Whether an archive member name matches one `-ms<list>` entry: a bare
-/// extension (`bin` matches `*.bin`) or a wildcard mask (`*.bin`, `a?c`)
-/// matched against the basename.
-/// Expand source arguments with the same name policy used by create, while
-/// ensuring a directory argument never feeds the destination archive back
-/// into the operation.
+/// Select sources for `a`, `u` and `f`, excluding the resolved destination
+/// before any members can be written or their source files deleted.
 pub(crate) fn collect_inputs(
-    policy: &crate::name_policy::NamePolicy,
+    mut policy: crate::name_policy::NamePolicy,
     files: &[String],
     level: u8,
     archive_path: &str,
     store_links: bool,
-    skip_links: bool,
-) -> Result<crate::name_policy::Collection, String> {
+    misc: &parse::MiscSwitches,
+) -> crate::error::CliResult<crate::name_policy::Collection> {
+    policy.include_masks.extend_from_slice(&misc.include_masks);
+    policy.exclude_masks.extend_from_slice(&misc.exclude_masks);
+    for file in &misc.include_list_files {
+        policy
+            .include_masks
+            .extend(crate::filters::read_mask_file(file)?);
+    }
+    for file in &misc.exclude_list_files {
+        policy
+            .exclude_masks
+            .extend(crate::filters::read_mask_file(file)?);
+    }
     let mut collection =
-        crate::name_policy::collect(policy, files, level, store_links, skip_links, None)
+        crate::name_policy::collect(&policy, files, level, store_links, misc.skip_links, None)
             .map_err(|e| format!("collect: {e}"))?;
     if let Ok(abs_archive) = std::fs::canonicalize(archive_path) {
         collection.members.retain(
             |item| !matches!(std::fs::canonicalize(&item.path), Ok(path) if path == abs_archive),
         );
     }
+    let attr_filter = crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?;
+    crate::attrs::retain_collected(&mut collection.members, attr_filter, misc.archive_attr);
     Ok(collection)
 }
 
+/// Whether an archive member name matches one `-ms<list>` entry: a bare
+/// extension (`bin` matches `*.bin`) or a wildcard mask (`*.bin`, `a?c`)
+/// matched against the basename.
 pub(crate) fn store_type_matches(mask: &str, name: &str) -> bool {
     if mask.contains('*') || mask.contains('?') {
         let base = name.rsplit('/').next().unwrap_or(name);

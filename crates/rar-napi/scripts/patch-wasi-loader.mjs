@@ -117,10 +117,12 @@ const LOADER_EXPORTS_EXTRACT_NEW = `const __wasiExtractArchive = __napiModule.ex
 module.exports.extractArchive = function __wasiExtractArchiveWrapper(
   archivePath,
   opts,
+  onProgress,
   signal,
 ) {
   return __wasiExtractArchive(
     ...__wasiPathMap.mapExtractArgs(archivePath, opts),
+    onProgress,
     signal,
   )
 }`

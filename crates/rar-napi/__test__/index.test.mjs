@@ -114,12 +114,14 @@ test('reports progress from 0 to 100%', async () => {
   try {
     const events = []
     const out = join(dir, 'prog.rar')
+    const ac = new AbortController()
     await createArchive(
       {
         outPath: out,
         entries: [{ kind: 'bytes', name: 'data.bin', data: Buffer.alloc(1_000_000, 3) }],
       },
-      (_err, p) => events.push(p.done / p.total),
+      ({ done, total }) => events.push(done / total),
+      ac.signal,
     )
     // Progress callbacks are delivered on the event loop; the last one can
     // arrive a tick after the promise resolves.
@@ -1075,6 +1077,38 @@ test('every rejection is a RarError carrying a stable rarCode', async () => {
   }
 })
 
+test('extractArchive forwards progress and the fourth-argument abort signal', async () => {
+  const dir = tempDir()
+  try {
+    const { extractArchive, isCancellationError } = await import('../rar-rs.js')
+    const archive = join(dir, 'archive.rar')
+    const data = Buffer.alloc(1_000_000, 3)
+    await createArchive({
+      outPath: archive,
+      level: 0,
+      entries: [{ kind: 'bytes', name: 'data.bin', data }],
+    })
+    const events = []
+    const onProgress = (event) => events.push(event)
+    await extractArchive(
+      archive,
+      { destPath: join(dir, 'success') },
+      onProgress,
+      new AbortController().signal,
+    )
+    // The final event can arrive after the operation resolves.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.deepEqual(events.at(-1), { done: data.length, total: data.length })
+
+    const ac = new AbortController()
+    const pending = extractArchive(archive, { destPath: join(dir, 'cancel') }, onProgress, ac.signal)
+    ac.abort()
+    await assert.rejects(pending, isCancellationError)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('extractArchive is structured and can collect per-member failures', async () => {
   const dir = tempDir()
   try {
@@ -1123,15 +1157,20 @@ test('extractArchive is structured and can collect per-member failures', async (
     assert.match(collected.failures[0].message, /CRC/i)
     assert.equal(collected.written.length, 1, 'the intact member still lands')
 
-    // Progress is reported, monotonic, and ends at 100%.
+    // Legacy error-first callbacks still get (null, event).
     const events = []
+    const errors = []
     await extractArchive(
       archive,
       { destPath: join(dir, 'progress') },
-      (_err, p) => events.push([p.done, p.total]),
+      (err, p) => {
+        errors.push(err)
+        events.push([p.done, p.total])
+      },
     )
     await new Promise((resolve) => setTimeout(resolve, 50))
     assert.ok(events.length > 0, 'no progress events')
+    assert.ok(errors.every((err) => err === null))
     for (let i = 1; i < events.length; i++) {
       assert.ok(events[i][0] >= events[i - 1][0], `progress went backwards at ${i}`)
     }

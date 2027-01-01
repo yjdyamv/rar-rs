@@ -9,6 +9,67 @@ use support::*;
 use rar_rs::{ArchiveReader, ArchiveVersion, ArchiveWriter, CompressionLevel, EntryWriteOptions};
 
 #[test]
+fn reconstruct_rejects_in_place_without_changing_source() {
+    let dir = make_temp_dir();
+    let src = dir.path().join("original.rar");
+    let mut writer = ArchiveWriter::create(&src).unwrap();
+    writer.add_bytes_with("a", b"one", store()).unwrap();
+    writer.finish().unwrap();
+    let before = std::fs::read(&src).unwrap();
+    assert!(rar_rs::reconstruct_archive(&src, &src).is_err());
+    assert_eq!(std::fs::read(&src).unwrap(), before);
+}
+
+#[test]
+fn cancelled_reconstruction_preserves_existing_destination() {
+    for version in [ArchiveVersion::V50, ArchiveVersion::V29] {
+        let dir = make_temp_dir();
+        let src = dir.path().join("original.rar");
+        let dst = dir.path().join("prior.rar");
+        std::fs::write(&dst, b"previous output").unwrap();
+        let mut writer =
+            ArchiveWriter::create_with(&src, rar_rs::WriterOptions::new().compression(version))
+                .unwrap();
+        writer.add_bytes_with("a", b"one", store()).unwrap();
+        writer.add_bytes_with("b", b"two", store()).unwrap();
+        writer.finish().unwrap();
+        let token = rar_rs::CancelToken::new();
+        let options = rar_rs::RecoveryOptions::new()
+            .with_cancel(token.clone())
+            .with_progress(move |_, _| token.cancel());
+        assert!(matches!(
+            rar_rs::reconstruct_archive_with(&src, &dst, options),
+            Err(rar_rs::RarError::Cancelled)
+        ));
+        assert_eq!(std::fs::read(&dst).unwrap(), b"previous output");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn reconstruct_duplicate_names_keeps_order_and_monotonic_progress() {
+    let dir = make_temp_dir();
+    let src = dir.path().join("original.rar");
+    let dst = dir.path().join("rebuilt.rar");
+    let mut writer = ArchiveWriter::create(&src).unwrap();
+    writer.add_bytes_with("a", b"one", store()).unwrap();
+    writer.add_bytes_with("a", b"two", store()).unwrap();
+    writer.finish().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let options = rar_rs::RecoveryOptions::new()
+        .with_progress(move |done, total| tx.send((done, total)).unwrap());
+    let report = rar_rs::reconstruct_archive_with(&src, &dst, options).unwrap();
+    assert_eq!(names(report.recovered()), ["a", "a"]);
+    let events: Vec<_> = rx.try_iter().collect();
+    assert_eq!(events.last(), Some(&(6, 6)));
+    assert!(events.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+    let mut reader = ArchiveReader::open(&dst).unwrap();
+    let ids: Vec<_> = reader.entries().map(|entry| entry.id()).collect();
+    assert_eq!(reader.read_entry(ids[0]).unwrap(), b"one");
+    assert_eq!(reader.read_entry(ids[1]).unwrap(), b"two");
+}
+
+#[test]
 fn reconstruct_reads_password_protected_archives() {
     let dir = make_temp_dir();
     let src = dir.path().join("secret.rar");

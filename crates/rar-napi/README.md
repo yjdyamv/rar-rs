@@ -101,6 +101,10 @@ await createArchive(opts, ({ done, total }) => {
 // elsewhere: ac.abort() — the call rejects with a cancellation error.
 ```
 
+Use `(event) => …` for new code. For compatibility, callbacks declaring at
+least two parameters (`onProgress.length >= 2`) receive `(null, event)`.
+Errors reject the operation's promise in either case.
+
 `extractMember` takes a `signal` but no progress callback (a single member
 either lands or fails); use `extractArchive` when you need progress.
 

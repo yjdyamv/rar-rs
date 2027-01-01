@@ -4,8 +4,8 @@
 //! operations is checked on twin archive copies.
 
 use rar_rs::{
-    ArchiveEditor, ArchiveReader, ArchiveVersion, ArchiveWriter, CompressionLevel, EditPlan,
-    EntryWriteOptions, RarError, SolidMode, WriterOptions,
+    ArchiveEditor, ArchiveReader, ArchiveVersion, ArchiveWriter, CancelToken, CompressionLevel,
+    EditOptions, EditPlan, EntryWriteOptions, RarError, SolidMode, WriterOptions,
 };
 
 #[path = "support/mod.rs"]
@@ -782,6 +782,92 @@ fn version_marking_is_not_counted_as_rename() {
 }
 
 #[test]
+fn replacement_rejects_conflicting_header_edits_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replace-conflict.rar");
+    build_fixture(&path, dir.path());
+    let before = std::fs::read(&path).unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let parent = editor.unique_entry("d").unwrap();
+    let child = editor.unique_entry("d/x.txt").unwrap();
+    let replace = EditPlan::new().replace_raw(child, b"new", 1_700_000_000, 0);
+    for plan in [
+        replace.clone().rename(child, "y.txt"),
+        replace.clone().rename(parent, "moved"),
+        replace.clone().set_file_version(child, 2),
+    ] {
+        assert!(matches!(
+            editor.apply(plan),
+            Err(RarError::InvalidOption(_))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(editor.entry(child).unwrap().name(), "d/x.txt");
+    }
+
+    // A header edit on a different member is still applied and counted.
+    let other = editor.unique_entry("other.txt").unwrap();
+    let report = editor.apply(replace.rename(other, "other2.txt")).unwrap();
+    assert_eq!(report.renamed(), 1);
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    reader.unique_entry("other2.txt").unwrap();
+    let child = reader.unique_entry("d/x.txt").unwrap();
+    assert_eq!(reader.read_entry(child).unwrap(), b"new");
+}
+
+#[test]
+fn archive_origin_can_be_set_and_cleared_without_member_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("origin.rar");
+    build_fixture(&path, dir.path());
+    let before = names(&path);
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let id = editor.unique_entry("other.txt").unwrap();
+    let pinned = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let report = editor
+        .apply(EditPlan::new().set_archive_origin_with_time(true, pinned))
+        .unwrap();
+    assert!(report.is_empty());
+    assert!(matches!(editor.entry(id), Err(RarError::StaleEntryId)));
+    let origin = editor.archive_origin().unwrap().unwrap();
+    assert_eq!(origin.name, "origin.rar");
+    assert_eq!(origin.time, pinned);
+
+    editor
+        .apply_with(EditPlan::new(), EditOptions::new().archive_origin(false))
+        .unwrap();
+    assert!(editor.archive_origin().unwrap().is_none());
+    assert_eq!(names(&path), before);
+}
+
+#[test]
+fn failed_archive_origin_edits_do_not_affect_the_next_rewrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("origin-failure.rar");
+    build_fixture(&path, dir.path());
+    let before = std::fs::read(&path).unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let id = editor.unique_entry("other.txt").unwrap();
+    let plan = EditPlan::new()
+        .rename(id, "renamed.txt")
+        .set_archive_origin(true);
+    assert!(matches!(
+        editor.apply(plan.clone().delete(id)),
+        Err(RarError::InvalidOption(_))
+    ));
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    assert!(matches!(
+        editor.apply_with(plan, EditOptions::new().with_cancel(cancel)),
+        Err(RarError::Cancelled)
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    editor.rename_entries(&[(id, "after.txt".into())]).unwrap();
+    let mut reader = ArchiveReader::open(&path).unwrap();
+    assert!(reader.archive_origin().unwrap().is_none());
+    reader.unique_entry("after.txt").unwrap();
+}
+
+#[test]
 fn plan_rejects_conflicts_and_solid_chain_renames_atomically() {
     let dir = tempfile::tempdir().unwrap();
 
@@ -828,6 +914,14 @@ fn plan_rejects_conflicts_and_solid_chain_renames_atomically() {
     let before = std::fs::read(&solid).unwrap();
     assert!(matches!(
         editor.apply(EditPlan::new().delete(m1).rename(m0, "z0.bin")),
+        Err(RarError::Unsupported(_))
+    ));
+    assert!(matches!(
+        editor.apply(
+            EditPlan::new()
+                .replace_raw(m1, b"new", 1_700_000_000, 0)
+                .set_file_version(m0, 2)
+        ),
         Err(RarError::Unsupported(_))
     ));
     assert_eq!(

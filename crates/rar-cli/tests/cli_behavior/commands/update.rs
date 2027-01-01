@@ -1,7 +1,7 @@
 use rar_rs::{CompressionLevel, EntryWriteOptions};
 
 use crate::support::{
-    RAR_CLI, UNRAR_CLI, make_temp_dir, pseudo_random_bytes, set_mtime, set_mtime_ago,
+    RAR_CLI, UNRAR_CLI, make_temp_dir, pseudo_random_bytes, run_rar, set_mtime, set_mtime_ago,
     skip_on_coarse_mtimes, write_rep_text,
 };
 
@@ -143,6 +143,76 @@ fn cli_lock_command_freezes_the_archive_against_edits() {
         Err(rar_rs::RarError::ArchiveLocked) => {}
         Err(e) => panic!("expected ArchiveLocked after rar k, got {e:?}"),
         Ok(_) => panic!("expected ArchiveLocked after rar k"),
+    }
+}
+
+#[test]
+fn cli_update_df_implicit_wildcard_excludes_resolved_archive() {
+    let dir = make_temp_dir();
+    let cwd = dir.path();
+    std::fs::write(cwd.join("seed.txt"), b"seed").unwrap();
+    let created = run_rar(&["a", "set.rar", "seed.txt"], cwd);
+    assert!(created.status.success(), "{created:?}");
+    std::fs::write(cwd.join("added.txt"), b"added").unwrap();
+
+    let updated = run_rar(&["u", "-df", "set"], cwd);
+    assert!(updated.status.success(), "{updated:?}");
+    assert!(!cwd.join("added.txt").exists());
+    assert!(cwd.join("seed.txt").exists());
+    let archive = cwd.join("set.rar");
+    assert_eq!(names_in_order(&archive), ["seed.txt", "added.txt"]);
+    let mut rar = rar_rs::ArchiveReader::open(&archive).unwrap();
+    let id = rar.unique_entry("added.txt").unwrap();
+    assert_eq!(rar.read_entry(id).unwrap(), b"added");
+}
+
+#[test]
+fn cli_update_and_freshen_df_respect_source_lists_and_masks() {
+    for (command, include, exclude) in [
+        ("u", "-n*.txt", "-xskip.txt"),
+        ("u", "-n@include.lst", "-x@exclude.lst"),
+        ("f", "-n*.txt", "-xskip.txt"),
+        ("f", "-n@include.lst", "-x@exclude.lst"),
+    ] {
+        let dir = make_temp_dir();
+        let cwd = dir.path();
+        let existing = ["keep.txt", "skip.txt", "other.bin", "unlisted.txt"];
+        for name in existing {
+            std::fs::write(cwd.join(name), b"old").unwrap();
+            set_mtime_ago(&cwd.join(name), 120);
+        }
+        let created = run_rar(&["a", "set.rar"], cwd);
+        assert!(created.status.success(), "{created:?}");
+        for name in existing {
+            std::fs::write(cwd.join(name), b"new").unwrap();
+        }
+        std::fs::write(cwd.join("added.txt"), b"added").unwrap();
+        std::fs::write(
+            cwd.join("sources.lst"),
+            "keep.txt\nskip.txt\nother.bin\nadded.txt\n",
+        )
+        .unwrap();
+        std::fs::write(cwd.join("include.lst"), "*.txt\n").unwrap();
+        std::fs::write(cwd.join("exclude.lst"), "skip.txt\n").unwrap();
+        let updated = run_rar(
+            &[command, "-df", include, exclude, "set.rar", "@sources.lst"],
+            cwd,
+        );
+        assert!(updated.status.success(), "{command}: {updated:?}");
+        let mut rar = rar_rs::ArchiveReader::open(cwd.join("set.rar")).unwrap();
+        let id = rar.unique_entry("keep.txt").unwrap();
+        assert_eq!(rar.read_entry(id).unwrap(), b"new");
+        assert!(!cwd.join("keep.txt").exists());
+        for name in ["skip.txt", "other.bin", "unlisted.txt"] {
+            let id = rar.unique_entry(name).unwrap();
+            assert_eq!(rar.read_entry(id).unwrap(), b"old", "{command}: {name}");
+            assert!(cwd.join(name).exists(), "{command}: {name}");
+        }
+        assert_eq!(
+            rar.entries_named("added.txt").count(),
+            usize::from(command == "u")
+        );
+        assert_eq!(cwd.join("added.txt").exists(), command == "f");
     }
 }
 

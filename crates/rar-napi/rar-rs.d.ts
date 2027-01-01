@@ -103,8 +103,7 @@ export function isCancellationError(value: unknown): boolean
  * Progress event shape, re-declared with units.
  *
  * `done`/`total` are **bytes**: the whole operation's for `createArchive`,
- * `appendEntries` and `extractArchive` (use `done / total`), and the current
- * member's for `extractMember`.
+ * `appendEntries` and `extractArchive` (use `done / total`).
  */
 export interface ProgressData {
   /** Bytes processed so far; never decreases. */
@@ -113,17 +112,16 @@ export interface ProgressData {
   total: number
 }
 
-/**
- * Progress callback as this package delivers it.
- *
- * napi-rs's generated signature passes a leading Node-style `err`, which is
- * always `null` for a progress event; this alias is the ergonomic form.
- */
+/** Preferred form: receive the progress event directly. */
 export type ProgressCallback = (progress: ProgressData) => void
+
+/** Compatibility form: declare both parameters (`callback.length >= 2`). */
+export type LegacyProgressCallback = (err: null, progress: ProgressData) => void
 
 /* ── Operations ─────────────────────────────────────────────────────────────
  * Declared here rather than re-exported so each carries its real
- * TypeScript shape and a doc comment a caller can act on. */
+ * TypeScript shape and a doc comment a caller can act on. Keep the unary
+ * overload first: a union alone loses contextual typing for ({ done, total }). */
 
 /**
  * Create an archive at `opts.outPath`.
@@ -136,6 +134,11 @@ export declare function createArchive(
   onProgress?: ProgressCallback | null,
   signal?: AbortSignal | null,
 ): Promise<CreateResult>
+export declare function createArchive(
+  opts: CreateArchiveOptions,
+  onProgress?: ProgressCallback | LegacyProgressCallback | null,
+  signal?: AbortSignal | null,
+): Promise<CreateResult>
 
 /**
  * Append entries to an existing archive.
@@ -146,6 +149,11 @@ export declare function createArchive(
 export declare function appendEntries(
   opts: AppendArchiveOptions,
   onProgress?: ProgressCallback | null,
+  signal?: AbortSignal | null,
+): Promise<CreateResult>
+export declare function appendEntries(
+  opts: AppendArchiveOptions,
+  onProgress?: ProgressCallback | LegacyProgressCallback | null,
   signal?: AbortSignal | null,
 ): Promise<CreateResult>
 
@@ -224,6 +232,12 @@ export declare function extractArchive(
   onProgress?: ProgressCallback | null,
   signal?: AbortSignal | null,
 ): Promise<ExtractionResult>
+export declare function extractArchive(
+  archivePath: string,
+  opts: ExtractArchiveOptions,
+  onProgress?: ProgressCallback | LegacyProgressCallback | null,
+  signal?: AbortSignal | null,
+): Promise<ExtractionResult>
 
 /**
  * Test every member's integrity.
@@ -247,6 +261,13 @@ export declare function deleteEntries(
   names: string[],
   password?: string | null,
   onProgress?: ProgressCallback | null,
+  signal?: AbortSignal | null,
+): Promise<number>
+export declare function deleteEntries(
+  archivePath: string,
+  names: string[],
+  password?: string | null,
+  onProgress?: ProgressCallback | LegacyProgressCallback | null,
   signal?: AbortSignal | null,
 ): Promise<number>
 
@@ -306,6 +327,12 @@ export declare function repairArchive(
   onProgress?: ProgressCallback | null,
   signal?: AbortSignal | null,
 ): Promise<boolean>
+export declare function repairArchive(
+  inputPath: string,
+  outputPath: string,
+  onProgress?: ProgressCallback | LegacyProgressCallback | null,
+  signal?: AbortSignal | null,
+): Promise<boolean>
 
 /**
  * Rebuild a multi-volume set's missing volumes from its `.rev` recovery
@@ -317,5 +344,10 @@ export declare function repairArchive(
 export declare function rebuildMissingVolumes(
   firstVolume: string,
   onProgress?: ProgressCallback | null,
+  signal?: AbortSignal | null,
+): Promise<string[]>
+export declare function rebuildMissingVolumes(
+  firstVolume: string,
+  onProgress?: ProgressCallback | LegacyProgressCallback | null,
   signal?: AbortSignal | null,
 ): Promise<string[]>

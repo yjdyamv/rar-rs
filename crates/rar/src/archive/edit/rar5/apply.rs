@@ -24,6 +24,7 @@ impl RarArchive {
         !crate::format::rar5::read::solid::is_solid_chain_member(self, idx)
     }
 
+    #[allow(clippy::too_many_arguments)] // mirrors the edit state machine
     pub(crate) fn edit_plan(
         &mut self,
         delete_indexes: &[usize],
@@ -32,6 +33,7 @@ impl RarArchive {
         replacements: &std::collections::HashMap<usize, Replacement>,
         force_rr: Option<u8>,
         comment: Option<&[u8]>,
+        archive_origin: Option<(bool, Option<std::time::SystemTime>)>,
     ) -> RarResult<EditSummary> {
         if self.mode != Mode::Read {
             return Err(RarError::format(
@@ -54,7 +56,8 @@ impl RarArchive {
             || !versions.is_empty()
             || !replacements.is_empty()
             || force_rr.is_some()
-            || comment.is_some())
+            || comment.is_some()
+            || archive_origin.is_some())
             && self.main_header_is_locked()?
         {
             return Err(RarError::ArchiveLocked);
@@ -111,6 +114,11 @@ impl RarArchive {
                     "cannot replace a member that the same edit deletes",
                 ));
             }
+            if map.contains_key(&idx) || version_map.contains_key(&idx) {
+                return Err(RarError::invalid_option(
+                    "cannot rename or version a member that the same edit replaces",
+                ));
+            }
             if self.entries[idx].is_dir() {
                 return Err(RarError::unsupported(
                     "cannot replace a directory member in place",
@@ -123,19 +131,20 @@ impl RarArchive {
             && replacements.is_empty()
             && force_rr.is_none()
             && comment.is_none()
+            && archive_origin.is_none()
         {
             return Err(RarError::format("no members to edit"));
         }
 
-        if deleted_count == self.entries.len() {
+        if deleted_count > 0 && deleted_count == self.entries.len() {
             // Matching `rar d`: deleting every member erases the archive
             // (every volume and `.rev` recovery volume for multi-volume
             // archives). Renames are empty here — the disjointness check
-            // above leaves no target — and comment/recovery changes would be
+            // above leaves no target — and archive-level changes would be
             // silently dropped, so they are refused too.
-            if force_rr.is_some() || comment.is_some() {
+            if force_rr.is_some() || comment.is_some() || archive_origin.is_some() {
                 return Err(RarError::invalid_option(
-                    "cannot combine comment or recovery-record changes with deleting every member",
+                    "cannot combine comment, recovery-record or archive-origin changes with deleting every member",
                 ));
             }
             if self.main_header_is_locked()? {
@@ -180,21 +189,25 @@ impl RarArchive {
             }
         }
         chains.sort_unstable();
-        // The engine applies renames to verbatim copies only; a kept member
-        // of a recompressed chain would silently keep its old name. Refuse
-        // that combination up front. Deleted members are irrelevant (they
-        // are not emitted), so only kept members in a chain matter.
+        // Only copied headers outside repacked chains receive rename and
+        // version overrides. Reject any that would be silently dropped.
         for (start, end) in &chains {
-            for idx in map.keys() {
+            for idx in map.keys().chain(version_map.keys()) {
                 if !deleted[*idx] && (*start..=*end).contains(idx) {
                     return Err(RarError::unsupported(
-                        "renaming a member of a solid chain that also loses a member is not supported; split the edit into separate transactions",
+                        "renaming or versioning a member of a repacked solid chain is not supported; split the edit into separate transactions",
                     ));
                 }
             }
         }
 
-        self.rewrite_edit(
+        // Both rewrite paths read origin settings from the shared write
+        // context. Restore them even if the staged rewrite fails.
+        let meta = &mut self.write_ctx_mut().meta;
+        let previous_origin = (meta.save_archive_metadata, meta.archive_metadata_time);
+        (meta.save_archive_metadata, meta.archive_metadata_time) =
+            archive_origin.unwrap_or_default();
+        let result = self.rewrite_edit(
             deleted,
             &chains,
             &map,
@@ -202,7 +215,10 @@ impl RarArchive {
             replacements,
             force_rr,
             comment,
-        )?;
+        );
+        let meta = &mut self.write_ctx_mut().meta;
+        (meta.save_archive_metadata, meta.archive_metadata_time) = previous_origin;
+        result?;
         Ok(EditSummary {
             deleted: deleted_count,
             renamed: renamed_count,

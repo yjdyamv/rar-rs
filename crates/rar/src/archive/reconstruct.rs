@@ -23,7 +23,7 @@ use std::path::Path;
 use super::facade::open_options::{OpenOptions, SalvageOptions};
 use super::{ArchiveReader, ArchiveWriter, CompressionLevel, EntryWriteOptions, WriterOptions};
 use crate::detect::RAR5_SIGNATURE;
-use crate::error::{RarError, RarResult};
+use crate::error::{ErrorCode, RarError, RarResult};
 use crate::options::{CancelToken, ReadOptions};
 use crate::recovery::RecoveryOptions;
 use crate::version::ArchiveVersion;
@@ -39,7 +39,8 @@ pub struct ReconstructReport {
 }
 
 impl ReconstructReport {
-    /// Names of the members that decoded and verified, in archive order.
+    /// Names kept in archive order, including encrypted RAR5 blocks that
+    /// were copied verbatim without a working password.
     pub fn recovered(&self) -> &[String] {
         &self.recovered
     }
@@ -84,19 +85,15 @@ impl ReconstructReport {
     }
 }
 
-/// Rebuild `src` into `dst`, keeping only the members that decode and verify,
-/// like WinRAR's `rar r` when no recovery record is present.
+/// Rebuild `src` into a separate `dst`, like WinRAR's `rar r` when no
+/// recovery record is present. A tolerant scan may recover members around
+/// damaged headers. The source and destination must be distinct paths.
 ///
-/// The rebuilt container keeps the source family: a legacy (RAR 1.3–4.x)
-/// source is rebuilt as a RAR4 container (written at `v29`), everything else
-/// as RAR5 (`v50`). Members are stored uncompressed (STORE), so a legacy
-/// member carries the official `-m0` `unp_ver` 20 rather than the container's
-/// 29; per-member timestamps and attributes are not preserved. One member is
-/// held in memory at a time; the per-member and total read caps are lifted so
-/// a large member is not refused mid-recovery.
-///
-/// An archive whose *headers* cannot be parsed at all fails to open and is
-/// reported as an error: only payload damage is salvaged here.
+/// Where possible, RAR5 file blocks are copied verbatim, retaining compression
+/// and metadata. Encrypted blocks may be kept without a working password;
+/// their contents cannot be verified in that case. Otherwise, decodable files
+/// are stored uncompressed without their original attributes or timestamps,
+/// in RAR4 (legacy sources) or RAR5. A whole member may be held in memory.
 pub fn reconstruct_archive(
     src: impl AsRef<Path>,
     dst: impl AsRef<Path>,
@@ -130,6 +127,11 @@ fn reconstruct_archive_impl(
     let password = options.password_str();
     let cancel_token = options.cancel_token();
     check_cancel(cancel_token.as_ref())?;
+    if src == dst || (dst.try_exists()? && src.canonicalize()? == dst.canonicalize()?) {
+        return Err(RarError::invalid_option(
+            "reconstruction requires a separate destination",
+        ));
+    }
     let mut open = OpenOptions::new();
     if let Some(password) = password {
         open = open.password(password);
@@ -169,17 +171,21 @@ fn reconstruct_archive_impl(
 
     let total_bytes: u64 = reader
         .entries()
-        .filter(|entry| !entry.is_dir())
+        .filter(|entry| !entry.is_dir() && !entry.damaged())
         .map(|entry| entry.unpacked_size())
-        .sum();
-    let mut progress = options.progress_callback();
-    let mut done = 0u64;
+        .fold(0u64, u64::saturating_add);
+    let mut callback = options.progress_callback();
+    // A second strategy can revisit members already counted by the first.
+    let mut reported = None;
+    let mut progress = |done, total| {
+        if reported.is_none_or(|previous| done > previous) {
+            callback(done, total);
+            reported = Some(done);
+        }
+    };
 
-    // A RAR5 source rebuilds by copying the intact members' blocks verbatim.
-    // `None` — and any error from the block walk, which is stricter than the
-    // salvage scan — means the rebuild could not be vouched for, so the
-    // decode-and-store path below runs instead.
-    if version.is_rar50_plus() {
+    // A strict block walk can fail on damage tolerated by the salvage scan.
+    if version.is_rar50_plus() && !reader.headers_encrypted() && !reader.is_volume_set() {
         match rebuild_verbatim(
             src,
             dst,
@@ -188,17 +194,21 @@ fn reconstruct_archive_impl(
             cancel_token.as_ref(),
             &mut progress,
             total_bytes,
-            &mut done,
         ) {
             Ok(Some(mut rebuilt)) => {
                 rebuilt.damaged = damaged;
                 return Ok(rebuilt);
             }
-            Ok(None) | Err(_) => {
-                // A partial rebuild must not confuse the fallback below.
-                let _ = std::fs::remove_file(dst);
-                done = 0;
-            }
+            Ok(None) => {}
+            Err(error)
+                if matches!(
+                    error.code(),
+                    ErrorCode::Format
+                        | ErrorCode::CrcMismatch
+                        | ErrorCode::HashMismatch
+                        | ErrorCode::Unsupported
+                ) => {}
+            Err(error) => return Err(error),
         }
     }
 
@@ -229,6 +239,7 @@ fn reconstruct_archive_impl(
         read_options = read_options.with_cancel(cancel);
     }
 
+    let mut done = 0u64;
     let mut report = ReconstructReport::default();
     for (id, name, size) in members {
         check_cancel(cancel_token.as_ref())?;
@@ -243,6 +254,7 @@ fn reconstruct_archive_impl(
         done = done.saturating_add(size);
         progress(done.min(total_bytes), total_bytes);
     }
+    check_cancel(cancel_token.as_ref())?;
     writer.finish()?;
     report.damaged = damaged;
     report.legacy = version == ArchiveVersion::V29;
@@ -252,13 +264,9 @@ fn reconstruct_archive_impl(
 /// Try to rebuild `dst` from `src` by copying each intact member's blocks
 /// verbatim, the way WinRAR's `rar r` does.
 ///
-/// The members are decoded and verified first — the module's promise — and only
-/// then copied as bytes, so a member is never trusted on its header CRC alone.
-/// Returns `None` when it cannot vouch for the result: a source whose header
-/// encryption the walk cannot read, a walk that does not account for every
-/// member that decoded, or a rebuilt archive that fails to verify. The caller
-/// then falls back to decoding and re-storing.
-#[allow(clippy::too_many_arguments)]
+/// Returns `None` if the block walk disagrees with the catalog. Only format
+/// or verification failures permit fallback; cancellation and output errors
+/// must reach the caller without a second attempt.
 fn rebuild_verbatim(
     src: &Path,
     dst: &Path,
@@ -267,7 +275,6 @@ fn rebuild_verbatim(
     cancel: Option<&CancelToken>,
     progress: &mut impl FnMut(u64, u64),
     total_bytes: u64,
-    done: &mut u64,
 ) -> RarResult<Option<ReconstructReport>> {
     use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -288,9 +295,10 @@ fn rebuild_verbatim(
     // Which members still decode, in archive order: the same answer the
     // decode-and-store path below would reach.
     let mut report = ReconstructReport::default();
-    let mut intact: Vec<String> = Vec::new();
-    let mut unverified_encrypted: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
+    // Keep a decision per catalog position, not per name: two members with
+    // the same name may have different payload damage or encryption.
+    let mut decisions = Vec::new();
+    let mut unverified_encrypted = Vec::new();
     // Damaged members are left out for the same reason as the decode-and-store
     // path: their headers are not trustworthy, and the block walk below cannot
     // match a corrupted name against the members that decoded.
@@ -306,27 +314,28 @@ fn rebuild_verbatim(
             )
         })
         .collect();
+    let mut done = 0u64;
     for (id, name, size, encrypted) in members {
         check_cancel(cancel)?;
-        match reader.read_entry_with(id, read_options.clone()) {
-            Ok(_) => {
-                intact.push(name.clone());
-                report.recovered.push(name);
-            }
+        let unverified = match reader.read_entry_with(id, read_options.clone()) {
+            Ok(_) => Some(false),
             // Without the password (or with a wrong one) an encrypted
             // payload cannot be verified; WinRAR's `rar r` still copies its
             // block verbatim so the rebuilt archive keeps the member for a
             // later `x -p...`.
-            Err(RarError::Encrypted(_) | RarError::WrongPassword) if encrypted => {
-                unverified_encrypted.insert(name.clone());
-                intact.push(name.clone());
-                report.recovered.push(name);
-            }
+            Err(RarError::Encrypted(_) | RarError::WrongPassword) if encrypted => Some(true),
             Err(RarError::Cancelled) => return Err(RarError::Cancelled),
-            Err(_) => report.dropped.push(name),
+            Err(_) => None,
+        };
+        decisions.push((name.clone(), unverified.is_some()));
+        if let Some(unverified) = unverified {
+            unverified_encrypted.push(unverified);
+            report.recovered.push(name);
+        } else {
+            report.dropped.push(name);
         }
-        *done = done.saturating_add(size);
-        progress((*done).min(total_bytes), total_bytes);
+        done = done.saturating_add(size);
+        progress(done.min(total_bytes), total_bytes);
     }
 
     // Walk the source's blocks: the main header, and each file block's byte
@@ -343,14 +352,24 @@ fn rebuild_verbatim(
         .map_err(|e| crate::error::RarError::io_context_with("read", src, e))?;
     let mut cursor = BlockCursor::new(len, None);
     let mut main: Option<ArchiveHeader> = None;
-    let mut spans: Vec<(String, u64, u64)> = Vec::new();
+    let mut decisions = decisions.into_iter();
+    let mut kept = Vec::new();
     while let Some(meta) = cursor.next(&mut file)? {
+        check_cancel(cancel)?;
         match meta.block_type {
             BLOCK_TYPE_ARCHIVE_HEADER => main = Some(ArchiveHeader::from_raw(&meta.raw)?),
             BLOCK_TYPE_FILE_HEADER => {
                 let header = FileHeader::from_raw(&meta.raw, meta.block_start)?;
                 if !header.is_directory {
-                    spans.push((header.name, meta.block_start, meta.data_end));
+                    let Some((name, keep)) = decisions.next() else {
+                        return Ok(None);
+                    };
+                    if name != header.name {
+                        return Ok(None);
+                    }
+                    if keep {
+                        kept.push((meta.block_start, meta.data_end));
+                    }
                 }
             }
             BLOCK_TYPE_END_ARCHIVE => break,
@@ -359,18 +378,7 @@ fn rebuild_verbatim(
     }
     let Some(main) = main else { return Ok(None) };
 
-    // Keep the spans whose member decoded. Every member that decoded must be
-    // accounted for, or the block walk and the catalog disagree about the
-    // archive and nothing may be copied.
-    let mut waiting = intact;
-    let mut kept: Vec<(u64, u64)> = Vec::new();
-    for (name, start, end) in spans {
-        if let Some(position) = waiting.iter().position(|candidate| *candidate == name) {
-            waiting.remove(position);
-            kept.push((start, end));
-        }
-    }
-    if !waiting.is_empty() {
+    if decisions.next().is_some() {
         return Ok(None);
     }
 
@@ -380,11 +388,11 @@ fn rebuild_verbatim(
     let flags =
         main.flags & !(ARCHIVE_FLAG_VOLUME | ARCHIVE_FLAG_VOLUME_NUM | ARCHIVE_FLAG_RECOVERY);
     let (header, _, _) = build_main_header(flags, &extra, false, false, None, 8);
+    let (staged, mut out) = crate::fs::atomic::StagedFile::create(dst)?;
     {
         let ctx_write =
             |e: std::io::Error| crate::error::RarError::io_context_with("write", dst, e);
         let ctx_read = |e: std::io::Error| crate::error::RarError::io_context_with("read", src, e);
-        let mut out = std::fs::File::create(dst).map_err(ctx_write)?;
         out.write_all(RAR5_SIGNATURE).map_err(ctx_write)?;
         out.write_all(&header).map_err(ctx_write)?;
         let mut buffer = vec![0u8; 1 << 20];
@@ -402,7 +410,7 @@ fn rebuild_verbatim(
         }
         out.write_all(&EndOfArchiveHeader { flags: 0 }.to_bytes())
             .map_err(ctx_write)?;
-        out.sync_all().map_err(ctx_write)?;
+        drop(out);
     }
 
     // Verify by decoding every kept member out of the rebuilt archive. A
@@ -415,26 +423,29 @@ fn rebuild_verbatim(
     if let Some(cancel) = cancel {
         open = open.with_cancel(cancel.clone());
     }
-    let verified = ArchiveReader::open_with(dst, open).and_then(|mut check| {
-        for name in &report.recovered {
-            let id = check.unique_entry(name)?;
-            if unverified_encrypted.contains(name)
-                && matches!(
-                    check.read_entry_with(id, read_options.clone()),
-                    Err(RarError::Encrypted(_) | RarError::WrongPassword)
-                )
-            {
-                continue;
-            }
-            check.read_entry_with(id, read_options.clone())?;
-        }
-        Ok(())
-    });
-    if verified.is_err() {
-        let _ = std::fs::remove_file(dst);
+    let mut check = ArchiveReader::open_with(staged.path(), open)?;
+    let ids: Vec<_> = check.entries().map(|entry| entry.id()).collect();
+    if ids.len() != report.recovered.len() {
         return Ok(None);
     }
-    report.legacy = false;
+    for ((id, name), unverified) in ids
+        .into_iter()
+        .zip(&report.recovered)
+        .zip(unverified_encrypted)
+    {
+        check_cancel(cancel)?;
+        if check.entry(id)?.name() != name {
+            return Ok(None);
+        }
+        match check.read_entry_with(id, read_options.clone()) {
+            Ok(_) => {}
+            Err(RarError::Encrypted(_) | RarError::WrongPassword) if unverified => {}
+            Err(error) => return Err(error),
+        }
+    }
+    drop(check);
+    check_cancel(cancel)?;
+    staged.commit()?;
     Ok(Some(report))
 }
 

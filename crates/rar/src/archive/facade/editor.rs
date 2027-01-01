@@ -332,9 +332,10 @@ pub enum EditOp {
 /// atomic rewrite transaction.
 ///
 /// Ops are validated against the catalog before anything is written: stale
-/// IDs, renaming a member the same plan deletes, and renaming a member of
-/// a solid chain that also loses a member are all rejected up front, so a
-/// failed [`ArchiveEditor::apply`] leaves every original file untouched.
+/// IDs and conflicting changes are rejected up front. In RAR5 a rename or
+/// file-version change cannot target a replaced member or any member of a
+/// solid chain being repacked. A failed [`ArchiveEditor::apply`] leaves
+/// every original file untouched.
 #[derive(Clone, Debug, Default)]
 pub struct EditPlan {
     ops: Vec<EditOp>,
@@ -677,12 +678,6 @@ impl ArchiveEditor {
                 }
             }
         }
-        if let Some((enabled, time)) = archive_origin {
-            self.archive.ensure_write_ctx();
-            let meta = &mut self.archive.write_ctx_mut().meta;
-            meta.save_archive_metadata = enabled;
-            meta.archive_metadata_time = time;
-        }
         let summary = self.archive.edit_plan(
             &deletes,
             &renames,
@@ -690,6 +685,7 @@ impl ArchiveEditor {
             &replacements,
             force_rr,
             comment.as_deref(),
+            archive_origin,
         )?;
         self.archive.reset_catalog_token()?;
         Ok(EditReport {

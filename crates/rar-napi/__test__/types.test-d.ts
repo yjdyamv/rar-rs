@@ -33,6 +33,7 @@ import {
   type EntryInfo,
   type ExtractMemberOptions,
   type ExtractionResult,
+  type LegacyProgressCallback,
   type MemberFailure,
   type ProgressCallback,
   type ProgressData,
@@ -52,7 +53,7 @@ assertExact<Awaited<ReturnType<typeof listEntriesDetailed>>, EntryInfo[]>(true)
 assertExact<Awaited<ReturnType<typeof listEntriesQuick>>, EntryInfo[]>(true)
 assertExact<Awaited<ReturnType<typeof extractArchive>>, ExtractionResult>(true)
 
-// Progress callbacks take the event, not napi-rs's leading `err`.
+// The preferred callback takes just the event.
 const onProgress: ProgressCallback = (progress: ProgressData) => {
   assertExact<typeof progress.done, number>(true)
   assertExact<typeof progress.total, number>(true)
@@ -64,6 +65,16 @@ export async function typeSurface(): Promise<void> {
     onProgress,
   )
   assertExact<typeof created.files, string[]>(true)
+
+  await createArchive({ outPath: 'a.rar', entries: [] }, ({ done, total }) => {
+    assertExact<typeof done, number>(true)
+    assertExact<typeof total, number>(true)
+  }, new AbortController().signal)
+  const legacy: LegacyProgressCallback = (err, event) => {
+    assertExact<typeof err, null>(true)
+    assertExact<typeof event, ProgressData>(true)
+  }
+  await extractArchive('a.rar', { destPath: 'out' }, legacy, new AbortController().signal)
 
   await appendEntries({ archivePath: 'a.rar', entries: [] }, onProgress)
 

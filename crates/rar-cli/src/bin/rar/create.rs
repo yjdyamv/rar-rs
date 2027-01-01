@@ -15,7 +15,6 @@ use crate::filters::TimeKind;
 use crate::filters::bound_matches;
 use crate::filters::parse_date_filter;
 use crate::filters::parse_period_filter;
-use crate::filters::read_mask_file;
 use crate::input;
 use crate::list::apply_rarfiles_order;
 use crate::parse;
@@ -334,14 +333,6 @@ pub(crate) fn cmd_create(
     // is created just before the first add. This also keeps `-oi3`/`-oi4`
     // (identical-file listings) from creating an archive at all.
 
-    let mut include_masks = misc.include_masks.clone();
-    let mut exclude_masks = misc.exclude_masks.clone();
-    for file in &misc.include_list_files {
-        include_masks.extend(read_mask_file(file)?);
-    }
-    for file in &misc.exclude_list_files {
-        exclude_masks.extend(read_mask_file(file)?);
-    }
     let policy = crate::name_policy::NamePolicy {
         path_prefix: args.path_prefix.clone(),
         exclude_prefix: args.exclude_prefix.clone(),
@@ -353,27 +344,19 @@ pub(crate) fn cmd_create(
         // `-r0` recurses exactly like `-r` for the `a` command (measured
         // against 7.30: `-r0 *` and `-r0 d1/*` match at every depth).
         recurse: args.recurse || args.recurse_zero,
-        case: case.map(|c| match c {
-            crate::name_policy::CaseKind::Lower => crate::name_policy::CaseKind::Lower,
-            crate::name_policy::CaseKind::Upper => crate::name_policy::CaseKind::Upper,
-        }),
-        include_masks,
-        exclude_masks,
+        case,
+        ..Default::default()
     };
     let collection = collect_inputs(
-        &policy,
+        policy,
         files,
         args.level,
         archive_path,
         args.store_links,
-        misc.skip_links,
+        misc,
     )?;
     let missing_args = collection.missing_args;
     let mut collected = collection.members;
-    // `-e[+]<attr>` / `-ao`: attribute masks select what is added, before the
-    // name masks and directory pruning below run.
-    let attr_filter = crate::attrs::AttrFilter::from_switches(&misc.exclude_attrs)?;
-    crate::attrs::retain_collected(&mut collected, attr_filter, misc.archive_attr);
     // `-o-` on an existing archive keeps the existing member untouched: new
     // members are still appended, but a source whose name is already archived
     // is skipped (WinRAR exits 10 when that leaves nothing to add).
