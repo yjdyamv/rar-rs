@@ -159,6 +159,27 @@ impl Write for HashSink {
 }
 
 impl HashSink {
+    /// Run verification once, collecting a plaintext digest only for a
+    /// requested payload. Never publish a partial hash on a failed check.
+    pub(crate) fn optional<E>(
+        requested: bool,
+        verify: impl FnOnce(&mut dyn Write) -> Result<u64, E>,
+    ) -> Result<Option<[u8; 32]>, E> {
+        if requested {
+            let mut sink = Self::default();
+            verify(&mut sink)?;
+            Ok(Some(sink.finish()))
+        } else {
+            verify(&mut io::sink())?;
+            Ok(None)
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn digest(bytes: &[u8]) -> [u8; 32] {
+        Sha256::digest(bytes).into()
+    }
+
     pub(crate) fn finish(self) -> [u8; 32] {
         self.0.finalize().into()
     }

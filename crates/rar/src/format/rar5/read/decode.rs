@@ -352,20 +352,8 @@ fn verify_empty_member(
     idx: usize,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<()> {
-    let crc = crc32fast::hash(&[]);
-    let blake = cx.entries()[idx]
-        .header
-        .hash_value
-        .map(|_| crate::format::rar5::blake2sp::hash(&[]));
     let payload = read_packed_data(cx, idx, spec)?;
-    crate::format::rar5::read::verify::verify_integrity(
-        cx,
-        idx,
-        crc,
-        blake,
-        payload.params.as_ref(),
-        payload.keys.as_ref(),
-    )
+    decode_verified(cx, idx, &payload, None, &mut io::sink()).map(|_| ())
 }
 
 /// Before a decode path touches payload bytes: the per-entry limits, the
@@ -402,26 +390,6 @@ fn reject_truncated(payload: &DecryptedPayload, name: &str) -> RarResult<()> {
     )))
 }
 
-/// Verify a decoded member against its header hash — CRC32 and, when the
-/// header carries one, BLAKE2sp — under the parameters the payload was
-/// decrypted with.
-fn verify_decoded(
-    cx: &dyn ReadEngine,
-    idx: usize,
-    crc: u32,
-    blake: Option<[u8; 32]>,
-    payload: &DecryptedPayload,
-) -> RarResult<()> {
-    crate::format::rar5::read::verify::verify_integrity(
-        cx,
-        idx,
-        crc,
-        blake,
-        payload.params.as_ref(),
-        payload.keys.as_ref(),
-    )
-}
-
 /// Decode a single file into memory, optionally with a shared
 /// DecoderState (solid archives), verifying CRC32/BLAKE2sp.
 pub(crate) fn decode_file_at(
@@ -441,21 +409,7 @@ pub(crate) fn decode_file_at(
         return Ok(raw_data);
     }
     let payload = read_packed_data(cx, idx, spec)?;
-    let decoded = crate::format::rar5::read::payload::decode_member(
-        &cx.entries()[idx].header,
-        &payload,
-        state,
-        &mut raw_data,
-    );
-    reject_truncated(&payload, &cx.entries()[idx].header.name)?;
-    decoded?;
-
-    let crc = crc32fast::hash(&raw_data);
-    let blake = cx.entries()[idx]
-        .header
-        .hash_value
-        .map(|_| crate::format::rar5::blake2sp::hash(&raw_data));
-    verify_decoded(cx, idx, crc, blake, &payload)?;
+    decode_verified(cx, idx, &payload, state, &mut raw_data)?;
     Ok(raw_data)
 }
 
@@ -491,21 +445,44 @@ pub(crate) fn decode_file_to(
         return copy_store(cx, idx, writer, spec, spec.max_stream_packed_bytes());
     }
     let payload = read_packed_data(cx, idx, spec)?;
-    let want_blake = cx.entries()[idx].header.hash_value.is_some();
-    let mut sink = IntegritySink::new(writer, want_blake);
+    decode_verified(cx, idx, &payload, state, writer)?;
+    // decode_member checks the exact output count before success.
+    Ok(cx.entries()[idx].header.unpacked_size)
+}
 
-    let decoded = crate::format::rar5::read::payload::decode_member(
-        &cx.entries()[idx].header,
-        &payload,
-        state,
-        &mut sink,
-    );
-    reject_truncated(&payload, &cx.entries()[idx].header.name)?;
-    let written = decoded?;
+/// Plaintext checksums, before applying an encrypted member's MAC. A
+/// re-encoder can reuse these after the original checksums have passed.
+pub(crate) struct VerifiedChecksums {
+    pub crc: u32,
+    pub blake: Option<[u8; 32]>,
+}
 
+/// Shared by extraction and Solid editing. Only the destination differs:
+/// a user writer, retained member buffer or a discard sink for old content.
+pub(crate) fn decode_verified(
+    cx: &dyn ReadEngine,
+    idx: usize,
+    payload: &DecryptedPayload,
+    state: Option<&mut DecoderState>,
+    writer: &mut dyn Write,
+) -> RarResult<VerifiedChecksums> {
+    let hdr = &cx.entries()[idx].header;
+    let mut sink = IntegritySink::new(writer, hdr.hash_value.is_some());
+    if hdr.packed_size != 0 || hdr.unpacked_size != 0 {
+        let decoded = payload::decode_member(hdr, payload, state, &mut sink);
+        reject_truncated(payload, &hdr.name)?;
+        decoded?;
+    }
     let (crc, blake) = sink.finish();
-    verify_decoded(cx, idx, crc, blake, &payload)?;
-    Ok(written)
+    crate::format::rar5::read::verify::verify_integrity(
+        cx,
+        idx,
+        crc,
+        blake,
+        payload.params.as_ref(),
+        payload.keys.as_ref(),
+    )?;
+    Ok(VerifiedChecksums { crc, blake })
 }
 
 #[cfg(test)]

@@ -336,6 +336,83 @@ fn multivolume_edit_does_not_adopt_unregistered_parts() {
 }
 
 #[test]
+fn discarded_solid_plaintext_still_verifies_before_commit() {
+    use super::{Replacement, ResolvedEdit, edit_plan};
+    use crate::archive::edit::EditMode;
+    use crate::options::CreateOptions;
+
+    for (multivolume, blake2) in [(false, false), (false, true), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("solid.rar");
+        let mut writer = RarArchive::create_with_options(
+            &base,
+            CreateOptions {
+                solid: crate::SolidMode::Continuous,
+                dict_size_log: Some(0),
+                volume_size: multivolume.then_some(4096),
+                password: Some("pw".into()),
+                blake2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let data = b"shared dictionary".repeat(8192);
+        writer.add_bytes("head", &data, 1).unwrap();
+        writer.add_bytes("keep", &data, 1).unwrap();
+        writer.add_bytes("tail", &[1; 8192], 0).unwrap();
+        writer.close().unwrap();
+        let paths = crate::discover_volumes(&base);
+        assert_eq!(paths.len() > 1, multivolume);
+        let snapshot = || {
+            paths
+                .iter()
+                .map(|p| std::fs::read(p).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let original = snapshot();
+        for replace in [false, true] {
+            if multivolume && replace {
+                // The planner rejects this combination before decoding.
+                continue;
+            }
+            let mut archive = RarArchive::open_with_password(&paths[0], "pw").unwrap();
+            let mut entries = archive.entries.to_vec();
+            assert!(entries[1].header.comp_solid);
+            // Leave the packed stream intact to isolate the MAC check on
+            // decoded bytes. Both paths must abort before emitting a successor.
+            if blake2 {
+                entries[0].header.hash_value.as_mut().unwrap()[0] ^= 1;
+            } else {
+                *entries[0].header.crc32_val.as_mut().unwrap() ^= 1;
+            }
+            archive.entries.replace_entries_preserving_ids(entries);
+            let mut plan = ResolvedEdit::default();
+            if replace {
+                plan.replacements.insert(
+                    0,
+                    Replacement::Bytes {
+                        data: b"new".to_vec(),
+                        mtime: 1,
+                        mtime_ns: 0,
+                    },
+                );
+            } else {
+                plan.deletes.push(0);
+            }
+            let Err(error) = edit_plan(&mut archive, plan, EditMode::Apply) else {
+                panic!("accepted corrupt Solid member: multi={multivolume} replace={replace}");
+            };
+            match error {
+                RarError::HashMismatch { .. } if blake2 => (),
+                RarError::Crc { .. } if !blake2 => (),
+                other => panic!("multi={multivolume} replace={replace}: {other:?}"),
+            }
+            assert_eq!(snapshot(), original);
+        }
+    }
+}
+
+#[test]
 fn resplit_forwards_original_ciphertext_across_unrelated_boundaries() {
     use crate::archive::ArchiveEditor;
     use crate::options::{CreateOptions, QuickOpenPolicy};

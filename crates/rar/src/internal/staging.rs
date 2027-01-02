@@ -35,6 +35,17 @@ pub fn payload_digest(
     Ok(sink.finish())
 }
 
+/// Verify all staged payloads and hash the requested physical slots in
+/// that same pass. Missing, failed and reference-only slots remain `None`.
+/// Callers must require a successful report as well as matching hashes.
+pub fn verify_with_digests(
+    reader: &mut crate::ArchiveReader,
+    options: crate::ReadOptions,
+    digests: &mut std::collections::HashMap<crate::EntryId, Option<[u8; 32]>>,
+) -> crate::RarResult<crate::VerificationReport> {
+    reader.verify_with_digests(options, digests)
+}
+
 /// Record the output of each successful extraction before the next member.
 pub fn track_extraction(mut options: crate::ExtractOptions) -> crate::ExtractOptions {
     options.track_outputs = true;

@@ -199,15 +199,15 @@ impl Members {
             .into_volume_paths())
     }
 
-    /// Re-read the actual staged slots, not selection paths. This covers
-    /// in-place edits, deferred appends and all streaming writers equally.
-    pub(super) fn verify_sources(
+    /// Bind source proofs to the actual staged slots, including reordered
+    /// legacy items and references. Return payloads in physical archive order.
+    pub(super) fn source_checks(
         &self,
-        reader: &mut rar_rs::ArchiveReader,
+        reader: &rar_rs::ArchiveReader,
         positions: &[usize],
         occurrences: &HashMap<usize, usize>,
         sources: &super::Sources,
-    ) -> CliResult<()> {
+    ) -> CliResult<Vec<(rar_rs::EntryId, [u8; 32])>> {
         use crate::cleanup::refused;
         use rar_rs::RedirectType::{FileCopy, Hardlink};
         let mut counts = HashMap::new();
@@ -292,19 +292,16 @@ impl Members {
                 return Err(refused(format!("redirect content differs: {name}")));
             }
         }
-        // Decode in archive order so solid chains can reuse their state.
+        let mut checks = Vec::with_capacity(payloads.len());
         for (id, _) in slots {
-            if let Some(expected) = payloads.get(&id)
-                && rar_rs::internal::staging::payload_digest(reader, id).map_err(refused)?
-                    != *expected
-            {
-                return Err(refused(format!(
-                    "staged content differs: {}",
-                    reader.entry(id)?.name()
-                )));
+            if let Some(expected) = payloads.remove(&id) {
+                checks.push((id, expected));
             }
         }
-        Ok(())
+        if !payloads.is_empty() {
+            return Err(refused("missing staged payload"));
+        }
+        Ok(checks)
     }
 
     pub(super) fn cleanup(

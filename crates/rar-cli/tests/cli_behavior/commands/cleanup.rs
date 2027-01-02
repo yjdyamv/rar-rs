@@ -198,6 +198,12 @@ mod interleaved {
 
     #[test]
     fn changed_before_read_cannot_publish_even_with_restored_mtime() {
+        for test_after in [false, true] {
+            change_before_read(test_after);
+        }
+    }
+
+    fn change_before_read(test_after: bool) {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let tmp = make_temp_dir();
@@ -216,7 +222,9 @@ mod interleaved {
         );
         let mut child = Command::new(RAR_CLI)
             .current_dir(dir)
-            .args(["a", "-df", "-zcomment", "set.rar", "data"])
+            .arg("a")
+            .args(test_after.then_some("-t"))
+            .args(["-df", "-zcomment", "set.rar", "data"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

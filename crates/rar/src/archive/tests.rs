@@ -1,3 +1,5 @@
+mod verification;
+
 use super::*;
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::{BLOCK_TYPE_END_ARCHIVE, BLOCK_TYPE_SERVICE_HEADER};
@@ -245,6 +247,83 @@ fn encrypted_multiple_files() {
         );
     }
     std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn solid_chain_lookup_is_linear_and_seeks_replay_the_right_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cursor.rar");
+    let mut writer = RarArchive::create_with_options(
+        &path,
+        crate::options::CreateOptions {
+            solid: crate::options::compression::SolidMode::Continuous,
+            dict_size_log: Some(0),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    const COUNT: usize = 96;
+    let data = |i| format!("abcdef{i:03}").repeat(90).into_bytes();
+    for i in 0..COUNT {
+        writer.add_bytes(&format!("file-{i}"), &data(i), 1).unwrap();
+    }
+    writer.close().unwrap();
+    let mut reader = crate::ArchiveReader::open(&path).unwrap();
+    let ids: Vec<_> = reader.entries().map(|e| e.id()).collect();
+    assert!(reader.entries().skip(1).all(|e| e.metadata().comp_solid()));
+    assert!(reader.verify().unwrap().is_ok());
+    let visits = reader.archive.read_ctx().solid_lookup_visits;
+    assert_eq!(visits, 2 * COUNT - 1);
+    for i in [11, 13, 13, 0, 83, 2, 3, 95] {
+        assert_eq!(reader.read_entry(ids[i]).unwrap(), data(i));
+    }
+}
+
+#[test]
+fn solid_cursor_skips_directories_but_not_a_reset_in_a_forward_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reset.rar");
+    let mut writer = RarArchive::create_with_options(
+        &path,
+        crate::options::CreateOptions {
+            solid: crate::options::compression::SolidMode::PerExtension,
+            dict_size_log: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let data = |i| format!("reset-{i}-").repeat(1024).into_bytes();
+    for (i, name) in ["one.a", "two.a", "one.b", "two.b"].iter().enumerate() {
+        writer.add_bytes(name, &data(i), 1).unwrap();
+    }
+    writer.add_directory(dir.path(), "dir").unwrap();
+    writer.close().unwrap();
+    let mut reader = crate::ArchiveReader::open(&path).unwrap();
+    // Our writer starts a fresh chain after a directory; other writers
+    // may interleave a directory without resetting the compressed stream.
+    let mut entries = reader.archive.entries.to_vec();
+    entries[1..].rotate_right(1);
+    reader
+        .archive
+        .entries
+        .replace_entries_preserving_ids(entries);
+    let ids: Vec<_> = reader.entries().map(|e| e.id()).collect();
+    for (index, n, head) in [(0, 0, 0), (2, 1, 0), (4, 3, 3), (3, 2, 3), (2, 1, 0)] {
+        assert_eq!(reader.read_entry(ids[index]).unwrap(), data(n));
+        let cursor = reader.archive.read_ctx().solid_cursor.as_ref().unwrap();
+        assert_eq!((cursor.first, cursor.through), (head, index));
+    }
+    reader.read_entry(ids[0]).unwrap();
+    assert!(
+        reader
+            .read_entry_with(
+                ids[2],
+                crate::ReadOptions::new().max_dict_size(Some(128 << 10))
+            )
+            .is_err()
+    );
+    assert!(reader.archive.read_ctx().solid_cursor.is_none());
+    assert_eq!(reader.read_entry(ids[2]).unwrap(), data(1));
 }
 
 #[test]

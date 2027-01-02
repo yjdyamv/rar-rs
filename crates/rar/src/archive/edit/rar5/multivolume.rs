@@ -449,11 +449,10 @@ impl RarArchive {
 
             if deleted[idx] {
                 if is_chain && !entry.is_dir() && entry.header.comp_method != COMP_METHOD_STORE {
-                    // Advance the chain window.
-                    let _ = chain_state
+                    chain_state
                         .as_mut()
                         .unwrap()
-                        .decode_member(self, &mut readers, idx)?;
+                        .advance(self, &mut readers, idx)?;
                 }
                 continue;
             }

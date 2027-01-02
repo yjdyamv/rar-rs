@@ -4,6 +4,7 @@ mod members;
 mod policy;
 mod protection;
 mod sources;
+mod verify;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -404,49 +405,27 @@ impl Batch<'_> {
             if let Some(request) = parity {
                 policy::apply_parity(request, &reader, paths)?;
             }
+            let mut checks = Vec::new();
             if self.protection.payloads || self.sources.tracking() {
                 let positions =
                     outcome.positions(reader.entries().len(), self.members.names().count())?;
                 self.protection
                     .verify(&reader, paths.len(), self.members, &positions)?;
                 if self.sources.tracking() {
-                    self.members.verify_sources(
-                        &mut reader,
+                    checks = self.members.source_checks(
+                        &reader,
                         &positions,
                         &outcome.occurrences,
                         self.sources,
                     )?;
                 }
             }
-            if self.policy.args.test_after || check_references {
-                let options = archive_ops::verify_options(None, None);
-                let report = if self.policy.args.test_after {
-                    reader.verify_with(options)
-                } else {
-                    // A fresh archive may never pass through the editor. Check
-                    // the final names after flattening, rotation and append,
-                    // without decoding every unrelated payload as `-t` would.
-                    use rar_rs::RedirectType::{FileCopy, Hardlink};
-                    let ids: Vec<_> = reader
-                        .entries()
-                        .filter(|e| {
-                            e.redirect()
-                                .is_some_and(|r| matches!(r.kind, FileCopy | Hardlink))
-                        })
-                        .map(|e| e.id())
-                        .collect();
-                    reader.verify_ids_with(&ids, options)
-                }
-                .map_err(|e| CliError::from(e).context("test failed"))?;
-                if let Some(failure) = report.failures().first() {
-                    return Err(format!(
-                        "test failed: {} member(s) failed: {}",
-                        report.failed(),
-                        failure.error()
-                    )
-                    .into());
-                }
-            }
+            verify::staged(
+                &mut reader,
+                &checks,
+                self.policy.args.test_after,
+                check_references,
+            )?;
         }
         if let Some(time) = self.modified {
             crate::time::set_file_mtime(first, time)

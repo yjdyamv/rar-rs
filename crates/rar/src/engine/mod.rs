@@ -33,7 +33,7 @@ pub(crate) use plan::MemberPlan;
 pub(crate) use state::{
     CompressionSettings, DecryptedPayload, LegacyDecoder, LegacySolidEncoder, LegacyTailPatch,
     LocatorState, MetadataSettings, OutputState, PendingCommit, Rar4Append, Rar13TailPatch,
-    ReadState, SolidAppendEntry, SolidChain, StreamRecord, WriteState,
+    ReadState, SolidAppendEntry, SolidChain, SolidCursor, StreamRecord, WriteState,
 };
 pub(crate) use traits::{
     CatalogOps, EngineCore, HeaderReadOps, HeaderWriteOps, Parts, ProgressCancelOps, ReadEngine,

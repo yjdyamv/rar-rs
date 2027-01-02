@@ -110,8 +110,7 @@ impl RarArchive {
         }
         // The files are already committed. A rescan error propagates to the
         // caller but cannot restore the old files or guarantee usable IDs.
-        self.read_ctx_mut().solid_state = None;
-        self.read_ctx_mut().solid_decoded_through = -1;
+        self.read_ctx_mut().solid_cursor = None;
         if !self.entries.is_empty() {
             crate::format::dispatch::read::open::open_read(self)?;
         }

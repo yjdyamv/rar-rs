@@ -208,13 +208,23 @@ fn flattening_must_not_publish_self_references_even_without_test_after() {
 
 #[test]
 fn mixed_copy_and_hardlink_sources_are_checked_in_dependency_order() {
+    for flags in [
+        vec!["a", "-oh", "-oi", "-df"],
+        vec!["a", "-oh", "-oi", "-df", "-t"],
+    ] {
+        check_mixed_sources(flags);
+    }
+}
+
+fn check_mixed_sources(mut args: Vec<&str>) {
     let tmp = make_temp_dir();
     let dir = tmp.path();
     let data = vec![8; 128 * 1024];
     fs::write(dir.join("a"), &data).unwrap();
     fs::write(dir.join("b"), &data).unwrap();
     fs::hard_link(dir.join("b"), dir.join("c")).unwrap();
-    ok(dir, &["a", "-oh", "-oi", "-df", "set.rar", "a", "b", "c"]);
+    args.extend(["set.rar", "a", "b", "c"]);
+    ok(dir, &args);
     ok(dir, &["x", "--dest", "out", "set.rar"]);
     for name in ["a", "b", "c"] {
         assert!(!dir.join(name).exists());

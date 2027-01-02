@@ -15,6 +15,8 @@ use crate::engine::ReadEngine;
 use crate::engine::{EntryMetadata, MAX_DICT_SIZE_LOG};
 use crate::error::{RarError, RarResult};
 use crate::fs::atomic::{create_temp, replace_file};
+#[cfg(feature = "parallel")]
+use crate::fs::evidence::HashSink;
 use crate::fs::evidence::WriteReceipt;
 use crate::hooks::{MemberByteCounter, ProgressHandle};
 use crate::options::{
@@ -691,8 +693,8 @@ pub(super) fn live_workers_for(
     }
     live
 }
-/// Per-member verify outcome keyed by catalog index.
-pub(crate) type VerifyBatch = Vec<(usize, RarResult<()>)>;
+/// A digest exists only for explicitly requested, successfully verified slots.
+pub(crate) type VerifyBatch = Vec<(usize, RarResult<Option<[u8; 32]>>)>;
 /// Where a parallel worker gets a member's payload from.
 #[cfg(feature = "parallel")]
 enum ParallelPayload {
@@ -700,7 +702,7 @@ enum ParallelPayload {
     Modern(RarResult<DecryptedPayload>),
     /// A modern STORE member verified directly through the input cursor.
     /// Unlike extraction, verification needs no bytes for replay.
-    VerifiedStore(RarResult<()>),
+    VerifiedStore(RarResult<Option<[u8; 32]>>),
     /// Legacy: the worker opens volume 0 itself and the reader pulls the
     /// split chunks (and later volumes) it needs.
     Legacy,
@@ -783,10 +785,11 @@ struct ParallelInputs {
 }
 
 #[cfg(feature = "parallel")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ParallelPass {
+#[derive(Clone, Copy)]
+enum ParallelPass<'a> {
     Extract,
-    Verify,
+    /// Digest requests in pass order, not catalog order.
+    Verify(&'a [bool]),
 }
 
 /// Read what one parallel pass decodes, for the members in `order`.
@@ -799,37 +802,34 @@ fn read_parallel_inputs(
     cx: &mut dyn ReadEngine,
     order: &[usize],
     spec: &DecodeSpec,
-    pass: ParallelPass,
+    pass: ParallelPass<'_>,
 ) -> RarResult<ParallelInputs> {
     let legacy_ctx = legacy_parallel_context(cx, spec);
     let mut payloads = Vec::with_capacity(order.len());
-    for &idx in order {
+    for (slot, &idx) in order.iter().enumerate() {
         cx.check_cancel()?;
         let payload = if legacy_ctx.is_some() {
             ParallelPayload::Legacy
-        } else if pass == ParallelPass::Verify
+        } else if let ParallelPass::Verify(digests) = pass
             && cx.entries()[idx].header.comp_method == crate::format::rar5::COMP_METHOD_STORE
         {
             // There is no codec work to delegate. Keep only this slot's
             // outcome, not the entire STORE payload until the pool starts.
-            let result = crate::format::rar5::read::decode::decode_file_to(
-                cx,
-                idx,
-                &mut std::io::sink(),
-                spec,
-                None,
-            );
+            let result = HashSink::optional(digests[slot], |sink| {
+                crate::format::rar5::read::decode::decode_file_to(cx, idx, sink, spec, None)
+            });
             if matches!(result, Err(RarError::Cancelled)) {
                 return Err(RarError::Cancelled);
             }
-            ParallelPayload::VerifiedStore(result.map(|_| ()))
+            ParallelPayload::VerifiedStore(result)
         } else {
             // Verification reports read/decryption failures in the same slots
             // as decode failures. Extraction must still abort before writing.
             let result = crate::format::rar5::read::decode::read_packed_data(cx, idx, spec);
             match result {
                 Err(error)
-                    if pass == ParallelPass::Extract || matches!(error, RarError::Cancelled) =>
+                    if matches!(pass, ParallelPass::Extract)
+                        || matches!(error, RarError::Cancelled) =>
                 {
                     return Err(error);
                 }
@@ -1204,6 +1204,7 @@ pub(crate) fn verify_members_parallel(
     cx: &mut dyn ReadEngine,
     indices: &[usize],
     spec: &DecodeSpec,
+    digests: &[bool],
 ) -> RarResult<Option<VerifyBatch>> {
     #[cfg(feature = "parallel")]
     let out = {
@@ -1238,7 +1239,7 @@ pub(crate) fn verify_members_parallel(
             payloads,
             headers,
             legacy_chunks,
-        } = read_parallel_inputs(cx, indices, spec, ParallelPass::Verify)?;
+        } = read_parallel_inputs(cx, indices, spec, ParallelPass::Verify(digests))?;
         // Phase 2: decode + integrity-check in parallel. Every worker owns its
         // header/payload and drops the decoded bytes as soon as the hashes are
         // computed.
@@ -1264,7 +1265,10 @@ pub(crate) fn verify_members_parallel(
                         spec,
                         &mut data,
                     );
-                    (idx, outcome)
+                    (
+                        idx,
+                        outcome.map(|()| digests[slot].then(|| HashSink::digest(&data))),
+                    )
                 })
                 .collect()
         });
@@ -1304,7 +1308,7 @@ mod tests {
             &mut reader,
             &[2, 1, 0],
             &DecodeSpec::default(),
-            ParallelPass::Verify,
+            ParallelPass::Verify(&[true, false, true]),
         )
         .unwrap();
         assert!(matches!(
@@ -1312,8 +1316,8 @@ mod tests {
             [
                 (2, ParallelPayload::VerifiedStore(Err(_))),
                 (1, ParallelPayload::Modern(Ok(_))),
-                (0, ParallelPayload::VerifiedStore(Ok(()))),
-            ]
+                (0, ParallelPayload::VerifiedStore(Ok(Some(digest)))),
+            ] if *digest == HashSink::digest(b"intact")
         ));
     }
 

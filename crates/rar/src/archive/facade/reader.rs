@@ -144,6 +144,10 @@ impl VerificationReport {
     }
 }
 
+/// A requested slot starts empty; verification failures and metadata-only
+/// references must never be mistaken for the digest of an empty file.
+type DigestSlots = std::collections::HashMap<EntryId, Option<[u8; 32]>>;
+
 /// Verify `ids` on the pool.
 ///
 /// `None` means the archive is ineligible (solid chain, progress callbacks, or
@@ -155,6 +159,7 @@ fn verify_parallel(
     reader: &mut ArchiveReader,
     ids: &[EntryId],
     spec: &DecodeSpec,
+    digests: &mut DigestSlots,
 ) -> RarResult<Option<VerificationReport>> {
     let mut failures = Vec::new();
     let resolved: Option<Vec<usize>> = ids.iter().map(|id| reader.resolve_id(*id).ok()).collect();
@@ -167,25 +172,37 @@ fn verify_parallel(
     {
         return Ok(None);
     }
-    let Some(results) = reader.archive.verify_members_parallel(&indices, spec)? else {
+    let requested: Vec<_> = ids.iter().map(|id| digests.contains_key(id)).collect();
+    let Some(results) = reader
+        .archive
+        .verify_members_parallel(&indices, spec, &requested)?
+    else {
         return Ok(None);
     };
-    for (idx, result) in results {
-        if let Err(error) = result {
-            if matches!(error, RarError::Cancelled) || error.memory_usage_limit().is_some() {
-                return Err(error);
+    if results.len() != ids.len() {
+        return Err(RarError::invalid_state("incomplete parallel verification"));
+    }
+    for (slot, (idx, result)) in results.into_iter().enumerate() {
+        if indices[slot] != idx {
+            return Err(RarError::invalid_state(
+                "parallel verification order changed",
+            ));
+        }
+        let id = ids[slot];
+        match result {
+            Ok(Some(digest)) => {
+                digests.insert(id, Some(digest));
             }
-            let id = indices
-                .iter()
-                .position(|candidate| *candidate == idx)
-                .map(|slot| ids[slot])
-                .ok_or_else(|| {
-                    RarError::invalid_state("parallel verification reported an unknown member")
-                })?;
-            failures.push(VerificationFailure {
-                entry_id: id,
-                error,
-            });
+            Ok(None) => {}
+            Err(error) => {
+                if matches!(error, RarError::Cancelled) || error.memory_usage_limit().is_some() {
+                    return Err(error);
+                }
+                failures.push(VerificationFailure {
+                    entry_id: id,
+                    error,
+                });
+            }
         }
     }
     Ok(Some(VerificationReport {
@@ -575,7 +592,20 @@ impl ArchiveReader {
 
     /// Verify every non-directory member using explicit read options.
     pub fn verify_with(&mut self, options: ReadOptions) -> RarResult<VerificationReport> {
-        self.with_read_operation(options, |reader, spec| reader.verify_selection(None, spec))
+        self.verify_with_digests(options, &mut DigestSlots::new())
+    }
+
+    pub(crate) fn verify_with_digests(
+        &mut self,
+        options: ReadOptions,
+        digests: &mut DigestSlots,
+    ) -> RarResult<VerificationReport> {
+        for slot in digests.values_mut() {
+            *slot = None;
+        }
+        self.with_read_operation(options, |reader, spec| {
+            reader.verify_selection(None, spec, digests)
+        })
     }
 
     /// Verify only the listed member IDs with safe default limits.
@@ -594,7 +624,7 @@ impl ArchiveReader {
         options: ReadOptions,
     ) -> RarResult<VerificationReport> {
         self.with_read_operation(options, |reader, spec| {
-            reader.verify_selection(Some(ids), spec)
+            reader.verify_selection(Some(ids), spec, &mut DigestSlots::new())
         })
     }
 
@@ -602,6 +632,7 @@ impl ArchiveReader {
         &mut self,
         selected: Option<&[EntryId]>,
         spec: &DecodeSpec,
+        digests: &mut DigestSlots,
     ) -> RarResult<VerificationReport> {
         // Preflight before decoding. Explicit IDs count in caller order, including
         // repeats; only whole-archive verification filters out directories.
@@ -617,7 +648,7 @@ impl ArchiveReader {
             for &id in ids {
                 charge(self.entry(id)?)?;
             }
-            return self.verify_ids_inner(ids, spec);
+            return self.verify_ids_inner(ids, spec, digests);
         }
 
         let mut ids = Vec::new();
@@ -625,13 +656,14 @@ impl ArchiveReader {
             charge(entry)?;
             ids.push(entry.id());
         }
-        self.verify_ids_inner(&ids, spec)
+        self.verify_ids_inner(&ids, spec, digests)
     }
 
     fn verify_ids_inner(
         &mut self,
         ids: &[EntryId],
         spec: &DecodeSpec,
+        digests: &mut DigestSlots,
     ) -> RarResult<VerificationReport> {
         let mut failures = Vec::new();
 
@@ -641,11 +673,10 @@ impl ArchiveReader {
         // callbacks, oversized sets) and the serial loop below handles those
         // unchanged, including the cancellation behaviour.
         #[cfg(feature = "parallel")]
-        if let Some(report) = verify_parallel(self, ids, spec)? {
+        if let Some(report) = verify_parallel(self, ids, spec, digests)? {
             return Ok(report);
         }
 
-        let mut sink = std::io::sink();
         let bytes_sink = spec.hooks.member_progress.clone();
         let mut references = None;
 
@@ -683,17 +714,23 @@ impl ArchiveReader {
                     continue;
                 }
             }
-            let mut counted = crate::hooks::MemberByteCounter::new(
-                &mut sink,
-                bytes_sink.clone(),
-                index,
-                member_size,
-            );
-            match self.archive.copy_entry_to_index(index, &mut counted, spec) {
-                Ok(_) => {
+            let result =
+                crate::fs::evidence::HashSink::optional(digests.contains_key(&id), |sink| {
+                    let mut counted = crate::hooks::MemberByteCounter::new(
+                        sink,
+                        bytes_sink.clone(),
+                        index,
+                        member_size,
+                    );
+                    self.archive.copy_entry_to_index(index, &mut counted, spec)
+                });
+            match result {
+                Ok(digest) => {
+                    if let Some(digest) = digest {
+                        digests.insert(id, Some(digest));
+                    }
                     // The byte counter stops one byte short (the CRC check has
                     // not run yet); a clean decode is the member's completion.
-                    drop(counted);
                     crate::hooks::report_member_done(&spec.hooks.progress, member_size);
                 }
                 Err(error) => {

@@ -99,16 +99,21 @@ impl Default for LegacyReadState {
     }
 }
 
+/// Only a successfully decoded RAR5 prefix can be resumed. Catalog indexes
+/// and the corresponding decoder must always be installed or removed together.
+pub(crate) struct SolidCursor {
+    pub first: usize,
+    pub through: usize,
+    pub decoder: DecoderState,
+    pub dict_limit: Option<u64>,
+}
+
 /// Read-side state for extraction and listing.
-///
-/// Groups fields exclusively used by read/extract paths (extract.rs).
-/// Owned as `Option<ReadState>` inside `RarArchive`; `None` when the
-/// archive is opened for writing only.
+#[derive(Default)]
 pub(crate) struct ReadState {
-    /// Persistent decoder state for RAR5 solid archive chains.
-    pub solid_state: Option<DecoderState>,
-    /// Index of the last file decoded in the solid chain (-1 = none).
-    pub solid_decoded_through: isize,
+    pub solid_cursor: Option<SolidCursor>,
+    #[cfg(test)]
+    pub solid_lookup_visits: usize,
     /// Legacy-family decode state (solid decoder, numbering, RAR13 header).
     pub legacy: LegacyReadState,
     /// Session-level safety limits established at open time (the KDF ceiling
@@ -185,32 +190,6 @@ pub(crate) struct ReadState {
     pub protected_volumes: usize,
     /// Discovery candidates beyond the format's end marker. Never read or retired.
     pub ignored_volumes: Vec<PathBuf>,
-}
-
-impl Default for ReadState {
-    fn default() -> Self {
-        Self {
-            solid_state: None,
-            solid_decoded_through: -1,
-            legacy: LegacyReadState::default(),
-            read_limits: crate::options::ReadLimits::default(),
-            streams: Vec::new(),
-            quick_open_present: false,
-            quick_open_catalog: false,
-            header_encrypted: false,
-            catalog_complete: false,
-            catalog_truncated: false,
-            salvage_damaged: false,
-            main_header_damaged: false,
-            end_header_damaged: false,
-            trailing_header_damaged: false,
-            truncated_service: None,
-            volume_set: false,
-            confirmed_volumes: 0,
-            protected_volumes: 0,
-            ignored_volumes: Vec::new(),
-        }
-    }
 }
 
 /// Persistent encoder for solid RAR 1.5/2.x chains (unp_ver 15/20): the

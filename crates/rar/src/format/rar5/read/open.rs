@@ -641,6 +641,7 @@ fn try_quick_open_entries(cx: &mut dyn ReadEngine) -> RarResult<bool> {
     }
     match parse_quick_open_payload(&payload, qo_abs) {
         Ok(entries) if !entries.is_empty() => {
+            cx.read_ctx_mut().solid_cursor = None;
             cx.replace_catalog(entries);
             cx.read_ctx_mut().quick_open_present = true;
             cx.read_ctx_mut().quick_open_catalog = true;
@@ -948,6 +949,8 @@ fn rebuild_catalog_capped(
     cx.read_ctx_mut().volume_set = builder.volume_set;
     cx.read_ctx_mut().confirmed_volumes = builder.confirmed_volumes;
     cx.read_ctx_mut().protected_volumes = builder.protected_volumes;
+    // A QO rescan can insert uncached members before the decoded prefix.
+    cx.read_ctx_mut().solid_cursor = None;
     cx.replace_catalog(builder.entries);
     let streams = builder.streams;
     cx.read_ctx_mut().streams = streams;

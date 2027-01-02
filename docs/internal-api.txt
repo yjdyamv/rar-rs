@@ -28,6 +28,7 @@ internal::staging::protected_volumes
 internal::staging::restore_legacy_order
 internal::staging::track_extraction
 internal::staging::verify_extraction
+internal::staging::verify_with_digests
 internal::staging::with_cleanup_lock
 internal::testing
 internal::testing::is_staging_name

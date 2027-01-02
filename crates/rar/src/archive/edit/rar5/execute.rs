@@ -296,7 +296,7 @@ impl RarArchive {
                     };
                     match action {
                         ChainAction::Delete => {
-                            let _ = state.decode_member(self, &mut source, *idx)?;
+                            state.advance(self, &mut source, *idx)?;
                             processed += self.entries[*idx].header.unpacked_size;
                         }
                         ChainAction::Keep => {

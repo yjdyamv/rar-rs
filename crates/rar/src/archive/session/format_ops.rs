@@ -22,16 +22,18 @@ use crate::archive::{ExtractionReport, RarArchive};
 ///
 /// `None` means the archive is ineligible (solid chain, progress callbacks, a
 /// set below the parallel threshold), so the caller runs its serial loop
-/// unchanged. Each entry is `(crc index, the crc's verdict)`, already reported
-/// (progress, cancel) by the worker that produced it.
+/// unchanged. Results include optional plaintext digests in request order.
 #[cfg(feature = "parallel")]
 impl RarArchive {
     pub(crate) fn verify_members_parallel(
         &mut self,
         indices: &[usize],
         spec: &DecodeSpec,
+        digests: &[bool],
     ) -> RarResult<Option<crate::format::dispatch::read::members::VerifyBatch>> {
-        crate::format::dispatch::read::members::verify_members_parallel(self, indices, spec)
+        crate::format::dispatch::read::members::verify_members_parallel(
+            self, indices, spec, digests,
+        )
     }
 }
 
