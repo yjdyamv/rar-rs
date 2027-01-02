@@ -218,6 +218,41 @@ fn render_options(rows: &[(String, String)], terminal_width: usize) -> String {
     out.trim_end().to_string()
 }
 
+/// Replace internal `--long` option names in clap-generated error text with
+/// their WinRAR switch spelling.
+pub fn translate_cli_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index..].starts_with(b"--") {
+            let start = index + 2;
+            let mut end = start;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'-' || bytes[end] == b'_')
+            {
+                end += 1;
+            }
+            let name = std::str::from_utf8(&bytes[start..end]).unwrap_or("");
+            if name != "help"
+                && name != "version"
+                && let Some((_, label)) = SWITCH_LABELS.iter().find(|(key, _)| *key == name)
+            {
+                let base = label
+                    .split_once(['<', '['])
+                    .map_or(*label, |(prefix, _)| prefix);
+                out.push_str(base);
+                index = end;
+                continue;
+            }
+        }
+        let ch = text[index..].chars().next().unwrap();
+        out.push(ch);
+        index += ch.len_utf8();
+    }
+    out
+}
+
 /// Configure clap's generated help: keep the clap layout (usage, commands,
 /// arguments) and render options in the same table format with WinRAR switch
 /// labels. The original long options stay accepted by the parser.

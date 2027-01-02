@@ -429,6 +429,25 @@ fn open_denied(error: &std::io::Error) -> bool {
         || (cfg!(windows) && error.raw_os_error() == Some(32))
 }
 
+fn print_clap_error(error: &clap::Error) {
+    match error.kind() {
+        ErrorKind::DisplayHelp
+        | ErrorKind::DisplayVersion
+        | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+            let _ = error.print();
+        }
+        _ => {
+            let rendered = error.render().to_string();
+            let text = crate::cli::help::translate_cli_text(&rendered);
+            if error.use_stderr() {
+                eprint!("{text}");
+            } else {
+                print!("{text}");
+            }
+        }
+    }
+}
+
 /// Parse a clap command line, matching WinRAR's exit codes: help and version
 /// print and exit 0, while any other command-line error (an unknown switch,
 /// a missing value) exits 7 (`EXIT_BAD_COMMAND`). Clap's own default for a
@@ -446,7 +465,7 @@ pub fn parse_args<T: FromArgMatches>(
                 | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => EXIT_SUCCESS,
                 _ => EXIT_BAD_COMMAND,
             };
-            let _ = error.print();
+            print_clap_error(&error);
             std::process::exit(code);
         }
     };
@@ -457,7 +476,7 @@ pub fn parse_args<T: FromArgMatches>(
                 ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => EXIT_SUCCESS,
                 _ => EXIT_BAD_COMMAND,
             };
-            let _ = error.print();
+            print_clap_error(&error);
             std::process::exit(code);
         }
     }
