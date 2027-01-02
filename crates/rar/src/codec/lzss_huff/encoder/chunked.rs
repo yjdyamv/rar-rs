@@ -1309,11 +1309,11 @@ fn mt_tail_is_incompressible(tail: &[u8]) -> bool {
 /// the cheap rung (+2.3% on the source tree, still 3.6x faster than sequential).
 /// MT-only, like the row-index parse whose level dial it is.
 #[cfg(feature = "parallel")]
-const MT_ROW_INDEX_DEPTH: [usize; 6] = [0, 16, 32, 64, 128, 384];
+const MT_ROW_INDEX_DEPTH: [usize; 6] = [0, 16, 32, 48, 128, 384];
 /// Highest level that takes the position-indexed candidate table instead of the
 /// sorted row index (see [`PREV4_DEPTH`]).
 #[cfg(feature = "parallel")]
-const PREV4_MAX_LEVEL: usize = 3;
+const PREV4_MAX_LEVEL: usize = 2;
 /// Candidate depth for the position-indexed rungs. Their chain is a pointer
 /// chase, so cost climbs quickly with depth — best of five at `-m1` on the
 /// kernel image: depth 1 198 ms / 48.21%, 2 **183** / 47.14%, 3 206 / 46.64%,
