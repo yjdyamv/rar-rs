@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::support::{RAR_CLI, UNRAR_CLI, make_temp_dir, run_rar, secure_module, set_mtime};
+use crate::support::{RAR_CLI, UNRAR_CLI, make_temp_dir, run_rar, set_mtime};
 use rar_rs::ArchiveReader;
 
 fn ok(dir: &Path, args: &[&str]) {
@@ -142,7 +142,6 @@ fn sync_with_versions_keeps_history_but_removes_stale_names() {
 fn module(dir: &Path) {
     let path = dir.join("module.sfx");
     fs::write(&path, [0x55; 600]).unwrap();
-    secure_module(&path);
 }
 
 #[test]

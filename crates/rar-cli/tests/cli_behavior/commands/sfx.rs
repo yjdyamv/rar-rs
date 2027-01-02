@@ -2,8 +2,7 @@
 
 #[allow(unused_imports)]
 use crate::support::{
-    RAR_CLI, UNRAR_CLI, copy_sfx_stub, make_temp_dir, pseudo_random_bytes, secure_module,
-    status_retrying_busy,
+    RAR_CLI, UNRAR_CLI, copy_sfx_stub, make_temp_dir, pseudo_random_bytes, status_retrying_busy,
 };
 
 /// SFX archives take the platform's executable extension (`.exe` on Windows,
@@ -21,7 +20,6 @@ fn cli_sfx_roundtrip_with_module() {
     std::fs::write(dir.path().join("f.txt"), b"sfx payload").unwrap();
     let module = dir.path().join("module.sfx");
     std::fs::write(&module, b"DUMMY-SFX-STUB-BYTES").unwrap();
-    secure_module(&module);
 
     let archive = dir.path().join("base.rar");
     let status = std::process::Command::new(RAR_CLI)
@@ -83,7 +81,6 @@ fn cli_sfx_payload_past_legacy_scan_window_is_found() {
     let mut stub = vec![0u8; rar_rs::detect::SFX_SCAN_LIMIT + 4096];
     stub[..2].copy_from_slice(b"MZ");
     std::fs::write(&module, stub).unwrap();
-    secure_module(&module);
 
     let status = std::process::Command::new(RAR_CLI)
         .args(["a", "-idq", "base.rar", "f.txt"])
@@ -190,7 +187,6 @@ fn cli_sfx_asks_before_replacing_an_existing_exe() {
     std::fs::write(dir.path().join("f.txt"), b"sfx payload").unwrap();
     let module = dir.path().join("module.sfx");
     std::fs::write(&module, b"DUMMY-SFX-STUB-BYTES").unwrap();
-    secure_module(&module);
     let status = std::process::Command::new(RAR_CLI)
         .args(["a", "-idq"])
         .arg(dir.path().join("base.rar"))
@@ -274,7 +270,6 @@ fn cli_sfx_roundtrip_rar4() {
     std::fs::write(dir.path().join("f.txt"), b"rar4 sfx").unwrap();
     let module = dir.path().join("module.sfx");
     std::fs::write(&module, b"DUMMY-SFX-STUB-BYTES").unwrap();
-    secure_module(&module);
     let status = std::process::Command::new(RAR_CLI)
         .args(["a", "-ma4", "-idq"])
         .arg(dir.path().join("base.rar"))

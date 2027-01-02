@@ -316,23 +316,15 @@ impl SfxModule {
     }
 }
 
-/// Open a module only if it is a regular file that other local users cannot
-/// modify. Explicit `-sfx<module>` paths may be arbitrary data (tests and
-/// custom stubs), while automatically discovered modules must also look like a
-/// native executable image. The file is streamed later rather than read into
-/// memory.
+/// Open a module only if it is a regular file. Explicit `-sfx<module>` paths
+/// may be arbitrary data (tests and custom stubs), while automatically
+/// discovered modules must also look like a native executable image. The file
+/// is streamed later rather than read into memory.
 fn open_sfx_module(path: &str, require_executable_image: bool) -> Result<SfxModule, String> {
     let mut file = File::open(path).map_err(|e| format!("read module: {e}"))?;
     let metadata = file.metadata().map_err(|e| format!("read module: {e}"))?;
     if !metadata.is_file() {
         return Err(format!("module {path} is not a regular file"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o022 != 0 {
-            return Err(format!("module {path} is writable by other users"));
-        }
     }
     if require_executable_image {
         let mut head = [0u8; 4];
@@ -574,17 +566,5 @@ mod tests {
         drop(file);
         let module = open_sfx_module(path.to_str().unwrap(), false).unwrap();
         assert_eq!(module.len, 65 * 1024 * 1024);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn modules_writable_by_other_users_are_rejected() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("module.sfx");
-        std::fs::write(&path, b"MZSTUB").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
-        let error = open_sfx_module(path.to_str().unwrap(), false).expect_err("world-writable");
-        assert!(error.contains("writable by other users"), "{error}");
     }
 }

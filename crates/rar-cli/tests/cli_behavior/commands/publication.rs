@@ -286,7 +286,6 @@ fn log_does_not_overwrite_an_explicit_sfx_module_or_comment() {
         let dir = temp.path();
         fs::write(dir.join("src"), b"source").unwrap();
         fs::write(dir.join("stub.sfx"), b"module").unwrap();
-        crate::support::secure_module(&dir.join("stub.sfx"));
         fs::write(dir.join("note"), b"comment").unwrap();
         let out = run_rar(&["a", "-df", option, log, "set.rar", "src"], dir);
         assert_eq!(out.status.code(), Some(9), "{out:?}");
