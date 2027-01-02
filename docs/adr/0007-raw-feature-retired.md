@@ -1,66 +1,17 @@
-# ADR 0007: Retire the `raw` feature, promote the `wire` module
+# ADR 0007 · 移除 `raw`，保留明确的 `wire` 接口
 
-- Status: accepted (executed 2026-09)
-- Date: 2026-09-12
-- Related: [ADR 0003](0003-breaking-release-scope.md) (decision 3, superseded),
-  [ADR 0006](0006-public-api-convergence.md) (typed role facades)
+**已采纳** · 2026-09-12，取代 [0003](0003-breaking-release-scope.md) 的决定 3 · [决策目录](README.md) · [原始记录](https://github.com/yjdyamv/rar-rs/blob/8abd3278bd73a2aadf96348fd87c414ec8b57659/docs/adr/0007-raw-feature-retired.md)
 
-## Context
+## 问题
 
-ADR 0003 gated the `format` / `recovery` / `crypto` module trees behind the
-opt-in `raw` feature: off by default so internal refactors would never become
-SemVer breaks, on for the in-tree tests and the fuzz workspace that need
-wire-level access. `PLAN.md` recorded the deletion criterion: if the crate would
-never serve external `use rar_rs::format::…` consumers, the feature is ceremony.
+为测试开放整棵实现模块树会扩大兼容性承诺，让开发构建和用户构建暴露不同接口。实际需要的只是少数盘面类型、序列化和恢复函数。
 
-The 2026-09 audit found:
+## 决定
 
-- no product consumer — `rar-cli` and `rar-rs-napi` build without `raw`;
-- no external consumer — the only importers are in-tree tests and `fuzz/`;
-- a small, enumerable API subset actually used:
+- 移除 `raw` 特性、`rar40` 和 `rar50` 别名。`format`、`recovery`、`crypto` 的实现模块保持私有。
+- 在 `rar_rs::wire` 明确重导出可支持的块、成员模型、变长整数、恢复和加密基础操作。一般归档任务仍使用[角色接口](0006-public-api-convergence.md)。
+- 测试和模糊测试直接使用 `wire`，不再通过自依赖额外开启实现模块。新增导出要审查[公开接口快照](../public-api.txt)。
 
-| consumer                                                                                        | items                                                                                                                                               |
-| ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `crates/rar/tests/support` (`scan_blocks`)                                                      | `read_block`, `BlockMeta`, `RawBlock`                                                                                                               |
-| `crates/rar/tests/robustness.rs`                                                                | `vint::encode`, `crc64_xz`, `crc64_rar_state`                                                                                                       |
-| `crates/rar/tests/model_api_compat.rs`（现为 `rar5_edge_cases.rs` 内的 `mod model_api_compat`） | `DataChunk`, `FileHeader`, `RawBlock`                                                                                                               |
-| `fuzz/`                                                                                         | `build_structural_inline_recovery_data`, `build_recovery_volume_file`, `crc64_*`, `EncryptionParams`, `decrypt_data`, `derive_keys`, `encrypt_data` |
+## 后续修订
 
-Keeping the feature cost a self dev-dependency (`rar-rs` enabling its own
-feature for the dev graph), module-level `allow(dead_code, unused_imports)` in
-the three trees, and an entirely undocumented public surface (the items were
-`#[doc(hidden)]` even with `raw` on).
-
-## Decision
-
-1. Delete the `raw` feature and the `rar40` / `rar50` aliases.
-2. `format` / `recovery` / `crypto` stay `pub(crate)` permanently.
-3. A new always-public `wire` module re-exports exactly the subset above: the
-   RAR5 block-envelope reader and varints, the archive model structs, the
-   recovery/parity builders and the encryption primitives. It is supported API,
-   but low-level — the typed role facades remain the recommended path.
-4. Code that only existed for the retired surface is deleted; the remaining
-   rars-parity helpers carry targeted `#[allow(dead_code)]` comments. _Revised
-   2026-11-24_: the second clause no longer holds. Upstream diffing was dropped
-   — the oracle is official WinRAR, not a checked-out `rars` tree — so an entry
-   point with no in-tree caller has no reason to survive, and those helpers were
-   deleted. The blanket annotations had also outlived their subject:
-   `unpack20_encode_auto` was annotated dead while
-   `crates/rar/src/format/rar4/comment.rs` calls it, which is why a caller-less
-   `allow(dead_code)` in this tree is now treated as a signal to check the
-   callers, not to trust the label.
-
-## Consequences
-
-- Three whole module trees leave the reachable surface; the public API only
-  gains the small `wire` re-export list.
-- In-tree tests and fuzz drop the self dev-dependency and import
-  `rar_rs::wire::…`.
-- `model_api_compat` (now `mod model_api_compat` inside
-  `crates/rar/tests/rar5_edge_cases.rs`) loses its legacy-alias subject; it now
-  checks the `wire` model structs' serialization helpers.
-- The feature matrix in CI shrinks from eight combinations to four (`""`,
-  `parallel`, `simd`, `parallel,simd`). _(Amended 2026-12: `simd` was retired as
-  well — its only consumer, `wide`, is gone and the hand-written kernels are
-  selected by `cfg(target_arch)`, not by a feature — so the matrix is three
-  runs: the workspace build plus `""` and `parallel`.)_
+2026-11 移除了仅为与上游源码对照而保留的无调用入口。兼容性依据是官方工具的实际读回结果。2026-12 又移除了独立 `simd` 特性，不能照搬旧的四种特性组合。当前检查以 [CI](../ci.md) 为准。

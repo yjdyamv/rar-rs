@@ -1,194 +1,23 @@
-# ADR 0002: Format-neutral model and API v2
+# ADR 0002 · 格式中立的目录模型与角色接口
 
-- Status: Accepted
-- Date: 2026-09-05
-- Scope: `crates/rar` public API and internal dependency direction
+**已采纳** · 2026-09-05 · [决策目录](README.md) · [原始记录](https://github.com/yjdyamv/rar-rs/blob/8abd3278bd73a2aadf96348fd87c414ec8b57659/docs/adr/0002-format-neutral-model-and-api-v2.md)
 
-## Context
+## 问题
 
-The core crate supports RAR 1.5–4.x, RAR5, and RAR7, but its shared entry model
-is still owned by `rar50::headers`. `rar40`, `archive`, and the public
-`ArchiveEntry` therefore depend on a RAR5 wire-format module even when they
-operate on legacy archives.
+旧格式和公开接口都依赖 RAR5 头模块中的共享类型。修改一种格式会牵动其他格式，调用者还要了解一个对象当前能否读、写或修改。归档允许重名，文件名本身也不足以标识一次操作的对象。
 
-At the API boundary, `RarArchive` also represents reading, writing, appending,
-and editing. The valid method set depends on a runtime mode and optional read /
-write state. This makes invalid-state errors possible and leaves several
-low-level format types in the public compatibility surface.
+## 决定
 
-A full crate split or immediate replacement of `RarArchive` would mix internal
-architecture work with a large SemVer change and make byte-level
-interoperability regressions difficult to isolate.
+| 责任 | 归属 |
+| --- | --- |
+| 各格式共用的成员与数据分片 | 私有 [model](../../crates/rar/src/model/)，不依赖归档会话或具体格式实现 |
+| 盘面块、头部解析与序列化 | 各自的格式模块。共享目录模型不意味着合并两种头格式 |
+| 读取、创建和结构性编辑 | `ArchiveReader`、`ArchiveWriter`、`ArchiveEditor` 三种入口，分别约束可执行的操作 |
+| 成员身份 | `EntryId` 属于产生它的目录代次。名称用于查询，偏移量不能充当稳定身份 |
+| 参数 | 由领域类型与选项构造器验证，不把未经约束的底层字段直接当成用户接口 |
 
-## Decision
+## 迁移与后果
 
-### 1. Establish a private format-neutral model layer
+先迁移 `FileHeader` 和 `DataChunk`，保留当时的重导出以验证读写字节没有变化，再逐步迁移 CLI、绑定和测试。原方案没有把会话改成公开的泛型状态机，也没有采用全部拟议的选项类型。
 
-`crates/rar/src/model/` owns normalized archive-domain types shared by all
-formats. The first migration moves `FileHeader` and `DataChunk` without changing
-their fields, defaults, or methods.
-
-The model layer is a leaf:
-
-- it must not depend on `archive`, `rar40`, or `rar50`;
-- format parsers translate wire data into model values;
-- format serializers consume model values;
-- archive orchestration stores model values;
-- codecs receive only the normalized data needed for decoding or encoding.
-
-The initial module remains private. Existing public paths are preserved with
-real re-exports from `rar50::headers`:
-
-```rust
-pub use crate::model::{DataChunk, FileHeader};
-```
-
-This keeps `rar_rs::rar50::headers::FileHeader` and `rar_rs::rar50::FileHeader`
-source-compatible while internal consumers migrate to `crate::model`.
-
-> 2026-09：这两个重导出路径先后经 `raw` feature（ADR 0003 决策 3）与 `wire` 模块
-> （ADR 0007）承接；`rar40`/`rar50` 别名已随 `raw` 一并删除，`wire`
-> 直接导出模型结构。
-
-### 2. Keep format-specific wire structures in format modules
-
-`RawBlock`, `BlockMeta`, `ArchiveHeader`, header parsing, and serialization stay
-under the RAR5 format implementation. RAR4 fixed-width block structures stay
-under RAR4. Moving the common model does not merge the two wire formats or
-introduce a lowest-common-denominator format trait.
-
-### 3. Add API v2 beside the current API
-
-API v2 will introduce role-specific facades:
-
-- `ArchiveReader` for catalog, read, verify, and extraction;
-- `ArchiveWriter` for create/append and consuming `finish()`;
-- `ArchiveEditor` for identity-based structural edits.
-
-`RarArchive` remains available as a compatibility facade until v2 is exercised
-by the CLI and N-API bindings. It will not be converted into a public generic
-typestate type.
-
-### 4. Give entries catalog-scoped identity
-
-API v2 will introduce an opaque `EntryId` and borrowed `EntryRef`. Duplicate
-member names must remain distinct. Names become query keys rather than stable
-identity.
-
-An ID is valid only for the catalog generation that created it. Structural edits
-invalidate prior IDs. Data offsets and member names are not IDs.
-
-### 5. Introduce validated option types incrementally
-
-New APIs use private-field builders and validated domain types such as:
-
-- `CompressionLevel`;
-- `DictionarySize`;
-- `ThreadCount`;
-- `SolidMode`;
-- `Encryption`;
-- `OverwritePolicy`;
-- `PathLayout`;
-- `ScanStrategy`.
-
-> 复核 2026-09：`OverwritePolicy` 与 `PathLayout` **未采用**——覆盖语义在 CLI
-> `output.rs`（`-o+`/`-o-`/`-or`），路径规则在 `name_policy` 与
-> `fs::safe_path`；其余类型均已在库中。
-
-Existing `CreateOptions` and `ExtractOptions` retain their source-compatible
-fields. Conversion into the new options performs strict validation; old API
-behavior is not silently changed during the internal model migration.
-
-## Dependency direction
-
-> Executed and enforced in 2026-09: see
-> [ADR 0008](0008-one-way-family-layering.md) for the `Engine` seam, the leaf
-> ownership of vocabulary, the `format::shared` dispatch layer and the corrected
-> `recovery` placement.
-
-```text
-CLI / N-API
-    |
-public reader / writer / editor API
-    |
-archive orchestration and transactions
-    |----------------------|
-format-neutral model       filesystem policy
-    |
-engine (Engine seam: shared state + vocabulary)
-    |
-format implementations (RAR13, RAR4, RAR5/RAR7) <-- recovery (RR / .rev / REPAIR)
-    |
-codecs / crypto
-```
-
-`recovery` sits _above_ `format`, not beside the codecs: the recovery scanners
-reuse the RAR4 header reader with `EnvelopePolicy::REPAIR` (one envelope
-implementation for scan and repair), so `recovery -> format` is intended while
-`format -> recovery` must not exist. The `Engine` trait (in `engine`) is what
-lets the family code name its context without naming `RarArchive`; see
-[`ARCHITECTURE.md`](../ARCHITECTURE.md) for the module map.
-
-Forbidden dependency directions include:
-
-- `model -> rar40` or `model -> rar50`;
-- `rar40 -> rar50::headers` for common entry/chunk types;
-- CLI or N-API calling internal codecs directly;
-- wire-format structs leaking into new high-level API signatures;
-- `format -> archive` (the family code is free functions over
-  `&mut dyn Engine`);
-- `engine`/`codec`/`crypto`/`fs`/`model`/`options`/`detect`/`version` ->
-  `format`;
-- `format`'s family modules reaching into each other for shared primitives (they
-  belong in `format::shared`);
-- the role facades (`reader`/`writer`/`editor`) naming
-  `format`/`codec`/`crypto`/ `recovery` internals (they go through
-  `archive/ops.rs`).
-
-`tests/architecture_boundaries.rs` pins each of these on the shipped source
-lines (comments and test modules exempt).
-
-## Compatibility policy
-
-The following are explicitly deferred to a breaking release:
-
-- renaming the `rar-rs` crate;
-- splitting `ArchiveVersion` into format and codec-version types;
-- hiding all existing low-level public modules;
-- changing the semantics of name-based `read`, `delete`, or `rename`;
-- removing `RarArchive`;
-- changing public primitive accessors on `ArchiveEntry`.
-
-New API is additive first. Deprecation starts only after CLI, N-API, examples,
-and documentation have migrated.
-
-## Consequences
-
-### Positive
-
-- RAR4 no longer depends on a RAR5 header module for its normalized model.
-- Format parsing, archive orchestration, and public API can evolve separately.
-- Reader/writer/editor types remove most runtime mode errors from API v2.
-- Entry IDs provide correct behavior for duplicate member names.
-- Existing users retain source-compatible low-level paths during migration.
-
-### Negative
-
-- During migration, old and new API layers coexist.
-- `FileHeader` initially remains a mixed normalized structure; moving ownership
-  does not immediately make every field strongly typed.
-- Re-exports preserve a low-level compatibility surface that cannot be removed
-  until a breaking release.
-- Some internal modules will temporarily import both model and wire-format
-  types.
-
-## Validation
-
-Each migration step must keep:
-
-- workspace formatting and all-target Clippy clean;
-- default and all-feature builds working;
-- RAR4/RAR5/RAR7 roundtrip and fixture tests passing;
-- legacy public type paths compiling;
-- model defaults byte-for-byte compatible with their previous values;
-- no executable `rar40` source dependency on `rar50::headers` for model types.
+旧的 `rar50` 别名和过渡门面已移除。当前公开借用视图是 `Entry<'_>`。后续见[角色接口](0006-public-api-convergence.md)、[低层接口](0007-raw-feature-retired.md)和[依赖方向](0008-one-way-family-layering.md)。

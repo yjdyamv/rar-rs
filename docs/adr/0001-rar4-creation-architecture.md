@@ -1,48 +1,17 @@
-# ADR 0001: RAR4 Creation Architecture
+# ADR 0001 · 为 RAR4 保留独立写入路径
 
-- Status: accepted (Phase 1 landed 2026-09; amended 2026-09)
-- Date: 2026-09-05 (original), 2026-09 (amendment)
-- Related: [ADR 0005](0005-rar4-edit-architecture.md) (edit side)
+**已采纳** · 2026-09-05，2026-09 修订 · [决策目录](README.md) · [原始记录](https://github.com/yjdyamv/rar-rs/blob/8abd3278bd73a2aadf96348fd87c414ec8b57659/docs/adr/0001-rar4-creation-architecture.md)
 
-rar-rs 将增加 RAR3/4（unp_ver=29）归档创建功能。核心决策：
+## 问题
 
-1. **独立写模块（现 `format/rar4/write/`，旧名 `rar40/write.rs`）**：不抽象
-   trait，RAR4 和 RAR5 写逻辑差异太大（固定宽度头 vs vint、16-bit CRC vs
-   32-bit、不同的多卷标志），独立模块更清晰，与 rars 架构一致。
+新增 RAR 3/4 写入时，能否复用 RAR5 的写入器？两者都要压缩、加密和分卷，但头字段、头校验、块布局与续卷标志不同。把差异放进一个通用 trait 会让每个步骤都先判断格式。
 
-2. **编码器写入 `Vec<u8>`
-   缓冲区**：编码器输出压缩数据到内存缓冲，写管线统一处理加密 + 多卷切分 +
-   写盘。RAR4 加密在成员级别（每个成员独立 salt +
-   IV），需要在编码完成后、写盘之前加密。
+## 决定
 
-3. **成员边界切分多卷**：RAR4 多卷用 `FHD_SPLIT_BEFORE` / `FHD_SPLIT_AFTER`
-   标志，切分点在成员边界（一个成员不能跨卷）。剩余卷空间填零，下一卷开头写
-   `FHD_SPLIT_BEFORE`。
+- 让 [RAR4 写入器](../../crates/rar/src/format/rar4/write/)负责固定宽度块头、加密、分片和卷尾。共享调用接口和文件安装机制，不共享 RAR5 的头布局。
+- 编码器输出成员数据，容器层负责封装。最初引入的 V29 编码器改编自 `rars`，见[第三方声明](../../THIRD_PARTY_LICENSES.md)。`-m0` 始终表示 STORE，PPMd 是压缩候选，不是 STORE。
+- 按阶段验证 STORE、LZ、PPMd、加密和恢复。验收依据是官方工具能解出相同内容，不要求与官方编码器生成相同字节。
 
-4. **从 rars 移植 Unpack29Encoder**：编码器是确定性算法，格式必须与 WinRAR
-   字节级兼容。rars 的实现已过充分测试。
+## 后续修订
 
-5. **分阶段实现**：Phase 1 做 STORE + LZSS（m1-m5），Phase 2 加 PPMd。注意 `-m0`
-   是 STORE（WinRAR 定义），PPMd 在 `-m4/-m5` 参与候选竞争，见
-   `docs/rar4-creation-spec.md`。
-
-## Considered Options
-
-- **Trait 抽象** (`WritePipeline` trait)：被拒，因为 RAR4/RAR5
-  写逻辑差异太大，trait 会变成最小公倍数接口。
-- **复用 RAR5 写管线**：被拒，因为头格式完全不同（vint vs
-  固定宽度），强行复用会引入大量条件分支。
-
-## Consequences
-
-- `format/rar4/`（旧名 `rar40/`）从只读扩展为读写。
-- `archive/create.rs` 按 `rar4` 标志分发到不同的写路径。
-- `CreateOptions` 新增 `format_version` 字段。（现为 `ArchiveVersion`，见 ADR
-  0004；`CreateOptions` 已降为 `pub(crate)`，见 ADR 0006。）
-- CLI `-ma4` 开关从拒绝改为接受。
-- ~~RAR4 不支持：QO、RR、BLAKE2sp、头加密（-hp 后续迭代）~~ **Amended
-  2026-09**：RR 与 `-hp` 后续均已实现（RAR4 创建能力矩阵现见 `PLAN.md`「现状」；
-  当时的详单是旧版 `git show c2c43d4:PLAN.md`「RAR4 写侧 Tier 2 全闭」，与
-  [ADR 0005](0005-rar4-edit-architecture.md)）；`.rev`
-  恢复卷也已实现（`recovery/rev3/`，格式细节见 `CONTEXT.md`「Recovery
-  volumes」）；仍不支持的只有 QO 与 BLAKE2sp。
+最初只在成员之间换卷的设想已被分片写入取代。当前支持跨卷成员、头加密、卷内恢复记录和外部恢复卷，具体组合见[能力矩阵](../CAPABILITIES.md)。QO 和 BLAKE2sp 不属于 RAR4。版本选择见 [0004](0004-single-archive-version-table.md)，编辑见 [0005](0005-rar4-edit-architecture.md)。
