@@ -1,37 +1,20 @@
 # 绑定、构建与发布
 
-[返回不变量与地雷目录](../PITFALLS.md#目录)
+[约束目录](../PITFALLS.md) · [构建和测试命令](../testing.md#node-bindings) · [发布清单](../release.md)
 
-- **生成物与手写物必须分名，别和生成器抢文件名**：`napi build --platform --js binding.js --dts binding.d.ts`
-  决定生成物叫 `binding.*`；**手写入口是 `rar-rs.js`（错误再水化）+
-  `rar-rs.d.ts`（公开类型）+ `wasi-path-map.cjs`**，它们必须跟踪、不能出现在
-  `crates/rar-napi/.gitignore` 里。历史教训：入口曾叫 `index.js`，于是
-  `napi build`
-  会把包入口整个删掉（生成器的"重写入口"步骤），每次手写包装都得靠事后打补丁。
-- **WASI 路径映射表按名字维护，并让漂移失败于构建**：`patch-wasi-loader.mjs`
-  的包装表必须以导出名作键，且 `assertEveryExportIsWrapped` 在生成 loader
-  出现表里没有的导出时 **让构建失败**。按下标维护的表曾经漏掉
-  `setMemberComment`，使 WASI 后端把 Windows 主机路径直接交给沙箱并
-  ENOENT；`mapMemberCommentArgs`
-  只翻归档路径，**成员名是归档内名，翻了就坏**。JS 侧由
-  `__test__/wasi-path-map.test.mjs` 钉住。
-- **WASI loader 的文件名不归我们选，补丁必须最后一步跑**：
-  `napi build --target wasm32-wasip1-threads` 恒把 flavor loader 写成
-  `<binaryName>.wasi.cjs`（`wasiLoaderSuffix()`，这里是
-  `rar-rs-napi.wasi.cjs`）；`--js` 只改*平台解析器*的名字，对 wasi 目标会把
-  一个用不到的 `binding.wasi.cjs` 落到 wasm 产物名上。所以 `build:wasi` 用
-  `--no-js --dts rar-rs-napi.wasi.d.cts`，release 契约仍是 0.12.0 的
-  `rar-rs-napi.wasi.cjs` / `.wasi.d.cts` / `.wasi-browser.js`。两个连带后果：
-  **任何一次 `napi build` 都会把 wasi loader 重新生成为未打补丁版**，改完要
-  `node scripts/patch-wasi-loader.mjs` 再跑；`build:wasi` 靠 `--no-js` 不碰
-  native 的 `binding.js`（`--js` 会把平台解析器改写成 wasi 版，native 就加载不到
-  自己），本地想同时持有两者就先 native 后 wasi + 补丁，别反过来。0.13.0 的 tag
-  首跑就是被这个骗了：补丁按旧名字找 `binding.wasi.cjs`，CI 的 build-wasm 在
-  patch 步骤硬失败。
-- **仓库 URL 以远端为准**：根 `Cargo.toml` 的 `repository` 与
-  `crates/rar-napi/package.json` 的 `repository`/`homepage`/`bugs`
-  必须同源。曾长期写着一个不存在的 codeberg 路径，而真实远端是 GitHub（三个
-  crate 的 metadata 一起错）。
-- **`.d.ts` 必须被编译**：`npm run typecheck`（`tsc --noEmit` 加
-  `__test__/types.test-d.ts` 的编译期断言）是它的闸门，CI 在 build 之后运行。
-  挡住的是：公开面里声明了实现没有的东西。
+## 文件归属
+
+| 文件 | 维护者 | 要求 |
+| --- | --- | --- |
+| `rar-rs.js`、`rar-rs.d.ts` | 项目 | JS 公共入口、错误和进度适配、公开类型，提交到版本库 |
+| `wasi-path-map.cjs` | 项目 | 只转换主机路径，不能修改归档内成员名 |
+| `binding.js`、`binding.d.ts`、`*.node` | 原生构建 | 生成物，不能作为手写入口或提交到版本库 |
+| `rar-rs-napi.wasi.cjs` 与 WASI 产物 | WASI 构建 | 加载器补丁必须在最后一次构建后运行 |
+| `browser.js` | npm 发布脚本 | 生成浏览器入口，保持与 Node 入口相同的错误和回调语义 |
+
+## 容易遗漏的检查
+
+1. `napi build` 可重写加载器。WASI 使用 `--no-js`，`--js` 不改变 WASI 专用加载器的名称。混合测试按 CI 顺序构建，最后运行 `node scripts/patch-wasi-loader.mjs`。
+2. [补丁脚本](../../crates/rar-napi/scripts/patch-wasi-loader.mjs)按导出名映射，遇未覆盖的导出要失败。`setMemberComment` 只翻译归档路径，不能翻译成员名。新增参数还要验证未映射参数原样透传。
+3. `npm run typecheck` 检查手写声明；`npm test` 分别在原生和 `NAPI_RS_FORCE_WASI=error` 下验证。不能用原生后端自动回退的结果代替 WASI 运行。
+4. npm 只发布一个包。核对 `napi.targets`、构建矩阵、原生扩展数量、WASI 资源、worker、README 和许可文件。发布测试不证明注册表权限或所有平台均能加载。

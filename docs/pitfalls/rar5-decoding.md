@@ -1,42 +1,28 @@
-# RAR5 解码
+# RAR5 与 RAR7 解码
 
-[返回不变量与地雷目录](../PITFALLS.md#目录)
+[约束目录](../PITFALLS.md) · [头部与校验](byte-alignment.md) · [分片读取](../../crates/rar/src/format/rar5/read/payload/cursor.rs) · [解码器](../../crates/rar/src/codec/lzss_huff/decoder/)
 
-- **非末分卷的未知解包大小（`FHFL_UNPUNKNOWN`）**：WinRAR 7.30 的 `-si`
-  加密分卷在非末分卷文件头置 `0x0008`，并把 `unpacked_size` 写成占位值
-  （实测 `0x7fff_ffff_7fff_ffff`）；读到后必须记为 `UNKNOWN_UNPACKED_SIZE`
-  （`u64::MAX`），不能按占位值提前校验/解密，否则在末块合并前就会报
-  `checksum error`。跨卷分片合并时以最终分片头的
-  `unpacked_size`/`file_flags` 覆盖（`crates/rar/src/format/rar5/read/open.rs`）。
-  契约 `unknown_unpacked_size_flag_marks_the_size_as_pending`、
-  `winrar_730_encrypted_multivolume_stdin_interop`（7.30 双向对拍）。
-- **两段式：解符号与回放分开，四槽缓存只在回放里轮转**：`FUN_14007ab9c` 把符号
-  翻成 0x10 字节记录（`+0` 类型、`+2` u16 长度、`+8` u64 距离），`FUN_140074aec`
-  回放产出明文——距离缓存的四个槽是回放的
-  `param_1[0x16..0x19]`（`ctx+0xb0..0xc8`）， 第一段一次也不碰它们。记录 1 =
-  新距离（整体下移一格再放入 `[0x16]`）、2 = 重复 （取 `[0x16]`，不轮转）、3 =
-  缓存引用（`i` 落在 0..3，把 `[0..i]` 下移一格、被选 的放回
-  `[0]`，是**前缀内前移**而不是"只动被选槽"）。这与我们的 `dist_cache_push` /
-  `dist_cache_touch` 逐条一致。
-- **记录类型 4 就是滤镜记录，不是匹配**：一条记录只装 u16 + u64，所以滤镜跨
-  **两条** 4 号记录（第一条带类型位与 `block_start`，第二条带 `channels` 与
-  `block_length`）。拼回载荷后 由 `FUN_140071e34` 入队（0x18 字节/条，上限
-  0x1fff，满了先 `FUN_140077740` 刷出）， 应用走 `FUN_140072510`（delta
-  按通道逐字节累加、x86 扫 `0xE8`）。四个字段与我们
-  `crates/rar/src/codec/lzss_huff/decoder/tables.rs::parse_filter` 逐项相同。
-- **队列满不会丢条目，所以我们不需要上限**：`FUN_140071e34` 满时先调
-  `FUN_140077740` 把在队条目全部应用（应用后游标回队首），仍然满才复位游标。
-  滤镜变换只依赖它自己的跨度，提前应用与延后应用等价，因此我们按
-  `max_filter_end` 收齐、不设上限，与官方没有可观测差异。
-- **两种解码形态的切换是尺寸启发式**：`sub_14007A6C4` 比较子流里由头解析
-  `FUN_140075264` 写入的 `+0x24` 字段，超过 `0x20000`（128 KB）就把 `ctx+0x2cdd`
-  置 1（粘性），该子流此后走融合解码 `FUN_14007b430`，不再生成 0x10 字节记录。
-  两形态共用滤镜入队/刷出与载荷解析，产出必然相同——大流省掉每条记录的数组，小流
-  用两次遍历换更少内存。
-- **取证方法**：把 `Rar723.exe` 本体丢进 IDA，扫 `0x2cdd` / `0x2cde` / `0x2cd8`
-  / `0x2cda` 的立即数用法，确认 `+0x2cdd` 的写点只有 `sub_14007A6C4`
-  一处；落地验证 用「2 MiB 随机 + 6 MiB 零 + 8 MiB 外复制同一段」的样例（当时
-  官方 7.23 `-m5 -md64m` 得 2,102,692 B），我们 `t`/`x` 回环逐字节一致。
-- **读完整个函数再下结论**：`FUN_140074aec` 有 440 行，类型 4 分支在**第 429
-  行**； 先前两次错误结论（"没有 type 4 分支"、"type 4 是延迟拷贝"）都来自只读前
-  400 行。
+## 分片和原始长度
+
+RAR 7.30 用 `-si` 写加密分卷时，非末片可能设置 `FHFL_UNPUNKNOWN`（`0x0008`），并填入 `0x7fff_ffff_7fff_ffff` 这样的占位值。按标志转为 `UNKNOWN_UNPACKED_SIZE`，不要用占位值分配、截断或提前验证。合并时以末片声明的原始长度和文件标志为准。
+
+`PackedInput` 在旧分片边界校验实际存储字节。加密成员的 CBC 数据流可跨卷，卷边界不保证是 16 字节边界。只有允许截断的读取才可保留已解出的完整块；不能把残片报告为校验成功。
+
+## 距离缓存
+
+缓存有四个槽。以 `[a, b, c, d]` 为例，读取符号本身不应重复更新缓存。
+
+| 操作 | 结果 |
+| --- | --- |
+| 新距离 `x` | `[x, a, b, c]` |
+| 重复上次匹配 | `[a, b, c, d]` |
+| 选中索引 2 | `[c, a, b, d]`，只移动选中位置之前的前缀 |
+
+## 滤镜与固实窗口
+
+- 滤镜记录有类型、起点、长度和通道数，不是距离匹配。等相应跨度完整后应用，不因输入分块或换卷丢掉待处理记录。
+- 盘面类型 0、1、2、3 分别为 Delta、E8、E8E9、ARM。保留值 4–7 报错，不能按无变换继续。编码器内部的候选编号不等于盘面类型。
+- x86 变换使用回绕算术。地址低于当前位置时也可能需要变换。解码按正确的绝对位置计算，不能对每个缓冲区从 0 开始。
+- 固实流共享字典，但滤镜在成员内定位。`apply_complete_filters` 要扣除 `member_start`。复用解码状态前核对链、已验证位置和本次窗口上限，失败后丢弃半成品状态。
+
+回归：`unknown_unpacked_size_flag_marks_the_size_as_pending`、`winrar_730_encrypted_multivolume_stdin_interop`、`solid_archive_filters_are_applied_and_roundtrip`。历史的 7.23 实现观察只用于说明实验，不是格式规范。

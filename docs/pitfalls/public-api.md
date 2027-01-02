@@ -1,103 +1,30 @@
-# 公开 API 契约（库与绑定）
+# 公开接口契约
 
-[返回不变量与地雷目录](../PITFALLS.md#目录)
+[约束目录](../PITFALLS.md) · [Rust 用法](../USAGE.md) · [Node.js 用法](../../crates/rar-napi/README.md) · [迁移](../MIGRATION.md)
 
-- **一个动作一条主路径**：默认最短名字，完整控制用唯一的 `_with(Options)`；
-  公开面不保留 `_with_options` 或 `*_with_report` 这类同义变体，也不为同一能力
-  同时提供 `bool` 和 report 两种返回（`repair_archive*` 统一返回
-  `RepairReport`）。`_with_password` 只留给开门（`open_with_password` /
-  `open_salvage_with_password`）与卷注释这类高频快捷入口，且内部走与完整选项相同的
-  路径。
-- **取消与进度统一挂在选项上**：`CancelToken` 是唯一取消类型（`Clone`、共享
-  `AtomicBool`、实现 `From<Arc<AtomicBool>>`）；整命令用途传给 `OpenOptions` /
-  `SalvageOptions` / `WriterOptions` / `AppendOptions` / `EditOptions` /
-  `RecoveryOptions`，按次覆盖用 `ExtractOptions` / `ReadOptions` 的
-  `with_cancel`。句柄上不再有可变的 `set_cancel_flag`、`set_overwrite_prompt`
-  或公开的 `set_*_callback` 设置器。回调 panic 必须被隔离且不得毒化内部锁：
-  `hooks` 的 `CallbackSlot` / `ProgressHandle` 是唯一实现
-  （`catch_unwind` + `unwrap_or_else(poisoned.into_inner())`），回归
-  `api_contract::panicking_progress_callback_does_not_poison_or_abort_extraction`
-  与
-  `hooks::progress::tests::panicking_callback_does_not_poison_later_reports`。
-- **读与抽取选项分离**：`ReadOptions` 只承载解码/内存上限、线程、取消与进度，供
-  `read_entry_with` / `copy_entry_to_with` / `verify_with` / `verify_ids_with`
-  复用；`ExtractOptions` 额外承载 `PathLayout`、`ExistingFilePolicy`、
-  `MarkOfTheWeb`、时间/属性恢复、链接与错误策略。两者共享 `pub(crate)` 的
-  `ReadLimits` / `Hooks` 投影，默认安全上限保持一致（4 GiB 成员 / 32 GiB 总量 /
-  4 GiB 字典 / 64 MiB 元数据）；CLI 与 N-API 显式解除上限以保持流式行为。
-- **覆盖策略不可表达矛盾组合**：`ExistingFilePolicy { Overwrite, Skip, Rename, Freshen, Update, Ask(Arc<OverwritePrompt>) }`
-  取代五个互斥 bool；`Ask` 的提示
-  语在选项里，`Quit` 是
-  `Cancelled`，没有回答覆盖时跳过。`PathLayout { Preserve, Flat }` 取代
-  `flat_paths`；`TimePrecision { Nanoseconds, Seconds }` 取代
-  `time_precision_seconds`。
-- **成员与归档词汇**：`Entry<'a>` 是目录视图（带 `id()`），`EntryMetadata` 是
-  owned 元数据；`EntryKind { File, Directory, Redirect(RedirectType) }` 与
-  `is_dir()`（只对真实目录为 true，junction/symlink 归 `Redirect`）配对；
-  `Checksum` 区分 CRC32 / BLAKE2sp / RAR13；原始时间字段走 `raw_*` /
-  `RawTimes`，规范化时间走 `modified_time()` / `created_time()` /
-  `accessed_time()`；归档级状态一次扫描收进 `ArchiveInfo`（访问不做 I/O），
-  `-ams` 原名/时间叫 `ArchiveOrigin` / `archive_origin()`。
-- **恢复 API 自动分派**：`repair_archive` / `repair_archive_with` 同时处理
-  RAR4/RAR5（路径），内存 RAR5 字节用 `repair_archive_bytes`；
-  `reconstruct_archive` / `reconstruct_archive_with` 与
-  `rebuild_missing_volumes` / `_with` 共用 `RecoveryOptions`；无恢复记录是
-  `RarError::NoRecoveryRecord` / `ErrorCode::NoRecoveryRecord`，缺卷是结构化的
-  `RarError::MissingVolume { member, .. }`，不再以消息字符串解析作为公开契约。
-- **`ArchiveWriter` 写侧一致**：`add_path` / `add_bytes` / `add_directory`
-  有默认
-  选项短入口，`_with` 接 `EntryWriteOptions`；`add_directory_as` 与
-  `add_redirect(RedirectMember)` 对齐命名；`WriterOptions` / `AppendOptions`
-  共享
-  元数据投影并在打开追加时校验容器不支持的组合（`InvalidOption`）；RAR5 的
-  `set_archive_comment` 明确返回 `Unsupported`，走
-  `ArchiveEditor::apply(EditPlan::set_comment(..))` 或 `set_volume_comment`。
-  `EditOp::SetArchiveOrigin` 把 `-ams` 写入变成 plan 项，RAR4 不再静默忽略。
-- **低层 codec 与发现**：`DecodeOptions::new(method, unpacked_size, dictionary)`
-  `decode(data, DecodeOptions)` 是唯一公开解码入口（`decode_standalone` 已删）；
-  `ArchiveFamily` 与 `ArchiveVersion::family()` / `codec()` 同住 `version`，
-  `detect::find_archive_start` 返回 `ArchiveStart { family, offset }`。
-- **错误类别必须一路传到消费者**：库的 `ErrorCode`（19
-  类）是稳定分类，**不许**在某一层被压成"参数错/一般失败"两个桶——CLI 用它映射 11
-  个退出码，绑定用它填 `RarError.rarCode`。napi-rs 只能经 `napi_create_error`
-  抛错，而它唯一可配的字段 `code` 被锁死为 status 串，**Rust
-  侧无法挂自定义属性**；因此类别随消息走（`[rar-rs:<code>] …`，`src/error.rs` 的
-  `message_with_code`），由手写入口 `rar-rs.js` 解析成
-  `RarError { code, rarCode }`。契约由
-  `error::tests::every_library_category_keeps_its_code_and_status` 与 JS
-  `every rejection is a RarError carrying a stable rarCode` 钉住。
-- **密码只有一个类型：`Password`（自擦、不可 `Display`）**：
-  `CreateOptions::password`、
-  `OpenOptions::password`、`WriterOptions::password`、`AppendOptions::password`
-  与 `RarArchive::password` 都是 `Option<Password>`（定义在 `options.rs`，根部
-  `pub use options::Password`）。内部是 `Zeroizing<String>`——`Clone`
-  也擦、`Drop` 也擦；`Debug` 打印 `<redacted>`，**故意不实现
-  `Display`**；`Deref<Target = str>` 只为让 `options.password.as_deref()`
-  这类既有调用点继续编译，真要正文走 `expose()`（好 grep）。`PartialEq` 用
-  `crypto::constant_time_eq`。空密码在选项 builder / shell 入口统一折叠为
-  `None`（`Password::is_empty`），绝不能让 `Some("")` 进入加密分支。
-  **新增字段或新入口时别再退回 `String`**：那等于把「随手 clone 一份、`{:?}`
-  打进日志、drop 后堆里还留着」重新引进来。 argv（`-p<值>`）、调用方自己的
-  `String`、绑定侧 JS 堆里的副本都在本类型之外， 文档不许承诺擦掉它们。
-- **无标记的错误按 status 判类，不许一律当 internal**：绑定自己做的标量校验
-  （`level`/`threads`/`volumeSize`/条目的 `kind`·`path`·`data`）抛的是裸
-  `InvalidArg`，那是调用方**能修**的参数错 → `invalid_option`；只有 `internal`
-  才是绑定自身的 bug（panic 防火墙）。把两者混为一谈会让消费者以为要用例上报。
-- **`ExtractErrorPolicy`
-  的两种语义都要在文档里说清**：`Abort`（默认＝官方）在第一个失败成员处中止并返回该错误；`Collect`
-  记录进 `ExtractionReport::failures` 后继续，
-  **整轮仍算成功**（是否把"部分成功"当失败由调用方判断，本层不猜）。**取消永不收集**，始终中止。绑定侧即
-  `ExtractArchiveOptions.collectErrors` + `ExtractionResult.failures`。
-  **两条抽取路径必须共用同一个实现**（`members.rs::record_member_outcome`），
-  否则同一个 `ExtractOptions` 会因为「id 列表是否恰好覆盖整档」而给出两种行为
-  ——CLI 的每一次带选择器的 `x`/`e` 都走按 id 那条，2026-09-30 修的就是它： 按 id
-  路径曾经直接 `?` 抛出，`Collect` 静默退化成 `Abort`。
-- **进度 sink 只借用，绝不取走**：私有的进度槽（`hooks` 的 `CallbackSlot`）是
-  共享的 `Arc<Mutex<Option<Box<dyn FnMut>>>>`，抽取**不得**把调用方的闭包从槽里
-  移进本轮 tracker——`ExtractOptions` 是 `Clone` 且文档承诺「克隆体报告给同一个
-  回调」，取走之后第二轮静默无报告，而被清空的 `Option` 看起来只是"没装回调"。
-  正确做法（`members.rs::start_progress`）：克隆槽，把槽调用**包**进本轮
-  tracker，
-  逐成员基线留在 tracker 里，于是复用同一 options 值的两轮各自从 0 走到自己的
-  `total`。同理，`bytes_total` 是**本轮将写的成员**之和：按 id
-  抽取 时是被选中的那些，否则过滤抽取永远走不到 100%。
+## 选项与身份
+
+| 设计 | 约束 |
+| --- | --- |
+| 操作入口 | 默认调用与 `*_with` 共享实现。额外入口要有不同的语义，例如 `apply_detailed` 在失败时提供提交状态。 |
+| 选项 | 用 `new()` 或 `Default` 加链式设置方法。`same_policy_as` 比较策略，不比较进度、取消等句柄。 |
+| 按次读取 | `ReadOptions` 用于读、复制和校验；`ExtractOptions` 另管路径、覆盖、属性、链接和错误策略。不能把单次选项残留在会话里。 |
+| 覆盖 | `ExistingFilePolicy` 一次只表达一种策略。`Ask` 的退出是取消，不等于允许覆盖。 |
+| 目录 | `EntryId` 不跨目录；重名必须按目录选定具体条目。`is_dir()` 不包含联接点。 |
+| 写入 | `add_path` 可递归，`add_directory` 只记目录。`append` 增加条目，不是按名称更新。用 `finish()` 获取失败和实际数据卷路径。 |
+
+用户可构造的枚举新增变体要评估穷尽匹配。返回报告和错误中的 `#[non_exhaustive]` 允许未来扩展。变更时检查[导出项](../public-api.txt)、[方法签名](../public-methods.txt)与[选项测试](../../crates/rar/tests/option_literals.rs)。
+
+## 结果与回调
+
+- `verify` 和 `verifyArchive` 将成员失败放进报告。获取报告成功不等于所有成员通过。Node 的 `testArchive` 只返回计数。
+- `ExtractErrorPolicy::Abort` 遇错中止。`Collect` 记录失败再继续，整档和按 ID 提取共用 `ExtractRun::finish_member`。取消不进入失败列表。
+- `CancelToken` 的克隆共享取消状态。复用选项时每次操作建立独立进度基线，只按本次选择计算总量，不从共享回调槽移走闭包。Rust 回调 panic 在支持展开时由回调层隔离。
+- JS 进度回调首选单参数。仅 `callback.length >= 2` 走 `(null, event)`；默认参数和包装函数会改变 `length`。没有字节总量时不能伪造 `1/1` 完成事件。
+
+## 错误与密码
+
+- 按 `RarError::code()` 分类，不匹配错误文本。`io_error()` 和 `missing_volume_member()` 可穿过上下文。CLI 保留[退出码](../CLI.md#exit-codes)差异，不能把密码错误折叠为一般失败。
+- 绑定通过 `[rar-rs:<code>]` 和 JS 包装层恢复 `rarCode`。`err.code` 是 N-API 状态，不是库错误类别。无标记的 `InvalidArg` 属于调用参数错误。
+- Rust `Password` 隐藏调试输出并在释放时清理自身缓冲区。空密码折叠为未设置。命令行、调用方字符串和 JS 堆副本不受此保证。
+- `apply_detailed` 的失败要同时检查 `state()`。有安装尝试或已提交时不可直接重放。见[事务边界](../ARCHITECTURE.md#安装与恢复)。

@@ -1,100 +1,39 @@
-# 不变量与地雷（改代码前先看）
+# 兼容性与设计约束
 
-> 最后核对：2026-12-30 @ `b1b6bdf5`；实现细节以源码为准。
->
-> 当前 CLI 行为 / 退出码的对齐基准是 **WinRAR 7.30**。各篇若出现 “7.23”，
-> 仅指明确标注的历史逆向/计时记录或固定测试夹具，不代表当前目标；新增或修改
-> 的行为按 7.30 对拍。
+[架构地图](ARCHITECTURE.md) · [格式能力](CAPABILITIES.md) · [测试指南](testing.md) · [历史实验](history.md)
 
-本索引与各篇文档是**长期规则**的单一来源：所有「改回去就是 bug」「看着像 bug 其实是设计」
-「与官方有意不同」的结论都收在这里，**一条一行**。每条都由源码或测试钉住
-（括号里是契约）；过程、日期、实测表与被否方案的论证留在 git 历史，这里不维护
-CHANGELOG。
-
-库与绑定是同一套设计约束的两个出口，[公开 API 契约](pitfalls/public-api.md)仍在同一篇文档中维护，避免两者漂移。
-
-相关文档：[`../PLAN.md`](../PLAN.md)（下一步与开放议题）·
-[`ARCHITECTURE.md`](ARCHITECTURE.md)（模块地图与设计不变量）·
-[`CLI.md`](CLI.md)（命令行与退出码）· [`../CONTEXT.md`](../CONTEXT.md)（术语）。
+这里记录改动时容易破坏的行为。当前互操作基准为 **RAR/UnRAR 7.30**。6.23 等旧工具用于生成特定样本；7.23 的数据只用于解释历史实验。
 
 ## 目录
 
-| 领域                                                            | 内容                                          |
-| --------------------------------------------------------------- | --------------------------------------------- |
-| [字节对齐](pitfalls/byte-alignment.md)                          | 与官方逐字节/逐字段对拍的格式、编码与对拍陷阱 |
-| [有意不追平官方](pitfalls/intentional-differences.md)           | 官方缺陷、有意保留的差异与兼容口径            |
-| [RAR4 读取](pitfalls/rar4-reading.md)                           | legacy 读取：目录标记、`lt` 与时间字段        |
-| [RAR5 解码](pitfalls/rar5-decoding.md)                          | 解码器取证、滤镜记录、队列与形态切换          |
-| [提取与安全](pitfalls/extraction-safety.md)                     | 路径、链接、覆盖、卷集、截断、只读与加密防护  |
-| [恢复与编辑](pitfalls/recovery-editing.md)                      | 恢复记录、重建、编辑原子性、注释与 SFX        |
-| [整数宽度（32 位目标）](pitfalls/integer-width.md)              | i686 收窄规则、契约与 burndown                |
-| [工程与架构](pitfalls/engineering-architecture.md)              | 分层、选项、错误、MSRV、CI 与发布不变式       |
-| [压缩内核（匹配器与解析器）](pitfalls/compression-core.md)      | BT4、DP、滤镜与匹配器实测                     |
-| [公开 API 契约（库与绑定）](pitfalls/public-api.md)             | 库/N-API 命名、取消、选项、错误与密码         |
-| [解码器与解析器热路径](pitfalls/decoder-parser-hot-paths.md)    | RAR5/legacy 解码、RAR4 solid 搜索与 DP 解析   |
-| [并行抽取与落盘](pitfalls/parallel-extraction.md)               | 并行校验/抽取、临时文件、进度与报告           |
-| [绑定、构建与发布](pitfalls/bindings-build-release.md)          | N-API/WASI 产物、仓库 URL 与 `.d.ts`          |
-| [短表、融合路径与成帧](pitfalls/short-tables-fusion-framing.md) | ADR 0011 的短表、预取、融合与成帧实验         |
-| [MT 行索引与 solid 成员](pitfalls/mt-row-index-solid.md)        | MT 行索引、solid 滤镜选择与相关对拍           |
+### 读写与恢复
 
-以下标题保留原有锚点，旧链接仍可跳到对应文档的入口。
+| 场景 | 核对项 |
+| --- | --- |
+| [格式字节](pitfalls/byte-alignment.md) | 头宽、快速打开、时间、分片校验、恢复预算 |
+| [RAR4 读取](pitfalls/rar4-reading.md) · [写入](rar4-creation-spec.md) | 目录标志、版本、时间、注释 |
+| [RAR5 解码](pitfalls/rar5-decoding.md) | 未知长度、距离缓存、滤镜和固实状态 |
+| [提取与安全](pitfalls/extraction-safety.md) | 路径、覆盖、链接、限额、残片与退出码 |
+| [并行提取](pitfalls/parallel-extraction.md) | 资格、预算、落盘顺序与临时文件 |
+| [恢复与编辑](pitfalls/recovery-editing.md) | 卷归属、提交、重建、注释和 SFX |
+| [兼容性差异](pitfalls/intentional-differences.md) | 有意保留的差异及易混淆的命令语义 |
 
-## 字节对齐（与官方逐字节/逐字段对拍）
+### 接口与工程
 
-[`pitfalls/byte-alignment.md`](pitfalls/byte-alignment.md)
+| 场景 | 核对项 |
+| --- | --- |
+| [公开接口](pitfalls/public-api.md) | 选项、密码、错误、取消、报告 |
+| [架构边界](pitfalls/engineering-architecture.md) | 分层、平台差异、样本来源 |
+| [整数宽度](pitfalls/integer-width.md) | 32 位目标、长度与偏移、数字后缀 |
+| [Node.js 与 WASI](pitfalls/bindings-build-release.md) | 生成物、路径转换、类型与打包 |
 
-## 有意不追平官方
+### 编解码与性能
 
-[`pitfalls/intentional-differences.md`](pitfalls/intentional-differences.md)
+| 场景 | 核对项 |
+| --- | --- |
+| [压缩内核](pitfalls/compression-core.md) | 匹配、定价、距离与滤镜选择 |
+| [解码与解析](pitfalls/decoder-parser-hot-paths.md) | 位读取、复制、旧格式、动态规划 |
+| [短表与成帧](pitfalls/short-tables-fusion-framing.md) | 历史实验的假设与否决依据 |
+| [并行行索引与固实成员](pitfalls/mt-row-index-solid.md) | 切片、窗口、跨成员状态 |
 
-## RAR4 读取
-
-[`pitfalls/rar4-reading.md`](pitfalls/rar4-reading.md)
-
-## RAR5 解码
-
-[`pitfalls/rar5-decoding.md`](pitfalls/rar5-decoding.md)
-
-## 提取与安全
-
-[`pitfalls/extraction-safety.md`](pitfalls/extraction-safety.md)
-
-## 恢复与编辑
-
-[`pitfalls/recovery-editing.md`](pitfalls/recovery-editing.md)
-
-## 整数宽度（32 位目标）
-
-[`pitfalls/integer-width.md`](pitfalls/integer-width.md)
-
-## 工程与架构
-
-[`pitfalls/engineering-architecture.md`](pitfalls/engineering-architecture.md)
-
-## 压缩内核（匹配器与解析器）
-
-[`pitfalls/compression-core.md`](pitfalls/compression-core.md)
-
-## 公开 API 契约（库与绑定）
-
-[`pitfalls/public-api.md`](pitfalls/public-api.md)
-
-## 解码器与解析器热路径
-
-[`pitfalls/decoder-parser-hot-paths.md`](pitfalls/decoder-parser-hot-paths.md)
-
-## 并行抽取与落盘
-
-[`pitfalls/parallel-extraction.md`](pitfalls/parallel-extraction.md)
-
-## 绑定、构建与发布
-
-[`pitfalls/bindings-build-release.md`](pitfalls/bindings-build-release.md)
-
-## 短表、融合路径与成帧
-
-[`pitfalls/short-tables-fusion-framing.md`](pitfalls/short-tables-fusion-framing.md)
-
-## MT 行索引与 solid 成员
-
-[`pitfalls/mt-row-index-solid.md`](pitfalls/mt-row-index-solid.md)
+完整的旧实验笔记保存在[整理前的版本](https://github.com/yjdyamv/rar-rs/tree/8abd3278bd73a2aadf96348fd87c414ec8b57659/docs/pitfalls)。新决策写入 [ADR](adr/README.md)，复现命令和验收结果见[审查记录](review-0.25.1.md)。
