@@ -61,15 +61,6 @@ pub fn first_part(path: &std::path::Path) -> std::path::PathBuf {
     )
 }
 
-/// Stream an opened SFX module into the first staged volume, before the signature.
-pub fn create_prefixed(
-    path: &std::path::Path,
-    options: crate::WriterOptions,
-    prefix: (std::fs::File, u64),
-) -> crate::RarResult<crate::ArchiveWriter> {
-    crate::ArchiveWriter::create_prefixed(path, options, Some(prefix))
-}
-
 pub use crate::archive::WriteFormat;
 
 /// Length of the header-protected prefix of a fully scanned staged set.

@@ -279,6 +279,66 @@ fn official_extraction_restores_the_replacement_mode_not_the_old_one() {
 }
 
 #[test]
+fn retained_store_and_directory_do_not_fake_a_solid_window() {
+    let Some(unrar) = unrar_bin() else { return };
+    let ours = Path::new(OURS);
+    for format in ["-ma15", "-ma2", "-ma4", "-ma5", "-ma7"] {
+        let tmp = temp_dir();
+        let dir = tmp.path();
+        fs::create_dir(dir.join("folder")).unwrap();
+        fs::write(dir.join("small"), b"x").unwrap();
+        let payload = b"compressed data".repeat(1000);
+        for file in ["first", "second"] {
+            fs::write(dir.join(file), &payload).unwrap();
+        }
+        execute(ours, dir, &["a", format, "-m1", ARCHIVE, "small", "folder"]);
+        execute(
+            ours,
+            dir,
+            &["a", "-s", "-m1", "-t", ARCHIVE, "first", "second"],
+        );
+        let reader = ArchiveReader::open(dir.join(ARCHIVE)).unwrap();
+        assert!(reader.is_solid(), "{format}");
+        execute(&unrar, dir, &["x", "-y", ARCHIVE, "out/"]);
+        assert!(dir.join("out/folder").is_dir(), "{format}");
+        assert_eq!(fs::read(dir.join("out/small")).unwrap(), b"x");
+        for file in ["first", "second"] {
+            assert!(
+                fs::read(dir.join("out").join(file)).unwrap() == payload,
+                "{format} {file}"
+            );
+        }
+    }
+}
+
+#[test]
+fn replacing_the_first_rar15_solid_file_promotes_its_stored_successor() {
+    let Some(unrar) = unrar_bin() else { return };
+    let tmp = temp_dir();
+    let dir = tmp.path();
+    let ours = Path::new(OURS);
+    let data = b"old compressed".repeat(300);
+    fs::write(dir.join("a"), &data).unwrap();
+    fs::write(dir.join("b"), b"x").unwrap();
+    fs::write(dir.join("c"), &data).unwrap();
+    execute(
+        ours,
+        dir,
+        &["a", "-ma15", "-ds", "-s", "-m1", ARCHIVE, "a", "b", "c"],
+    );
+    let reader = ArchiveReader::open(dir.join(ARCHIVE)).unwrap();
+    let middle = reader.entries().nth(1).unwrap();
+    assert_eq!((middle.name(), middle.method()), ("b", 0));
+    drop(reader);
+    fs::write(dir.join("a"), b"new").unwrap();
+    execute(ours, dir, &["a", "-m1", "-df", "-t", ARCHIVE, "a"]);
+    execute(&unrar, dir, &["x", "-y", ARCHIVE, "out/"]);
+    assert_eq!(fs::read(dir.join("out/a")).unwrap(), b"new");
+    assert_eq!(fs::read(dir.join("out/b")).unwrap(), b"x");
+    assert_eq!(fs::read(dir.join("out/c")).unwrap(), data);
+}
+
+#[test]
 fn official_solid_archives_survive_repeated_edits() {
     let Some(unrar) = unrar_bin() else { return };
     if let Some(rar) = rar_bin() {

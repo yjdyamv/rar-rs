@@ -18,7 +18,7 @@ use crate::runtime::CliContext;
 use crate::slots::{self, Replacement};
 use crate::transaction::Target;
 use rar_rs::internal::staging::WriteFormat;
-use rar_rs::{ArchiveReader, ArchiveVersion, EditPlan, RecoveryRecord};
+use rar_rs::{ArchiveReader, ArchiveVersion, EditOptions, EditPlan};
 
 pub(crate) use members::Members;
 use policy::Layout;
@@ -88,7 +88,7 @@ impl WritePlan<'_> {
         let Self {
             path,
             target,
-            reader,
+            mut reader,
             policy,
             mut selection,
             inputs,
@@ -135,6 +135,7 @@ impl WritePlan<'_> {
         )?;
         let protection = Protection::resolve(&policy, reader.as_ref(), &selection, &members)?;
         let original = reader
+            .as_mut()
             .map(|reader| Layout::capture(&target, reader))
             .transpose()?;
         if args.sfx_module.is_some() {
@@ -154,6 +155,7 @@ impl WritePlan<'_> {
             sources: &sources,
             original_atimes,
             selection: &selection,
+            reader,
             original,
             comment,
             modified,
@@ -251,7 +253,8 @@ fn origin_matches(editor: &mut rar_rs::ArchiveEditor) -> CliResult<bool> {
     }))
 }
 
-/// All paths below this boundary belong to the private staging directory.
+/// The reader keeps the IDs from selection. Only output paths belong to
+/// the private directory; no source volume is copied into it.
 struct Batch<'a> {
     protection: Protection,
     policy: &'a Policy<'a>,
@@ -259,6 +262,7 @@ struct Batch<'a> {
     sources: &'a Sources,
     original_atimes: HashMap<PathBuf, SystemTime>,
     selection: &'a Selection,
+    reader: Option<ArchiveReader>,
     original: Option<Layout>,
     comment: Option<Vec<u8>>,
     modified: Option<SystemTime>,
@@ -269,7 +273,6 @@ impl Batch<'_> {
         let policy = self.policy;
         let password = policy.password.as_deref();
         let module = policy.args.sfx_module.as_deref();
-        let mut current = vec![staged.to_owned()];
         let mut outcome = slots::EditOutcome::default();
         let version = self.original.as_ref().map_or(policy.version, |o| o.version);
         // Validate against the inspected container before deleting a slot or
@@ -283,76 +286,59 @@ impl Batch<'_> {
             self.members.estimate(),
             recovery,
         )?;
-        let mut format = WriteFormat::resolve(&options, std::mem::take(&mut self.original_atimes))?;
-        let prefix = if let Some(original) = &self.original {
-            let prefix = crate::sfx::existing_prefix(staged)?;
-            if prefix.is_some() && !original.limits.is_empty() {
+        let options = ctx.writer_options(options);
+        let mut format = WriteFormat::resolve(options, std::mem::take(&mut self.original_atimes))?;
+        let prefix = if let Some(reader) = &self.reader {
+            let split = self.original.as_ref().is_some_and(|o| !o.limits.is_empty());
+            let prefix = crate::sfx::existing_prefix(reader.path())?;
+            if prefix.is_some() && split {
                 return Err("cannot update a multi-volume SFX archive".into());
             }
             if !matches!(self.selection, Selection::Refresh(items) if items.is_empty()) {
-                let mut editor = open_editor(staged, password, ctx)?;
-                outcome = slots::apply(
-                    &mut editor,
+                outcome = slots::plan(
+                    reader,
                     self.members,
                     self.selection,
                     policy,
                     self.protection,
-                    &format,
-                    !original.limits.is_empty(),
+                    &mut format,
+                    split,
                 )?;
-                // A repack may change the padding width even when it retains
-                // members. Only an explicit erase outcome permits rebuilding.
-                if !outcome.erased {
-                    current = rar_rs::internal::staging::edited_data_paths(&editor).to_vec();
-                }
             }
             prefix
         } else {
             module.map(crate::sfx::module_prefix).transpose()?
         };
-        let rebuild = self.original.is_none() || outcome.erased;
-        if self.protection.upgrade && !rebuild {
+        if outcome.erased {
+            self.reader = None;
+        }
+        if self.protection.upgrade && self.reader.is_some() {
             return Err("-hp requires a full archive rewrite".into());
         }
-        let mut comment = self.comment.take();
-        if outcome.erased && comment.is_none() {
-            comment = self.original.as_mut().and_then(|o| o.comment.take());
+        let comment = self
+            .comment
+            .take()
+            .or_else(|| self.original.as_mut()?.comment.take());
+        let metadata = format.metadata_options();
+        let writer = format.begin(
+            staged,
+            prefix,
+            self.reader.take(),
+            std::mem::take(&mut outcome.plan),
+            comment,
+        )?;
+        if self.selection.progress() {
+            let pending = self
+                .members
+                .names()
+                .enumerate()
+                .filter(|(i, _)| !outcome.written.contains_key(i))
+                .map(|(_, name)| name.clone());
+            crate::progress::set_members(pending.enumerate().collect());
         }
-        let mut paths = if !rebuild
-            && matches!(self.selection, Selection::Refresh(_))
-            && self.members.names().count() == outcome.written.len()
-        {
-            // Pure in-place refreshes need no append writer.
-            current
-        } else {
-            let mut writer = if rebuild {
-                ctx.create_with_prefix(staged, options, prefix)?
-            } else {
-                let first = current.first().ok_or("missing edited volume")?;
-                ctx.append_writer(first, format.append_options())
-                    .map_err(|e| CliError::from(e).context("open staged archive for append"))?
-            };
-            format.bind_access_times(&mut writer)?;
-            if rebuild
-                && (version.is_rar13() || version.embeds_archive_comment())
-                && let Some(data) = comment.take()
-            {
-                writer
-                    .set_archive_comment(data)
-                    .map_err(|e| CliError::from(e).context("comment"))?;
-            }
-            if self.selection.progress() {
-                let pending = self
-                    .members
-                    .names()
-                    .enumerate()
-                    .filter(|(i, _)| !outcome.written.contains_key(i))
-                    .map(|(_, name)| name.clone());
-                crate::progress::set_members(pending.enumerate().collect());
-            }
-            self.members
-                .write(writer, &outcome.written, policy.args.level)?
-        };
+        let mut paths = self
+            .members
+            .write(writer, &outcome.written, policy.args.level)?;
         let first = paths.first_mut().ok_or("missing staged data volumes")?;
         outcome.order.restore(first, password)?;
         if let Some(module) = module {
@@ -366,54 +352,24 @@ impl Batch<'_> {
                 }
             }
         }
-        self.finalize(&mut paths, comment, &outcome, &format, recovery, ctx)?;
+        self.finalize(&mut paths, &outcome, metadata, ctx)?;
         Ok(paths)
     }
 
     fn finalize(
         &self,
         paths: &mut Vec<PathBuf>,
-        comment: Option<Vec<u8>>,
         outcome: &slots::EditOutcome,
-        format: &WriteFormat,
-        recovery: Option<RecoveryRecord>,
+        metadata: EditOptions,
         ctx: &mut CliContext,
     ) -> CliResult<()> {
         let password = self.policy.password.as_deref();
         let misc = self.policy.misc;
-        let save_origin = misc.saves_archive_metadata();
-        let refresh_single = paths.len() == 1 && self.original.is_some();
-        let retained = self.original.is_some() && !outcome.erased;
-        if comment.is_some() || refresh_single || save_origin || retained {
+        if misc.saves_archive_metadata() {
             let mut editor = open_editor(&paths[0], password, ctx)?;
-            let mut plan = match recovery.filter(|_| retained) {
-                Some(RecoveryRecord::Percent(p)) => EditPlan::new().set_recovery(p),
-                Some(RecoveryRecord::Sectors(n)) => EditPlan::new().set_recovery_sectors(n),
-                None => EditPlan::new(),
-            };
-            if let Some(data) = comment {
-                plan = plan.set_comment(data);
-            }
-            if editor.is_rar50_plus() {
-                if save_origin && (refresh_single || !plan.is_empty()) {
-                    plan = plan.set_archive_origin(true);
-                } else if !save_origin && editor.archive_origin()?.is_some() {
-                    plan = plan.set_archive_origin(false);
-                }
-            }
-            if !plan.is_empty() || (retained && editor.is_rar50_plus()) {
-                editor
-                    .apply_with(plan, format.metadata_options())
-                    .map_err(|e| CliError::from(e).context("archive metadata"))?;
-            }
-            // The final name is known only after the writer closes and the
-            // comment has been emitted: demotion or 9 -> 10 can rename every
-            // volume. Restamp through the editor so parity is regenerated.
-            if save_origin && editor.is_rar50_plus() && !origin_matches(&mut editor)? {
-                editor.apply_with(
-                    EditPlan::new().set_archive_origin(true),
-                    format.metadata_options(),
-                )?;
+            // Demotion or zero padding can change the first leaf at close.
+            if editor.is_rar50_plus() && !origin_matches(&mut editor)? {
+                editor.apply_with(EditPlan::new().set_archive_origin(true), metadata)?;
                 if !origin_matches(&mut editor)? {
                     return Err("archive origin does not match the final volume name".into());
                 }

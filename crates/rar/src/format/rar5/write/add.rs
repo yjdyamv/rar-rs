@@ -8,7 +8,7 @@ mod filters;
 pub(super) mod meta;
 
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -167,7 +167,20 @@ pub(crate) fn add_file_rar5(
     level: u8,
 ) -> RarResult<()> {
     cx.check_cancel()?;
-    let meta = fs::metadata(path)?;
+    let mut file = File::open(path)?;
+    add_open_file(cx, &mut file, path, arcname, level)
+}
+
+/// Probes, metadata, payload and any STORE fallback use the same handle.
+pub(crate) fn add_open_file(
+    cx: &mut dyn WriteEngine,
+    source: &mut File,
+    path: &Path,
+    arcname: Option<&str>,
+    level: u8,
+) -> RarResult<()> {
+    cx.check_cancel()?;
+    let meta = source.metadata()?;
     if !meta.is_file() {
         return Err(RarError::Io(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -200,7 +213,8 @@ pub(crate) fn add_file_rar5(
     let probe_incompressible = !chain_compresses
         && method != COMP_METHOD_STORE
         && file_size >= (SAMPLE_PROBE_HEAD as u64) * 4
-        && sample_is_incompressible_stream(&mut fs::File::open(path)?, file_size, method)?;
+        && sample_is_incompressible_stream(source, file_size, method)?;
+    source.rewind()?;
     let (dsl, dict_bytes) = dict_params_for(
         file_size as usize,
         cx.write_ctx().compression.dict_size_log,
@@ -217,7 +231,7 @@ pub(crate) fn add_file_rar5(
         crate::format::dispatch::write::reset_solid_chain(cx);
         super::stream::write_store_file(
             cx,
-            path,
+            source,
             &super::stream::StoreMember {
                 name: &name,
                 unpacked_size: file_size,
@@ -245,6 +259,7 @@ pub(crate) fn add_file_rar5(
         let (dsl, dict_bytes) = solid_dict_params(cx, dsl, dict_bytes);
         return super::stream::add_file_streaming(
             cx,
+            source,
             path,
             &name,
             file_size,
@@ -267,8 +282,8 @@ pub(crate) fn add_file_rar5(
     // window with its neighbours.
     let mut whole = Vec::with_capacity(file_size as usize);
     {
-        let mut file = io::BufReader::with_capacity(1 << 20, File::open(path)?);
-        file.read_to_end(&mut whole)?;
+        let file = io::BufReader::with_capacity(1 << 20, source);
+        file.take(file_size + 1).read_to_end(&mut whole)?;
     }
     if whole.len() as u64 != file_size {
         return Err(RarError::Io(io::Error::new(
@@ -558,6 +573,12 @@ pub(crate) fn add_redirect_with_time(
         extra_data,
         ..Default::default()
     };
+    emit_header_only(cx, fh)
+}
+
+/// Directories and redirects have no packed data. Retained slots must
+/// follow the same volume budgeting and QO rules as new ones.
+pub(crate) fn emit_header_only(cx: &mut dyn WriteEngine, fh: FileHeader) -> RarResult<()> {
     let hdr_bytes = fh.to_bytes();
     let hdr_on_disk = cx.on_disk_header_len(hdr_bytes.len() as u64);
     ensure_rar5_volume_space(cx, hdr_on_disk, 0)?;
@@ -616,20 +637,7 @@ pub(crate) fn write_rar5_dir_entry(
         is_directory: true,
         ..Default::default()
     };
-
-    let hdr_bytes = fh.to_bytes();
-    let hdr_on_disk = cx.on_disk_header_len(hdr_bytes.len() as u64);
-    ensure_rar5_volume_space(cx, hdr_on_disk, 0)?;
-    cx.record_quick_open_entry(&hdr_bytes, 0)?;
-    cx.write_block_header(&hdr_bytes)?;
-    cx.add_bytes_written(hdr_on_disk);
-    cx.push_entry(EntryMetadata {
-        header: fh,
-        chunks: Vec::new(),
-        damaged: false,
-        leading_chunk_missing: false,
-    });
-    Ok(())
+    emit_header_only(cx, fh)
 }
 
 /// RAR5 raw-bytes member writer (the neutral `add_bytes` dispatcher

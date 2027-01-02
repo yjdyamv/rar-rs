@@ -112,6 +112,32 @@ fn sync_without_rotation_still_keeps_the_selected_history() {
 }
 
 #[test]
+fn versioned_sync_can_replace_the_entire_catalog_without_losing_services() {
+    for format in ["-ma4", "-ma5", "-ma7"] {
+        let tmp = make_temp_dir();
+        let dir = tmp.path();
+        fs::write(dir.join("note"), b"preserve me").unwrap();
+        fs::write(dir.join("old"), b"old").unwrap();
+        ok(dir, &["a", format, "-znote", "-hpabc", "set.rar", "old"]);
+        for body in [b"first", b"later"] {
+            fs::write(dir.join("new"), body).unwrap();
+            ok(
+                dir,
+                &["a", "-as", "-ver1", "-hpabc", "-df", "set.rar", "new"],
+            );
+            assert!(!dir.join("new").exists());
+        }
+        let mut reader = ArchiveReader::open_with_password(dir.join("set.rar"), "abc").unwrap();
+        assert_eq!(reader.comment().unwrap().unwrap(), b"preserve me");
+        assert!(reader.headers_encrypted());
+        let ids: Vec<_> = reader.entries().map(|e| e.id()).collect();
+        assert_eq!(ids.len(), 2, "{format}");
+        assert_eq!(reader.read_entry(ids[0]).unwrap(), b"first");
+        assert_eq!(reader.read_entry(ids[1]).unwrap(), b"later");
+    }
+}
+
+#[test]
 fn test_command_reports_dangling_references_even_when_filtered() {
     use rar_rs::{ArchiveWriter, RedirectMember, RedirectType};
     let tmp = make_temp_dir();

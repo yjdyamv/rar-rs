@@ -104,10 +104,14 @@ impl RarArchive {
         let Some(percent) = self.recovery_percent else {
             return 0;
         };
-        let Ok(payload) = crate::recovery::inline::rar5::inline_recovery_payload_len(
-            prefix_len,
-            u64::from(percent),
-        ) else {
+        // The QO reserve includes estimated entry lengths. The actual RR
+        // may start earlier and require more bytes at a shard boundary.
+        let estimate = if self.header_encryption && self.quick_open_record_wanted() {
+            crate::recovery::inline::rar5::inline_recovery_payload_bound
+        } else {
+            crate::recovery::inline::rar5::inline_recovery_payload_len
+        };
+        let Ok(payload) = estimate(prefix_len, u64::from(percent)) else {
             return 0;
         };
         let hdr = crate::format::rar5::headers::build_service_block(
@@ -213,6 +217,9 @@ impl RarArchive {
             // WinRAR estimates the pending header with a fixed 3-byte distance.
             payload += crate::format::rar5::headers::quick_open::entry_len_upper(3, len);
         }
+        // With -hp the QO payload is a second, independently sealed
+        // block. Its own IV and padding also count towards the size vint.
+        let payload = self.on_disk_header_len(payload);
         let hdr = crate::format::rar5::headers::build_service_block(
             "QO",
             &[],

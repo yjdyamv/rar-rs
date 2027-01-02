@@ -6,7 +6,6 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::path::Path;
 
 use crate::error::{RarError, RarResult};
 
@@ -111,7 +110,7 @@ pub(crate) fn dict_params_for(
 /// hash both come from the same immutable copy, so a concurrent in-place
 /// rewrite of the source cannot leave the archive with a stale checksum.
 pub(crate) fn copy_file_with_hash(
-    source: &Path,
+    f: &mut File,
     size: u64,
     want_blake: bool,
     cancel: Option<&std::sync::atomic::AtomicBool>,
@@ -119,7 +118,6 @@ pub(crate) fn copy_file_with_hash(
 ) -> RarResult<(u32, Option<[u8; 32]>)> {
     let mut crc = crc32fast::Hasher::new();
     let mut blake = want_blake.then(crate::format::rar5::blake2sp::Hasher::new);
-    let mut f = File::open(source)?;
     let mut buf = vec![0u8; 1 << 20];
     let mut total = 0u64;
     loop {

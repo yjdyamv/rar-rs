@@ -298,12 +298,6 @@ impl RarArchive {
         // streamed payload spill (`.{base}.rar.tmp`, next to the final
         // archive); volume naming itself comes from the staged `pending`
         // set, so the staged base never has to reach the spill path.
-        let super::MemberEdits {
-            deleted,
-            chains,
-            renames,
-            ..
-        } = plan.members;
         let meta = &mut self.write_ctx_mut().meta;
         if meta.save_archive_metadata && meta.archive_metadata_base.is_none() {
             meta.archive_metadata_base = plan.original_volumes[0]
@@ -345,7 +339,23 @@ impl RarArchive {
         self.write_archive_header_vol(None)?;
         self.write_ctx_mut().output.bytes_written =
             self.stream.as_mut().unwrap().stream_position()?;
-        if let Some(comment) = plan.comment
+        self.write_volume_members(plan.members, &plan.original_volumes, plan.comment)?;
+        match plan.mode {
+            VolumeRewriteMode::Edit => self.commit_staged_volume_set(plan, recovery),
+            VolumeRewriteMode::DeferredAppend => {
+                if let Some(ratio) = plan.existing_recovery_volume_params()? {
+                    self.write_ctx_mut().output.recovery_ratio = Some(ratio);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(in crate::archive) fn write_prefix_comment(
+        &mut self,
+        comment: Option<&[u8]>,
+    ) -> RarResult<()> {
+        if let Some(comment) = comment
             && !comment.is_empty()
         {
             // Same rule as the single-volume writer: under `-hp` the comment
@@ -357,7 +367,9 @@ impl RarArchive {
                 self.on_disk_header_len(block.len() as u64) + payload.len() as u64;
             let eoa_size = self.on_disk_header_len(8);
             let prefix = self.write_ctx().output.bytes_written + comment_on_disk;
-            if prefix + eoa_size + self.recovery_volume_reserve(prefix) > first_limit {
+            if let Some(first_limit) = self.write_ctx().output.volume_size
+                && prefix + eoa_size + self.recovery_volume_reserve(prefix) > first_limit
+            {
                 return Err(RarError::unsupported(
                     "rewriting a multi-volume archive whose comment does not fit in one volume is not supported",
                 ));
@@ -368,7 +380,24 @@ impl RarArchive {
                 self.stream.as_mut().unwrap().stream_position()?;
         }
 
-        let mut readers = VolumeReaders::new(&plan.original_volumes);
+        Ok(())
+    }
+
+    /// Emit the retained prefix into a writer whose first volume is open.
+    pub(super) fn write_volume_members(
+        &mut self,
+        members: &super::MemberEdits,
+        original_volumes: &[PathBuf],
+        comment: Option<&[u8]>,
+    ) -> RarResult<()> {
+        let super::MemberEdits {
+            deleted,
+            chains,
+            renames,
+            ..
+        } = members;
+        self.write_prefix_comment(comment)?;
+        let mut readers = VolumeReaders::new(original_volumes);
         let mut chain_state: Option<super::solid_repack::SolidChainState> = None;
         let mut in_chain = false;
         let mut chain_end = usize::MAX;
@@ -426,16 +455,18 @@ impl RarArchive {
                 .unwrap_or_else(|| entry.header.name.clone());
             if entry.is_dir() {
                 let fh = FileHeader {
-                    name: entry_name.clone(),
+                    name: entry_name,
                     attributes: entry.header.attributes,
+                    extra_data: entry.header.extra_data.clone(),
+                    crc32_val: entry.header.crc32_val,
                     mtime: entry.header.mtime,
+                    mtime_ns: entry.header.mtime_ns,
                     host_os: entry.header.host_os,
                     file_flags: entry.header.file_flags | FILE_FLAG_DIRECTORY,
                     is_directory: true,
                     ..Default::default()
                 };
-                let hdr_bytes = fh.to_bytes();
-                self.write_block_header(&hdr_bytes)?;
+                crate::format::rar5::write::add::emit_header_only(self, fh)?;
                 continue;
             }
             if is_chain && entry.header.comp_method != COMP_METHOD_STORE {
@@ -459,7 +490,7 @@ impl RarArchive {
             let payload = self.read_member_packed(&mut readers, idx)?;
             processed += payload.data.len() as u64;
             let hdr = &entry.header;
-            let reference = plan.members.references.get(&idx);
+            let reference = members.references.get(&idx);
             let stored_payload = match (payload.params.as_ref(), payload.keys.as_ref()) {
                 (Some(params), Some(keys)) => {
                     crate::crypto::encrypt_data(&payload.data, &keys.key, &params.iv)
@@ -488,17 +519,7 @@ impl RarArchive {
         if self.progress.is_some() {
             self.report_rewrite_progress(processed, total_bytes);
         }
-        match plan.mode {
-            VolumeRewriteMode::Edit => self.commit_staged_volume_set(plan, recovery),
-            VolumeRewriteMode::DeferredAppend => {
-                // Keep the last volume open and pending armed for `close`.
-                // A failed parity probe must still abort the staged set.
-                if let Some(ratio) = plan.existing_recovery_volume_params()? {
-                    self.write_ctx_mut().output.recovery_ratio = Some(ratio);
-                }
-                Ok(())
-            }
-        }
+        Ok(())
     }
 
     fn commit_staged_volume_set(

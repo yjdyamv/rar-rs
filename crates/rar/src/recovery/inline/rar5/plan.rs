@@ -105,6 +105,20 @@ pub(crate) fn inline_recovery_payload_len(prefix_len: u64, recovery_percent: u64
     plan_inline_recovery(prefix_len, recovery_percent)?.payload_size()
 }
 
+/// Reserve for any prefix up to `limit`, e.g. when a pending encrypted
+/// quick-open catalog is an upper bound, not its eventual byte length.
+/// Adding a data shard can *reduce* the bytes per shard. Within a shard
+/// count the size only grows, and the peaks at whole KiB boundaries are
+/// nondecreasing (same 1 KiB groups, growing headers and parity count).
+pub(crate) fn inline_recovery_payload_bound(limit: u64, percent: u64) -> Result<u64> {
+    let current = inline_recovery_payload_len(limit, percent)?;
+    if !(KIB..MAX_WINRAR602_DATA_SHARDS * KIB).contains(&limit) {
+        return Ok(current);
+    }
+    let previous = inline_recovery_payload_len(limit / KIB * KIB, percent)?;
+    Ok(current.max(previous))
+}
+
 /// CRC-64/XZ over `data`, the checksum the RAR5 recovery record header stores.
 pub fn crc64_xz(data: &[u8]) -> u64 {
     crc64_update(data, CRC64_XZ_INIT) ^ CRC64_XZ_INIT

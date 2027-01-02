@@ -19,7 +19,6 @@ internal::staging::PreparedVolumeSet
 internal::staging::StagedCopy
 internal::staging::StagedVolumeSet
 internal::staging::WriteFormat
-internal::staging::create_prefixed
 internal::staging::edited_data_paths
 internal::staging::first_part
 internal::staging::handle_identity

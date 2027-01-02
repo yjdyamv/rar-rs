@@ -111,24 +111,7 @@ impl RarArchive {
     }
 
     pub(crate) fn open_write(&mut self, prefix: Option<(std::fs::File, u64)>) -> RarResult<()> {
-        use crate::archive::edit::volumes::VolumeInputs;
-        // Capture absence under the recovery lock too: even a one-file
-        // writer can race a disjoint set of part-numbered volumes.
-        {
-            let parent = parent_dir(&self.path);
-            let _guard = recover_and_lock(&parent, &volume_base_of(&self.path))?;
-            let inputs = if self.write_ctx().output.volume_size.is_some() {
-                Some(VolumeInputs::for_create(
-                    &self.path,
-                    self.password.as_deref(),
-                )?)
-            } else if !self.path.try_exists()? {
-                Some(VolumeInputs::vacant(&self.path)?)
-            } else {
-                None
-            };
-            self.edit_commit.pending_volumes = inputs.map(Box::new);
-        }
+        self.capture_output_inputs()?;
         if self.is_rar13() {
             if prefix.is_some() {
                 return Err(RarError::unsupported("RAR 1.3 cannot carry an SFX module"));
@@ -170,14 +153,43 @@ impl RarArchive {
         // Stage the archive under a temporary sibling name; it is moved
         // over the final path on close, so a failed or interrupted
         // creation never leaves a partial archive at the target path.
-        self.volume_paths = vec![self.path.clone()];
-        let (tmp_path, f) = create_temp(&self.path)?;
-        self.write_ctx_mut().output.pending = Some(PendingCommit::Single(tmp_path));
-        self.begin_output(f, prefix)?;
+        self.open_single_output(prefix)?;
         self.write_signature()?;
         self.write_archive_encryption_header_if_needed()?;
         self.write_archive_header()?;
         Ok(())
+    }
+
+    // Capture absence under the recovery lock too: even a one-file
+    // writer can race a disjoint set of part-numbered volumes.
+    pub(in crate::archive) fn capture_output_inputs(&mut self) -> RarResult<()> {
+        use crate::archive::edit::volumes::VolumeInputs;
+        let parent = parent_dir(&self.path);
+        let _guard = recover_and_lock(&parent, &volume_base_of(&self.path))?;
+        let inputs = if self.write_ctx().output.volume_size.is_some() {
+            Some(VolumeInputs::for_create(
+                &self.path,
+                self.password.as_deref(),
+            )?)
+        } else if !self.path.try_exists()? {
+            Some(VolumeInputs::vacant(&self.path)?)
+        } else {
+            None
+        };
+        self.edit_commit.pending_volumes = inputs.map(Box::new);
+        Ok(())
+    }
+
+    /// Open the destination without emitting a header. A rewrite must keep
+    /// the source ENCR record and its unknown main-header extras.
+    pub(in crate::archive) fn open_single_output(
+        &mut self,
+        prefix: Option<(std::fs::File, u64)>,
+    ) -> RarResult<()> {
+        self.volume_paths = vec![self.path.clone()];
+        let (tmp_path, f) = create_temp(&self.path)?;
+        self.write_ctx_mut().output.pending = Some(PendingCommit::Single(tmp_path));
+        self.begin_output(f, prefix)
     }
 
     /// Write the plaintext archive-level encryption header block (type 0x04)
@@ -255,6 +267,14 @@ impl RarArchive {
     /// prefix, its freshly patched main header included). The archive rewrite
     /// path reuses the same rules by simply setting `recovery_percent`.
     pub(crate) fn finish_volume(&mut self, next_volume: bool) -> RarResult<()> {
+        self.finish_volume_from(next_volume, None)
+    }
+
+    pub(in crate::archive) fn finish_volume_from(
+        &mut self,
+        next_volume: bool,
+        staged: Option<&Path>,
+    ) -> RarResult<()> {
         // Reserve for the record once the volume earns it, but only write it
         // when it actually caches a header: a volume of small members earns the
         // budget yet caches nothing, and WinRAR then writes no record (the
@@ -281,7 +301,10 @@ impl RarArchive {
             self.patch_main_header_locator(qo_offset, rr_offset)?;
         }
         if rr_offset.is_some() {
-            self.write_recovery_record()?;
+            match staged {
+                Some(path) => self.write_recovery_record_from(path)?,
+                None => self.write_recovery_record()?,
+            }
         }
         self.write_end_block_flags(next_volume)?;
         self.pad_volume_tail(next_volume)
@@ -445,7 +468,7 @@ impl RarArchive {
     /// [`Self::finish_volume`] can patch the quick-open and recovery-record
     /// offsets at close time. The fields are fixed-width vints, so the header
     /// length does not move when they are filled in.
-    fn write_locator_header(
+    pub(in crate::archive) fn write_locator_header(
         &mut self,
         hdr: &[u8],
         qo_field: Option<usize>,
@@ -486,10 +509,6 @@ impl RarArchive {
             self.locator_offset_width(),
         );
         self.write_locator_header(&hdr, qo_field, rr_field)
-    }
-
-    pub(crate) fn write_end_block(&mut self) -> RarResult<()> {
-        self.write_end_block_flags(false)
     }
 
     pub(crate) fn write_end_block_flags(&mut self, next_volume: bool) -> RarResult<()> {

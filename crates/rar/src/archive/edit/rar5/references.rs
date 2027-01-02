@@ -70,7 +70,7 @@ impl MemberEdits {
             } else {
                 extra.clone()
             };
-            let size = replaced.map_or(entry.unpacked_size(), |r| r.data.len() as u64);
+            let size = replaced.map_or(entry.unpacked_size(), |r| r.len());
             self.references
                 .insert(i, ReferenceUpdate { extra_data, size });
         }

@@ -104,11 +104,10 @@ impl PreparedVolumeSet {
         self.stage_prefix(count)
     }
 
-    /// Keep authority over the original parity rows, but don't copy them into
-    /// a multi-step rewrite. The caller regenerates parity on the final split.
-    pub fn stage_data(self) -> RarResult<StagedVolumeSet> {
-        let count = self.inputs().len() - self.recovery_count();
-        self.stage_prefix(count)
+    /// Start an empty output while retaining authority over the original set.
+    /// The caller reads survivors directly from the immutable source catalog.
+    pub fn stage_output(self) -> RarResult<StagedVolumeSet> {
+        self.stage_prefix(0)
     }
 
     fn stage_prefix(self, count: usize) -> RarResult<StagedVolumeSet> {

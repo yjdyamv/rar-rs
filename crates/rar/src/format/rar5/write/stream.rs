@@ -122,7 +122,7 @@ fn auto_delta_probe_enabled(delta: FilterMode, x86: FilterMode) -> bool {
 /// streaming writer use the same gate as the buffered path even though it
 /// never holds the member.
 fn probe_filter_candidate<F>(
-    path: &Path,
+    file: &mut File,
     file_size: u64,
     method: u8,
     dsl: u8,
@@ -140,7 +140,6 @@ where
             continue;
         }
         let mut window = vec![0u8; len];
-        let mut file = File::open(path)?;
         file.seek(std::io::SeekFrom::Start(offset))?;
         file.read_exact(&mut window)?;
         windows.push((offset, window));
@@ -427,8 +426,8 @@ fn build_store_plan(
 /// through [`crate::format::rar5::write::cipher::PayloadStream`], so the
 /// header checksums cover the same bytes that land in the archive even if
 /// the file is rewritten in place while it is being written.
-struct HashingFile {
-    file: File,
+struct HashingFile<'a> {
+    file: &'a mut File,
     crc: crc32fast::Hasher,
     blake: Option<crate::format::rar5::blake2sp::Hasher>,
     cancel: Option<crate::hooks::CancelToken>,
@@ -436,20 +435,20 @@ struct HashingFile {
     read: u64,
 }
 
-impl HashingFile {
-    fn open(
-        path: &Path,
+impl<'a> HashingFile<'a> {
+    fn new(
+        file: &'a mut File,
         want_blake: bool,
         cancel: Option<crate::hooks::CancelToken>,
-    ) -> RarResult<Self> {
-        Ok(Self {
-            file: File::open(path)?,
+    ) -> Self {
+        Self {
+            file,
             crc: crc32fast::Hasher::new(),
             blake: want_blake.then(crate::format::rar5::blake2sp::Hasher::new),
             cancel,
             cancelled: false,
             read: 0,
-        })
+        }
     }
 
     fn cancelled(&self) -> bool {
@@ -459,7 +458,7 @@ impl HashingFile {
     /// Finalize the plaintext hashes. The source must have yielded exactly
     /// `expected` bytes and hold no trailing bytes: a file that grew during
     /// the write is reported as a size change, matching the old hash pass.
-    fn finish(mut self, expected: u64) -> RarResult<(u32, Option<[u8; 32]>)> {
+    fn finish(self, expected: u64) -> RarResult<(u32, Option<[u8; 32]>)> {
         if self.read != expected {
             return Err(RarError::Io(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -483,7 +482,7 @@ impl HashingFile {
     }
 }
 
-impl Read for HashingFile {
+impl Read for HashingFile<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self
             .cancel
@@ -508,7 +507,7 @@ impl Read for HashingFile {
     }
 }
 
-impl Seek for HashingFile {
+impl Seek for HashingFile<'_> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         self.file.seek(pos)
     }
@@ -541,7 +540,7 @@ impl Write for CrcWriter<'_> {
 /// the snapshot keeps the source single-read and checksum-consistent.
 fn snapshot_store_fallback(
     cx: &mut dyn WriteEngine,
-    path: &Path,
+    file: &mut File,
     spec: &StoreMember<'_>,
     want_blake: bool,
 ) -> RarResult<()> {
@@ -552,7 +551,7 @@ fn snapshot_store_fallback(
         .as_ref()
         .map(crate::hooks::CancelToken::as_atomic);
     let (plain_crc, plain_blake) = super::layout::copy_file_with_hash(
-        path,
+        file,
         spec.unpacked_size,
         want_blake,
         cancel,
@@ -574,7 +573,7 @@ fn snapshot_store_fallback(
 /// an in-place rewrite between the two passes produced a wrong checksum.
 pub(super) fn write_store_file(
     cx: &mut dyn WriteEngine,
-    path: &Path,
+    file: &mut File,
     spec: &StoreMember<'_>,
 ) -> RarResult<()> {
     let password = cx.password().map(str::to_owned);
@@ -591,7 +590,7 @@ pub(super) fn write_store_file(
     };
     let progress = encr.is_none();
     if volume_size.is_some() && encr.is_none() && want_blake {
-        return snapshot_store_fallback(cx, path, spec, want_blake);
+        return snapshot_store_fallback(cx, file, spec, want_blake);
     }
     let key_iv = encr.as_ref().map(|session| {
         let (key, iv) = session.key_iv();
@@ -608,7 +607,7 @@ pub(super) fn write_store_file(
     );
     let fh_base_placeholder = placeholder_plan.file_header(packed_size, mtime, file_flags);
     let mut write_src = payload_stream(&key_iv);
-    let mut source = HashingFile::open(path, want_blake, cx.cancel_token())?;
+    let mut source = HashingFile::new(file, want_blake, cx.cancel_token());
 
     if volume_size.is_none() {
         // ── Single-volume: reserve the header, stream once, backfill ──
@@ -787,6 +786,7 @@ pub(super) fn write_store_file(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn add_file_streaming(
     cx: &mut dyn WriteEngine,
+    source: &mut File,
     path: &Path,
     name: &str,
     file_size: u64,
@@ -831,10 +831,7 @@ pub(super) fn add_file_streaming(
     if file_size < u32::MAX as u64 {
         let sample_len = ((64 * 1024) as u64).min(file_size) as usize;
         let mut sample = vec![0u8; sample_len];
-        let got = {
-            let mut sf = File::open(path)?;
-            sf.read(&mut sample)?
-        };
+        let got = { source.read(&mut sample)? };
         sample.truncate(got);
         let variant = crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some());
         if got > 0 {
@@ -964,7 +961,7 @@ pub(super) fn add_file_streaming(
         let channels = delta_channels.expect("checked above");
         let variant = crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some());
         let probed =
-            probe_filter_candidate(path, file_size, method, dsl, variant, |bytes, offset| {
+            probe_filter_candidate(source, file_size, method, dsl, variant, |bytes, offset| {
                 lzss_huff::delta_stream_window(bytes, offset, channels, dsl).0
             })?;
         if probed.is_none() {
@@ -1132,7 +1129,8 @@ pub(super) fn add_file_streaming(
         // of the file, because the STORE fallback writes the whole file
         // and its header checksum must cover every byte.
         let mut gave_up = false;
-        let mut file = io::BufReader::with_capacity(1 << 20, File::open(path)?);
+        source.rewind()?;
+        let mut file = io::BufReader::with_capacity(1 << 20, &mut *source);
         let mut buf = vec![0u8; crate::codec::DEFAULT_CHUNK_SIZE];
         let mut member_offset = 0u64;
         while !eof {
@@ -1235,9 +1233,10 @@ pub(super) fn add_file_streaming(
         // Compression is a net loss: fall back to single-pass streaming STORE
         // (the source is reread and hashed together, never a stale CRC).
         crate::format::dispatch::write::reset_solid_chain(cx);
+        source.rewind()?;
         write_store_file(
             cx,
-            path,
+            source,
             &StoreMember {
                 name,
                 unpacked_size: file_size,
@@ -1449,9 +1448,16 @@ mod tests {
 
         let variant = crate::version::ArchiveVersion::V50;
         let channels = 2u8;
-        let delta = probe_filter_candidate(&path, size, 1, 8, variant, |bytes, offset| {
-            crate::codec::lzss_huff::delta_stream_window(bytes, offset, channels, 8).0
-        })
+        let delta = probe_filter_candidate(
+            &mut File::open(&path).unwrap(),
+            size,
+            1,
+            8,
+            variant,
+            |bytes, offset| {
+                crate::codec::lzss_huff::delta_stream_window(bytes, offset, channels, 8).0
+            },
+        )
         .unwrap();
         assert!(
             delta.is_none(),
@@ -1473,11 +1479,17 @@ mod tests {
         }
         let walk_size = walk.len() as u64;
         File::create(&walk_path).unwrap().write_all(&walk).unwrap();
-        let accepted =
-            probe_filter_candidate(&walk_path, walk_size, 1, 8, variant, |bytes, offset| {
+        let accepted = probe_filter_candidate(
+            &mut File::open(&walk_path).unwrap(),
+            walk_size,
+            1,
+            8,
+            variant,
+            |bytes, offset| {
                 crate::codec::lzss_huff::delta_stream_window(bytes, offset, channels, 8).0
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         assert!(
             accepted.is_some(),
             "a delta candidate that wins on both probe points must be accepted"

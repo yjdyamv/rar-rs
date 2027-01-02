@@ -499,17 +499,6 @@ pub(crate) fn validate_combinations(rules: CombinationRules<'_>) -> RarResult<()
     Ok(())
 }
 
-/// The encoding of an incoming CLI member. Kept members and ordinary
-/// editor calls retain their own encoding instead.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ReplacementEncoding {
-    pub level: super::compression::CompressionLevel,
-    pub blake2: bool,
-    pub dict_size_log: Option<u8>,
-    pub dict_size_bytes: Option<u64>,
-    pub force_v70: bool,
-}
-
 /// Canonical internal append policy; `AppendOptions` is a thin builder over it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AppendSettings {

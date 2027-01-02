@@ -101,6 +101,42 @@ fn rejected_options_preserve_both_the_original_and_the_source() {
 }
 
 #[test]
+fn retained_directories_and_encrypted_quick_open_fit_the_original_volume_limit() {
+    let tmp = make_temp_dir();
+    let dir = tmp.path();
+    let names: Vec<_> = (0..60).map(|i| format!("folder{i:03}")).collect();
+    let mut create = vec!["a", "-ma5", "-v2k", "-hpabc", "-qo+", "set.rar"];
+    for name in &names {
+        fs::create_dir(dir.join(name)).unwrap();
+        create.push(name);
+    }
+    write(dir, &create);
+    fs::write(dir.join("extra"), [42; 4000]).unwrap();
+    write(
+        dir,
+        &["a", "-m0", "-hpabc", "-qo+", "-t", "set.rar", "extra"],
+    );
+    let parts = rar_rs::discover_volumes(dir.join("set.rar"));
+    assert!(parts.len() > 2);
+    for part in &parts {
+        assert!(part.metadata().unwrap().len() <= 2048, "{}", part.display());
+    }
+    write(
+        dir,
+        &[
+            "x",
+            "-pabc",
+            parts[0].file_name().unwrap().to_str().unwrap(),
+            "out/",
+        ],
+    );
+    for name in &names {
+        assert!(dir.join("out").join(name).is_dir());
+    }
+    assert_eq!(fs::read(dir.join("out/extra")).unwrap(), [42; 4000]);
+}
+
+#[test]
 fn quick_open_and_inline_recovery_follow_the_final_catalog() {
     for name in ["old", "new"] {
         let tmp = make_temp_dir();

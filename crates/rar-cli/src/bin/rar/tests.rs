@@ -65,7 +65,10 @@ fn successful_archive_transaction_replaces_original_bytes() {
     target
         .publish(&mut ctx, true, |staged, _| {
             assert_eq!(staged.file_name(), archive.file_name());
-            assert_eq!(std::fs::read(staged)?, std::fs::read(&archive)?);
+            assert!(
+                !staged.exists(),
+                "must not clone the original before emission"
+            );
             std::fs::write(staged, b"replacement")?;
             Ok(vec![staged.to_owned()])
         })
@@ -73,6 +76,93 @@ fn successful_archive_transaction_replaces_original_bytes() {
 
     assert_eq!(std::fs::read(&archive).unwrap(), b"replacement");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn deferred_replacement_rejects_a_same_size_same_time_substitute() {
+    use rar_rs::internal::staging::WriteFormat;
+    use rar_rs::{ArchiveReader, ArchiveWriter, CompressionLevel, EditPlan, WriterOptions};
+    use std::fs::{self, File};
+
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("old.rar");
+    let output = dir.path().join("new.rar");
+    let input = dir.path().join("input");
+    let mut writer = ArchiveWriter::create(&archive).unwrap();
+    writer.add_bytes("item", b"before").unwrap();
+    writer.finish().unwrap();
+    let reader = ArchiveReader::open(&archive).unwrap();
+    let id = reader.unique_entry("item").unwrap();
+    fs::write(&input, b"planned").unwrap();
+    let time = input.metadata().unwrap().modified().unwrap();
+    let mut format = WriteFormat::resolve(WriterOptions::new(), Default::default()).unwrap();
+    format
+        .replace_file(id, CompressionLevel::try_from(0).unwrap(), &input)
+        .unwrap();
+    fs::rename(&input, dir.path().join("original")).unwrap();
+    fs::write(&input, b"changed").unwrap();
+    File::options()
+        .write(true)
+        .open(&input)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    let error = format
+        .begin(&output, None, Some(reader), EditPlan::new(), None)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("replacement file changed"),
+        "{error}"
+    );
+    assert!(!output.exists());
+    assert_eq!(fs::read(&input).unwrap(), b"changed");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn deferred_replacement_checks_each_input_at_emission_and_aborts_the_output() {
+    use rar_rs::internal::staging::WriteFormat;
+    use rar_rs::{ArchiveReader, ArchiveWriter, CompressionLevel, EditPlan, WriterOptions};
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("old.rar");
+    let output = dir.path().join("new.rar");
+    let mut writer = ArchiveWriter::create(&archive).unwrap();
+    for name in ["first", "last"] {
+        writer.add_bytes(name, b"before").unwrap();
+        fs::write(dir.path().join(name), b"after").unwrap();
+    }
+    writer.finish().unwrap();
+    let before = fs::read(&archive).unwrap();
+    let reader = ArchiveReader::open(&archive).unwrap();
+    let last = dir.path().join("last");
+    let opts = WriterOptions::new().with_progress(move |done, _| {
+        if done > 0 {
+            fs::write(&last, b"different size").unwrap();
+        }
+    });
+    let mut format = WriteFormat::resolve(opts, Default::default()).unwrap();
+    for entry in reader.entries() {
+        format
+            .replace_file(
+                entry.id(),
+                CompressionLevel::try_from(0).unwrap(),
+                &dir.path().join(entry.name()),
+            )
+            .unwrap();
+    }
+    let error = format
+        .begin(&output, None, Some(reader), EditPlan::new(), None)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("replacement file changed"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&archive).unwrap(), before);
+    assert!(!output.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
 }
 
 #[test]

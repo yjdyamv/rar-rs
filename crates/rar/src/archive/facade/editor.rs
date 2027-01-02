@@ -30,10 +30,6 @@ pub struct EditOptions {
     pub(crate) progress: EditProgressSlot,
     pub(crate) archive_origin: Option<(bool, Option<SystemTime>)>,
     allow_replacement_password_change: bool,
-    // CLI write intent is distinct from supplying a read credential.
-    pub(crate) encrypt_replacements: bool,
-    pub(crate) replacement_files:
-        std::collections::HashMap<EntryId, crate::archive::edit::rar5::IncomingFile>,
     pub(crate) quick_open: Option<crate::options::QuickOpenPolicy>,
 }
 
@@ -99,9 +95,7 @@ impl std::fmt::Debug for EditOptions {
                 "allow_replacement_password_change",
                 &self.allow_replacement_password_change,
             )
-            .field("replacement_files", &self.replacement_files.len())
             .field("quick_open", &self.quick_open)
-            .field("encrypt_replacements", &self.encrypt_replacements)
             .field("cancel", &self.cancel.is_some())
             .field("progress", &self.progress.is_installed())
             .finish()
@@ -120,8 +114,6 @@ impl PartialEq for EditOptions {
     fn eq(&self, other: &Self) -> bool {
         self.archive_origin == other.archive_origin
             && self.allow_replacement_password_change == other.allow_replacement_password_change
-            && self.encrypt_replacements == other.encrypt_replacements
-            && self.replacement_files == other.replacement_files
             && self.quick_open == other.quick_open
     }
 }

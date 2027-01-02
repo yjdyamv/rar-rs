@@ -1,9 +1,10 @@
-//! Bind input occurrences to the staged catalog. Names select a queue, not
+//! Bind input occurrences to the inspected catalog. Names select a queue, not
 //! a set: one input can consume at most one existing member.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
-use rar_rs::{ArchiveEditor, EditPlan, EntryId};
+use rar_rs::internal::staging::WriteFormat;
+use rar_rs::{ArchiveReader, EditPlan, EntryId};
 
 use crate::error::CliResult;
 
@@ -43,33 +44,33 @@ pub(crate) struct LegacyOrder(Vec<usize>);
 
 impl LegacyOrder {
     pub(crate) fn capture(
-        editor: &ArchiveEditor,
+        reader: &ArchiveReader,
         replaced: &HashMap<EntryId, usize>,
         deleted: &HashSet<EntryId>,
         added: usize,
     ) -> Self {
-        if editor.is_rar50_plus() || replaced.is_empty() {
+        if reader.container_version().is_rar50_plus() || replaced.is_empty() {
             return Self::default();
         }
         let mut seen = HashSet::new();
         let mut duplicates = HashSet::new();
-        for entry in editor.entries() {
+        for entry in reader.entries() {
             let name = entry.metadata().name();
             if !seen.insert(name) {
                 duplicates.insert(name);
             }
         }
-        if !editor
+        if !reader
             .entries()
             .any(|e| replaced.contains_key(&e.id()) && duplicates.contains(e.name()))
         {
             return Self::default();
         }
-        let survivors = editor.entries().len() - deleted.len();
+        let survivors = reader.entries().len() - deleted.len();
         let mut order = Vec::with_capacity(survivors + added);
         let mut moved = HashSet::new();
         let mut next = 0;
-        for entry in editor.entries() {
+        for entry in reader.entries() {
             if let Some(&index) = replaced.get(&entry.id()) {
                 order.push(survivors + index);
                 moved.insert(index);
@@ -104,6 +105,7 @@ impl LegacyOrder {
 
 #[derive(Default)]
 pub(crate) struct EditOutcome {
+    pub plan: EditPlan,
     pub erased: bool,
     /// Input index -> surviving catalog slot, before any append.
     pub written: HashMap<usize, usize>,
@@ -135,28 +137,34 @@ impl EditOutcome {
     }
 }
 
-/// Version edits already moved the current members into history. Only
-/// prune unrelated names; never match the incoming files a second time.
+/// Index version chains and prune unrelated names in the same walk. A
+/// disjoint sync rebuilds from scratch, never an erase plus metadata edit.
 fn sync_versions(
-    editor: &mut ArchiveEditor,
+    reader: &ArchiveReader,
+    names: &[String],
+    spec: &str,
     sync_keep: Option<&HashSet<String>>,
 ) -> CliResult<EditOutcome> {
-    let Some(keep) = sync_keep else {
-        return Ok(EditOutcome::default());
-    };
-    let legacy = !editor.is_rar50_plus();
-    let mut plan = EditPlan::new();
-    for entry in editor.entries() {
-        if !keep_name(keep, legacy, entry.name()) {
-            plan = plan.delete(entry.id());
+    let legacy = !reader.container_version().is_rar50_plus();
+    let mut removed = Vec::new();
+    let kept = reader.entries().filter(|entry| {
+        let keep = sync_keep.is_none_or(|keep| keep_name(keep, legacy, entry.name()));
+        if !keep {
+            removed.push(entry.id());
         }
-    }
-    let mut outcome = EditOutcome::default();
-    if !plan.is_empty() {
-        editor.apply(plan)?;
-        outcome.erased = editor.entries().len() == 0;
-    }
-    Ok(outcome)
+        keep
+    });
+    let plan = crate::edit::version_plan(kept, legacy, names, spec)?;
+    let erased = !removed.is_empty() && removed.len() == reader.entries().len();
+    Ok(EditOutcome {
+        erased,
+        plan: if erased {
+            EditPlan::new()
+        } else {
+            removed.into_iter().fold(plan, EditPlan::delete)
+        },
+        ..Default::default()
+    })
 }
 
 /// Resolve matches after sort and redirect conversion. `a` consumes the next
@@ -203,15 +211,16 @@ fn matches(
 
 /// Keep duplicate and referenced targets in their slots. Ordinary additions
 /// still use the streaming batch writer with the chosen compression policy.
-pub(crate) fn apply(
-    editor: &mut ArchiveEditor,
+pub(crate) fn plan(
+    reader: &ArchiveReader,
     members: &crate::write::Members,
     selection: &crate::write::Selection,
     policy: &crate::write::Policy<'_>,
     protection: crate::write::Protection,
-    format: &rar_rs::internal::staging::WriteFormat,
+    format: &mut WriteFormat,
     split: bool,
 ) -> CliResult<EditOutcome> {
+    let modern = reader.container_version().is_rar50_plus();
     let files = &members.files;
     let incoming: Vec<_> = members.names().cloned().collect();
     let (sync_keep, refresh) = match selection {
@@ -225,12 +234,11 @@ pub(crate) fn apply(
         };
         names.sort();
         names.dedup();
-        crate::edit::rotate_versions(editor, &names, spec)?;
-        return sync_versions(editor, sync_keep);
+        return sync_versions(reader, &names, spec, sync_keep);
     }
     let mut queues = HashMap::<_, VecDeque<_>>::new();
     let mut fixed = HashSet::new();
-    for entry in current(editor.entries()) {
+    for entry in current(reader.entries()) {
         let queue = queues.entry(entry.metadata().name()).or_default();
         if !queue.is_empty() {
             fixed.insert(entry.name().to_owned());
@@ -259,9 +267,9 @@ pub(crate) fn apply(
         && refresh.is_some()
         && !split
         && files.len() == incoming.len()
-        && editor.is_rar50_plus()
+        && modern
         && slots.iter().all(|&(i, id, _)| {
-            !files[i].is_dir && editor.member_is_replaceable(id).unwrap_or(false)
+            !files[i].is_dir && WriteFormat::replaceable(reader, id).unwrap_or(false)
         });
     let mut outcome = EditOutcome::default();
     let mut plan = EditPlan::new();
@@ -270,9 +278,7 @@ pub(crate) fn apply(
     let mut deleted = HashSet::new();
     for (i, id, ordinal) in slots {
         outcome.occurrences.insert(i, ordinal);
-        if prefer_in_place
-            || (!protection.upgrade && editor.is_rar50_plus() && fixed.contains(&incoming[i]))
-        {
+        if prefer_in_place || (!protection.upgrade && modern && fixed.contains(&incoming[i])) {
             if needs_streams {
                 return Err("cannot update NTFS streams in a duplicate or referenced slot".into());
             }
@@ -280,7 +286,7 @@ pub(crate) fn apply(
                 .get(i)
                 .filter(|f| !f.is_dir)
                 .ok_or("cannot move a duplicate or referenced member out of its slot")?;
-            if !editor.member_is_replaceable(id)? {
+            if !WriteFormat::replaceable(reader, id)? {
                 return Err("cannot replace this member in its original slot".into());
             }
             in_place.insert(id, i);
@@ -290,16 +296,16 @@ pub(crate) fn apply(
         }
     }
     if let Some(keep) = sync_keep {
-        let legacy = !editor.is_rar50_plus();
+        let legacy = !modern;
         deleted.extend(
-            editor
+            reader
                 .entries()
                 .filter(|e| !keep_name(keep, legacy, e.name()))
                 .map(|e| e.id()),
         );
     }
     if !in_place.is_empty() {
-        for (slot, entry) in editor
+        for (slot, entry) in reader
             .entries()
             .filter(|e| !deleted.contains(&e.id()))
             .enumerate()
@@ -309,21 +315,20 @@ pub(crate) fn apply(
             }
         }
     }
-    outcome.order = LegacyOrder::capture(editor, &replaced, &deleted, incoming.len());
-    for id in deleted {
-        plan = plan.delete(id);
-    }
-    if !plan.is_empty() || !in_place.is_empty() {
-        let sources = in_place
-            .into_iter()
-            .map(|(id, i)| {
-                rar_rs::CompressionLevel::try_from(files[i].level)
-                    .map(|level| (id, level, files[i].path.as_path()))
-            })
-            .collect::<rar_rs::RarResult<Vec<_>>>()?;
-        let (plan, opts) = format.plan_replacements(plan, protection.payloads, sources)?;
-        let report = editor.apply_with(plan, opts)?;
-        outcome.erased = report.deleted() != 0 && editor.entries().len() == 0;
+    outcome.order = LegacyOrder::capture(reader, &replaced, &deleted, incoming.len());
+    outcome.erased = !deleted.is_empty() && deleted.len() == reader.entries().len();
+    if !outcome.erased {
+        for id in deleted {
+            plan = plan.delete(id);
+        }
+        for (id, i) in in_place {
+            format.replace_file(
+                id,
+                rar_rs::CompressionLevel::try_from(files[i].level)?,
+                &files[i].path,
+            )?;
+        }
+        outcome.plan = plan;
     }
     Ok(outcome)
 }

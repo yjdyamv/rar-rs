@@ -357,6 +357,100 @@ pub(crate) fn edit_plan(
     edit_ordered(archive, edit, mode, None)
 }
 
+impl RarArchive {
+    /// A private output already owns the new header, comment and recovery
+    /// policy. Only the source's surviving member ranges belong in its body.
+    pub(in crate::archive) fn write_legacy_survivors(
+        &mut self,
+        output: &mut Self,
+        edit: ResolvedEdit,
+    ) -> RarResult<()> {
+        let layout = first_layout(self)?;
+        if layout.main_flags & MHD_LOCK != 0 {
+            return Err(RarError::ArchiveLocked);
+        }
+        if layout.header_encrypted != output.header_encryption
+            || edit.comment.is_some()
+            || edit.recovery.is_some()
+            || !edit.member_comments.is_empty()
+        {
+            return Err(RarError::invalid_option("incompatible legacy rewrite plan"));
+        }
+        let mut deleted = vec![false; self.entries.len()];
+        for i in edit.deletes {
+            *deleted.get_mut(i).ok_or(RarError::StaleEntryId)? = true;
+        }
+        let (rename_map, _) =
+            crate::archive::edit::rename::build_rename_map(&self.entries, &edit.renames)?;
+        if rename_map.keys().any(|i| deleted[*i]) {
+            return Err(RarError::invalid_option("cannot rename a deleted member"));
+        }
+        if self.volume_paths.len() > 1
+            || layout.main_flags & (MHD_VOLUME | MHD_SOLID) != 0
+            || output.write_ctx().solid.mode
+        {
+            return RepackPlan {
+                deleted,
+                rename_map,
+                comment: None,
+                recovery: None,
+                member_comments: Vec::new(),
+                additions: Vec::new(),
+            }
+            .emit_survivors(self, output);
+        }
+        if layout.files.len() != deleted.len() {
+            return Err(RarError::format(
+                "RAR4: member layout does not match the scan",
+            ));
+        }
+        crate::format::rar4::write::add::emit_pending_rar4_comment(output)?;
+        let hp = header_password(self).filter(|_| layout.header_encrypted);
+        let end = layout.protect.as_ref().map_or(layout.endarc_offset, |p| {
+            p.block_offset.min(layout.endarc_offset)
+        });
+        let mut src = File::open(first_volume(self))?;
+        for (index, (start, _)) in layout.files.iter().enumerate() {
+            output.check_cancel()?;
+            if deleted[index] {
+                continue;
+            }
+            // Include the member's dependent subblocks up to the next file.
+            let until = layout.files.get(index + 1).map_or(end, |f| f.0);
+            if *start >= until || until > end {
+                return Err(RarError::format("invalid legacy file range"));
+            }
+            let out = output.stream.as_mut().unwrap();
+            let mut pos = *start as u64;
+            src.seek(SeekFrom::Start(pos))?;
+            if let Some(name) = rename_map.get(&index) {
+                let view = read_block(
+                    &mut src,
+                    hp.is_some(),
+                    hp.map(str::as_bytes),
+                    EnvelopePolicy::EDIT,
+                )?
+                .ok_or_else(|| RarError::format("missing legacy member header"))?;
+                let mut header = Vec::new();
+                emit_block(
+                    &mut header,
+                    &rename_file_header(&view.header, name)?,
+                    &[],
+                    hp,
+                )?;
+                out.write_all(&header)?;
+                pos = view.data_offset();
+                src.seek(SeekFrom::Start(pos))?;
+            }
+            let len = (until as u64)
+                .checked_sub(pos)
+                .ok_or_else(|| RarError::format("invalid legacy member range"))?;
+            crate::fs::atomic::copy_prefix(&mut src, out, len)?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn restore_order(archive: &mut RarArchive, order: &[usize]) -> RarResult<()> {
     edit_ordered(
         archive,

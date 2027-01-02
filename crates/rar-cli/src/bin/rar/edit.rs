@@ -313,20 +313,6 @@ fn normalized_name(name: &str) -> String {
 /// Index only the requested chains in one catalog walk. Both formats use
 /// the original IDs throughout: a legacy `;2` renamed to `;1` must not be
 /// mistaken for the old `;1` that the same rotation drops.
-pub(crate) fn rotate_versions(
-    editor: &mut rar_rs::ArchiveEditor,
-    names: &[String],
-    spec: &str,
-) -> CliResult<()> {
-    let plan = version_plan(editor.entries(), !editor.is_rar50_plus(), names, spec)?;
-    if !plan.is_empty() {
-        editor
-            .apply(plan)
-            .map_err(|e| CliError::from(e).context("rotate staged versions"))?;
-    }
-    Ok(())
-}
-
 pub(crate) fn version_plan<'a>(
     entries: impl Iterator<Item = rar_rs::Entry<'a>>,
     legacy: bool,

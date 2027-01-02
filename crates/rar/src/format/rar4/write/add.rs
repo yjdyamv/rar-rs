@@ -30,7 +30,7 @@ use crate::version::LegacyCodec;
 /// exactly like RAR3+ — official UnRAR feeds `Arc.FileHead.Solid` to
 /// `Unpack20` for those versions and resets its tables when the flag is
 /// clear.
-pub(super) fn track_rar4_solid_member(
+pub(crate) fn track_rar4_solid_member(
     cx: &mut dyn WriteEngine,
     method: u8,
     unpacked_size: u64,
@@ -40,14 +40,12 @@ pub(super) fn track_rar4_solid_member(
     let continuation = cx.write_ctx().solid.mode
         && cx.write_ctx().solid.rar4_run_has_member
         && matches!(codec, Some(LegacyCodec::Rar20 | LegacyCodec::Rar29))
-        // RAR29 never stores a member (`encode_rar29_member`), so the method
-        // is irrelevant there; only the older codecs fall back to STORE.
+        // Stored blocks (including directories) inside a RAR29 run do
+        // not reset the window the earlier compressed member established.
         && (rar29 || method != crate::format::rar4::RAR4_METHOD_STORE);
-    // A stored member ends a RAR 2.x flagged run; RAR 1.5 chains are
-    // position-derived and carry no flag (the writer keeps the encoder alive),
-    // and RAR29 never stores. Only a member with data advances the run.
-    let advances = method != crate::format::rar4::RAR4_METHOD_STORE || rar29;
-    if advances && unpacked_size != 0 {
+    // An inherited STORE member may be first after a rewrite. It never
+    // initializes a decoder window, even when the new writer is RAR29.
+    if method != crate::format::rar4::RAR4_METHOD_STORE && unpacked_size != 0 {
         cx.write_ctx_mut().solid.rar4_run_has_member = true;
     }
     continuation
@@ -420,12 +418,15 @@ pub(crate) fn emit_rar4_member(
         is_dir,
     } = prepared;
     let unpacked_size = file_size;
-    let password_encrypted = cx.password().is_some_and(|pw| !pw.is_empty());
+    let has_password = cx.password().is_some_and(|pw| !pw.is_empty());
     let member_unp_ver = crate::format::rar4::write::member_unp_ver(
         cx.write_ctx().solid.rar4_unp_ver,
         level,
-        password_encrypted,
+        has_password,
     );
+    // A retained directory uses the same generation as a newly collected
+    // directory, but never carries a payload encryption flag or salt.
+    let password_encrypted = has_password && !is_dir;
     let ext_time = crate::format::rar4::write::build_member_ext_time(
         cx.write_ctx().solid.rar4_unp_ver,
         mtime,

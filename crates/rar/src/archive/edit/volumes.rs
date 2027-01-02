@@ -11,13 +11,27 @@ use crate::error::{RarError, RarResult};
 use crate::fs::atomic::parent_dir;
 use crate::fs::volume::{publication_candidates, stale_volume_paths, volume_base_of};
 
-/// Preserve non-final capacities in order. The splitter repeats the last
-/// limit when growing. A lone tail gives no evidence of a capacity at all.
+/// Repeat the last known full capacity, never a short tail. A tail larger
+/// than that capacity proves a larger slot at its own position (e.g. a
+/// two-part `-v100k -v200k` set), not a new limit for every future part.
 pub(crate) fn inherited_limits(paths: &[PathBuf]) -> RarResult<Vec<u64>> {
-    let Some((_, full)) = paths.split_last() else {
+    let Some((tail, full)) = paths.split_last() else {
         return Ok(Vec::new());
     };
-    full.iter().map(|path| Ok(path.metadata()?.len())).collect()
+    let mut sizes = full
+        .iter()
+        .map(|path| path.metadata().map(|m| m.len()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    if let Some(&repeat) = sizes.last() {
+        let used = tail.metadata()?.len();
+        if used > repeat {
+            // The splitter budgets 8 bytes of slack each for QO and RR
+            // that need not exist in a finished tail. Allow that overhead
+            // only at this position, not on the repeating capacity.
+            sizes.extend([used.saturating_add(16), repeat]);
+        }
+    }
+    Ok(sizes)
 }
 
 #[derive(Default)]

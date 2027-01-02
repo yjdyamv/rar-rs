@@ -91,6 +91,14 @@ struct KeptMember {
 }
 
 impl RepackPlan {
+    pub(super) fn emit_survivors(
+        &self,
+        source: &mut RarArchive,
+        output: &mut RarArchive,
+    ) -> RarResult<()> {
+        repack_password(source, output.header_encryption)?;
+        write_members(source, output, self.kept_members(source), Vec::new())
+    }
     pub(crate) fn append(
         entry_count: usize,
         additions: Vec<SolidAppendEntry>,
@@ -176,20 +184,32 @@ fn repack_password(archive: &RarArchive, hp: bool) -> RarResult<Option<crate::Pa
 fn write_members(
     archive: &mut RarArchive,
     writer: &mut RarArchive,
-    kept: Vec<KeptMember>,
+    mut kept: Vec<KeptMember>,
     additions: Vec<SolidAppendEntry>,
 ) -> RarResult<()> {
-    use crate::format::rar4::write::add::add_rar4_data;
+    use crate::format::rar4::write::add::{self, Rar4PreparedMember, add_rar4_data};
     let password = writer.password.clone();
     // A later RR rewrite must not undo a dictionary cap already applied
     // to an appended member. Preserve each independent window, or choose
     // one common cap before the first compressed file of a solid run.
     let requested = if additions.is_empty() {
-        None
+        writer.write_ctx().solid.rar4_dict_bits_cap
     } else {
         archive.write_ctx().solid.rar4_dict_bits_cap
     };
     let solid = writer.write_ctx().solid.mode;
+    // A RAR 1.5 Solid chain is position-based. When removing its head
+    // promotes a STORE fallback to first file, re-encode that survivor as
+    // the new head. This never changes an explicit STORE on a new input.
+    if solid
+        && writer.write_ctx().solid.rar4_unp_ver == 15
+        && let Some(first) = kept.iter_mut().find(|m| !archive.entries[m.index].is_dir())
+        && first.level == 0
+        && let Some(head) = archive.entries.iter().find(|e| !e.is_dir())
+        && (head.header.comp_method != 0 || !archive.archive_solid)
+    {
+        first.level = head.header.comp_method.max(1);
+    }
     let chain_cap = solid
         .then(|| {
             kept.iter()
@@ -207,11 +227,35 @@ fn write_members(
         } else {
             None
         };
-        let data = if archive.entries[index].is_dir() {
-            Vec::new()
-        } else {
-            read_entry_at(archive, index, &crate::options::DecodeSpec::default())?
-        };
+        if archive.entries[index].is_dir() {
+            // A catalog name need not end with '/'. Carry the actual
+            // directory marker and never run this header through a codec.
+            add::emit_pending_rar4_comment(writer)?;
+            let method = crate::format::rar4::RAR4_METHOD_STORE;
+            let solid_continuation = add::track_rar4_solid_member(writer, method, 0);
+            let header = &archive.entries[index].header;
+            add::emit_rar4_member(
+                writer,
+                Rar4PreparedMember {
+                    name: member.name,
+                    mtime: member.mtime,
+                    mtime_ns: member.mtime_ns,
+                    ctime: header.ctime.map(|(secs, ns)| (secs as u32, ns)),
+                    atime: header.atime.map(|(secs, ns)| (secs as u32, ns)),
+                    file_size: 0,
+                    file_crc: 0,
+                    packed: Vec::new(),
+                    method,
+                    attr: member.attr,
+                    level: 0,
+                    solid_continuation,
+                    comment: member.comment,
+                    is_dir: true,
+                },
+            )?;
+            continue;
+        }
+        let data = read_entry_at(archive, index, &crate::options::DecodeSpec::default())?;
         let header = &archive.entries[index].header;
         writer.write_ctx_mut().solid.rar4_dict_bits_cap = if solid {
             chain_cap

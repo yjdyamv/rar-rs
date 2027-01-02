@@ -62,6 +62,35 @@ fn blake2_multivolume_volumes_stay_within_budget() {
     }
 }
 
+/// At a 3 KiB RR prefix, the actual encrypted QO can be slightly shorter
+/// than its estimate, leaving three data shards rather than four. The
+/// corresponding parity row is larger, not smaller.
+#[test]
+fn encrypted_catalog_and_recovery_fit_across_a_shard_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("set.rar");
+    let input = dir.path().join("keep");
+    let folder = dir.path().join("folder000");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(&input, [42; 12_800]).unwrap();
+    let mut writer = ArchiveWriter::create_with(
+        &path,
+        WriterOptions::new()
+            .volume_size(4096)
+            .password("abc")
+            .encrypt_headers(true)
+            .quick_open(true)
+            .recovery_percent(3),
+    )
+    .unwrap();
+    let stored =
+        EntryWriteOptions::new().compression_level(CompressionLevel::try_from(0u8).unwrap());
+    writer.add_path_as_with(input, "keep", stored).unwrap();
+    writer.add_directory_as(folder, "folder000").unwrap();
+    writer.finish().unwrap();
+    assert_volumes_within_budget(&path, 4096, "encrypted QO + RR");
+}
+
 /// The same budget with member encryption: the final chunk also switches
 /// from the flag-stripped encryption record to the full one.
 #[test]

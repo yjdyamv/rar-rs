@@ -34,8 +34,8 @@ pub use password::*;
 pub(crate) use read::ReadLimits;
 pub use read::ReadOptions;
 pub(crate) use spec::{DecodeSpec, ExtractPlan};
+pub(crate) use write::AppendSettings;
 pub(crate) use write::SolidReset;
-pub(crate) use write::{AppendSettings, ReplacementEncoding};
 pub(crate) use write::{
     CreateOptions, QuickOpenPolicy, RecoveryRecordChoice, RecoveryVolumesChoice,
     validate_dictionary,

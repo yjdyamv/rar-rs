@@ -16,8 +16,7 @@ use rar_rs::{
 
 pub(super) struct Layout {
     pub version: ArchiveVersion,
-    /// Non-final part sizes only. The writer repeats the last known limit;
-    /// the partially used tail is never evidence of a capacity.
+    /// The last element is the repeat limit, not the tail's used length.
     pub limits: Vec<u64>,
     old_numbering: bool,
     solid: bool,
@@ -27,19 +26,14 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub fn capture(target: &Target, mut reader: ArchiveReader) -> CliResult<Self> {
+    pub fn capture(target: &Target, reader: &mut ArchiveReader) -> CliResult<Self> {
         let version = match reader.container_version() {
             // Read-only aliases use the same writers as their base codecs.
             ArchiveVersion::V26 => ArchiveVersion::V20,
             ArchiveVersion::V36 => ArchiveVersion::V29,
             v => v,
         };
-        let mut limits = Vec::new();
-        if let Some((_, full)) = target.data().split_last() {
-            for path in full {
-                limits.push(path.metadata()?.len());
-            }
-        }
+        let limits = WriteFormat::inherited_limits(reader)?;
         Ok(Self {
             version,
             old_numbering: !limits.is_empty()

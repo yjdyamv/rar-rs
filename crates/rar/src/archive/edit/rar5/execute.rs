@@ -147,6 +147,17 @@ impl RarArchive {
         src_path: &Path,
         tmp_path: &Path,
     ) -> RarResult<()> {
+        self.write_rewrite_prefix(plan, src_path)?;
+        self.finish_volume_from(false, Some(tmp_path))
+    }
+
+    /// Leave the tail open for additions. QO and RR depend on the eventual
+    /// end of the last member, not on the end of the surviving prefix.
+    pub(super) fn write_rewrite_prefix(
+        &mut self,
+        plan: &RewritePlan,
+        src_path: &Path,
+    ) -> RarResult<()> {
         let out = self.stream.as_mut().unwrap();
         if self.sfx_offset > 0 {
             // Preserve the embedded SFX stub of the original archive.
@@ -163,7 +174,7 @@ impl RarArchive {
         if let Some(ref enc) = plan.encrypt_header {
             out.write_all(enc)?;
         }
-        let (main_start, qo_field_pos, rr_field_pos, main_hdr) = self.write_main_header(plan)?;
+        self.write_main_header(plan)?;
         if let Some(ref comment) = plan.comment
             && !comment.is_empty()
         {
@@ -196,7 +207,7 @@ impl RarArchive {
                 | RewriteOp::Recompress {
                     action: ChainAction::Replace(replacement),
                     ..
-                } => replacement.data.len() as u64,
+                } => replacement.len(),
                 RewriteOp::Recompress { idx, .. } => self.entries[*idx].header.unpacked_size,
             })
             .sum();
@@ -298,13 +309,13 @@ impl RarArchive {
                         }
                         ChainAction::Replace(replacement) => {
                             state.replace_solid_member(self, &mut source, *idx, replacement)?;
-                            processed += replacement.data.len() as u64;
+                            processed += replacement.len();
                         }
                     }
                 }
                 RewriteOp::Replace { idx, replacement } => {
                     self.emit_standalone_replacement(*idx, replacement)?;
-                    processed += replacement.data.len() as u64;
+                    processed += replacement.len();
                 }
             }
         }
@@ -315,34 +326,6 @@ impl RarArchive {
             self.report_rewrite_progress(processed, total_bytes);
         }
 
-        // Quick-open record (rebuilt from the kept headers), locator patch
-        // (with the recovery offset), recovery record and end block.
-        let qo_pos = if self.quick_open_record_wanted()
-            && !self.write_ctx().locator.quick_open_entries.is_empty()
-        {
-            Some(self.write_quick_open_record()?)
-        } else {
-            None
-        };
-        let rr_pos = if self.recovery_percent.is_some() {
-            Some(self.stream.as_mut().unwrap().stream_position()?)
-        } else {
-            None
-        };
-        if qo_pos.is_some() || rr_pos.is_some() {
-            self.patch_main_header(
-                qo_pos,
-                rr_pos,
-                main_start,
-                qo_field_pos,
-                rr_field_pos,
-                &main_hdr,
-            )?;
-        }
-        if rr_pos.is_some() {
-            self.write_recovery_record_from(tmp_path)?;
-        }
-        self.write_end_block()?;
         Ok(())
     }
 }

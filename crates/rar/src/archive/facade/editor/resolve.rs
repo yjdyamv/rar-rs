@@ -63,41 +63,34 @@ impl ArchiveEditor {
     ) -> RarResult<ResolvedPlan> {
         self.archive.family.capabilities().edit.require()?;
         if self.archive.is_rar15_to40() {
-            return self.resolve_rar4(plan).map(ResolvedPlan::Legacy);
+            if plan.is_empty() {
+                return Err(RarError::format("no members to edit"));
+            }
+            return self.archive.resolve_rar4(plan).map(ResolvedPlan::Legacy);
         }
-        let mut edit = self.resolve_rar5(plan, options)?;
+        let mut edit = self.archive.resolve_rar5(plan)?;
         edit.archive.quick_open = options.quick_open;
         edit.allow_replacement_password_change = options.allow_replacement_password_change;
-        if options.encrypt_replacements && !edit.replacements.is_empty() {
-            if self.archive.password.as_deref().is_none_or(str::is_empty) {
-                return Err(RarError::invalid_option(
-                    "encrypted replacement requires a password",
-                ));
-            }
-            for replacement in edit.replacements.values_mut() {
-                replacement.encrypt = true;
-            }
-        }
         Ok(ResolvedPlan::Modern(edit))
     }
+}
 
-    fn resolve_rar4(&self, plan: EditPlan) -> RarResult<rar4::ResolvedEdit> {
-        if plan.is_empty() {
-            return Err(RarError::format("no members to edit"));
-        }
+impl crate::archive::RarArchive {
+    pub(in crate::archive) fn resolve_rar4(&self, plan: EditPlan) -> RarResult<rar4::ResolvedEdit> {
         let mut edit = rar4::ResolvedEdit::default();
-        let caps = self.archive.family.capabilities();
+        let caps = self.family.capabilities();
         for op in plan.ops {
             op.check_support(caps)?;
             match op {
-                EditOp::Delete { id } => edit.deletes.push(self.resolve_id(id)?),
+                EditOp::Delete { id } => edit.deletes.push(self.entries.resolve(id)?),
                 EditOp::Rename { id, new_name } => {
-                    edit.renames.push((self.resolve_id(id)?, new_name))
+                    edit.renames.push((self.entries.resolve(id)?, new_name))
                 }
                 EditOp::SetComment { comment } => set_once(&mut edit.comment, comment, "comment")?,
                 EditOp::SetMemberComment { id, comment } => {
                     let value = (!comment.is_empty()).then_some(comment);
-                    edit.member_comments.push((self.resolve_id(id)?, value));
+                    edit.member_comments
+                        .push((self.entries.resolve(id)?, value));
                 }
                 EditOp::SetRecovery { percent } => set_once(
                     &mut edit.recovery,
@@ -121,18 +114,18 @@ impl ArchiveEditor {
 
     /// Preserve rename order for directory expansion. Repeated versions and
     /// replacements keep their last value, unlike singleton archive changes.
-    fn resolve_rar5(&self, plan: EditPlan, options: &EditOptions) -> RarResult<rar5::ResolvedEdit> {
+    pub(in crate::archive) fn resolve_rar5(&self, plan: EditPlan) -> RarResult<rar5::ResolvedEdit> {
         let mut edit = rar5::ResolvedEdit::default();
-        let caps = self.archive.family.capabilities();
+        let caps = self.family.capabilities();
         for op in plan.ops {
             op.check_support(caps)?;
             match op {
-                EditOp::Delete { id } => edit.deletes.push(self.resolve_id(id)?),
+                EditOp::Delete { id } => edit.deletes.push(self.entries.resolve(id)?),
                 EditOp::Rename { id, new_name } => {
-                    edit.renames.push((self.resolve_id(id)?, new_name))
+                    edit.renames.push((self.entries.resolve(id)?, new_name))
                 }
                 EditOp::SetFileVersion { id, version } => {
-                    edit.versions.insert(self.resolve_id(id)?, version);
+                    edit.versions.insert(self.entries.resolve(id)?, version);
                 }
                 EditOp::Replace {
                     id,
@@ -141,10 +134,8 @@ impl ArchiveEditor {
                     mtime_ns,
                 } => {
                     edit.replacements.insert(
-                        self.resolve_id(id)?,
-                        Replacement {
-                            encrypt: false,
-                            incoming: options.replacement_files.get(&id).cloned(),
+                        self.entries.resolve(id)?,
+                        Replacement::Bytes {
                             data,
                             mtime,
                             mtime_ns,

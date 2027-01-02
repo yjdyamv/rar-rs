@@ -15,9 +15,7 @@ use crate::error::RarResult;
 use crate::format::rar5::COMP_METHOD_STORE;
 use crate::format::rar5::headers::retain_extra_records;
 use crate::format::rar5::read::payload::ChunkReader;
-use crate::format::rar5::{
-    EXTRA_FILE_ENCRYPTION, EXTRA_FILE_HASH, EXTRA_FILE_OWNER, EXTRA_FILE_TIME,
-};
+use crate::format::rar5::{EXTRA_FILE_ENCRYPTION, EXTRA_FILE_HASH, EXTRA_FILE_TIME};
 
 /// Shared window/encoder state of the solid chain being rewritten.
 ///
@@ -133,7 +131,18 @@ impl SolidChainState {
         replacement: &Replacement,
     ) -> RarResult<()> {
         let name = archive.entries[idx].header.name.clone();
-        self.emit_encoded(archive, idx, &name, &replacement.data, Some(replacement))
+        match replacement {
+            Replacement::Bytes {
+                data,
+                mtime,
+                mtime_ns,
+            } => self.emit_encoded(archive, idx, &name, data, Some((*mtime, *mtime_ns))),
+            Replacement::File(file) => {
+                self.enc.reset();
+                self.encoded_window = None;
+                file.emit(archive, &name)
+            }
+        }
     }
 
     /// Recompression preserves the original FILE_TIME records; a replacement
@@ -144,37 +153,17 @@ impl SolidChainState {
         idx: usize,
         name: &str,
         data: &[u8],
-        replacement: Option<&Replacement>,
+        new_time: Option<(u32, u64)>,
     ) -> RarResult<()> {
-        let new_time = replacement.map(|r| (r.mtime, r.mtime_ns));
         // Cloned so the header borrow does not outlive the encoding below.
         let hdr = archive.entries[idx].header.clone();
 
         let plain_crc = crc32fast::hash(data);
-        let incoming = replacement.and_then(|r| r.incoming.as_ref());
-        let encoding = incoming.map(|file| file.encoding);
-        let blake = encoding.map_or(hdr.hash_value.is_some(), |e| e.blake2);
-        let plain_blake = blake.then(|| crate::format::rar5::blake2sp::hash(data));
-        let (level, window) = if let Some(e) = encoding {
-            use crate::format::rar5::write::layout::{DICT_BASE_FLOOR, dict_params_for};
-            let level = e.level.get();
-            (
-                level,
-                dict_params_for(
-                    data.len(),
-                    e.dict_size_log,
-                    e.dict_size_bytes,
-                    level,
-                    e.force_v70,
-                    DICT_BASE_FLOOR,
-                ),
-            )
-        } else {
-            (
-                hdr.comp_method,
-                (encoder_dict_log(&hdr), hdr.dict_size_bytes),
-            )
-        };
+        let plain_blake = hdr
+            .hash_value
+            .map(|_| crate::format::rar5::blake2sp::hash(data));
+        let level = hdr.comp_method;
+        let window = (encoder_dict_log(&hdr), hdr.dict_size_bytes);
         if self.encoded_window.is_some_and(|old| old != window) {
             self.enc.reset();
             self.encoded_window = None;
@@ -204,11 +193,9 @@ impl SolidChainState {
             self.encoded_window = Some(window);
             (level, window.0, window.1, packed)
         };
-        // A read credential alone must not encrypt plain members. Only an
-        // explicit write requirement overrides that rule, and only for the
-        // replacement itself, never the rest of its solid chain.
+        // A read credential alone must not encrypt plaintext neighbors.
         let member_encrypted = crate::crypto::parse_encryption_extra(&hdr.extra_data)?.is_some();
-        let password = if member_encrypted || replacement.is_some_and(|r| r.encrypt) {
+        let password = if member_encrypted {
             archive.password.as_deref()
         } else {
             None
@@ -229,18 +216,12 @@ impl SolidChainState {
         if new_time.is_some() {
             drop_records.push(EXTRA_FILE_TIME);
         }
-        if incoming.is_some() {
-            drop_records.push(EXTRA_FILE_OWNER);
-        }
         let kept = retain_extra_records(&hdr.extra_data, &drop_records);
         extra_data.extend_from_slice(&kept);
         // On Windows (and for sub-second times) the time travels in a
         // FILE_TIME record, not the 4-byte Unix field, so the reader would
         // otherwise see mtime 0; rebuild the record from the new mtime.
-        if let Some(file) = incoming {
-            extra_data.extend_from_slice(file.metadata.time_extra.as_deref().unwrap_or_default());
-            extra_data.extend_from_slice(file.metadata.owner_extra.as_deref().unwrap_or_default());
-        } else if let Some((mtime, mtime_ns)) = new_time
+        if let Some((mtime, mtime_ns)) = new_time
             && (crate::format::rar5::write::emit::time_uses_windows_record() || mtime_ns != 0)
         {
             extra_data.extend_from_slice(
@@ -263,7 +244,7 @@ impl SolidChainState {
                 dict_size_log,
                 dict_size_bytes,
                 extra_data,
-                attrs: incoming.map_or(hdr.attributes, |file| file.metadata.attrs),
+                attrs: hdr.attributes,
                 mtime: new_time.map_or(hdr.mtime, |(mtime, _)| mtime),
                 solid: has_predecessor && self.encoded_window.is_some(),
                 stored_hash,
@@ -307,6 +288,9 @@ impl RarArchive {
         idx: usize,
         replacement: &Replacement,
     ) -> RarResult<()> {
+        if let Replacement::File(file) = replacement {
+            return file.emit(self, &self.entries[idx].header.name.clone());
+        }
         let window = crate::format::rar5::read::decode::member_dict_window(
             self,
             idx,

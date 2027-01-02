@@ -135,6 +135,22 @@ impl Drop for EditContext<'_> {
 }
 
 impl RarArchive {
+    /// Adopt only the catalog and decoder state. The output keeps its own
+    /// destination, installation authority, writer settings and hooks.
+    pub(in crate::archive) fn attach_catalog(&mut self, source: &mut Self) -> RarResult<()> {
+        let Session::Read { read, staged: None } = &mut source.session else {
+            return Err(RarError::invalid_state("expected a source catalog"));
+        };
+        let Session::Create(writer) = std::mem::replace(&mut self.session, Session::reader())
+        else {
+            return Err(RarError::invalid_state("expected a new output writer"));
+        };
+        self.session = Session::Append(std::mem::take(read), writer);
+        self.entries = std::mem::take(&mut source.entries);
+        self.archive_solid = source.archive_solid;
+        Ok(())
+    }
+
     pub(crate) fn is_reader(&self) -> bool {
         matches!(self.session, Session::Read { .. })
     }

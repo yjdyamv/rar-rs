@@ -50,20 +50,9 @@ impl ArchiveWriter {
 
     /// Validate options and begin creating an archive.
     pub fn create_with(path: impl AsRef<Path>, options: WriterOptions) -> RarResult<Self> {
-        Self::create_prefixed(path.as_ref(), options, None)
-    }
-
-    pub(crate) fn create_prefixed(
-        path: &Path,
-        options: WriterOptions,
-        prefix: Option<(std::fs::File, u64)>,
-    ) -> RarResult<Self> {
-        let path = path.to_path_buf();
+        let path = path.as_ref().to_path_buf();
         let (policy, hooks) = options.into_policy()?;
-        let mut archive = match prefix {
-            Some(prefix) => RarArchive::create_prefixed(&path, policy, Some(prefix))?,
-            None => RarArchive::create_with_options(&path, policy)?,
-        };
+        let mut archive = RarArchive::create_with_options(&path, policy)?;
         options::install_writer_hooks(hooks, &mut archive);
         Ok(Self {
             archive: Some(archive),

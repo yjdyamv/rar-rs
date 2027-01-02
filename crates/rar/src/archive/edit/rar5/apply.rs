@@ -38,6 +38,36 @@ impl Drop for StagedStream<'_> {
 }
 
 impl RarArchive {
+    /// Unlike a public edit this never installs or rescans. The caller owns
+    /// the outer volume transaction and will append to the unfinished tail.
+    pub(in crate::archive) fn write_modern_survivors(
+        &mut self,
+        output: &mut Self,
+        edit: ResolvedEdit,
+    ) -> RarResult<()> {
+        let (action, _) = self.prepare_edit(edit)?;
+        if self.header_encryption != output.header_encryption {
+            return Err(RarError::invalid_option(
+                "cannot change retained header protection",
+            ));
+        }
+        output.attach_catalog(self)?;
+        match action {
+            EditAction::Single(plan) => {
+                output.capture_output_inputs()?;
+                output.open_single_output(None)?;
+                output.sfx_offset = self.sfx_offset;
+                output.archive_encr = self.archive_encr.take();
+                output.archive_keys = self.archive_keys.take();
+                output.write_rewrite_prefix(&plan, &self.path)
+            }
+            EditAction::Volumes {
+                members, comment, ..
+            } => output.write_volume_members(&members, &self.volume_paths, comment.as_deref()),
+            EditAction::Erase => Err(RarError::invalid_state("no survivors in rewrite")),
+        }
+    }
+
     fn apply_action(&mut self, action: EditAction) -> RarResult<()> {
         match action {
             EditAction::Erase => {
