@@ -5,6 +5,8 @@
 //! `codec/match_finder.rs`; the hash-chain and long-range finders are original
 //! to this repository. See NOTICE and THIRD_PARTY_LICENSES.md.
 
+use std::collections::HashMap;
+
 use crate::codec::lzss_huff::DIST_CACHE_SIZE;
 use crate::codec::lzss_huff::profile;
 
@@ -1013,8 +1015,59 @@ fn stop_from_env() -> usize {
     })
 }
 
+/// Bucket table of [`TreeMatchFinder`].
+///
+/// The bucket count is fixed by the dictionary (at least 2^23 slots, 32 MiB),
+/// which is the right shape for the working set of a normal member but far too
+/// much to allocate and release once per tiny member: the `mmap`/`munmap`
+/// churn dominates encoding a directory of small files and serializes threads
+/// on TLB shootdowns. Small frames only ever touch as many buckets as they have
+/// positions, so they keep the same bucket indices in a sparse map instead;
+/// lookups see the identical bucket (0 = empty), so the parsed bytes stay
+/// byte-identical.
+#[derive(Debug, PartialEq, Eq)]
+enum HeadTable {
+    Dense(Vec<u32>),
+    Sparse(HashMap<u32, u32>),
+}
+
+impl HeadTable {
+    fn new(bits: u32, sparse: bool) -> Self {
+        if sparse {
+            Self::Sparse(HashMap::new())
+        } else {
+            Self::Dense(vec![0; 1 << bits])
+        }
+    }
+
+    #[inline]
+    fn get(&self, hash: usize) -> u32 {
+        match self {
+            Self::Dense(head) => head[hash],
+            Self::Sparse(head) => head.get(&(hash as u32)).copied().unwrap_or(0),
+        }
+    }
+
+    #[inline]
+    fn set(&mut self, hash: usize, value: u32) {
+        match self {
+            Self::Dense(head) => head[hash] = value,
+            Self::Sparse(head) => {
+                head.insert(hash as u32, value);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::Dense(head) => head.fill(0),
+            Self::Sparse(head) => head.clear(),
+        }
+    }
+}
+
 pub struct TreeMatchFinder {
-    head: Vec<u32>,
+    head: HeadTable,
     /// Two links per window slot: the child whose bytes compare lesser
     /// first, then the greater-or-equal one, in LZMA's layout.
     son: Vec<u32>,
@@ -1045,6 +1098,8 @@ impl TreeMatchFinder {
     const HASH_BITS_MIN: u32 = 23;
     const HASH_BITS_MAX: u32 = 24;
     const MIN_MATCH: usize = 4;
+    /// Frames up to this size use the sparse head table.
+    const SPARSE_HEAD_MAX_WINDOW: usize = 1 << 18;
 
     /// Builds a finder that remembers the last `window` positions, at
     /// eight bytes of links per byte of window.
@@ -1053,10 +1108,10 @@ impl TreeMatchFinder {
         let bits = Self::head_bits_for(window);
         Self {
             // Zero is the empty marker here (a bucket holds `pos + 1`), so
-            // the table is an untouched zeroed allocation: it is sized from
-            // the window the finder will eventually span, and only the
+            // the dense table is an untouched zeroed allocation: it is sized
+            // from the window the finder will eventually span, and only the
             // buckets a member actually hashes ever fault in.
-            head: vec![0; 1 << bits],
+            head: HeadTable::new(bits, window <= Self::SPARSE_HEAD_MAX_WINDOW),
             // Zero rather than the sentinel: a slot is always written
             // during its position's own insertion before any link can lead
             // to it, and untouched zeroes let the allocator defer the
@@ -1117,7 +1172,7 @@ impl TreeMatchFinder {
         // wider table rather than throwing its tree away.
         let bits = Self::head_bits_for(window);
         if bits > 32 - self.head_shift {
-            self.head = vec![0; 1 << bits];
+            self.head = HeadTable::new(bits, window <= Self::SPARSE_HEAD_MAX_WINDOW);
             self.head_shift = 32 - bits;
         }
     }
@@ -1126,7 +1181,7 @@ impl TreeMatchFinder {
     /// Positions are stored offset by one so that a zeroed table reads empty.
     #[inline]
     fn head_link(&self, hash: usize) -> u32 {
-        match self.head[hash] {
+        match self.head.get(hash) {
             0 => NO_LINK,
             link => link - 1,
         }
@@ -1138,7 +1193,7 @@ impl TreeMatchFinder {
     /// Used when a reused finder starts a fresh frame (multi-threaded
     /// worker slices) instead of rebasing a continued one.
     pub fn clear_head(&mut self) {
-        self.head.fill(0);
+        self.head.clear();
     }
 
     /// Shift every stored link back by `sub`, dropping positions below it:
@@ -1166,10 +1221,14 @@ impl TreeMatchFinder {
         // value, which `resolve` self-terminates — safe, but the slot
         // stays; the parse overwrites it on the next insertion of that
         // hash).
-        for slot in self.head.iter_mut() {
+        let shift = |slot: &mut u32| {
             if *slot != 0 {
                 *slot = slot.wrapping_sub(sub);
             }
+        };
+        match &mut self.head {
+            HeadTable::Dense(head) => head.iter_mut().for_each(shift),
+            HeadTable::Sparse(head) => head.values_mut().for_each(shift),
         }
         // The son array is indexed by `(pos & mask) << 1`, so a link that
         // belonged to old position `p` must move to the slot of `p - sub`.
@@ -1281,7 +1340,7 @@ impl TreeMatchFinder {
         }
         let hash = self.hash4(input, pos);
         let current = resolve(pos, self.head_link(hash));
-        self.head[hash] = pos as u32 + 1;
+        self.head.set(hash, pos as u32 + 1);
         Some(self.begin(
             input,
             Limits {
@@ -1322,7 +1381,7 @@ impl TreeMatchFinder {
             return;
         }
         let hash = self.hash4(input, pos);
-        self.head[hash] = pos as u32 + 1;
+        self.head.set(hash, pos as u32 + 1);
         let mut descent = self.begin(
             input,
             Limits {
@@ -1360,16 +1419,18 @@ impl TreeMatchFinder {
     pub(crate) fn prefetch_head_for(&self, input: &[u8], pos: usize) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
         {
-            let hash = self.hash4(input, pos);
-            // SAFETY: the pointer is `head`'s base offset by `hash`.
-            // `hash4` shifts the product right by `head_shift`, so
-            // `hash < 1 << (32 - head_shift) == head.len()` and the address
-            // stays inside the allocation. A prefetch only warms the cache
-            // — it never faults and never dereferences — so a stale `head`
-            // entry is harmless. The caller's `pos + 3 < input.len()` guard
-            // is what makes `hash4`'s own 4-byte read sound; that is a
-            // separate bound from the one this pointer needs.
-            unsafe { prefetch_line(self.head.as_ptr().add(hash).cast()) };
+            if let HeadTable::Dense(head) = &self.head {
+                let hash = self.hash4(input, pos);
+                // SAFETY: the pointer is `head`'s base offset by `hash`.
+                // `hash4` shifts the product right by `head_shift`, so
+                // `hash < 1 << (32 - head_shift) == head.len()` and the address
+                // stays inside the allocation. A prefetch only warms the cache
+                // — it never faults and never dereferences — so a stale `head`
+                // entry is harmless. The caller's `pos + 3 < input.len()` guard
+                // is what makes `hash4`'s own 4-byte read sound; that is a
+                // separate bound from the one this pointer needs.
+                unsafe { prefetch_line(head.as_ptr().add(hash).cast()) };
+            }
         }
         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
         {
