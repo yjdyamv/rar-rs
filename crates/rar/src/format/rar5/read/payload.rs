@@ -12,12 +12,25 @@ use crate::error::{RarError, RarResult};
 use crate::format::rar5::COMP_METHOD_STORE;
 use crate::model::{DataChunk, FileHeader};
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, SeekFrom};
 use std::path::PathBuf;
 
-/// Read one chunk of a member from a volume.
+mod cursor;
+pub(crate) use cursor::PackedInput;
+
+/// Select an input volume. The cursor seeks once per original fragment;
+/// subsequent reads on the same volume must retain the stream position.
 pub(crate) trait ChunkReader {
-    fn read_chunk(&mut self, vol: usize, offset: u64, len: u64) -> RarResult<Vec<u8>>;
+    fn volume(&mut self, vol: usize) -> RarResult<&mut dyn crate::engine::ArchiveStream>;
+
+    /// Service records have a separate metadata limit and decoder.
+    fn read_chunk(&mut self, vol: usize, offset: u64, len: u64) -> RarResult<Vec<u8>> {
+        let stream = self.volume(vol)?;
+        stream.seek(SeekFrom::Start(offset))?;
+        let mut buf = Vec::new();
+        stream.take(len).read_to_end(&mut buf)?;
+        Ok(buf)
+    }
 }
 
 /// Chunk source over an archive's primary stream (volume 0) plus the
@@ -25,24 +38,21 @@ pub(crate) trait ChunkReader {
 pub(crate) struct StreamReader<'a> {
     pub stream: &'a mut Box<dyn crate::engine::ArchiveStream>,
     pub volume_paths: &'a [PathBuf],
+    pub sibling: Option<(usize, std::fs::File)>,
 }
 
 impl ChunkReader for StreamReader<'_> {
-    fn read_chunk(&mut self, vol: usize, offset: u64, len: u64) -> RarResult<Vec<u8>> {
-        let mut buf = Vec::new();
+    fn volume(&mut self, vol: usize) -> RarResult<&mut dyn crate::engine::ArchiveStream> {
         if vol == 0 {
-            let stream = self.stream.as_mut();
-            stream.seek(SeekFrom::Start(offset))?;
-            stream.take(len).read_to_end(&mut buf)?;
-        } else {
+            return Ok(self.stream.as_mut());
+        }
+        if self.sibling.as_ref().is_none_or(|(index, _)| *index != vol) {
             let path = self.volume_paths.get(vol).ok_or_else(|| {
                 RarError::format(format!("member data references missing volume {vol}"))
             })?;
-            let mut f = std::fs::File::open(path)?;
-            f.seek(SeekFrom::Start(offset))?;
-            f.take(len).read_to_end(&mut buf)?;
+            self.sibling = Some((vol, std::fs::File::open(path)?));
         }
-        Ok(buf)
+        Ok(&mut self.sibling.as_mut().unwrap().1)
     }
 }
 
@@ -53,13 +63,13 @@ pub(crate) struct SingleFileReader<'a> {
 }
 
 impl ChunkReader for SingleFileReader<'_> {
-    fn read_chunk(&mut self, vol: usize, offset: u64, len: u64) -> RarResult<Vec<u8>> {
-        debug_assert_eq!(vol, 0);
-        let _ = vol;
-        self.reader.seek(SeekFrom::Start(offset))?;
-        let mut buf = Vec::new();
-        self.reader.take(len).read_to_end(&mut buf)?;
-        Ok(buf)
+    fn volume(&mut self, vol: usize) -> RarResult<&mut dyn crate::engine::ArchiveStream> {
+        if vol != 0 {
+            return Err(RarError::format(format!(
+                "unexpected volume {vol} in a single file"
+            )));
+        }
+        Ok(self.reader)
     }
 }
 
@@ -84,147 +94,98 @@ pub(crate) struct PayloadLimits {
     pub(crate) allow_truncated: bool,
 }
 
-/// Read a member's full packed payload from the reader with per-chunk CRC
-/// verification, decrypting when the header carries an encryption extra
-/// record (keys derived once, reused for integrity verification).
-pub(crate) fn read_packed<R: ChunkReader + ?Sized>(
-    reader: &mut R,
-    hdr: &FileHeader,
-    chunks: &[DataChunk],
-    name: &str,
-    password: Option<&str>,
-    limits: PayloadLimits,
-    cancel: impl Fn() -> RarResult<()>,
-) -> RarResult<DecryptedPayload> {
-    let PayloadLimits {
-        max_packed,
-        max_kdf_strength,
-        allow_truncated,
-    } = limits;
-    let mut total_packed = 0u64;
-    for c in chunks {
-        total_packed = total_packed.checked_add(c.packed_size).ok_or_else(|| {
-            RarError::limit_exceeded(max_packed, format!("{name}: packed size overflow"))
-        })?;
-        if total_packed > max_packed {
-            return Err(RarError::limit_exceeded(
-                max_packed,
-                format!("{name}: packed data {total_packed} bytes exceeds limit"),
-            ));
-        }
-    }
-
-    let packed_len = size_to_usize(total_packed, name, "packed size")?;
-    let mut packed = Vec::new();
-    packed.try_reserve_exact(packed_len).map_err(|_| {
-        RarError::limit_exceeded(max_packed, format!("{name}: cannot allocate packed data"))
-    })?;
-
-    let mut short: Option<(usize, usize)> = None;
-    for chunk in chunks {
-        cancel()?;
-        let chunk_start = packed.len();
-        packed.extend(reader.read_chunk(
-            chunk.volume_index,
-            chunk.data_offset,
-            chunk.packed_size,
-        )?);
-        let read = (packed.len() - chunk_start) as u64;
-        if read != chunk.packed_size {
-            // The volume file ended before this chunk did: stop before the
-            // per-chunk CRC check, which would otherwise describe the cut as
-            // a checksum failure of the previous volume.
-            short = Some((packed.len(), chunk_start + chunk.packed_size as usize));
-            break;
-        }
-        if !chunk.is_final {
-            let bytes = &packed[chunk_start..];
-            // Old rar-rs writers sometimes repeated the whole-file hash
-            // alongside a valid fragment CRC. Only a hash-only fragment
-            // unambiguously uses BLAKE2sp for its own on-disk bytes.
-            if let Some(expected) = chunk.crc32_val {
-                let actual = crc32fast::hash(bytes);
-                if actual != expected {
-                    return Err(RarError::crc(
-                        expected,
-                        actual,
-                        format!("{name} vol {}", chunk.volume_index),
-                    ));
-                }
-            } else if let (_, Some(expected)) =
-                crate::format::rar5::headers::parse::parse_hash_record(&chunk.extra_data)?
-            {
-                let actual = crate::format::rar5::blake2sp::hash(bytes);
-                if !crypto::constant_time_eq(&expected, &actual) {
-                    return Err(RarError::hash_mismatch(
-                        expected,
-                        actual,
-                        format!("{name} vol {}", chunk.volume_index),
-                    ));
-                }
-            }
-        }
-    }
-
-    // A chunk's declared packed size may run past the end of its volume (a
-    // truncated or replaced volume file). `take(len).read_to_end` stops short
-    // silently, so report the truncation here instead of letting a downstream
-    // decode or checksum failure describe it.
-    let truncated =
-        short.or_else(|| (packed.len() != packed_len).then_some((packed.len(), packed_len)));
-    if let Some((got, want)) = truncated
-        && !allow_truncated
-    {
+/// STORE has no codec framing: the only permitted excess is the final
+/// partial AES block (some writers encode an empty file as one block).
+pub(crate) fn check_store_length(hdr: &FileHeader, packed: u64, encrypted: bool) -> RarResult<()> {
+    let size = hdr.unpacked_size;
+    let valid = if encrypted {
+        packed.is_multiple_of(16)
+            && (size.checked_next_multiple_of(16) == Some(packed) || (size == 0 && packed == 16))
+    } else {
+        packed == size
+    };
+    if !valid {
         return Err(RarError::format(format!(
-            "{name}: packed payload is truncated (read {got} of {want} bytes)"
+            "member {}: stored payload has {packed} bytes, header declares {size}",
+            hdr.name
         )));
     }
+    Ok(())
+}
 
-    let params = if !hdr.extra_data.is_empty() {
-        crypto::parse_encryption_extra(&hdr.extra_data)?
-    } else {
-        None
+/// Validate the original member credentials even when a rewrite can
+/// forward the ciphertext without decrypting it.
+pub(crate) fn unlock(
+    hdr: &FileHeader,
+    password: Option<&str>,
+    max_kdf_strength: u8,
+) -> RarResult<Option<(crypto::EncryptionParams, crypto::DerivedKeys)>> {
+    let name = &hdr.name;
+    let Some(params) = crypto::parse_encryption_extra(&hdr.extra_data)? else {
+        return Ok(None);
     };
-    // The KDF strength is a plain header byte and each step doubles the
-    // iteration count, so an untrusted archive can ask for 2^24 chained
-    // HMAC-SHA256 passes (~seconds of CPU) per password attempt. Refuse it
-    // before deriving anything; the caller's cap defaults to the format
-    // maximum, so ordinary archives are unaffected.
-    if let Some(ref p) = params
-        && p.strength > max_kdf_strength
-    {
+    if params.strength > max_kdf_strength {
         return Err(RarError::limit_exceeded(
             u64::from(max_kdf_strength),
             format!(
                 "{name}: key derivation strength {} exceeds the extraction cap",
-                p.strength
+                params.strength
             ),
         ));
     }
-    let keys = if let Some(ref p) = params {
-        let password = password
-            .ok_or_else(|| RarError::encrypted(format!("{name}: encrypted, no password set")))?;
-        let keys = p
-            .derive_and_verify(password)?
-            .ok_or(RarError::WrongPassword)?;
-        // A set that lost a volume cuts the member's continuous ciphertext
-        // stream mid-block. AES-CBC still recovers every complete block, and
-        // that prefix is exactly what a caller that allows truncation wants
-        // (official `p` streams it, then reports the checksum error); the
-        // partial tail block cannot be decrypted, so drop it.
-        if allow_truncated && !packed.len().is_multiple_of(16) {
+    let password = password
+        .ok_or_else(|| RarError::encrypted(format!("{name}: encrypted, no password set")))?;
+    let keys = params
+        .derive_and_verify(password)?
+        .ok_or(RarError::WrongPassword)?;
+    Ok(Some((params, keys)))
+}
+
+/// Compressed decoders and pre-read workers still need an owned input.
+/// Gather directly from the same checked cursor as the streaming paths,
+/// without allocating a second member-sized fragment or decryption buffer.
+pub(crate) fn read_packed<R: ChunkReader + ?Sized>(
+    reader: &mut R,
+    hdr: &FileHeader,
+    chunks: &[DataChunk],
+    password: Option<&str>,
+    limits: PayloadLimits,
+    cancel: Option<&crate::hooks::CancelToken>,
+) -> RarResult<DecryptedPayload> {
+    let name = &hdr.name;
+    let mut input = PackedInput::new(reader, chunks, name, limits, cancel)?;
+    let packed_len = size_to_usize(input.len(), name, "packed size")?;
+    let mut packed = Vec::new();
+    packed.try_reserve_exact(packed_len).map_err(|_| {
+        RarError::limit_exceeded(
+            limits.max_packed,
+            format!("{name}: cannot allocate packed data"),
+        )
+    })?;
+    let mut buf = input.buffer();
+    loop {
+        let n = input.fill(&mut buf)?;
+        packed.extend_from_slice(&buf[..n]);
+        if n == 0 {
+            break;
+        }
+    }
+    let truncated = input
+        .short()
+        .map(|(got, want)| (got as usize, want as usize));
+    let (params, keys) = unlock(hdr, password, limits.max_kdf_strength)?.unzip();
+    if let (Some(p), Some(keys)) = (&params, &keys) {
+        if limits.allow_truncated {
             packed.truncate(packed.len() - packed.len() % 16);
         }
-        let mut data = crypto::decrypt_data(&packed, &keys.key, &p.iv)?;
+        crypto::Aes256CbcStream::new(&keys.key, &p.iv).decrypt_in_place(&mut packed)?;
         if hdr.comp_method == COMP_METHOD_STORE {
-            let unp_size = size_to_usize(hdr.unpacked_size, name, "unpacked size")?;
-            data.truncate(unp_size);
+            if !limits.allow_truncated {
+                check_store_length(hdr, input.len(), true)?;
+            }
+            packed.truncate(size_to_usize(hdr.unpacked_size, name, "unpacked size")?);
         }
-        packed = data;
-        Some(keys)
-    } else {
-        None
-    };
+    }
 
     Ok(DecryptedPayload {
         data: packed,

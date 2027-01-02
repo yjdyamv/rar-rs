@@ -271,15 +271,20 @@ impl RarArchive {
             reader,
             hdr,
             &entry.chunks,
-            &hdr.name,
             self.password.as_deref(),
-            crate::format::rar5::read::payload::PayloadLimits {
-                max_packed: crate::options::DecodeSpec::default().max_packed_bytes(),
-                max_kdf_strength: self.read_ctx().read_limits.max_kdf_strength,
-                allow_truncated: false,
-            },
-            || Ok(()),
+            self.rewrite_payload_limits(),
+            self.cancel.as_ref(),
         )
+    }
+
+    pub(super) fn rewrite_payload_limits(
+        &self,
+    ) -> crate::format::rar5::read::payload::PayloadLimits {
+        crate::format::rar5::read::payload::PayloadLimits {
+            max_packed: crate::options::DecodeSpec::default().max_packed_bytes(),
+            max_kdf_strength: self.read_ctx().read_limits.max_kdf_strength,
+            allow_truncated: false,
+        }
     }
 
     /// The planner has verified this member needs no shared window.

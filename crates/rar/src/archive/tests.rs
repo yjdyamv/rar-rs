@@ -248,6 +248,99 @@ fn encrypted_multiple_files() {
 }
 
 #[test]
+fn store_copy_is_bounded_and_cancellable_inside_a_single_fragment() {
+    struct StopAfterFirst {
+        cancel: crate::hooks::CancelToken,
+        written: usize,
+    }
+    impl std::io::Write for StopAfterFirst {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.written += buf.len();
+            self.cancel.cancel();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let data = vec![0x52; 2 * 1024 * 1024 + 7];
+    for encrypted in [false, true] {
+        let path = dir.path().join(format!("{encrypted}.rar"));
+        let mut writer = RarArchive::create_with_options(
+            &path,
+            crate::options::CreateOptions {
+                password: encrypted.then(|| "pw".into()),
+                blake2: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        writer.add_bytes("payload", &data, 0).unwrap();
+        writer.close().unwrap();
+        let mut reader = RarArchive::open_with_password(&path, "pw").unwrap();
+        let mut sink = StopAfterFirst {
+            cancel: Default::default(),
+            written: 0,
+        };
+        reader.cancel = Some(sink.cancel.clone());
+        let result = reader.copy_entry_to_index(0, &mut sink, &Default::default());
+        assert!(
+            (1..=256 * 1024).contains(&sink.written),
+            "{} bytes",
+            sink.written
+        );
+        assert!(matches!(result, Err(RarError::Cancelled)), "{result:?}");
+        reader.cancel = None;
+        let mut output = Vec::new();
+        reader
+            .copy_entry_to_index(0, &mut output, &Default::default())
+            .unwrap();
+        assert_eq!(output, data);
+    }
+}
+
+#[test]
+fn store_salvage_emits_only_available_plaintext_then_reports_truncation() {
+    use crate::format::rar5::read::decode::decode_file_to;
+    use crate::options::{CreateOptions, DecodeSpec};
+    let dir = tempfile::tempdir().unwrap();
+    let plain: Vec<u8> = (0..300_029).map(|i| (i % 251) as u8).collect();
+    for encrypted in [false, true] {
+        let path = dir.path().join(format!("{encrypted}.rar"));
+        let mut writer = RarArchive::create_with_options(
+            &path,
+            CreateOptions {
+                password: encrypted.then(|| "pw".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        writer.add_bytes("payload", &plain, 0).unwrap();
+        writer.close().unwrap();
+        let mut reader = RarArchive::open_with_password(&path, "pw").unwrap();
+        let start = reader.entries[0].chunks[0].data_offset as usize;
+        let mut bytes = std::fs::read(&path).unwrap();
+        let cut = 200_013;
+        bytes.truncate(start + cut);
+        reader.stream = Some(Box::new(std::io::Cursor::new(bytes)));
+        let mut output = Vec::new();
+        let spec = DecodeSpec {
+            allow_truncated: true,
+            ..Default::default()
+        };
+        let error = decode_file_to(&mut reader, 0, &mut output, &spec, None).unwrap_err();
+        assert!(error.to_string().contains("truncated"), "{error}");
+        let expected = if encrypted { cut - cut % 16 } else { cut };
+        assert!(
+            output == plain[..expected],
+            "received {} bytes",
+            output.len()
+        );
+    }
+}
+
+#[test]
 fn split_blake2_checks_the_fragment_before_decryption() {
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("set.part1.rar");

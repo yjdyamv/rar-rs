@@ -84,6 +84,15 @@ pub(crate) fn decode_entry_at(
     if cx.family().is_rar13_to40() {
         return crate::format::rar4::read::decode_rar4_at(cx, idx, spec);
     }
+    // Streaming STORE no longer reserves the packed payload first. The
+    // Vec-returning API must still reject an unrepresentable output,
+    // including for a target reached through the solid driver.
+    if cx.entries()[idx].header.unpacked_size > isize::MAX as u64 {
+        return Err(RarError::limit_exceeded(
+            isize::MAX as u64,
+            "decoded member cannot fit in a single buffer",
+        ));
+    }
     if crate::format::rar5::read::solid::is_solid_chain_member(cx, idx) {
         return crate::format::rar5::read::solid::decode_solid_through(cx, idx, spec);
     }

@@ -230,6 +230,7 @@ pub(crate) fn read_member_streams(
     let mut reader = crate::format::rar5::read::payload::StreamReader {
         stream: stream_mut(p.stream)?,
         volume_paths: p.volume_paths,
+        sibling: None,
     };
     let streams = read_streams_with(
         &records,
@@ -254,38 +255,90 @@ pub(crate) fn read_packed_data(
     idx: usize,
     spec: &crate::options::DecodeSpec,
 ) -> RarResult<DecryptedPayload> {
-    let max_packed = spec.max_packed_bytes();
     let p = cx.parts();
-    let max_kdf_strength = spec.limits.max_kdf_strength;
-    // `-kb` keeps the readable prefix of a member cut short by a truncated
-    // volume; every other caller still treats a short payload as fatal.
-    let allow_truncated = spec.allow_truncated;
     let entry = &p.entries[idx];
-    let hdr = &entry.header;
-    let mut reader = crate::format::rar5::read::payload::StreamReader {
+    let mut reader = payload::StreamReader {
         stream: stream_mut(p.stream)?,
         volume_paths: p.volume_paths,
+        sibling: None,
     };
-    crate::format::rar5::read::payload::read_packed(
+    payload::read_packed(
         &mut reader,
-        hdr,
+        &entry.header,
         &entry.chunks,
-        &hdr.name,
         p.password,
-        crate::format::rar5::read::payload::PayloadLimits {
-            max_packed,
-            max_kdf_strength,
-            allow_truncated,
-        },
-        || {
-            if p.cancel
-                .is_some_and(crate::hooks::CancelToken::is_cancelled)
-            {
-                return Err(RarError::Cancelled);
-            }
-            Ok(())
-        },
+        payload_limits(spec),
+        p.cancel,
     )
+}
+
+fn payload_limits(spec: &crate::options::DecodeSpec) -> payload::PayloadLimits {
+    payload::PayloadLimits {
+        max_packed: spec.max_packed_bytes(),
+        max_kdf_strength: spec.limits.max_kdf_strength,
+        allow_truncated: spec.allow_truncated,
+    }
+}
+
+/// STORE never touches the solid window. Read in aligned blocks of the
+/// continuous packed stream, not one block per old volume. Check the
+/// fragment on ciphertext and the member on exactly the bytes emitted.
+fn copy_store(
+    cx: &mut dyn ReadEngine,
+    idx: usize,
+    writer: &mut dyn Write,
+    spec: &crate::options::DecodeSpec,
+    max_packed: u64,
+) -> RarResult<u64> {
+    let p = cx.parts();
+    let entry = &p.entries[idx];
+    let hdr = &entry.header;
+    let mut reader = payload::StreamReader {
+        stream: stream_mut(p.stream)?,
+        volume_paths: p.volume_paths,
+        sibling: None,
+    };
+    let limits = payload::PayloadLimits {
+        max_packed,
+        ..payload_limits(spec)
+    };
+    let mut input =
+        payload::PackedInput::new(&mut reader, &entry.chunks, &hdr.name, limits, p.cancel)?;
+    let credentials = payload::unlock(hdr, p.password, limits.max_kdf_strength)?;
+    let mut cipher = credentials
+        .as_ref()
+        .map(|(params, keys)| crate::crypto::Aes256CbcStream::new(&keys.key, &params.iv));
+    let mut sink = IntegritySink::new(writer, hdr.hash_value.is_some());
+    let mut buf = input.buffer();
+    let mut written = 0u64;
+    loop {
+        let mut n = input.fill(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if let Some(cipher) = &mut cipher {
+            // Salvage every *complete* AES block before reporting a cut.
+            if limits.allow_truncated {
+                n -= n % 16;
+            }
+            cipher.decrypt_in_place(&mut buf[..n])?;
+        }
+        let take = (n as u64).min(hdr.unpacked_size - written) as usize;
+        sink.write_all(&buf[..take])?;
+        written += take as u64;
+    }
+    input.require_complete()?;
+    if written != hdr.unpacked_size {
+        return Err(RarError::format(format!(
+            "member {}: decoded {written} bytes, header declares {}",
+            hdr.name, hdr.unpacked_size
+        )));
+    }
+    payload::check_store_length(hdr, input.len(), cipher.is_some())?;
+    let (crc, blake) = sink.finish();
+    let (params, keys) = credentials.as_ref().map(|(p, k)| (p, k)).unzip();
+    verify::verify_integrity_for(hdr, crc, blake, params, keys)?;
+    Ok(written)
 }
 
 /// Verify the stored checksums of a zero-size member without decoding
@@ -382,8 +435,12 @@ pub(crate) fn decode_file_at(
         return Ok(Vec::new());
     }
 
-    let payload = read_packed_data(cx, idx, spec)?;
     let mut raw_data = Vec::new();
+    if cx.entries()[idx].header.comp_method == crate::format::rar5::COMP_METHOD_STORE {
+        copy_store(cx, idx, &mut raw_data, spec, spec.max_packed_bytes())?;
+        return Ok(raw_data);
+    }
+    let payload = read_packed_data(cx, idx, spec)?;
     let decoded = crate::format::rar5::read::payload::decode_member(
         &cx.entries()[idx].header,
         &payload,
@@ -430,6 +487,9 @@ pub(crate) fn decode_file_to(
         return Ok(0);
     }
 
+    if cx.entries()[idx].header.comp_method == crate::format::rar5::COMP_METHOD_STORE {
+        return copy_store(cx, idx, writer, spec, spec.max_stream_packed_bytes());
+    }
     let payload = read_packed_data(cx, idx, spec)?;
     let want_blake = cx.entries()[idx].header.hash_value.is_some();
     let mut sink = IntegritySink::new(writer, want_blake);

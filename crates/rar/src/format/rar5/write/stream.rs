@@ -9,6 +9,9 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+mod retained;
+pub(crate) use retained::write_retained_member;
+
 use super::cipher::payload_stream;
 use super::emit::SplitPhase;
 use crate::codec::lzss_huff;
@@ -257,12 +260,10 @@ fn write_streamed_payload(
     let volume_size = cx.write_ctx().output.volume_size.unwrap();
     super::emit::write_split_member(
         cx,
-        packed_size,
-        plan,
         volume_size,
         fh_base,
         false,
-        |this, _plan, phase, offset, chunk_size, is_last| match phase {
+        |this, _header, phase, offset, chunk_size, is_last| match phase {
             SplitPhase::Crc(hash) => {
                 // For non-final chunks the header carries the checksum of this
                 // chunk's on-disk bytes (the ciphertext when encrypted),
@@ -580,14 +581,14 @@ pub(super) fn write_store_file(
 
     // ── Multi-volume: each chunk reserves its header, then backfills it
     // once the chunk's on-disk bytes (and, on the last chunk, the whole
-    // member hash) are known. The final chunk also refreshes the plan
-    // handed back to the split driver for the catalog entry.
+    // member hash) are known. The final chunk also refreshes the
+    // catalog header handed back to the split driver.
     let mut source = Some(source);
     let progress_member = cx.progress_member();
     let progress_shared = cx.progress_handle();
     let mut chunk_crc = 0u32;
     let mut phase = |this: &mut dyn WriteEngine,
-                     plan: &mut MemberPlan,
+                     header: &mut FileHeader,
                      phase: SplitPhase<'_>,
                      offset: u64,
                      chunk_size: u64,
@@ -638,9 +639,8 @@ pub(super) fn write_store_file(
                     })?;
                     let (plain_crc, plain_blake) = source.finish(plain_len)?;
                     let final_plan = build_store_plan(spec, encr.as_ref(), plain_crc, plain_blake);
-                    let file_crc = final_plan.file_crc;
-                    *plan = final_plan;
-                    Ok(file_crc as u64)
+                    *header = final_plan.file_header(packed_size, mtime, file_flags);
+                    Ok(u64::from(final_plan.file_crc))
                 } else {
                     Ok(chunk_crc as u64)
                 }
@@ -649,8 +649,6 @@ pub(super) fn write_store_file(
     };
     super::emit::write_split_member(
         cx,
-        packed_size,
-        &placeholder_plan,
         volume_size.unwrap(),
         fh_base_placeholder,
         true,

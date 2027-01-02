@@ -88,6 +88,55 @@ fn failed_verification_keeps_every_old_byte_and_source() {
 }
 
 #[test]
+fn retained_split_failures_preserve_ciphertext_and_sources() {
+    for checksum in ["-htc", "-htb"] {
+        let temp = make_temp_dir();
+        let dir = temp.path();
+        fs::write(dir.join("keep"), vec![0x57; 600_013]).unwrap();
+        fs::write(dir.join("add"), b"do not delete").unwrap();
+        ok(
+            dir,
+            &[
+                "a", "-m0", "-pabc", checksum, "-v192k", "-qo+", "set.rar", "keep",
+            ],
+        );
+        let reject = |flags: &[&str]| {
+            let before = snapshot(dir);
+            let mut args = vec!["a", "-df"];
+            args.extend_from_slice(flags);
+            args.extend(["set.rar", "add"]);
+            let out = run_rar(&args, dir);
+            assert!(!out.status.success(), "{checksum} {flags:?}: {out:?}");
+            assert_eq!(snapshot(dir), before, "{checksum} {flags:?}");
+        };
+        reject(&["-pwrong"]);
+        // Middle fragments carry a packed checksum; reject a mismatch
+        // even without -t, before the new set can acquire fresh checksums.
+        let middle = dir.join("set.part2.rar");
+        let mut bytes = fs::read(&middle).unwrap();
+        bytes[4096] ^= 1;
+        fs::write(&middle, &bytes).unwrap();
+        reject(&["-pabc"]);
+        bytes[4096] ^= 1;
+        fs::write(&middle, bytes).unwrap();
+        // The last header authenticates the complete decoded member.
+        // The staged -t must read that payload, not just check fragments.
+        let last = dir.join("set.part4.rar");
+        let mut bytes = fs::read(&last).unwrap();
+        bytes[4096] ^= 1;
+        fs::write(last, bytes).unwrap();
+        reject(&["-pabc", "-t"]);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&middle)
+            .unwrap()
+            .set_len(4096)
+            .unwrap();
+        reject(&["-pabc"]);
+    }
+}
+
+#[test]
 fn unavailable_comment_never_publishes_a_partial_result() {
     for existing in [false, true] {
         let temp = make_temp_dir();

@@ -316,7 +316,7 @@ pub fn encrypt_data(plaintext: &[u8], key: &[u8; 32], iv: &[u8; 16]) -> Vec<u8> 
     buf
 }
 
-/// Streaming AES-256-CBC encryptor for one RAR5 member.
+/// Streaming AES-256-CBC state for one RAR5 member.
 ///
 /// The IV chain carries across `encrypt_in_place` calls, so a member's
 /// ciphertext can be produced in bounded chunks (multi-volume archives
@@ -337,6 +337,11 @@ impl Aes256CbcStream {
     /// be a multiple of 16 (the RAR5 block size).
     pub fn encrypt_in_place(&mut self, data: &mut [u8]) -> RarResult<()> {
         self.inner.encrypt_in_place(data)
+    }
+
+    /// Decrypt complete blocks, retaining the chain across volume boundaries.
+    pub(crate) fn decrypt_in_place(&mut self, data: &mut [u8]) -> RarResult<()> {
+        self.inner.decrypt_in_place(data)
     }
 }
 

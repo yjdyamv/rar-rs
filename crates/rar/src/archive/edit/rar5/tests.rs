@@ -336,6 +336,75 @@ fn multivolume_edit_does_not_adopt_unregistered_parts() {
 }
 
 #[test]
+fn resplit_forwards_original_ciphertext_across_unrelated_boundaries() {
+    use crate::archive::ArchiveEditor;
+    use crate::options::{CreateOptions, QuickOpenPolicy};
+
+    fn packed(first: &std::path::Path, plain: &[u8]) -> (Vec<u8>, u64) {
+        let mut reader = RarArchive::open_with_password(first, "pw").unwrap();
+        assert_eq!(
+            reader
+                .read_with_options("keep", Default::default())
+                .unwrap(),
+            plain
+        );
+        let keep = reader
+            .entries
+            .iter()
+            .find(|e| e.header.name == "keep")
+            .unwrap();
+        assert!(keep.chunks.len() >= 3);
+        let mut payload = Vec::new();
+        for chunk in &keep.chunks {
+            let volume = std::fs::read(&reader.volume_paths[chunk.volume_index]).unwrap();
+            let start = chunk.data_offset as usize;
+            let bytes = &volume[start..start + chunk.packed_size as usize];
+            if !chunk.is_final {
+                if let Some(crc) = chunk.crc32_val {
+                    assert_eq!(crc, crc32fast::hash(bytes));
+                } else {
+                    let h = crate::format::rar5::blake2sp::hash(bytes);
+                    assert!(chunk.extra_data.windows(h.len()).any(|w| w == h));
+                }
+            }
+            payload.extend_from_slice(bytes);
+        }
+        (payload, keep.chunks[0].packed_size)
+    }
+
+    for blake2 in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("set.part1.rar");
+        let mut writer = RarArchive::create_with_options(
+            &first,
+            CreateOptions {
+                volume_size: Some(196_613),
+                password: Some("pw".into()),
+                encrypt_headers: true,
+                quick_open: QuickOpenPolicy::Always,
+                blake2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let plain = vec![0x37; 650_013];
+        writer.add_bytes("omit", &[0x92; 5447], 0).unwrap();
+        writer.add_bytes("keep", &plain, 0).unwrap();
+        writer.close().unwrap();
+        let (before, old_boundary) = packed(&first, &plain);
+        assert_eq!(before.len(), plain.len().next_multiple_of(16));
+        assert_ne!(&before[..plain.len()], plain);
+        let mut editor = ArchiveEditor::open_with_password(&first, "pw").unwrap();
+        let id = editor.unique_entry("omit").unwrap();
+        editor.delete_entries(&[id]).unwrap();
+        drop(editor);
+        let (after, new_boundary) = packed(&first, &plain);
+        assert_ne!(old_boundary, new_boundary);
+        assert!(before == after, "stored ciphertext or padding changed");
+    }
+}
+
+#[test]
 fn multivolume_comment_change_rewrites_the_set() {
     use crate::archive::{ArchiveEditor, ArchiveWriter, discover_volumes};
     use crate::{CompressionLevel, EditPlan, EntryWriteOptions, WriterOptions};

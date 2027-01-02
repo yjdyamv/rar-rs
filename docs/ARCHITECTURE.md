@@ -350,7 +350,9 @@ API，路径不承诺稳定。被多层同时需要的共享原语（`vint`）�
 - 压缩发射块合并到 ≤ 4 MiB（每块独立 Huffman
   表，符号流分布漂移时提前闭合）；解析侧分块预算上限 128
   KiB（`MAX_BLOCK_SIZE`，只为价格局部化）。
-- 内存 API（`encode()` / `encode_chunked`，ADR 0003 决策 3）仍物化输入与输出。提取到文件可流式写出，但 RAR5 的 `read_packed` 仍先聚合整个成员的压缩输入。分卷重写用 `VolumeReaders` 逐卷打开，切换前先关闭上一卷；重访时复核文件身份、长度、时间。游标只持有一个输入句柄，路径和身份信息仍按卷数存储。
+- RAR5 的 `read/payload/cursor.rs::PackedInput` 按旧分片定位，每次最多读 128 KiB，处理短读、取消和非末片 CRC32/BLAKE2sp。真实 EOF 不跨到下一卷继续拼接。分卷编辑的 `VolumeReaders` 切换前关闭上一卷，重访时复核文件身份、长度、时间；路径和身份信息仍按卷数存储。
+- 保留成员若负载和加密参数不变，`write/stream/retained.rs` 校验凭据并转送原盘字节，不解密再加密。`write_split_member` 从同一份 `FileHeader` 估算和发射新分片；新非末片校验按实际落盘字节回填，末片保留原成员校验。改动过的 Solid 链和服务流走各自的重写路径。转送不等于验证整项原文。
+- `read/decode.rs::copy_store` 按连续字节流跨片解密，只把声明长度内的原文交给 `IntegritySink`。并行验证预读 STORE 时只保留结果；`-t` 和 `-df` 仍分别读回暂存成员。压缩解码及并行提取仍可能用 `read_packed` 聚合输入。返回 `Vec` 的读取接口仍物化输出，内存编码接口（`encode()` / `encode_chunked`，ADR 0003 决策 3）仍物化输入与输出。
 - RAR4 各代流式：v29 用其 LZ 流式引擎；v20
   用**窗口多块**编码器（`encode_member_windowed_streaming`，64 KiB
   一块、块间位连续、`ParseState` 续传匹配状态）；v15 与 RAR13 用

@@ -698,6 +698,9 @@ pub(crate) type VerifyBatch = Vec<(usize, RarResult<()>)>;
 enum ParallelPayload {
     /// RAR5: pre-read and decrypted through the single engine cursor.
     Modern(RarResult<DecryptedPayload>),
+    /// A modern STORE member verified directly through the input cursor.
+    /// Unlike extraction, verification needs no bytes for replay.
+    VerifiedStore(RarResult<()>),
     /// Legacy: the worker opens volume 0 itself and the reader pulls the
     /// split chunks (and later volumes) it needs.
     Legacy,
@@ -765,12 +768,6 @@ fn decode_legacy_parallel(
     Ok(data)
 }
 
-/// Decode one member inside a pool worker and verify it — the per-member body
-/// both parallel extract phases run.
-///
-/// `data` receives the decoded bytes, because a member that fails mid-decode is
-/// still written under `keep_broken`; the caller decides whether to keep it.
-/// `chunks` is the member's split-chunk list (legacy workers open the volume
 /// What one parallel pass decodes, in the order the pass wants it.
 ///
 /// A legacy archive reads nothing up front — each worker opens the volume
@@ -785,6 +782,13 @@ struct ParallelInputs {
     legacy_chunks: Vec<Vec<crate::model::DataChunk>>,
 }
 
+#[cfg(feature = "parallel")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParallelPass {
+    Extract,
+    Verify,
+}
+
 /// Read what one parallel pass decodes, for the members in `order`.
 ///
 /// Extraction walks the whole archive, verification only the requested
@@ -795,7 +799,7 @@ fn read_parallel_inputs(
     cx: &mut dyn ReadEngine,
     order: &[usize],
     spec: &DecodeSpec,
-    policy: ExtractErrorPolicy,
+    pass: ParallelPass,
 ) -> RarResult<ParallelInputs> {
     let legacy_ctx = legacy_parallel_context(cx, spec);
     let mut payloads = Vec::with_capacity(order.len());
@@ -803,14 +807,29 @@ fn read_parallel_inputs(
         cx.check_cancel()?;
         let payload = if legacy_ctx.is_some() {
             ParallelPayload::Legacy
+        } else if pass == ParallelPass::Verify
+            && cx.entries()[idx].header.comp_method == crate::format::rar5::COMP_METHOD_STORE
+        {
+            // There is no codec work to delegate. Keep only this slot's
+            // outcome, not the entire STORE payload until the pool starts.
+            let result = crate::format::rar5::read::decode::decode_file_to(
+                cx,
+                idx,
+                &mut std::io::sink(),
+                spec,
+                None,
+            );
+            if matches!(result, Err(RarError::Cancelled)) {
+                return Err(RarError::Cancelled);
+            }
+            ParallelPayload::VerifiedStore(result.map(|_| ()))
         } else {
             // Verification reports read/decryption failures in the same slots
             // as decode failures. Extraction must still abort before writing.
             let result = crate::format::rar5::read::decode::read_packed_data(cx, idx, spec);
             match result {
                 Err(error)
-                    if policy == ExtractErrorPolicy::Abort
-                        || matches!(error, RarError::Cancelled) =>
+                    if pass == ParallelPass::Extract || matches!(error, RarError::Cancelled) =>
                 {
                     return Err(error);
                 }
@@ -839,9 +858,8 @@ fn read_parallel_inputs(
     })
 }
 
-/// themselves) and is unused for RAR5 payloads. `legacy_ctx` and a
-/// [`ParallelPayload::Legacy`] are built in the same phase, so a legacy payload
-/// without a context is an internal error, not a user-facing failure.
+/// Decode one member inside a pool worker and verify it. `data` holds
+/// decoded output for extraction. Only legacy workers open their own volumes.
 #[cfg(feature = "parallel")]
 fn decode_parallel_member(
     hdr: &FileHeader,
@@ -853,6 +871,9 @@ fn decode_parallel_member(
 ) -> RarResult<()> {
     check_member_limits(hdr, spec)?;
     match payload {
+        ParallelPayload::VerifiedStore(_) => Err(RarError::invalid_state(
+            "verification result cannot supply extracted data",
+        )),
         ParallelPayload::Modern(payload) => {
             let _ = capped_dict_bytes(hdr, spec.limits.max_dict_size)?;
             let payload = payload?;
@@ -1018,7 +1039,7 @@ pub(crate) fn extract_all_parallel(
             payloads,
             headers,
             legacy_chunks,
-        } = read_parallel_inputs(cx, &order, spec, ExtractErrorPolicy::Abort)?;
+        } = read_parallel_inputs(cx, &order, spec, ParallelPass::Extract)?;
         /// One member decoded in phase 2: `error` carries the failure that
         /// interrupted the decode, with `data` holding the bytes produced so
         /// far so the replay can honor `-kb`.
@@ -1217,7 +1238,7 @@ pub(crate) fn verify_members_parallel(
             payloads,
             headers,
             legacy_chunks,
-        } = read_parallel_inputs(cx, indices, spec, ExtractErrorPolicy::Collect)?;
+        } = read_parallel_inputs(cx, indices, spec, ParallelPass::Verify)?;
         // Phase 2: decode + integrity-check in parallel. Every worker owns its
         // header/payload and drops the decoded bytes as soon as the hashes are
         // computed.
@@ -1226,6 +1247,9 @@ pub(crate) fn verify_members_parallel(
                 .into_par_iter()
                 .enumerate()
                 .map(|(slot, (idx, payload))| {
+                    if let ParallelPayload::VerifiedStore(result) = payload {
+                        return (idx, result);
+                    }
                     let hdr = &headers[slot];
                     let chunks = legacy_chunks
                         .get(slot)
@@ -1257,6 +1281,41 @@ pub(crate) fn verify_members_parallel(
 mod tests {
     use super::*;
     use crate::model::FileHeader;
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn verify_pre_read_keeps_only_store_results_in_catalog_order() {
+        use crate::archive::RarArchive;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mixed.rar");
+        let mut writer = RarArchive::create_with_options(&path, Default::default()).unwrap();
+        writer.add_bytes("good", b"intact", 0).unwrap();
+        writer.add_bytes("packed", &[7; 32 * 1024], 3).unwrap();
+        writer
+            .add_bytes("broken", b"damage this payload", 0)
+            .unwrap();
+        writer.close().unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let offset = bytes.windows(11).position(|w| w == b"damage this").unwrap();
+        bytes[offset] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        let mut reader = RarArchive::open(path).unwrap();
+        let inputs = read_parallel_inputs(
+            &mut reader,
+            &[2, 1, 0],
+            &DecodeSpec::default(),
+            ParallelPass::Verify,
+        )
+        .unwrap();
+        assert!(matches!(
+            inputs.payloads.as_slice(),
+            [
+                (2, ParallelPayload::VerifiedStore(Err(_))),
+                (1, ParallelPayload::Modern(Ok(_))),
+                (0, ParallelPayload::VerifiedStore(Ok(()))),
+            ]
+        ));
+    }
 
     #[test]
     fn memory_limit_precedes_host_window_conversion() {

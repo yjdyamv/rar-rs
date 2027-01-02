@@ -71,21 +71,11 @@
   owner：`EMITTED_BLOCK_SIZE`（4 MiB）与 `find_block_end_adaptive` 同驻
   `codec/lzss_huff/encoder/parse/block.rs`，普通/滤波器、顺序/MT
   四条管线共用（`parse/` 另分 `collect.rs` 匹配收集与 `optimal.rs` 定价解析）。
-- **成员解码门面（`format/rar5/read/payload.rs`）** —
-  统一成员读/解码入口（`ChunkReader` trait + `read_packed` +
-  `decode_member`），STORE
-  直通与压缩解码共用；串行、并行（`extract_all_parallel`）与 RAR5
-  外科重写三条路径都调它。
+- **成员读取（`format/rar5/read/payload.rs`）** — `ChunkReader` 选卷，`PackedInput` 以最多 128 KiB 的块读取并校验原始分片。保留成员重新分卷时可原样转送已验证分片的存储字节；`copy_store` 在解出时校验整项原文。压缩成员解码和并行提取仍可经 `read_packed` 聚合输入；并行验证只为 STORE 缓存结果。
 - **Spill file（溢出文件）** — 大文件（≥ `STREAM_COMPRESS_THRESHOLD`，64
   MiB）压缩路径的临时落盘文件：压缩流先溢出，头写出后再流式进归档，保证内存有界。
 - **Streaming payload（流式负载）** — RAR5 的压缩溢出文件由 `format/rar5/write/stream.rs::write_streamed_payload` 发射。显式 STORE 磁盘项绕过并行准备队列；不超过 64 KiB 的项一次读完立即写出，大项用 `write_store_file` 和 `HashingFile` 边读边算整项校验，写后回填同长头。分卷 `-htb` 非末片记录该片的实际落盘字节（含可能的密文）的 BLAKE2sp，末片记录整项原文哈希（加密时按标志做 MAC）；不再为明文 STORE 复制整个临时文件。
-- **MemberPlan（`engine/plan.rs`）** — 成员发射的命名值：文件头字段 + extra
-  记录（`push_extra` 追加 FILE_TIME/OWNER）；内存 `write_file_entry`、流式
-  `write_streamed_payload`、`write_store_file`
-  与多卷切分共用同一引用，`PreparedEntry`（batch）= plan + payload，原
-  `SplitParams` 已并入（2026-09）。零长度成员（空文件经流式 STORE
-  路径）也发射文件头（`write_split_member` 的空成员特例）；成员首个 chunk
-  落卷前换卷时不置 `DATA_CONTINUES`。
+- **MemberPlan（`engine/plan.rs`）** — 新成员发射计划：文件头字段和 extra 记录（`push_extra` 追加 FILE_TIME/OWNER）。内存 `write_file_entry`、流式 `write_streamed_payload` 和 `write_store_file` 都从计划生成 `FileHeader`，`PreparedEntry`（batch）= plan + payload。`write_split_member` 直接接受新建或保留的 `FileHeader`，空成员也发射文件头；首片落卷前换卷时不置 `DATA_CONTINUES`。
 
 ## 编辑与原子事务
 

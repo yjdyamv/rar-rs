@@ -7,12 +7,11 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek};
 
 use crate::archive::RarArchive;
 use crate::archive::edit::source::InputStamp;
 use crate::archive::edit::volumes::VolumeInputs;
-use crate::engine::MemberPlan;
 use crate::error::{RarError, RarResult};
 use crate::format::rar5::headers::FileHeader;
 use crate::format::rar5::{COMP_METHOD_STORE, FILE_FLAG_DIRECTORY};
@@ -61,18 +60,8 @@ impl<'a> VolumeReaders<'a> {
 }
 
 impl crate::format::rar5::read::payload::ChunkReader for VolumeReaders<'_> {
-    fn read_chunk(&mut self, vol: usize, offset: u64, len: u64) -> RarResult<Vec<u8>> {
-        let f = self.select(vol)?;
-        f.seek(SeekFrom::Start(offset))?;
-        // Grown by the read rather than pre-sized, like the other
-        // `ChunkReader` implementations: `len` is a declared size, so it must
-        // not drive an allocation on its own, and `take` bounds how much can
-        // actually arrive. `try_from` keeps 32-bit targets honest.
-        let len = usize::try_from(len)
-            .map_err(|_| RarError::format("chunk size does not fit in usize"))?;
-        let mut buf = Vec::new();
-        f.take(len as u64).read_to_end(&mut buf)?;
-        Ok(buf)
+    fn volume(&mut self, vol: usize) -> RarResult<&mut dyn crate::engine::ArchiveStream> {
+        Ok(self.select(vol)?)
     }
 }
 
@@ -431,7 +420,7 @@ impl RarArchive {
             .sum();
         let mut processed = 0u64;
         let entries = self.entries.to_vec();
-        for (idx, entry) in entries.iter().enumerate() {
+        for (idx, mut entry) in entries.into_iter().enumerate() {
             self.check_cancel()?;
             if self.progress.is_some() {
                 self.report_rewrite_progress(processed, total_bytes);
@@ -500,38 +489,25 @@ impl RarArchive {
                 continue;
             }
 
-            // Verbatim payload, re-split across the new volumes. Encrypted
-            // members come back decrypted; re-encrypt with the original
-            // parameters (same salt/IV/key) so the copied ENCR record and
-            // MAC'd header CRC stay valid and the stored bytes are exactly
-            // the ciphertext that was read. The read side already derived
-            // the keys, so no KDF runs here.
-            let payload = self.read_member_packed(&mut readers, idx)?;
-            processed += payload.data.len() as u64;
-            let hdr = &entry.header;
-            let reference = members.references.get(&idx);
-            let stored_payload = match (payload.params.as_ref(), payload.keys.as_ref()) {
-                (Some(params), Some(keys)) => {
-                    crate::crypto::encrypt_data(&payload.data, &keys.key, &params.iv)
+            // This branch never changes the payload or its encryption
+            // record. A renamed reference has no data area of its own.
+            entry.header.name = entry_name;
+            if let Some(reference) = members.references.get(&idx) {
+                if entry.header.packed_size != 0 {
+                    return Err(RarError::unsupported(
+                        "cannot retarget a reference with packed data",
+                    ));
                 }
-                _ => payload.data,
-            };
-            crate::format::rar5::write::emit::write_file_entry(
+                entry.header.unpacked_size = reference.size;
+                entry.header.extra_data.clone_from(&reference.extra_data);
+            }
+            let limits = self.rewrite_payload_limits();
+            processed += entry.header.packed_size;
+            crate::format::rar5::write::stream::write_retained_member(
                 self,
-                &MemberPlan {
-                    name: entry_name,
-                    unpacked_size: reference.map_or(hdr.unpacked_size, |r| r.size),
-                    file_crc: hdr.crc32_val.unwrap_or(0),
-                    method: hdr.comp_method,
-                    dict_size_log: hdr.comp_dict_size,
-                    dict_size_bytes: hdr.dict_size_bytes,
-                    extra_data: reference.map_or(&hdr.extra_data, |r| &r.extra_data).clone(),
-                    attrs: hdr.attributes,
-                    mtime: hdr.mtime,
-                    solid: hdr.comp_solid,
-                    stored_hash: hdr.hash_value,
-                },
-                &stored_payload,
+                &mut readers,
+                entry,
+                limits,
             )?;
             self.rewrite_surviving_streams(&mut readers, idx)?;
         }
