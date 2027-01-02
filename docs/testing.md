@@ -1,458 +1,213 @@
 # Testing
 
-> Last verified: 2026-12-30 @ `b1b6bdf5`; every timing number here is a
-> host-specific snapshot, not a contract.
+> Last verified: 2027-01-02 @ `8abd3278` (source review).
 
-Suite layout, cost and the traps to know before changing it. For the CI side —
-the job graph, what each job may prove and what is deliberately not gated — see
-[`ci.md`](ci.md).
+Run commands from the repository root. Start with the affected target. **A passing test can still skip official-tool checks.** [Fetch the tools and require them](#official-tools-and-the-interop-suites) before counting interop or corpus coverage.
 
 ## Running
 
+| Scope | Command |
+| --- | --- |
+| Library module | `cargo test --locked -p rar-rs --lib -- archive::` |
+| One integration target | `cargo test --locked -p rar-rs --test rar4_read` |
+| Library including `parallel` | `cargo test --locked -p rar-rs --all-features` |
+| CLI binaries and switch behavior | `cargo test --locked -p rar-cli --bins --test cli_behavior` |
+| Binding unit tests (Rust) | `cargo test --locked -p rar-rs-napi --lib` |
+| Local checks without Cargo test suites | `bash scripts/ci-lint.sh --no-tests` |
+| Local checks plus Rust suites and generated corpus | `bash scripts/ci-lint.sh` |
+
+`rar-rs` has no default features. Use `--all-features` to exercise parallel paths. For a full local Rust run, `cargo test --workspace --all-features --locked` still excludes [ignored tests](#where-the-time-goes), [fuzz](../fuzz/README.md) and JS. `cargo nextest run --workspace --all-features` is useful for per-test timings.
+
+[ci-lint.sh](../scripts/ci-lint.sh) needs the `wasm32-wasip1-threads` and `aarch64-unknown-linux-gnu` Rust targets. It runs release fixtures and JS path checks even with `--no-tests`. Inspect every `SKIP:`; the script does not fetch WinRAR. See [CI](ci.md) for the platform and event matrix.
+
+## Official tools and the interop suites
+
+[fetch_winrar.py](../scripts/dev/fetch_winrar.py) downloads official packages to `.cache/winrar-src/` and extracts them to `.cache/winrar/<version>/`. Override these roots with `SA_WINRAR_SRC` and `SA_WINRAR_CACHE`. Windows installers need 7-Zip or an available RAR extractor; Python handles Linux tarballs. If a proxy is required, set `HTTP_PROXY` and `HTTPS_PROXY` explicitly.
+
 ```sh
-cargo test --workspace --all-features       # everything
-cargo test --package rar-rs --lib           # library unit tests only
-cargo test --package rar-rs --lib -- archive::   # one module
+python3 scripts/dev/fetch_winrar.py          # default versions for this host
+python3 scripts/dev/fetch_winrar.py --check  # verify cache contents, no download
 ```
 
-**Local convenience.** `cargo nextest run --workspace --all-features` also
-works, is roughly twice as fast (it parallelizes across test binaries instead of
-running them one after another) and prints a per-test timing report — the
-easiest way to find what got slow. It is a local convenience only.
+Use `--list` for known releases, `--all` for all available builds, or pass version names such as `6-23 7-30`. `--check` looks for files, not whether the binaries work. For a CLI change, run **both** `cli_behavior` and `winrar_interop`. On Linux the CLI suite does not infer `SA_WINRAR_DIR` from the cache.
 
-**This is the main gate.** CI runs a deterministic **smoke** subset in the
-`test` job — `cargo test -p rar-rs --all-features --locked`, the rar-cli
-hermetic targets (`--bins --test cli_behavior`), and
-`cargo test -p rar-rs-napi --lib`. The official-tool interop suites have their
-own jobs that fetch the official builds and set `SA_REQUIRE_OFFICIAL=1` so they
-execute instead of self-skipping; the JS binding suite runs in `test-napi`
-(native + `NAPI_RS_FORCE_WASI=error`, with `SA_OFFICIAL_UNRAR` set) and
-`test-napi-windows` (native Windows addon). The job graph itself — every job,
-what it may prove and what it costs — is [`ci.md`](ci.md)'s. Two of the choices
-here are testing's own:
-
-- **`--all-features`, one run rather than a `default`/feature pair.**
-  `crates/rar` declares `default = []` and no test is `cfg(not(feature = ...))`:
-  under `default` the feature-gated code (`extract_all_parallel`,
-  `encode_chunked_mt`) was only ever _compiled_ by the clippy matrix and never
-  executed — which is how a dead progress tracker and a `Collect` policy that
-  silently behaved like `Abort` reached main.
-- **The hermetic CLI targets are named explicitly.** `--bins` covers only the
-  unit tests inside the binaries, so `cli_behavior` (the WinRAR switch contract,
-  including the bare-relative-name regression that only surfaced on Unix) is
-  listed by name, so a new hermetic suite cannot silently stay out of CI.
-
-**Binding suites in CI.** The native JS suite runs on Linux and Windows
-(`test-napi`, `test-napi-windows`) with `SA_OFFICIAL_UNRAR` set; the Linux job
-also builds the WASI addon and runs the suite with
-`NAPI_RS_FORCE_WASI=error`. The only binding path still left local is the
-forced-WASI run on a Windows host: the WASI build follows POSIX path semantics
-while the JS test gates some Windows-only cases on `process.platform`, and the
-pure-JS path-mapping suite already covers the Windows host-path rewrite in CI.
-
-**Before tagging a release,** everything under "Running" above — the interop
-suites and the ignored codec matrix included — is still yours to run; the Linux
-half in one command is `bash scripts/dev/wsl/ci-linux.sh` (WSL2 — it _is_ the
-Linux test gate now).
-
-**One local command.** `scripts/ci-lint.sh` runs the `check` job's static checks
-(fmt, the manifest guards, the version comparison, clippy, rustdoc（含私有项）,
-`cargo deny`, actionlint and shellcheck) plus the `test` job's targets:
+### Linux
 
 ```sh
-scripts/ci-lint.sh              # static checks + the `test` job's targets
-scripts/ci-lint.sh --no-tests   # static checks only (fast)
+tools="${SA_WINRAR_CACHE:-$PWD/.cache/winrar}"
+SA_WINRAR_DIR="$tools/7-30" SA_REQUIRE_WINRAR=1 \
+  cargo test --locked -p rar-cli --test cli_behavior --test winrar_interop
+
+SA_OFFICIAL_RAR="$tools/7-30/rar" SA_OFFICIAL_UNRAR="$tools/7-30/unrar" \
+SA_OFFICIAL_SFX="$tools/7-30/default.sfx" SA_OFFICIAL_RAR4="$tools/6-23/rar" \
+SA_REQUIRE_OFFICIAL=1 \
+  cargo test --locked -p rar-rs --test official_interop --test edit --test rar4_edge_cases
 ```
 
-It runs on Linux, macOS and Windows Git Bash, skipping the `cargo deny`,
-actionlint, shellcheck and node steps when those tools are absent (set
-`ACTIONLINT_BIN` to a local binary to include actionlint). What each check is
-and why it is shaped that way is [`ci.md`](ci.md)'s; the guards that used to be
-copy-pasted now live in `scripts/ci/`, so only the orchestration can drift.
+### Windows (Git Bash)
 
-## The other two platforms
-
-`check`/`test` run on Linux and the `*-windows` jobs only cover Windows — a
-green run on one says nothing about the other two surfaces. They stay local and
-check-only (`clippy`/`check` do not link, so no cross toolchain is needed):
+Pass Windows paths. With the default cache:
 
 ```sh
-rustup target add x86_64-unknown-linux-gnu    # once
+tools=$(cygpath -w "$PWD/.cache/winrar")
+SA_WINRAR_DIR="$tools/7-30" SA_REQUIRE_WINRAR=1 \
+  cargo test --locked -p rar-cli --test cli_behavior --test winrar_interop
+
+SA_OFFICIAL_RAR="$tools/7-30/Rar.exe" SA_OFFICIAL_UNRAR="$tools/7-30/UnRAR.exe" \
+SA_OFFICIAL_SFX="$tools/7-30/Default.SFX" SA_OFFICIAL_RAR4="$tools/6-23/Rar.exe" \
+SA_REQUIRE_OFFICIAL=1 \
+  cargo test --locked -p rar-rs --test official_interop --test edit --test rar4_edge_cases
+```
+
+- **7.30** is the CLI, RAR5, SFX and validation reference, including encrypted multi-volume stdin (`winrar_730_encrypted_multivolume_stdin_interop`). **6.23** writes and edits RAR4 because 7.30 dropped `-ma4`. Do not substitute the older reader: RAR7 and Mark of the Web results differ (observed at `1fbfaba`).
+- **Strict mode:** `SA_REQUIRE_OFFICIAL=1` requires the library interop tools. `SA_REQUIRE_WINRAR=1` requires the CLI tools and supported generated fixtures. Otherwise missing or unusable tools can cause an early return; append `-- --show-output` to see skips. Strict mode does not add unsupported host features such as NTFS streams on Linux.
+
+## Generated test archives
+
+[corpus.rs](../crates/rar/tests/support/corpus.rs) names the recipes. [generate.rs](../crates/rar/tests/support/generate.rs) runs cached writers on deterministic inputs in temporary directories. To run the selected targets with default library features:
+
+```sh
+SA_REQUIRE_WINRAR=1 bash scripts/ci/checks/test-generated-corpus.sh
+```
+
+| Writer | Fixtures |
+| --- | --- |
+| `7-30` | RAR5 |
+| `6-23` | RAR3/4 (`unp_ver 29`) and stored v20 (`-ma4 -m0`) |
+| `4-20` | Per-file comments (`cf`) and `.partN.rev` |
+| `3-93` | `<base>N.rev` |
+| `3-00` | `<base>4_3_N.rev` and legacy PPMd reference |
+| `2-90` | Compressed v20 |
+
+Missing 2.90 and 3.00 builds are skipped outside Windows even in strict mode. A supplied legacy tool is still checked. [Format parity](../crates/rar/tests/format_parity.rs) allows only `host_os`, attributes and the corresponding header checksum to differ when RAR4 hosts differ.
+
+For other layouts, tests use our writer, patch generated bytes or construct decoder inputs directly. The [test data register](../THIRD_PARTY_LICENSES.md#test-data) records both raw payloads. Rebuild `dense-x86-prefix.bin` with [gen-x86-fixture.sh](../scripts/dev/gen-x86-fixture.sh) only when changing the fixture.
+
+### Optional local samples (never machine-fetched)
+
+- `.cache/winrar-src/rar155/wrar155.rar` — the 1995 WinRAR 1.5 Beta archive. [genuine_rar155_beta_archive_decodes](../crates/rar/tests/rar4_read.rs) reads its ANSI-art comment and both members, then checks with UnRAR 2.90 and 7.30 when available. The test skips if the archive is absent.
+- `winrar200.exe` and `winrar206.exe` — third-party mirror copies used while developing legacy comments, not official references. Keep them in `.cache/winrar-manual/`, outside the tool cache. Tests must not depend on them.
+
+## Cross-check Linux and WASI from Windows
+
+From a Windows checkout, check Linux and WASI without linking. These commands do not run platform-specific tests.
+
+```sh
+rustup target add x86_64-unknown-linux-gnu wasm32-wasip1-threads
 cargo clippy --workspace --all-features --all-targets --locked \
   --target x86_64-unknown-linux-gnu -- -D warnings
-
-rustup target add wasm32-wasip1-threads       # once
 RUSTFLAGS="-D warnings" cargo check -p rar-rs --all-features \
   --target wasm32-wasip1-threads --locked
 ```
 
-- **Linux**: a `let mut` only pushed under `cfg(windows)` trips `unused_mut`
-  under `-D warnings`, and tests asserting a Windows-only path hazard fail when
-  POSIX accepts the name. The cfg-gated branches can only _run_ on Linux, so
-  assert what POSIX actually does (see `extract_rejects_unsafe_entry_names`)
-  rather than assuming a Windows-only hazard.
-- **wasm32-wasip1-threads** is the quietest: it is neither unix nor windows, so
-  helpers those branches use are dead there. That is why the library gates such
-  helpers on `any(unix, windows)`.
-- **The binding crate needs an MSVC target on Windows.** Node ships MSVC-built
-  binaries and `napi-build` does nothing for a Windows MSVC target, but its
-  `windows-gnu` path insists on a `libnode.dll` in `LIBNODE_PATH` / `LIBPATH` /
-  `PATH` that no Node distribution ships — so on a host whose rustup default is
-  `x86_64-pc-windows-gnu` a workspace-wide `cargo build` dies in the binding's
-  build script with `libnode.dll not found in any search path`. Select the MSVC
-  toolchain (`rustup default stable-x86_64-pc-windows-msvc`) or pass
-  `--target x86_64-pc-windows-msvc`; Linux and macOS need nothing, which is why
-  CI's `--workspace` jobs pass.
-- **The `wasm32-wasip1-threads` binding** additionally needs the
-  `EMNAPI_LINK_DIR` that `napi build` injects, so build it with
-  `npm run build:wasi` (`--target wasm32-wasip1-threads --no-js`, then
-  `crates/rar-napi/scripts/patch-wasi-loader.mjs` — it must stay the last step:
-  a later native `napi build` regenerates the loader unpatched, and the
-  `--no-js` WASI build prunes the generated `binding.js` that `rar-rs.js`
-  requires).
+## Node bindings
+
+Use Node 24 and the MSVC toolchain on Windows. The Windows GNU build can fail looking for `libnode.dll`. For WASI, `napi build` supplies `EMNAPI_LINK_DIR`. Restore the native loader after the WASI build and patch **last**, as in Linux CI:
+
+```sh
+export SA_OFFICIAL_UNRAR="$PWD/.cache/winrar/7-30/unrar"
+rustup target add wasm32-wasip1-threads
+cd crates/rar-napi
+npm ci
+npm run build:debug
+npm run typecheck
+npm test
+npm run build:wasi
+npm run build:debug
+node scripts/patch-wasi-loader.mjs
+NAPI_RS_FORCE_WASI=error npm test
+```
+
+Windows CI uses `7-30/UnRAR.exe` and stops after the native suite. WASI uses POSIX paths even on Windows; JS cases keyed to `process.platform` can differ there.
 
 ## Cross-architecture targets
 
-Two more word-size/OS targets run in CI rather than locally, because they need
-emulation or a build of `std` that is not worth reproducing by hand:
+- **i686 Linux** runs the library, CLI and binding Rust suites natively with a 32-bit runtime. **AArch64 musl** runs library unit tests under `qemu-aarch64`.
+- **PowerPC Linux** adds big-endian coverage. Install `gcc-powerpc-linux-gnu`, `libc6-dev-powerpc-cross` and `qemu-user` on Debian, then run the example below. CI also runs CLI binary and binding unit tests, but not `cli_behavior`: Cargo wraps the harness, not the CLI processes it spawns.
+- **i686 GNU/Hurd** needs nightly `rust-src` and `-Z build-std=std,panic_abort`. [The Hurd scripts](../scripts/ci/hurd/) extract a sysroot, cross-link with Clang and run unit tests in a Debian GNU/Hurd VM. Inspect `hurd-serial-log` for runtime failures, including the `created()` fallback that a compile check cannot exercise.
 
-- **`test-powerpc`** — 32-bit **big-endian** `powerpc-unknown-linux-gnu`, the
-  axis neither x86_64 nor i686 exercises. It runs `test-i686`'s pointer-width
-  library suite and the `rar-cli` bin unit tests (including `rar_sfx`'s
-  `elf32_be` byte-order cases) under `qemu-ppc`. It deliberately skips
-  `--test cli_behavior`: `qemu-ppc` wraps the test harness, not the powerpc
-  `CARGO_BIN_EXE_*` children a test spawns, which the x86_64 host cannot exec.
-  To reproduce: `rustup target add powerpc-unknown-linux-gnu`, install a
-  `gcc-powerpc-linux-gnu` cross toolchain and `qemu-user`, then set
-  `CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_LINKER=powerpc-linux-gnu-gcc` and
-  `CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_RUNNER='qemu-ppc -L /usr/powerpc-linux-gnu'`.
-  Export `SA_TEST_RUNNER="$CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_RUNNER"`
-  too: Cargo wraps only the harness. The lock and interrupted-commit tests
-  re-execute it as a child, which needs the same runner and loader prefix.
-  Use the corresponding runner for other cross targets (e.g. `qemu-aarch64`
-  for static musl); leave `SA_TEST_RUNNER` unset for native tests. The value
-  is split on whitespace without shell evaluation.
-- **`check-hurd`** — `i686-unknown-hurd-gnu` (the Debian GNU/Hurd i386 port) is
-  compile-only. Hurd is not Linux, so `qemu-user` cannot run its binaries; the
-  job checks the same three suites `test-powerpc` runs (`rar-rs`, `rar-cli`,
-  `rar-rs-napi`, each `--all-targets` so the test targets compile too) but runs
-  none of them. `std` is unpublished for the tier-3 target, so it uses nightly
-  `-Z build-std=std,panic_abort` (`rustup +nightly component add rust-src`).
-  Execution lives in `test-hurd`, which runs in `CI.yml` on every push.
-- **`test-hurd`** — the runtime counterpart to `check-hurd`, run in `CI.yml` on
-  every push. It boots a real Debian GNU/Hurd guest under `qemu-system-i386` (KVM when
-  `/dev/kvm` is present) and runs the cross-built test binaries natively inside
-  it: `test-powerpc`'s three suites (the `rar-rs` lib unit tests, the `rar-cli`
-  bin unit tests, and the `rar-rs-napi` lib tests). No packaged cross toolchain exists for Hurd
-  (`gcc-*-hurd-i386` runs *on* Hurd, not on Linux), so the libc/sysroot and the
-  GCC runtime are extracted from the same image the tests run on and clang
-  cross-links against it, with nightly `-Z build-std` supplying `std`. This is
-  the only way to observe the `created()` → `filters.rs` ctime fallback, a
-  runtime property the compile gate cannot see. Driven by `scripts/ci/hurd/`
-  (`fetch-image.sh`, `extract-sysroot.sh`, `build-tests.sh`, `run-in-vm.sh`).
-  The full serial console is printed untruncated and uploaded as the
-  `hurd-serial-log` artifact, so a red test's assertion text is always visible.
+```sh
+rustup target add powerpc-unknown-linux-gnu
+(
+  export CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_LINKER=powerpc-linux-gnu-gcc
+  export CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_RUNNER='qemu-ppc -L /usr/powerpc-linux-gnu'
+  export SA_TEST_RUNNER="$CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_RUNNER"
+  cargo test --locked -p rar-rs --lib --all-features --target powerpc-unknown-linux-gnu
+)
+```
+
+`SA_TEST_RUNNER` lets tests re-execute their own harness under the same emulator. It splits on whitespace without a shell. Leave it unset for native tests.
+
+## Running the Linux half under WSL2
+
+Use a checkout on the Linux filesystem. For a fresh Ubuntu installation, review [setup-apt.sh](../scripts/dev/wsl/setup-apt.sh), [setup-rust.sh](../scripts/dev/wsl/setup-rust.sh) and [setup-node.sh](../scripts/dev/wsl/setup-node.sh) before running them: they change mirror settings. Install `cargo-deny` separately for step 12.
+
+```sh
+python3 scripts/dev/fetch_winrar.py
+REPO="$PWD" bash scripts/dev/wsl/ci-linux.sh        # steps 1–19
+REPO="$PWD" bash scripts/dev/wsl/ci-linux.sh 14 14  # official library interop only
+REPO="$PWD" bash scripts/dev/wsl/ci-linux.sh 20 20  # optional fuzz smoke
+REPO="$PWD" bash scripts/dev/wsl/stage12-linux.sh   # legacy streaming vs UnRAR
+```
+
+[ci-linux.sh](../scripts/dev/wsl/ci-linux.sh) accepts an inclusive `FROM TO` range. Steps 1–10 check the workspace and fuzz builds, 11 runs workspace tests, 12–13 run cargo-deny and rustdoc, 14 requires the official tools and 15–19 build and test the bindings. Set `RARLAB` for a custom tool directory. Step 11 does not include ignored tests or set `SA_WINRAR_DIR` for the CLI.
+
+The mirror choices came from one host on 2026-09-17 (8 MiB Rust download ranges, a crate and `Packages.gz`): Aliyun for apt, crates and Node, Tencent for Rust, USTC for `rustup-init` and `registry.npmmirror.com` for npm. Recheck availability and speed on your network.
 
 ## Guide examples
 
-`python3 scripts/ci/checks/check-guide-examples.py` checks the root README, `docs/USAGE.md` and `docs/MIGRATION.md` against the workspace library. Rust fences marked `no_run` compile without executing filesystem examples. A guide without Rust fences contributes zero tests. The public documentation and examples run in the Linux checks job and `scripts/ci-lint.sh`, separately from the private workspace documentation build.
+`python3 scripts/ci/checks/check-guide-examples.py` tests Rust fences in the root README, [USAGE](USAGE.md) and [MIGRATION](MIGRATION.md) against the workspace library. `no_run` examples compile without executing. A guide without Rust fences contributes no tests.
 
 ## Public API snapshots
-
-Run both checks from the workspace root:
 
 ```sh
 cargo test --locked -p rar-rs --test public_api
 python3 scripts/ci/checks/check-public-methods.py
 ```
 
-The source test pins exported names in [`public-api.txt`](public-api.txt).
-The Python script runs stable `cargo doc` with warnings denied and all features in a fresh target
-directory, so removed types cannot survive as stale HTML. It records public
-inherent methods and associated functions, including macro-generated ones,
-in [`public-methods.txt`](public-methods.txt). It keeps the `impl` header,
-receiver, generics and `where` clauses, not source links, tooltips or line
-wrapping. Trait implementations, hidden items and APIs disabled on the host
-are outside this check. It compares rendered signatures, not semantic type
-equivalence; review any rustdoc formatting changes on toolchain upgrades.
+- [public-api.txt](public-api.txt) tracks exported names from source.
+- [public-methods.txt](public-methods.txt) tracks public inherent methods and associated functions, including macro output. A fresh all-feature rustdoc build captures `impl` headers, receivers, generics and bounds. It excludes trait implementations, hidden items and APIs disabled on the host. Review formatting changes after rustdoc upgrades: this compares rendered signatures, not semantic equivalence.
 
-After an intentional API change, update only the affected snapshots and review
-`git diff -- docs/public-api.txt docs/public-methods.txt`:
+After an intentional API change, update **only the affected snapshot** and inspect the diff:
 
 ```sh
 UPDATE_PUBLIC_API=1 cargo test --locked -p rar-rs --test public_api
 python3 scripts/ci/checks/check-public-methods.py --update
+git diff -- docs/public-api.txt docs/public-methods.txt
 ```
 
 ## Dependency gate
 
-**Scope.** `check` also runs `cargo deny --all-features --locked check` (the
-global flags go before the subcommand), which judges the _dependency graph_
-rather than this tree: RustSec advisories, the license allow-list and the
-registry sources. Configuration and the rationale for each allowed license
-family live in the root [`deny.toml`](../deny.toml); a dependency under an
-unlisted license fails on purpose. In-tree `rars` ports are _not_ covered by
-that file — see [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md).
-
-**Weekly schedule.** The advisory database moves without a commit, so the
-workflow also runs `check` on a weekly `schedule`; a push-only trigger would
-notice a new RustSec advisory only after the next unrelated change.
-
 ```sh
-cargo install cargo-deny --locked    # once
+cargo install cargo-deny --locked
 cargo deny --all-features --locked check
 ```
 
-## Running the Linux half under WSL2
-
-WSL2 runs the job for real, including the official-tool interop suites.
-`scripts/dev/wsl/` sets the box up and drives it:
-
-```sh
-sudo bash scripts/dev/wsl/setup-apt.sh     # mirror + build-essential (root)
-bash scripts/dev/wsl/setup-rust.sh         # toolchain, cargo/crates mirrors
-bash scripts/dev/wsl/setup-node.sh         # Node 24 + npm mirror
-git clone /mnt/c/path/to/rar-rs ~/rar-rs   # ext4 target/ beats building there
-cd ~/rar-rs
-python3 scripts/dev/fetch_winrar.py        # official tools the suites need (incl. 6.23 / 7.30)
-bash scripts/dev/wsl/ci-linux.sh           # the Linux gate: checks + tests + interop + bindings
-bash scripts/dev/wsl/stage12-linux.sh      # legacy streaming vs official unrar
-```
-
-**Steps.** `ci-linux.sh [FROM] [TO]` runs the Linux half from WSL2 (default
-`1 20`): `1-13` the checks and the workspace test suite (step 11 is the
-workspace tests, 12 the `cargo deny` gate, 13 rustdoc), `14` official interop,
-`15-19` the binding builds and JS tests, `20` the optional fuzz smoke. It used
-to mirror the workflow step for step; it is now a one-command wider Linux gate,
-adding the ignored/fuzz smoke and local binding checks alongside the suites CI
-also runs in its own jobs. With the rarlab tools present it exports
-`SA_OFFICIAL_*`, so the interop suites and the binding official-UnRAR check run
-instead of skipping.
-
-**Mirrors.** Mirrors were picked from measurements on the author's box;
-re-measure before trusting them elsewhere. (2026-09-17: 8 MiB ranges of the real
-`rustc` tarball, a real crate download, a real `Packages.gz`.)
-
-| mirror  | toolchain | crate     | ubuntu    |
-| ------- | --------- | --------- | --------- |
-| aliyun  | 2.41 MB/s | 2.08 MB/s | 2.78 MB/s |
-| tencent | 2.50 MB/s | —         | 2.69 MB/s |
-| nju     | 2.31 MB/s | 403       | 1.70 MB/s |
-| ustc    | 0.89 MB/s | 0.13 MB/s | 0.87 MB/s |
-| tuna    | 0.20 MB/s | 0.05 MB/s | 0.36 MB/s |
-| sustech | —         | —         | 1.96 MB/s |
-
-**Chosen mirrors.** The scripts therefore use apt and crates.io from Aliyun, the
-toolchain from Tencent, `rustup-init` from USTC, Node 24 from Aliyun (the only
-mirror carrying it) and npm from `registry.npmmirror.com`. Why the others lose:
-Aliyun's rustup manifest is months stale and rewrites component URLs to itself
-(so `rustup target add wasm32-wasip1-threads` 404s there) and it has no
-`rustup-init`; NJU refuses crate downloads (403); TUNA/USTC/Tencent/NJU keep the
-manifests pointing at `static.rust-lang.org` (so they honour
-`RUSTUP_DIST_SERVER`); SUSTech has no Rust mirror.
-
-## Official tools and the interop suites
-
-**Cache layout.** Interop runs on Windows without installing WinRAR:
-`scripts/dev/fetch_winrar.py` puts the tools in `.cache/winrar/<version>/`.
-CI and `scripts/dev/wsl/ci-linux.sh` use **7.30** for RAR5 fixtures, archive
-validation (including legacy formats) and SFX. CLI behavior and exit-code
-parity are also measured against **7.30**. Because 7.30 no longer writes
-`-ma4`, only creation and editing of RAR4 archives use **6.23** in interop.
-
-- `SA_WINRAR_DIR` — the `7-30` directory for `rar-cli`'s `winrar_interop`.
-- `SA_OFFICIAL_RAR`, `SA_OFFICIAL_UNRAR`, `SA_OFFICIAL_SFX` — paths to
-  `7-30/rar`, `7-30/unrar` and `7-30/default.sfx` for `rar-rs` on Linux.
-- `SA_OFFICIAL_RAR4` — `6-23/rar` for the legacy writer, not the reader.
-
-Run from the repository root. On Windows pass **Windows** paths (in Git Bash:
-`cygpath -w "$PWD/.cache/winrar"`):
-
-```sh
-SA_WINRAR_DIR='C:\path\to\rar-rs\.cache\winrar\7-30' \
-SA_REQUIRE_WINRAR=1 \
-  cargo test -p rar-cli --test winrar_interop
-
-SA_OFFICIAL_RAR='C:\path\to\rar-rs\.cache\winrar\7-30\Rar.exe' \
-SA_OFFICIAL_UNRAR='C:\path\to\rar-rs\.cache\winrar\7-30\UnRAR.exe' \
-SA_OFFICIAL_SFX='C:\path\to\rar-rs\.cache\winrar\7-30\Default.SFX' \
-SA_OFFICIAL_RAR4='C:\path\to\rar-rs\.cache\winrar\6-23\Rar.exe' \
-SA_REQUIRE_OFFICIAL=1 \
-  cargo test -p rar-rs --test official_interop --test edit --test rar4_edge_cases
-```
-
-**Linux local interop trap (must do after CLI changes):** `rar-cli`'s
-`winrar_interop` does **not** fall back to `.cache/winrar/` on Linux. Without
-`SA_WINRAR_DIR`, `rar_bin()` / `unrar_bin()` skip every test in that target and
-cargo still reports green. Always point it at a fetched Linux tool directory and
-require the tools so a missing or broken binary is a hard failure, not a skip:
-
-```sh
-SA_WINRAR_DIR="$PWD/.cache/winrar/7-30" \
-SA_REQUIRE_WINRAR=1 \
-  cargo test -p rar-cli --test winrar_interop --locked
-```
-
-This is how a Linux-only run of `cargo test --workspace` can stay green while
-Windows CI later fails: `winrar_interop` self-skips on Linux unless
-`SA_WINRAR_DIR` is set, while Windows CI sets it and `SA_REQUIRE_WINRAR=1`.
-CLI-behavior changes therefore need both `--test cli_behavior` and an explicit
-`--test winrar_interop` run above locally.
-
-**Skips and hard failures.** A missing tool prints `SKIPPED` and the suite
-passes, and so does a tool that cannot be executed or do its job here — the
-`SA_OFFICIAL_*` suites probe the binary once (`official_tool`) and the WinRAR
-cache helpers do the same (`winrar_tool`), so a Windows build on a host without
-wine skips instead of panicking at the first spawn: the 2.90 build reads the
-leading `/` of a POSIX path as a switch (exit 7), and `-os` produces no NTFS
-stream where the filesystem has none. Those print `warning:` with the tool's own
-message and the test returns early — the archive under test is not implicated.
-`SA_REQUIRE_WINRAR=1` / `SA_REQUIRE_OFFICIAL=1` make missing required tools
-and unexpected command failures fatal. The generated corpus follows the host
-list in `fetch_winrar.py --check`: missing Windows-only 2.90 and 3.00 are
-skipped on non-Windows hosts, even in strict mode. An explicitly supplied
-legacy tool is still checked. The `-os` fixture requires Windows and NTFS;
-the Linux RAR executable has no such switch.
-
-**Version trap: pointing `SA_OFFICIAL_UNRAR` at 6.23 fails `v70::*` and
-`om_mark_of_the_web_matches_winrar`** — 6.23 predates RAR7 and its MOTW differs.
-That is a version difference, not a regression (confirmed on `1fbfaba`).
-
-## Optional local samples (never machine-fetched)
-
-Two things sit outside the fetched toolchain and are therefore **manual,
-optional, and never a reference**:
-
-- `wrar155.rar` — a genuine WinRAR 1.5 Beta (1995) release archive with an
-  ANSI-art comment (`T R A K - O N E !`). No fetched build can write a 1.3/1.5
-  container, so this is the only shipped evidence for that layout.
-  `crates/rar/tests/rar4_read.rs::genuine_rar155_beta_archive_decodes` decodes
-  its comment and both members and re-checks them with the official `UnRAR.exe`
-  2.90 and 7.30; the test skips when the file is absent.
-- Older 2.x installers (`winrar200.exe`, `winrar206.exe`) are no longer served
-  by rarlab (404 under `https://www.rarlab.com/rar/`); the copies used while
-  developing the legacy comment support came from a third-party mirror. They are
-  kept in `.cache/winrar-manual/` — **not** in `.cache/winrar/`, which is what
-  the suites scan — because a mirror build is not an official reference. Keep
-  them out of the tool cache and never let a test depend on them.
-
-## Generated test archives
-
-**Generator.** No archive files are committed. Legacy-format suites call
-`crates/rar/tests/support/generate.rs`, which runs a cached `Rar.exe` in a fresh
-temp directory on deterministic payloads built in Rust, then hands back the
-archive path (memoized per recipe). `crates/rar/tests/support/corpus.rs` names
-the recipes. `crates/rar/src/lib.rs` pulls the same file in as
-`pub(crate) mod test_winrar` (`#[path]`, `cfg(test)`), so in-crate tests reuse
-it instead of duplicating recipes.
-
-**Cache.** The cache is `.cache/winrar/<version>/` (gitignored): the Windows
-installers ship `Rar.exe` + `UnRAR.exe` + `Default.SFX`, the Linux tarballs
-`rar` + `unrar` + `default.sfx`, and both spellings are accepted. Override the
-root with `SA_WINRAR_CACHE`. Missing tool or failed generation prints `SKIP: …`
-and returns `None`, which the tests treat as "skip"; `SA_REQUIRE_WINRAR=1` turns
-both into a hard failure for supported releases. Use `-- --show-output` to
-see skipped recipes within a passing test; they are not coverage.
-
-**Fetcher.** `scripts/dev/fetch_winrar.py` (Python 3, standard library only)
-fills the cache from rarlab and is the one place that maps a release to its
-installer. Its default list includes `7-30` for CLI parity, interop and the
-generated RAR5 corpus, plus older writers for legacy formats:
-
-```sh
-python3 scripts/dev/fetch_winrar.py           # the releases the suites need
-python3 scripts/dev/fetch_winrar.py --all     # every release the script knows
-python3 scripts/dev/fetch_winrar.py --check   # verify a cache, download nothing
-```
-
-**Behind a proxy, pass it explicitly.** `urllib.request.getproxies()` returns
-`getproxies_environment() or getproxies_registry()` — one stray `*_PROXY`
-variable (the harness here exports `BILLION_CONTEXT_PROXY`) makes the
-environment result non-empty, so the Windows registry proxy is never consulted
-and every download goes straight out (3 MB took minutes, then failed). Set
-`HTTP_PROXY` / `HTTPS_PROXY` to the system proxy when running the script:
-
-```sh
-HTTP_PROXY=http://127.0.0.1:7897 HTTPS_PROXY=http://127.0.0.1:7897 \
-  python3 scripts/dev/fetch_winrar.py
-```
-
-**Extraction and host fields.** Both package shapes are self-extracting — the
-Windows installers are PE stubs wrapping a RAR4 payload (up to 5.00) or a RAR5
-payload (5.50 and newer), the Linux ones are plain `.tar.gz`. Extraction
-therefore goes through 7-Zip or a cached `Rar.exe`, newest release first,
-because an old release only understands the payload format of its own era.
-rarlab published Linux builds from 3.93 on, so `2-90` and `3-00` exist only for
-Windows: the recipes that need them (`corpus::rar20_*`, the RAR2 comment layout,
-`REV3_OLD`) self-skip on Linux, which is why the legacy `.rev` layout is _also_
-covered by `REV3_LATE` (3.93) — a third naming shape that Linux can generate.
-The host OS field follows the writer as well — Windows builds stamp `host_os 2`,
-Linux ones `3` — so assertions about it are per-host. Our own RAR4 writer
-follows the running platform too (`platform::rar4_host_os`, with the raw
-`st_mode` in the attribute word on Unix), so against a native reference on the
-same host the `host_os`, the `attr` word and the file-header checksum covering
-them come out identical and `crates/rar/tests/format_parity.rs` compares those bytes like
-any other. The allowance in `only_the_host_fields_may_follow_the_platform`
-engages only when the two sides really name different hosts (a DOS build under
-Wine on Linux) and then masks `host_os`, `attr` and that checksum, nothing more.
-
-Which release serves which format (the _newest_ one that still supports it):
-
-| format                                        | tool                     | why                                                                                                             |
-| --------------------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| RAR 2.0 compressed (`-m0`-only v20 otherwise) | `2-90`                   | the 2.x line is the only one that still compresses v20                                                          |
-| RAR 2.0 via `-ma4 -m0`                        | `6-23`                   | `-m0` writes `unp_ver 20` on every release up to 6.23                                                           |
-| RAR 3.x (`unp_ver 29`)                        | `6-23`                   | newest release that still writes `-ma4`; 7.30 cannot write it                                                    |
-| RAR 5                                         | `7-30`                   | same writer for `official_interop` and the generated RAR5 corpus                                                |
-| CLI parity / RAR5 `-si` encrypted multi-volume stdin | `7-30`            | current behavior reference; 7.30 fixed `-si` volume checksums, pinned by `winrar_730_encrypted_multivolume_stdin_interop` (both directions) |
-| `.rev` sets (`rv3`)                           | `4-20` / `3-93` / `3-00` | RAR5 dropped `rv3`; one writer per naming shape — 4.20 `.partN.rev`, 3.93 `<base>N.rev`, 3.00 `<base>4_3_N.rev` |
-| per-file comments (`cf`)                      | `4-20`                   | `cf` was removed in 5.00                                                                                        |
-| RAR 1.3/1.4, v26/v36, v70                     | our writer               | no release writes them (`-ma14`/`-ma15`; `-ma*` else patches `unp_ver`)                                         |
-
-**Synthetic shapes.** Shapes no writer can emit — a 64-channel delta record, a
-32-bit encoded VM control word, a mutated `.rev` header, a truncated payload —
-are produced by byte-level mutations of generated output
-(`generate::patch_unp_ver`, `tests/rar13_read.rs`) or by unit tests next to the
-decoder. `crates/rar/tests/data/` holds the two raw payload corpora (no archives); both are
-ours, and the provenance rows are in `THIRD_PARTY_LICENSES.md` under
-`## Test data`. The generated one (`dense-x86-prefix.bin`) is rebuilt by
-`scripts/dev/gen-x86-fixture.sh` from `scripts/fixtures/dense-x86-corpus.rs`
-when its shape needs to change.
-
-**Consequence for CI:** every job that needs the tools runs
-`scripts/dev/fetch_winrar.py` first — `test`, `test-interop` and `test-napi` on
-Linux, plus `test-windows`, `test-interop-windows` and
-`test-napi-windows` on Windows every push. The interop jobs set
-`SA_REQUIRE_OFFICIAL` / `SA_REQUIRE_WINRAR`, so a missing tool fails instead of
-self-skipping; `test-windows` runs the generated corpus under `--all-features`
-every push and keeps a release-shaped scalar (`default = []`) corpus step with
-`SA_REQUIRE_WINRAR=1` on tags/dispatches (a missing tool or failed generation
-fails the job), while `test` (Ubuntu) runs the corpus targets against the Linux
-builds without that flag because 2.90/3.00 have no Linux release.
-Fetch the tools before running `scripts/dev/wsl/ci-linux.sh` locally.
+[deny.toml](../deny.toml) governs RustSec advisories, dependency licenses and sources. The weekly run catches new advisories without a push. For in-tree ports and test data see [third-party licenses](../THIRD_PARTY_LICENSES.md).
 
 ## Why test targets are optimized
 
-```toml
-[profile.test]
-opt-level = 2
+`[profile.test]` uses `opt-level = 2` to speed up compression, PPMd and AES while keeping debug assertions and overflow checks. It does not change `cargo build`.
+
+## Where the time goes
+
+The full fast-path comparison is **ignored**, including in CI. Run it after changing the relaxed trigger, `collect_block_matches` or pricing passes:
+
+```sh
+cargo test --locked -p rar-rs --lib --all-features matchless_fast_path_is_byte_identical -- --ignored
 ```
 
-**Profile.** The compression paths (match finding, PPMd, AES) are pure CPU work
-and ran an order of magnitude slower unoptimized: the full suite took ~9
-minutes, now ~2. Only test targets are affected — `cargo build` keeps the debug
-profile — and `debug-assertions`/`overflow-checks` are still inherited from
-`dev`, so arithmetic panics and `debug_assert!` fire exactly as before.
+The matrix encodes about 1.6 GiB across seven corpora, nine configurations and both fast-path settings. Keep whole inputs: a mismatch may occur in a later block. `matchless_fast_path_smoke_is_byte_identical` runs by default and asserts that the shortcut fired.
+
+Historical timings (16-core host, recorded 2026-12-30 at `b1b6bdf5`; reproduce with `cargo nextest run -p rar-rs --lib --all-features --run-ignored all -E 'test(/mt_tests::/)'`): about seven minutes for the matrix, 20 s for `cli_like_external_chunking_serial_chain` and 18 s for `sequential_solid_chain_random_shared_blocks`. The latter two guard cross-chunk state and solid-window reuse. Filter tests locally rather than shortening the fixtures.
+
+### Traps
+
+Tests can create their own Rayon pools. If a run oversubscribes the host, try `RUST_TEST_THREADS=8` before changing the test or interpreting the timing.
 
 ## Measuring write resources
 
-Use the [write resource cases](review-0.25.1.md#aef85c97-写入资源复审) to separate
-creation, retention, replacement, verification and publication. For example,
-these Linux commands exercise the batch cutoff and a low descriptor limit.
-Run from the checkout root; use only disposable input for `-df`. The final
-append is a **reproducer**, not a passing smoke test on `aef85c97`: it hits
-`EMFILE`, checks the original volumes and input, and exits 1. After #164
-it should succeed under the same limit.
+The [write resource review](review-0.25.1.md#aef85c97-写入资源复审) separates creation, retention, replacement, verification and publication. This Linux example probes sizes around 64 MiB and a low descriptor limit. **Use disposable input only:** `-df` deletes the source on success. At `aef85c97` the append hit `EMFILE`; after #164 the 96-volume case passed. The failure branch checks that the original volumes and input survived.
 
 ```sh
 cargo build --release -p rar-cli --bin rar
@@ -507,97 +262,12 @@ cargo build --release -p rar-cli --bin rar
 
 ## Profiling an encode
 
-**Phase timers.** The encoder carries phase timers
-(`crates/rar/src/codec/lzss_huff/encoder/profile.rs`), off unless
-`RAR_RS_PROFILE` is set. They cost one `OnceLock` load per block or position and
-are there because guessing which phase dominates was wrong twice:
+Build `rar` in release mode and choose a fresh output path:
 
 ```sh
-RAR_RS_PROFILE=1 rar a -m3 -md32m -mt1 -idq -y /tmp/p.rar big.exe
-# PROF counts positions=14704000 searches=13614703 short=6482254 lr=215237 verify=20838965
-# PROF total        4412.7 ms
-# PROF   prep        382.1 ms (  8.7%)
-# PROF   collect    2913.1 ms ( 66.0%)
-# PROF   dp          978.4 ms ( 22.2%)
-# PROF   convert      29.3 ms (  0.7%)
-# PROF emit          114.4 ms (  2.6%)
+RAR_RS_PROFILE=1 target/release/rar a -m3 -md32m -mt1 -idq profile.rar big.exe
 ```
 
-**Reading the output.** On `ntoskrnl.exe` (13.9 MB, `-m3`) the block collector
-is two thirds of the parse and the priced DP one fifth — the DP was assumed to
-be the hot spot. Counters are cumulative across the run (the last `total` line
-is the whole run), phases are exclusive.
+[Phase timers](../crates/rar/src/codec/lzss_huff/encoder/profile.rs) report cumulative parse counters and timings; emission is separate. In the historical `ntoskrnl.exe` sample (13.9 MB, `-m3`), match collection took 66% of parse time and priced DP 22%. Re-measure on your own input.
 
-**Measurement seams.** Measurement seams next to it, all defaulting to the
-shipped behaviour: `RAR_RS_CAP` caps how far a tree report is measured out
-(`NICE_MATCH_LENGTH`), `RAR_RS_COMMIT` sets the length at which the parse stops
-pricing covered bytes (64), `RAR_RS_NEAR` sets the near-window cap in KiBs
-(8192) — which is also the size of the tree's `son` array, so lowering it is the
-cheapest way to trade ratio for speed — and the existing `RAR_RS_SEQ_PRICE_TIER`
-sets the tree's candidate budget for `-m2`..`-m5`.
-
-**Snapshot semantics.** Every `RAR_RS_*` lookup goes through `crate::tuning`,
-which snapshots the process environment on the first lookup and answers from
-that snapshot for the rest of the process. Export knobs before starting the
-process (or before the first call into the crate): a variable set later has no
-effect, and no knob can change the bytes written halfway through an archive.
-Each call site parses its own value and falls back to the built-in default when
-it is absent or unparsable; presence-only flags count an empty value as set, as
-`std::env` does.
-
-## Where the time goes
-
-Measured with `cargo nextest run` on a 16-core host, `--all-features`.
-Re-measure rather than updating this table; it exists to tell you _which_ tests
-dominate so you can filter them.
-
-| Test                                                                | Time   | What it does                                                                                         |
-| ------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------- |
-| `codec::lzss_huff::mt_tests::matchless_fast_path_is_byte_identical` | ~7 min | 7 corpora (~89 MiB) × 9 (level, dictionary, variant) combos × 2 (fast path on/off): ~1.6 GiB encoded |
-| `...::mt_tests::cli_like_external_chunking_serial_chain`            | ~20 s  | three 14 MiB members, chunked the way `add_file` does                                                |
-| `...::mt_tests::sequential_solid_chain_random_shared_blocks`        | ~18 s  | three 13 MiB members against a 16 MiB dictionary                                                     |
-| everything else (~1200 tests)                                       | ~60 s  |                                                                                                      |
-
-**The first row is `#[ignore]`d on purpose, and nothing runs it automatically.**
-On the reference box it alone was 85% of the suite's wall clock, so it is a
-manual gate:
-
-```sh
-cargo test -p rar-rs --all-features -- --include-ignored   # default suite + the ~1.6 GiB codec guard
-```
-
-A cheap companion runs in the default suite:
-`codec::lzss_huff::fast_path_tests::matchless_fast_path_smoke_is_byte_identical`
-(~2 s) exercises the two things the matrix mostly pays for — the relaxed trigger
-(dense accidental 4-byte collisions with a dead repeat cache) and a long-range
-dictionary — compares both fast-path arms, and asserts the path actually _fired_
-(a corpus that misses it would otherwise compare the full pricing passes against
-themselves). The matrix stays for the full corpus × level × dictionary × variant
-cross. Run it by hand when touching the relaxed gate, `collect_block_matches`,
-or the pricing passes.
-
-Do not shrink the matrix instead of ignoring it: the guard is that the fast path
-never diverges from the full pricing passes on _any_ corpus, so a sampled prefix
-would let a divergence in a later block through.
-
-The other two heavy tests stay in the default suite: each guards a regression
-that already shipped once — the persistent match-finder tree corrupting output
-across chunk grows, and the solid chain losing its shared window past the second
-member. The cost is wall clock; the coverage is the point.
-
-For a faster local loop, filter rather than change the tests:
-
-```sh
-cargo test --package rar-rs --lib -- archive::
-cargo nextest run -E 'not test(/mt_tests::/)'
-```
-
-## Traps
-
-- **Concurrency is not free.** Compression tests build Rayon pools sized from
-  `available_parallelism()`, so running every test at once can oversubscribe the
-  machine: on a 16-core host the library test binary went from 104 s at 16
-  concurrent tests to 6.5 s at 8 built without `parallel`; with `parallel` the
-  difference is only ~8%. If a run looks pathologically slow, try
-  `RUST_TEST_THREADS=8 cargo test …`. There is no committed default — CI hosts
-  are small enough.
+Set tuning variables **before starting the process**. [tuning.rs](../crates/rar/src/tuning.rs) snapshots the environment at first use. `RAR_RS_CAP` limits match measurement, `RAR_RS_COMMIT` controls when to stop pricing covered bytes (both default to 64), `RAR_RS_NEAR` caps the near window in KiB (default 8192) and `RAR_RS_SEQ_PRICE_TIER` controls the candidate budget. For the historical official-tool comparison, see the [Windows sampler](../scripts/dev/winrar-profile/README.md).
