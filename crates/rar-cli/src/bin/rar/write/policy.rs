@@ -53,19 +53,11 @@ impl Layout {
         })
     }
 
-    /// Retained-member appends inherit the input ratio, never the ratio of
-    /// the temporary set after deletion. A rebuild carries the original count.
-    pub fn inherited_parity(&self, volumes: usize, erased: bool) -> Option<RecoveryVolumes> {
-        if self.recovery_count == 0 || self.limits.is_empty() {
-            return None;
-        }
-        let count = if erased {
-            self.recovery_count
-        } else {
-            (self.recovery_count as u64 * volumes as u64).div_ceil(self.limits.len() as u64 + 1)
-                as usize
-        };
-        Some(RecoveryVolumes::Count(count as u32))
+    /// The archive records rows, not the user's original count/percent
+    /// switch. Preserve that absolute repair budget across every rewrite;
+    /// feeding rounded percentages back into the next split ratchets it up.
+    pub fn inherited_parity(&self) -> Option<RecoveryVolumes> {
+        (self.recovery_count != 0).then_some(RecoveryVolumes::Count(self.recovery_count as u32))
     }
 }
 

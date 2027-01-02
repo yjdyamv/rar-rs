@@ -2257,6 +2257,34 @@ fn editor_replaces_a_member_in_place() {
     assert_eq!(mtime, 1_700_000_000, "the new mtime is stamped");
 }
 
+#[cfg(unix)]
+#[test]
+fn byte_replacement_does_not_reset_filesystem_attributes_or_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replace.rar");
+    let source = dir.path().join("original");
+    std::fs::write(&source, b"old").unwrap();
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o751)).unwrap();
+    let mut writer =
+        ArchiveWriter::create_with(&path, WriterOptions::new().save_owner(true)).unwrap();
+    writer.add_path(&source).unwrap();
+    writer.finish().unwrap();
+    std::fs::remove_file(source).unwrap();
+    let mut editor = ArchiveEditor::open(&path).unwrap();
+    let id = editor.unique_entry("original").unwrap();
+    let owner = editor.entry(id).unwrap().owner().unwrap().to_owned();
+    editor
+        .apply(EditPlan::new().replace_raw(id, b"new", 1_700_000_000, 0))
+        .unwrap();
+    drop(editor);
+    let archive = ArchiveReader::open(&path).unwrap();
+    let entry = archive.entries().next().unwrap();
+    assert_eq!(entry.attributes() & 0o777, 0o751);
+    assert_eq!(entry.owner(), Some(owner.as_str()));
+    assert_eq!(entry.raw_mtime(), 1_700_000_000);
+}
+
 #[test]
 fn validate_then_apply_tracks_installation_and_rechecks_ids() {
     use rar_rs::EditCommitState;

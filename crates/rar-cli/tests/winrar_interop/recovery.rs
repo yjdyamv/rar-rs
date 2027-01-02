@@ -189,7 +189,7 @@ fn our_rv_then_winrar_rc_rebuilds_byte_identical() {
 }
 
 /// Partial replacement first deletes the large file. The intermediate archive
-/// is just one tiny part; its size and REV ratio are not the original layout.
+/// is just one tiny part; the original row count must survive this stage.
 #[test]
 fn winrar_recovers_after_partial_replacement_reexpands_a_set() {
     let (Some(rar), Some(unrar)) = (rar_bin(), unrar_bin()) else {
@@ -229,7 +229,7 @@ fn winrar_recovers_after_partial_replacement_reexpands_a_set() {
             .flatten()
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "rev"))
             .count();
-        assert_eq!(rows, 2);
+        assert_eq!(rows, 1, "keep the original -rv1 after growing to 5–6 parts");
         let last = volumes.last().unwrap();
         let bytes = std::fs::read(last).unwrap();
         std::fs::remove_file(last).unwrap();

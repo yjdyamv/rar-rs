@@ -188,7 +188,7 @@ fn repacking_store_volumes_preserves_generation_and_dictionary_cap() {
 }
 
 #[test]
-fn explicit_recovery_rows_override_inherited_ratios_after_resplit() {
+fn explicit_recovery_rows_override_inherited_counts_after_resplit() {
     for version in ["-ma4", "-ma5"] {
         let tmp = make_temp_dir();
         let dir = tmp.path();

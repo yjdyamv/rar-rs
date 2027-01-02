@@ -15,7 +15,9 @@ use crate::error::RarResult;
 use crate::format::rar5::COMP_METHOD_STORE;
 use crate::format::rar5::headers::retain_extra_records;
 use crate::format::rar5::read::payload::ChunkReader;
-use crate::format::rar5::{EXTRA_FILE_ENCRYPTION, EXTRA_FILE_HASH, EXTRA_FILE_TIME};
+use crate::format::rar5::{
+    EXTRA_FILE_ENCRYPTION, EXTRA_FILE_HASH, EXTRA_FILE_OWNER, EXTRA_FILE_TIME,
+};
 
 /// Shared window/encoder state of the solid chain being rewritten.
 ///
@@ -149,7 +151,8 @@ impl SolidChainState {
         let hdr = archive.entries[idx].header.clone();
 
         let plain_crc = crc32fast::hash(data);
-        let encoding = replacement.and_then(|r| r.encoding);
+        let incoming = replacement.and_then(|r| r.incoming.as_ref());
+        let encoding = incoming.map(|file| file.encoding);
         let blake = encoding.map_or(hdr.hash_value.is_some(), |e| e.blake2);
         let plain_blake = blake.then(|| crate::format::rar5::blake2sp::hash(data));
         let (level, window) = if let Some(e) = encoding {
@@ -226,12 +229,18 @@ impl SolidChainState {
         if new_time.is_some() {
             drop_records.push(EXTRA_FILE_TIME);
         }
+        if incoming.is_some() {
+            drop_records.push(EXTRA_FILE_OWNER);
+        }
         let kept = retain_extra_records(&hdr.extra_data, &drop_records);
         extra_data.extend_from_slice(&kept);
         // On Windows (and for sub-second times) the time travels in a
         // FILE_TIME record, not the 4-byte Unix field, so the reader would
         // otherwise see mtime 0; rebuild the record from the new mtime.
-        if let Some((mtime, mtime_ns)) = new_time
+        if let Some(file) = incoming {
+            extra_data.extend_from_slice(file.metadata.time_extra.as_deref().unwrap_or_default());
+            extra_data.extend_from_slice(file.metadata.owner_extra.as_deref().unwrap_or_default());
+        } else if let Some((mtime, mtime_ns)) = new_time
             && (crate::format::rar5::write::emit::time_uses_windows_record() || mtime_ns != 0)
         {
             extra_data.extend_from_slice(
@@ -254,7 +263,7 @@ impl SolidChainState {
                 dict_size_log,
                 dict_size_bytes,
                 extra_data,
-                attrs: hdr.attributes,
+                attrs: incoming.map_or(hdr.attributes, |file| file.metadata.attrs),
                 mtime: new_time.map_or(hdr.mtime, |(mtime, _)| mtime),
                 solid: has_predecessor && self.encoded_window.is_some(),
                 stored_hash,

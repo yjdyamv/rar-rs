@@ -73,6 +73,31 @@ pub fn zeroize_password_args(args: &mut [String]) {
     }
 }
 
+/// Non-writing commands accept -hp as a password spelling, not as a
+/// request to encrypt an archive. A bare -hp reuses an earlier credential.
+/// Return whether the next (higher priority) argument source can reuse it.
+pub(super) fn normalize_read_credentials(args: &mut Vec<String>, mut supplied: bool) -> bool {
+    let mut literal = false;
+    args.retain_mut(|arg| {
+        if literal || arg == "--" {
+            literal = true;
+            return true;
+        }
+        if arg == "--header-encrypt" {
+            if supplied {
+                return false;
+            }
+            *arg = "--password-prompt".into();
+        } else if arg.starts_with("--header-encrypt=") {
+            arg.replace_range(.."--header-encrypt".len(), "--password");
+        }
+        supplied |=
+            arg == "--password" || arg == "--password-prompt" || arg.starts_with("--password=");
+        true
+    });
+    supplied
+}
+
 /// Prompt text, matching the official tools ("Enter password: ").
 const PROMPT: &str = "Enter password: ";
 
@@ -99,7 +124,12 @@ fn resolve_bare_password_with(
     args: &mut Vec<String>,
     read: impl FnOnce() -> Option<Zeroizing<String>>,
 ) -> Result<(), String> {
-    let bare: Vec<usize> = args
+    let end = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    let switches = &args[..end];
+    let bare: Vec<usize> = switches
         .iter()
         .enumerate()
         .filter(|(index, arg)| {
@@ -111,9 +141,9 @@ fn resolve_bare_password_with(
         .collect();
     // `-hp` needs a password too; without a `-p` (or `-hp<pwd>`, which clap
     // turns into a value) the official tool asks for it here.
-    let has_password_switch = args.iter().any(|arg| arg.starts_with("--password"));
+    let has_password_switch = switches.iter().any(|arg| arg.starts_with("--password"));
     let header_encryption_needs_one =
-        !has_password_switch && args.iter().any(|arg| arg == "--header-encrypt");
+        !has_password_switch && switches.iter().any(|arg| arg == "--header-encrypt");
     if bare.is_empty() && !header_encryption_needs_one {
         return Ok(());
     }
@@ -127,7 +157,7 @@ fn resolve_bare_password_with(
         args[index] = format!("--password={}", password.as_str());
     }
     if header_encryption_needs_one {
-        args.push(format!("--password={}", password.as_str()));
+        args.insert(end, format!("--password={}", password.as_str()));
     }
     Ok(())
 }

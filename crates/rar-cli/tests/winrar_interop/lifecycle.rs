@@ -226,6 +226,58 @@ fn renamed_encrypted_split_references_extract_to_empty_directories() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn official_extraction_restores_the_replacement_mode_not_the_old_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(unrar) = unrar_bin() else { return };
+    for (format, cmd, mode) in [
+        ("-ma4", "m", "-s"),
+        ("-ma5", "u", "-s"),
+        ("-ma7", "f", "-m0"),
+    ] {
+        let tmp = temp_dir();
+        let dir = tmp.path();
+        let path = dir.join("script");
+        fs::write(&path, b"old".repeat(1024)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        set_mtime(&path, Duration::from_secs(1_600_000_000));
+        fs::write(dir.join("keep"), b"old".repeat(1000)).unwrap();
+        execute(
+            Path::new(OURS),
+            dir,
+            &["a", format, mode, "-hpabc", ARCHIVE, "script", "keep"],
+        );
+        let new_data = b"new".repeat(2000);
+        fs::write(&path, &new_data).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        set_mtime(&path, Duration::from_secs(1_700_000_000));
+        let accessed = std::time::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+        fs::File::open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_accessed(accessed))
+            .unwrap();
+        execute(
+            Path::new(OURS),
+            dir,
+            &[cmd, "-hpabc", "-tsca", "-df", "-t", ARCHIVE, "script"],
+        );
+        assert!(!path.exists());
+        execute(&unrar, dir, &["x", "-tsa", "-pabc", "-y", ARCHIVE, "out/"]);
+        let script = dir.join("out/script");
+        // Inspect before reading the extracted payload changes its atime.
+        let meta = script.metadata().unwrap();
+        assert_eq!(meta.accessed().unwrap(), accessed, "{format} {cmd}");
+        assert_eq!(fs::read(&script).unwrap(), new_data);
+        assert_eq!(meta.permissions().mode() & 0o777, 0o755);
+        assert_eq!(
+            meta.modified().unwrap(),
+            std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+        );
+        assert_eq!(fs::read(dir.join("out/keep")).unwrap(), b"old".repeat(1000));
+    }
+}
+
 #[test]
 fn official_solid_archives_survive_repeated_edits() {
     let Some(unrar) = unrar_bin() else { return };

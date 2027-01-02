@@ -18,8 +18,8 @@ use std::path::Path;
 
 use super::headers::{file_header_name, rebuild_rar4_header, rename_file_header};
 use super::layout::{
-    archive_is_locked, copy_range, emit_block, first_volume, header_password, locate_signature,
-    main_flags, patch_main_header, scan_layout_stream,
+    archive_is_locked, copy_range, emit_block, first_layout, first_volume, header_password,
+    locate_signature, main_flags, patch_main_header,
 };
 use super::repack::{
     RepackPlan, VolumeRepackPlan, repack_multivolume_archive, repack_solid_archive,
@@ -263,14 +263,7 @@ pub(crate) struct AppendPrelude {
 /// `-hp` archives are appended to under the same header encryption (the
 /// password is required and reported by the prelude).
 pub(crate) fn append_prelude(archive: &RarArchive) -> RarResult<AppendPrelude> {
-    let layout = {
-        let mut src = File::open(&archive.path).map_err(RarError::Io)?;
-        scan_layout_stream(
-            &mut src,
-            archive.sfx_offset as usize,
-            header_password(archive),
-        )?
-    };
+    let layout = first_layout(archive)?;
     if layout.main_flags & MHD_LOCK != 0 {
         return Err(RarError::ArchiveLocked);
     }
@@ -392,19 +385,8 @@ fn edit_ordered(
             "recovery sector count must be greater than zero",
         ));
     }
-    let layout = {
-        let mut src = File::open(&archive.path).map_err(RarError::Io)?;
-        scan_layout_stream(
-            &mut src,
-            archive.sfx_offset as usize,
-            header_password(archive),
-        )?
-    };
-    // The lock bit lives on the set's first volume; a later part opened on
-    // its own still sees (and refuses) a locked archive.
-    if layout.main_flags & MHD_LOCK != 0
-        || (first_volume(archive) != archive.path.as_path() && archive_is_locked(archive)?)
-    {
+    let layout = first_layout(archive)?;
+    if layout.main_flags & MHD_LOCK != 0 {
         return Err(RarError::ArchiveLocked);
     }
     // A pre-3.0 container keeps the archive comment inside its main header,

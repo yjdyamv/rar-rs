@@ -9,7 +9,7 @@ use std::io;
 use std::path::Path;
 use std::time::SystemTime;
 
-use super::add::meta::{mtime_record, owner_extra_cfg, time_extra_cfg, unix_time_secs_u32};
+use super::add::meta::{FileMetadata, mtime_record, unix_time_secs_u32};
 use super::layout::{DICT_BASE_FLOOR, dict_params_for, sample_is_incompressible};
 use crate::codec::lzss_huff;
 use crate::engine::BatchEntry;
@@ -138,17 +138,11 @@ fn prepare_batch_wave(
     let ctx = BatchPrepareCtx {
         password: cx.password(),
         kdf_strength: cx.kdf_strength(),
-        blake2: cx.write_ctx().meta.blake2,
+        meta: &cx.write_ctx().meta,
         dict_size_log: cx.write_ctx().compression.dict_size_log,
         dict_size_bytes: cx.write_ctx().compression.dict_size_bytes,
         force_v70: cx.write_ctx().compression.force_v70,
         filters: cx.write_ctx().compression.filters,
-        save_ctime: cx.write_ctx().meta.ctime,
-        save_atime: cx.write_ctx().meta.atime,
-        save_mtime: cx.write_ctx().meta.mtime,
-        save_owner: cx.write_ctx().meta.owner,
-        ignore_attributes: cx.write_ctx().meta.ignore_attributes,
-        time_precision_seconds: cx.write_ctx().meta.time_precision_seconds,
         threads,
         wave_len: wave.len(),
         cancel: cx.cancel_token(),
@@ -247,7 +241,7 @@ fn prepare_data_entry(
     } else {
         crc32fast::hash(data)
     };
-    let plain_blake = if ctx.blake2 {
+    let plain_blake = if ctx.meta.blake2 {
         Some(crate::format::rar5::blake2sp::hash(data))
     } else {
         None
@@ -500,20 +494,12 @@ fn prepare_file_entry(
         )));
     }
     let file_size = meta.len();
-    let (mtime, mtime_ns) = crate::format::dispatch::write::mtime_secs_nanos(&meta);
-    let time_extra = time_extra_cfg(
-        ctx.save_ctime,
-        ctx.save_atime,
-        ctx.save_mtime,
-        ctx.time_precision_seconds,
-        &meta,
-        path,
+    let FileMetadata {
+        attrs,
         mtime,
-        mtime_ns,
-    );
-    let owner_extra = owner_extra_cfg(ctx.save_owner, &meta);
-
-    let attrs = crate::platform::file_attributes(&meta, ctx.ignore_attributes);
+        time_extra,
+        owner_extra,
+    } = FileMetadata::capture(ctx.meta, &meta, path);
 
     let name = match arcname {
         Some(s) => s.to_string(),

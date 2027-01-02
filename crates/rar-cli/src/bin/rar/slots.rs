@@ -5,8 +5,7 @@ use std::path::Path;
 
 use rar_rs::{ArchiveEditor, EditPlan, EntryId};
 
-use crate::error::{CliError, CliResult};
-use crate::name_policy::Collected;
+use crate::error::CliResult;
 
 /// Only live entries take part in ordinary name/occurrence matching. RAR5
 /// history shares the current name, whereas legacy history is named `name;N`.
@@ -35,28 +34,6 @@ pub(crate) struct Replacement {
     pub path: std::path::PathBuf,
     pub name: String,
     pub occurrence: usize,
-}
-
-fn replace_file(
-    plan: EditPlan,
-    id: EntryId,
-    item: &Collected,
-    seconds: bool,
-) -> CliResult<EditPlan> {
-    let data = std::fs::read(&item.path).map_err(|error| {
-        CliError::from(error).context(format!("read source {}", item.path.display()))
-    })?;
-    let modified = std::fs::metadata(&item.path)?.modified()?;
-    let since = modified
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = u32::try_from(since.as_secs()).unwrap_or(u32::MAX);
-    let ns = if seconds {
-        0
-    } else {
-        u64::from(since.subsec_nanos())
-    };
-    Ok(plan.replace_raw(id, data, secs, ns))
 }
 
 /// Non-solid legacy archives have no in-place replacement API. Map the
@@ -274,7 +251,11 @@ pub(crate) fn apply(
         refresh,
         members.sources().map(|(p, n)| (p.clone(), n.clone())),
     )?;
+    // NTFS streams are separate STM blocks emitted by the path writer,
+    // not file-header metadata. Replacing only the payload keeps old STM.
+    let needs_streams = cfg!(windows) && policy.misc.save_streams;
     let prefer_in_place = !protection.upgrade
+        && !needs_streams
         && refresh.is_some()
         && !split
         && files.len() == incoming.len()
@@ -292,14 +273,16 @@ pub(crate) fn apply(
         if prefer_in_place
             || (!protection.upgrade && editor.is_rar50_plus() && fixed.contains(&incoming[i]))
         {
-            let item = files
+            if needs_streams {
+                return Err("cannot update NTFS streams in a duplicate or referenced slot".into());
+            }
+            files
                 .get(i)
                 .filter(|f| !f.is_dir)
                 .ok_or("cannot move a duplicate or referenced member out of its slot")?;
             if !editor.member_is_replaceable(id)? {
                 return Err("cannot replace this member in its original slot".into());
             }
-            plan = replace_file(plan, id, item, policy.ts.precision_seconds)?;
             in_place.insert(id, i);
         } else {
             replaced.insert(id, i);
@@ -330,14 +313,15 @@ pub(crate) fn apply(
     for id in deleted {
         plan = plan.delete(id);
     }
-    if !plan.is_empty() {
-        let levels = in_place
+    if !plan.is_empty() || !in_place.is_empty() {
+        let sources = in_place
             .into_iter()
             .map(|(id, i)| {
-                rar_rs::CompressionLevel::try_from(files[i].level).map(|level| (id, level))
+                rar_rs::CompressionLevel::try_from(files[i].level)
+                    .map(|level| (id, level, files[i].path.as_path()))
             })
             .collect::<rar_rs::RarResult<Vec<_>>>()?;
-        let opts = format.replacement_options(protection.payloads, levels);
+        let (plan, opts) = format.plan_replacements(plan, protection.payloads, sources)?;
         let report = editor.apply_with(plan, opts)?;
         outcome.erased = report.deleted() != 0 && editor.entries().len() == 0;
     }

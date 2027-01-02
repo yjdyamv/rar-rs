@@ -50,6 +50,53 @@ fn require_existing_path(path: &Path) -> RarResult<()> {
     )))
 }
 
+/// Optional creation/change and access times, before format-specific
+/// clamping. Reading the selected path for a digest may have changed atime.
+pub(crate) type ExtraTimes = (Option<(i64, u32)>, Option<(i64, u32)>);
+
+pub(crate) fn extra_times(
+    settings: &crate::engine::MetadataSettings,
+    meta: &fs::Metadata,
+    path: &Path,
+) -> ExtraTimes {
+    let ctime = settings
+        .ctime
+        .then(|| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                Some((meta.ctime(), meta.ctime_nsec() as u32))
+            }
+            #[cfg(not(unix))]
+            meta.created()
+                .ok()
+                .and_then(crate::civil_time::system_time_to_unix_signed)
+        })
+        .flatten();
+    let atime = settings
+        .atime
+        .then(|| {
+            settings
+                .original_atimes
+                .get(path)
+                .copied()
+                .or_else(|| meta.accessed().ok())
+                .and_then(crate::civil_time::system_time_to_unix_signed)
+        })
+        .flatten();
+    let precision = |(s, n)| {
+        (
+            s,
+            if settings.time_precision_seconds {
+                0
+            } else {
+                n
+            },
+        )
+    };
+    (ctime.map(precision), atime.map(precision))
+}
+
 /// Split a filesystem timestamp into the `(seconds, nanoseconds)` fields
 /// the archive writers take. A failed `modified()` call falls back to the
 /// current time; pre-epoch instants clamp to `(0, 0)` and later seconds

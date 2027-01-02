@@ -342,6 +342,27 @@ fn cli_bare_header_encryption_prompts_for_a_password() {
         String::from_utf8_lossy(&out.stdout)
     );
 
+    for bin in [RAR_CLI, UNRAR_CLI] {
+        let out = run_with_stdin(dir.path(), bin, &["t", "-hp", "hp.rar"], b"hppw\n");
+        assert!(out.status.success(), "{bin}: {out:?}");
+        let out = run_with_stdin(dir.path(), bin, &["t", "-hp", "hp.rar"], b"");
+        assert_eq!(out.status.code(), Some(255), "{bin}: {out:?}");
+        for (default, explicit) in [
+            ("-hpwrong", "-phppw"),
+            ("-pwrong", "-hphppw"),
+            ("-phppw", "-hp"),
+            ("-hphppw", "-hp"),
+        ] {
+            let out = std::process::Command::new(bin)
+                .current_dir(dir.path())
+                .env("RARINISWITCHES", default)
+                .args(["t", explicit, "hp.rar"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{bin}: {out:?}");
+        }
+    }
+
     // `-idq` would suppress the table itself, so list without it here.
     let out = run(&["l", "-phppw", "hp.rar"], dir.path());
     assert!(

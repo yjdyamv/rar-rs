@@ -103,13 +103,48 @@ enum ChainAction {
     Replace(Replacement),
 }
 
+/// A path replacement carries its own filesystem metadata. A public byte
+/// replacement has no such source and keeps the original attributes/owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct IncomingFile {
+    pub encoding: crate::options::ReplacementEncoding,
+    pub metadata: crate::format::rar5::write::add::FileMetadata,
+}
+
+impl IncomingFile {
+    pub(crate) fn read(
+        path: &std::path::Path,
+        settings: &crate::engine::MetadataSettings,
+        encoding: crate::options::ReplacementEncoding,
+    ) -> crate::error::RarResult<(Self, Vec<u8>)> {
+        use std::io::Read;
+        let mut file = std::fs::File::open(path)?;
+        let source = file.metadata()?;
+        if !source.is_file() {
+            return Err(crate::error::RarError::invalid_option(
+                "replacement must be a regular file",
+            ));
+        }
+        let metadata =
+            crate::format::rar5::write::add::FileMetadata::capture(settings, &source, path);
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)?;
+        if data.len() as u64 != source.len() {
+            return Err(crate::error::RarError::invalid_state(
+                "replacement file changed size during read",
+            ));
+        }
+        Ok((Self { encoding, metadata }, data))
+    }
+}
+
 /// New content for one in-place member replacement (see
 /// [`RewriteOp::Replace`]): the member's new plaintext and the mtime to
 /// stamp on the rebuilt header.
 pub(crate) struct Replacement {
     /// Require encryption even when the replaced slot was plaintext.
     pub encrypt: bool,
-    pub encoding: Option<crate::options::ReplacementEncoding>,
+    pub incoming: Option<IncomingFile>,
     pub data: Vec<u8>,
     pub mtime: u32,
     pub mtime_ns: u64,

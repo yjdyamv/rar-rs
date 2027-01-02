@@ -491,79 +491,21 @@ pub(crate) type MemberExtraTimes = (Option<(u32, u32)>, Option<(u32, u32)>);
 
 /// The ctime/atime a RAR4 member carries when `-tsc`/`-tsa` are on, in the same
 /// Unix-seconds convention the mtime is passed in (each DOS field converts on
-/// the way out). Windows reads them through `GetFileTime` like the RAR5
-/// writer; Unix through `MetadataExt`.
+/// the way out). Clamp the signed times only at this format boundary.
 pub(crate) fn member_extra_times(
-    save_ctime: bool,
-    save_atime: bool,
-    precision_seconds: bool,
+    settings: &crate::engine::MetadataSettings,
     meta: &std::fs::Metadata,
     path: &std::path::Path,
 ) -> MemberExtraTimes {
-    // `-ts1` drops the fractional second, like the mtime path.
-    let zero_ns = |time: Option<(u32, u32)>| time.map(|(secs, _)| (secs, 0));
-    let strip = |time: Option<(u32, u32)>| {
-        if precision_seconds {
-            zero_ns(time)
-        } else {
-            time
-        }
-    };
-    (
-        strip(
-            save_ctime
-                .then(|| platform_time(meta, path, false))
-                .flatten(),
-        ),
-        strip(
-            save_atime
-                .then(|| platform_time(meta, path, true))
-                .flatten(),
-        ),
-    )
-}
-
-#[cfg(unix)]
-fn platform_time(
-    meta: &std::fs::Metadata,
-    _path: &std::path::Path,
-    want_access: bool,
-) -> Option<(u32, u32)> {
-    use std::os::unix::fs::MetadataExt;
-    let (secs, ns) = if want_access {
-        (meta.atime(), meta.atime_nsec())
-    } else {
-        (meta.ctime(), meta.ctime_nsec())
-    };
-    Some(if secs < 0 {
-        (0, 0)
-    } else {
-        (crate::civil_time::clamp_unix_secs_u32(secs), ns as u32)
-    })
-}
-
-#[cfg(windows)]
-fn platform_time(
-    _meta: &std::fs::Metadata,
-    path: &std::path::Path,
-    want_access: bool,
-) -> Option<(u32, u32)> {
-    crate::fs::windows::file_time(path, want_access).map(|(secs, ns)| {
+    let (ctime, atime) = crate::format::dispatch::write::extra_times(settings, meta, path);
+    let clamp = |(secs, ns)| {
         if secs < 0 {
             (0, 0)
         } else {
             (crate::civil_time::clamp_unix_secs_u32(secs), ns)
         }
-    })
-}
-
-#[cfg(not(any(unix, windows)))]
-fn platform_time(
-    _meta: &std::fs::Metadata,
-    _path: &std::path::Path,
-    _want_access: bool,
-) -> Option<(u32, u32)> {
-    None
+    };
+    (ctime.map(clamp), atime.map(clamp))
 }
 
 /// The member `unp_ver` a RAR4 FILE_HEAD carries for `requested_level`: WinRAR

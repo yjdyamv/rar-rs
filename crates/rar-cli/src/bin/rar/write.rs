@@ -5,7 +5,7 @@ mod policy;
 mod protection;
 mod sources;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -98,8 +98,8 @@ impl WritePlan<'_> {
         let version = reader
             .as_ref()
             .map_or(policy.version, ArchiveReader::container_version);
-        let sources = match &inputs {
-            Inputs::Stream(_) => Sources::default(),
+        let (sources, original_atimes) = match &inputs {
+            Inputs::Stream(_) => Default::default(),
             Inputs::Disk(files) => Sources::capture(files, &policy, &selection)?,
         };
         let Some(mut members) = Members::select(inputs, &policy, version, selection.moving())?
@@ -152,6 +152,7 @@ impl WritePlan<'_> {
             policy: &policy,
             members: &members,
             sources: &sources,
+            original_atimes,
             selection: &selection,
             original,
             comment,
@@ -256,6 +257,7 @@ struct Batch<'a> {
     policy: &'a Policy<'a>,
     members: &'a Members,
     sources: &'a Sources,
+    original_atimes: HashMap<PathBuf, SystemTime>,
     selection: &'a Selection,
     original: Option<Layout>,
     comment: Option<Vec<u8>>,
@@ -281,7 +283,7 @@ impl Batch<'_> {
             self.members.estimate(),
             recovery,
         )?;
-        let format = WriteFormat::resolve(&options)?;
+        let mut format = WriteFormat::resolve(&options, std::mem::take(&mut self.original_atimes))?;
         let prefix = if let Some(original) = &self.original {
             let prefix = crate::sfx::existing_prefix(staged)?;
             if prefix.is_some() && !original.limits.is_empty() {
@@ -330,6 +332,7 @@ impl Batch<'_> {
                 ctx.append_writer(first, format.append_options())
                     .map_err(|e| CliError::from(e).context("open staged archive for append"))?
             };
+            format.bind_access_times(&mut writer)?;
             if rebuild
                 && (version.is_rar13() || version.embeds_archive_comment())
                 && let Some(data) = comment.take()
@@ -429,11 +432,7 @@ impl Batch<'_> {
             .policy
             .args
             .recovery_volumes
-            .or_else(|| {
-                self.original
-                    .as_ref()?
-                    .inherited_parity(paths.len(), outcome.erased)
-            })
+            .or_else(|| self.original.as_ref()?.inherited_parity())
             .filter(|request| paths.len() > 1 && request.enabled());
         let check_references = self.members.has_references();
         if self.policy.args.test_after

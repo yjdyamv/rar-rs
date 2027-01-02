@@ -473,7 +473,9 @@ CLI crate `crates/rar-cli` 产出 `rar`、`unrar` 与 `rar-sfx`：
 ### `rar a/m/mf/u/f` 的共享写入计划
 
 1. **选择输入。** 五个写命令共用 `CreateArgs`，`a -u/-f` 只改变选择方式。`bin/rar/create.rs` 区分 `Inputs::Stream` 与 `Inputs::Disk`；流标签只参与目录匹配，不作为磁盘路径。仅未指定输入时展开默认通配符。大小、时间等筛选在 `update.rs` 分配同名槽位之前完成；进入时间比较的旧文件即使跳过也消耗对应槽位。`Target::inspect` 通过 `PreparedVolumeSet::prepare` 在同一把安装锁下先恢复再发现，取得目录与可替换卷快照或新建目标的候选名单，早于通配符展开。发布时复核候选名单，单卷和不同编号的分卷不能因输出文件名不重叠而同时新建成功。锁不跨越源文件读取和压缩。无变更与仅列出重复文件不复制归档。
-2. **准备写入。** `bin/rar/write.rs` 的 `WritePlan` 统一驱动五个命令。`write/members.rs` 负责链接转换、排序、批量写入和清理名单；`write/policy.rs` 从原容器读取代际、编号、卷长和恢复强度。`internal::staging::WriteFormat` 在变更成员前校验 `WriterOptions`，将同一策略映射到追加、按成员 ID 替换和最终元数据编辑；`write/sources.rs` 记录待删除源的状态并按需恢复访问时间。`slots.rs` 在暂存目录中重新解析成员 ID，不在两个目录间传递 ID。`write/protection.rs` 区分头保护与本批负载保护。明文头升级必须重建且不得丢失要保留的旧成员；原位替换通过内部写入选项显式加密，不把 Rust 编辑器的读取凭据当作转换请求。
+2. **准备写入。** `bin/rar/write.rs` 的 `WritePlan` 统一驱动五个命令。`write/members.rs` 负责链接转换、排序、批量写入和清理名单；`write/policy.rs` 从原容器读取代际、编号、非尾卷长度和已确认的恢复卷数。无显式 `-rv` 时沿用行数，不把上一次取整后的比例当作用户设置。`internal::staging::WriteFormat` 在变更成员前校验 `WriterOptions`，将同一策略映射到追加、按成员 ID 替换和最终元数据编辑。`slots.rs` 在暂存目录中重新解析成员 ID，不在两个目录间传递 ID。`write/protection.rs` 区分头保护与本批负载保护。明文头升级必须重建且不得丢失要保留的旧成员；原位替换通过内部写入选项显式加密，不把 Rust 编辑器的读取凭据当作转换请求。其他命令在合并默认参数前将 `-hp` 解释为读取凭据，不改变已有头保护。
+   - `write/sources.rs` 在第一次读取内容前采集各路径的访问时间，避免取证或读取另一个硬链接改变 `-tsa` 的值。`-tsp` 的源时间恢复另按文件身份检查。RAR4/5 通过 `dispatch::write::extra_times` 共用采集结果。
+   - RAR5 的串行、批量和路径替换共享 `MetadataSettings` 和 `FileMetadata::capture`。`IncomingFile` 只绑定实际替换的槽位，从同一个打开的文件取得属性与数据；不把路径策略套到只需重压的 Solid 邻居或公共 `replace_raw` 上。NTFS 流是文件头外的服务块；Windows 请求 `-os` 时走路径写入器，不能移动的固定槽位拒绝。
 3. **生成并校验。** `Target::publish` 在同一文件系统的私有目录内沿用归档叶名。`PreparedVolumeSet::stage_data` 只复制数据卷，旧 REV 仍在原始快照中，不能被中间重写接管。`Batch` 完成成员编辑、写入、注释、来源、锁定、生成 REV、`-t` 和归档时间设置。注释可能使整套卷重新编号，必须从编辑器取回最终数据卷表；`-ams` 首卷名不匹配时先重写，随后按最终卷数和字节生成 REV。要求加密时，即使没有 `-t` 也要重新扫描最终归档，用替换槽位、追加顺序和旧格式重排映射定位每项负载。`headers_encrypted()` 只表示见过加密头；要求头保护时，逐卷扫描确认的连续受保护卷数还须等于最终数据卷数。
 4. **发布后清理。** `StagedVolumeSet::commit_written` 和 `commit_tracked` 对照私有目录检查清单，拒绝漏卷、重卷与意外文件。安装锁下再次检查原卷快照及替换权限，再以同一份事务日志安装数据卷和恢复卷。只有成功返回的 `Published` 才能驱动结果日志和源清理。日志失败不撤销归档，也不继续删除源。
 

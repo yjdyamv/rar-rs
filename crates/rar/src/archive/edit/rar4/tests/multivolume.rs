@@ -525,10 +525,11 @@ fn multivolume_append_keeps_header_encryption() {
         archive.add_bytes("b.bin", &p2, 0).unwrap();
         archive.close().unwrap();
     }
-    let first = discover_volumes(&base)[0].clone();
+    // The logical basename resolves to part one but is not itself a file.
+    assert!(!base.exists());
     {
         let mut writer = crate::archive::ArchiveWriter::append_with(
-            &first,
+            &base,
             crate::AppendOptions::new().password("secret"),
         )
         .unwrap();
@@ -537,7 +538,9 @@ fn multivolume_append_keeps_header_encryption() {
             .unwrap();
         writer.finish().unwrap();
     }
+    assert!(!base.exists());
     let after = discover_volumes(&base);
+    assert!(RarArchive::open(&after[0]).is_err());
     let mut archive = RarArchive::open_with_password(&after[0], "secret").unwrap();
     assert_eq!(
         archive.entries.iter().map(|e| e.name()).collect::<Vec<_>>(),

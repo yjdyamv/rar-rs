@@ -1,25 +1,45 @@
 //! Projections of the CLI's validated writer policy onto the two paths
 //! which retain old members. Exposed only through `internal::staging`.
 
-use super::{AppendOptions, CompressionLevel, WriterOptions};
-use crate::archive::{EditOptions, EntryId};
+use super::{AppendOptions, ArchiveWriter, CompressionLevel, WriterOptions};
+use crate::archive::{EditOptions, EditPlan, EntryId};
+use crate::engine::MetadataSettings;
 use crate::error::RarResult;
 use crate::options::{AppendSettings, CreateOptions, DictionarySize, Hooks, ReplacementEncoding};
 
 /// Resolve against the inspected container before changing its catalog.
 pub struct WriteFormat {
     policy: CreateOptions,
+    metadata: MetadataSettings,
     dictionary: Option<DictionarySize>,
     hooks: Hooks,
 }
 
 impl WriteFormat {
     /// Validate the whole request without opening a file.
-    pub fn resolve(options: &WriterOptions) -> RarResult<Self> {
+    pub fn resolve(
+        options: &WriterOptions,
+        original_atimes: std::collections::HashMap<std::path::PathBuf, std::time::SystemTime>,
+    ) -> RarResult<Self> {
+        let policy = options.validated_policy()?;
         Ok(Self {
-            policy: options.validated_policy()?,
+            metadata: MetadataSettings {
+                original_atimes,
+                ..MetadataSettings::from(&policy)
+            },
+            policy,
             dictionary: options.dictionary_size,
             hooks: options.hooks.clone(),
+        })
+    }
+
+    /// Once slot replacements are bound, hand the same snapshot to the
+    /// remaining paths without cloning a potentially large map.
+    pub fn bind_access_times(&mut self, writer: &mut ArchiveWriter) -> RarResult<()> {
+        writer.apply(|archive| {
+            archive.write_ctx_mut().meta.original_atimes =
+                std::mem::take(&mut self.metadata.original_atimes);
+            Ok(())
         })
     }
 
@@ -59,27 +79,30 @@ impl WriteFormat {
         }
     }
 
-    /// Bind the incoming encoding to exact slots, not names or solid neighbors.
-    pub fn replacement_options(
+    /// Bind source metadata and encoding to exact slots, not names or
+    /// solid neighbors. The same handle supplies both metadata and bytes.
+    pub fn plan_replacements<'a>(
         &self,
+        mut plan: EditPlan,
         encrypt: bool,
-        levels: impl IntoIterator<Item = (EntryId, CompressionLevel)>,
-    ) -> EditOptions {
+        files: impl IntoIterator<Item = (EntryId, CompressionLevel, &'a std::path::Path)>,
+    ) -> RarResult<(EditPlan, EditOptions)> {
         let mut options = EditOptions::new().allow_replacement_password_change(true);
         options.encrypt_replacements = encrypt;
-        for (id, level) in levels {
-            options.replacement_encoding.insert(
-                id,
-                ReplacementEncoding {
-                    level,
-                    blake2: self.policy.blake2,
-                    dict_size_log: self.policy.dict_size_log,
-                    dict_size_bytes: self.policy.dict_size_bytes,
-                    force_v70: self.policy.force_v70,
-                },
-            );
+        for (id, level, path) in files {
+            let encoding = ReplacementEncoding {
+                level,
+                blake2: self.policy.blake2,
+                dict_size_log: self.policy.dict_size_log,
+                dict_size_bytes: self.policy.dict_size_bytes,
+                force_v70: self.policy.force_v70,
+            };
+            let (file, bytes) =
+                crate::archive::edit::rar5::IncomingFile::read(path, &self.metadata, encoding)?;
+            plan = plan.replace_raw(id, bytes, file.metadata.mtime, 0);
+            options.replacement_files.insert(id, file);
         }
-        options
+        Ok((plan, options))
     }
 
     /// A metadata rewrite must use the same quick-open rule as creation.

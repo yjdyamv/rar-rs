@@ -239,70 +239,6 @@ pub(crate) fn set_creation_time(path: &Path, secs: i64, ns: u32) -> std::io::Res
     }
 }
 
-/// Read a Windows file timestamp via `GetFileTime` (std exposes no
-/// access/creation-time reader). `want_access` selects the last-access
-/// time, otherwise the creation time. Returns signed Unix (seconds, ns), so
-/// a pre-1970 timestamp stays negative.
-pub(crate) fn file_time(path: &Path, want_access: bool) -> Option<(i64, u32)> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileTime, OPEN_EXISTING,
-    };
-    let wide: Vec<u16> = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    // SAFETY: `wide` is NUL-terminated and outlives the call; the null
-    // security-attributes and template pointers are the documented defaults.
-    // `FILE_FLAG_BACKUP_SEMANTICS` allows opening directories.
-    let handle = unsafe {
-        CreateFileW(
-            wide.as_ptr(),
-            FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS,
-            std::ptr::null_mut(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return None;
-    }
-    let mut creation = FILETIME {
-        dwLowDateTime: 0,
-        dwHighDateTime: 0,
-    };
-    let mut access = FILETIME {
-        dwLowDateTime: 0,
-        dwHighDateTime: 0,
-    };
-    let mut write = FILETIME {
-        dwLowDateTime: 0,
-        dwHighDateTime: 0,
-    };
-    // SAFETY: `handle` is valid and all three FILETIME out-parameters are
-    // live locals.
-    let ok = unsafe { GetFileTime(handle, &mut creation, &mut access, &mut write) };
-    // SAFETY: `handle` was opened above and is closed exactly once.
-    unsafe { CloseHandle(handle) };
-    if ok == 0 {
-        return None;
-    }
-    let ft = if want_access {
-        ((access.dwHighDateTime as u64) << 32) | access.dwLowDateTime as u64
-    } else {
-        ((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64
-    };
-    Some((
-        i64::try_from(ft / 10_000_000).ok()? - 11_644_473_600,
-        ((ft % 10_000_000) * 100) as u32,
-    ))
-}
-
 /// Enumerate the NTFS alternate data streams of `path` on Windows:
 /// `(stream_name_with_leading_colon, size)` pairs.
 pub(crate) fn enumerate_streams(path: &Path) -> RarResult<Vec<(String, u64)>> {
@@ -569,7 +505,11 @@ mod tests {
         // 1960-01-01, before the Unix epoch but valid in FILETIME.
         let secs = -315_619_200i64;
         super::set_creation_time(&path, secs, 0).unwrap();
-        assert_eq!(super::file_time(&path, false), Some((secs, 0)));
+        let created = path.metadata().unwrap().created().unwrap();
+        assert_eq!(
+            crate::civil_time::system_time_to_unix_signed(created),
+            Some((secs, 0))
+        );
     }
 
     #[test]

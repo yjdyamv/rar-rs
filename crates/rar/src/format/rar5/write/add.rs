@@ -34,7 +34,8 @@ use crate::format::rar5::{
 use crate::model::FileHeader;
 
 use filters::{solid_dict_params, try_auto_filters, try_solid_filters};
-use meta::{mtime_record, owner_extra_for, rar5_time_fields, time_extra_for, unix_time_secs_u32};
+pub(crate) use meta::FileMetadata;
+use meta::{mtime_record, rar5_time_fields, time_extra_for, unix_time_secs_u32};
 
 /// RAR5 filesystem-file member writer (the neutral dispatcher lives in
 /// `format::dispatch::write`).
@@ -174,12 +175,12 @@ pub(crate) fn add_file_rar5(
         )));
     }
     let file_size = meta.len();
-    let (mtime, mtime_ns) = crate::format::dispatch::write::mtime_secs_nanos(&meta);
-    let time_extra = time_extra_for(cx, &meta, path, mtime, mtime_ns);
-    let owner_extra = owner_extra_for(cx, &meta);
-
-    let ignore_attributes = cx.write_ctx().meta.ignore_attributes;
-    let attrs = crate::platform::file_attributes(&meta, ignore_attributes);
+    let FileMetadata {
+        attrs,
+        mtime,
+        time_extra,
+        owner_extra,
+    } = FileMetadata::capture(&cx.write_ctx().meta, &meta, path);
 
     let name = match arcname {
         Some(s) => s.to_string(),
@@ -588,7 +589,8 @@ pub(crate) fn write_rar5_dir_entry(
     // WinRAR stores a directory's timestamp the same way it stores a file's:
     // in the FILE_TIME extra record (Windows keeps no mtime in the header
     // itself), and it still sets `FILE_FLAG_CRC32` with a zero CRC.
-    let extra_data = time_extra_for(cx, meta, path, mtime, mtime_ns).unwrap_or_default();
+    let extra_data =
+        time_extra_for(&cx.write_ctx().meta, meta, path, mtime, mtime_ns).unwrap_or_default();
     let has_time_record = !extra_data.is_empty();
     let (mtime, file_flags) = rar5_time_fields(
         cx,

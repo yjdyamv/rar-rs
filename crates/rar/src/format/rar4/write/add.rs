@@ -161,13 +161,8 @@ pub(crate) fn add_file_rar4(
     // `-ts1` drops every fractional second of the member.
     let precision_seconds = cx.write_ctx().meta.time_precision_seconds;
     let mtime_ns = if precision_seconds { 0 } else { full_mtime_ns };
-    let (ctime, atime) = crate::format::rar4::write::member_extra_times(
-        cx.write_ctx().meta.ctime,
-        cx.write_ctx().meta.atime,
-        precision_seconds,
-        &meta,
-        path,
-    );
+    let (ctime, atime) =
+        crate::format::rar4::write::member_extra_times(&cx.write_ctx().meta, &meta, path);
 
     // Large members stream: the file is compressed (or copied) into a
     // spill file and then streamed into the archive, so the whole member
@@ -678,13 +673,8 @@ pub(crate) fn write_rar4_dir_entry(
     emit_pending_rar4_comment(cx)?;
     let (encoded_name, name_flags) = encode_file_name(name);
     let precision_seconds = cx.write_ctx().meta.time_precision_seconds;
-    let (ctime, atime) = crate::format::rar4::write::member_extra_times(
-        cx.write_ctx().meta.ctime,
-        cx.write_ctx().meta.atime,
-        precision_seconds,
-        meta,
-        path,
-    );
+    let (ctime, atime) =
+        crate::format::rar4::write::member_extra_times(&cx.write_ctx().meta, meta, path);
     let mtime_ns = if precision_seconds { 0 } else { mtime_ns };
     let ext_time = build_member_ext_time(
         cx.write_ctx().solid.rar4_unp_ver,

@@ -26,25 +26,41 @@ impl Sources {
         files: &[Collected],
         policy: &Policy<'_>,
         selection: &Selection,
-    ) -> CliResult<Self> {
+    ) -> CliResult<(Self, HashMap<PathBuf, SystemTime>)> {
         let mut sources = Self::default();
-        let removing = policy.args.delete_after || policy.args.recycle_bin;
-        for file in files {
-            let path = &file.path;
-            let link = crate::name_policy::is_link_like(path);
-            if link && policy.misc.skip_links {
-                continue;
+        // Read all timestamps before the first hash or -oi comparison:
+        // reading one hard link changes atime for every other name too.
+        let mut original_atimes = HashMap::new();
+        let preserve = cfg!(unix) && (policy.misc.ts_preserve || policy.ts.preserve_atime);
+        if policy.ts.save_atime || preserve {
+            for file in files {
+                let path = &file.path;
+                if (policy.misc.skip_links || policy.args.store_links || file.is_dir)
+                    && crate::name_policy::is_link_like(path)
+                {
+                    continue;
+                }
+                let Ok(meta) = path.metadata() else { continue };
+                let Ok(accessed) = meta.accessed() else {
+                    continue;
+                };
+                if policy.ts.save_atime {
+                    original_atimes.insert(path.clone(), accessed);
+                }
+                #[cfg(unix)]
+                if preserve && let Some(saved) = AccessTime::capture(path, &meta, accessed) {
+                    sources.atimes.push(saved);
+                }
             }
-            let follow = link && !policy.args.store_links && !path.is_dir();
-            #[cfg(unix)]
-            if (policy.misc.ts_preserve || policy.ts.preserve_atime)
-                && !file.is_dir
-                && (!link || follow)
-                && let Some(saved) = AccessTime::capture(path)
-            {
-                sources.atimes.push(saved);
-            }
-            if removing {
+        }
+        if policy.args.delete_after || policy.args.recycle_bin {
+            for file in files {
+                let path = &file.path;
+                let link = crate::name_policy::is_link_like(path);
+                if link && policy.misc.skip_links {
+                    continue;
+                }
+                let follow = link && !policy.args.store_links && !path.is_dir();
                 sources.watch(path, follow)?;
             }
         }
@@ -58,7 +74,7 @@ impl Sources {
                 sources.watch(dir, false)?;
             }
         }
-        Ok(sources)
+        Ok((sources, original_atimes))
     }
 
     fn watch(&mut self, path: &Path, follow: bool) -> CliResult<()> {
@@ -159,13 +175,12 @@ struct AccessTime {
 
 #[cfg(unix)]
 impl AccessTime {
-    fn capture(path: &Path) -> Option<Self> {
+    fn capture(path: &Path, meta: &std::fs::Metadata, accessed: SystemTime) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
-        let meta = path.metadata().ok()?;
         meta.is_file().then_some(Self {
             path: path.to_owned(),
             id: (meta.dev(), meta.ino()),
-            accessed: meta.accessed().ok()?,
+            accessed,
             modified: meta.modified().ok()?,
             len: meta.len(),
         })

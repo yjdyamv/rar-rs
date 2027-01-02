@@ -112,21 +112,32 @@ pub(crate) fn copy_range(
     Ok(())
 }
 
+/// The scan opens the first confirmed part even if the request was a
+/// non-existent base name or a later volume. Read set policy there too.
+pub(super) fn first_layout(archive: &RarArchive) -> RarResult<Rar4Layout> {
+    let offset = first_volume_signature_offset(archive)?;
+    let mut src = File::open(first_volume(archive))?;
+    scan_layout_stream(&mut src, offset, header_password(archive))
+}
+
+fn first_main_flags(archive: &RarArchive) -> RarResult<u16> {
+    let first = first_volume(archive);
+    let sfx_offset = first_volume_signature_offset(archive)? as u64;
+    let (_, header) = read_main_from_file(first, sfx_offset)?;
+    main_flags(&header)
+}
+
 /// Whether the archive on disk is `-hp` header-encrypted (the main header is
 /// always plaintext and carries MHD_PASSWORD).
 pub(crate) fn archive_is_header_encrypted(archive: &RarArchive) -> RarResult<bool> {
-    let (_offset, main_header) = read_main_from_file(&archive.path, archive.sfx_offset)?;
-    Ok(main_flags(&main_header)? & MHD_PASSWORD != 0)
+    Ok(first_main_flags(archive)? & MHD_PASSWORD != 0)
 }
 
 /// Whether the set's first volume carries the locked main-header flag: the
 /// lock lives there regardless of which part is open, so every edit checks
 /// it there.
 pub(crate) fn archive_is_locked(archive: &RarArchive) -> RarResult<bool> {
-    let first = first_volume(archive);
-    let sfx_offset = first_volume_signature_offset(archive)? as u64;
-    let (_offset, main_header) = read_main_from_file(first, sfx_offset)?;
-    Ok(main_flags(&main_header)? & MHD_LOCK != 0)
+    Ok(first_main_flags(archive)? & MHD_LOCK != 0)
 }
 
 /// Read the archive's main header block (which starts 7 bytes after the

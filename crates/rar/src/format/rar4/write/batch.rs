@@ -28,10 +28,7 @@ pub(crate) fn prepare_rar4_file_member(
     codec: LegacyCodec,
     filters: crate::options::FilterOptions,
     max_distance: usize,
-    save_ctime: bool,
-    save_atime: bool,
-    precision_seconds: bool,
-    ignore_attributes: bool,
+    settings: &crate::engine::MetadataSettings,
     // Archive-local worker bound for this member's codec (`0` = process
     // default).
     threads: usize,
@@ -39,15 +36,13 @@ pub(crate) fn prepare_rar4_file_member(
     let meta = fs::metadata(path)?;
     let file_size = meta.len();
     let (mtime, full_mtime_ns) = crate::format::dispatch::write::mtime_secs_nanos(&meta);
-    let mtime_ns = if precision_seconds { 0 } else { full_mtime_ns };
-    let attr = crate::platform::rar4_file_attributes(&meta, ignore_attributes);
-    let (ctime, atime) = crate::format::rar4::write::member_extra_times(
-        save_ctime,
-        save_atime,
-        precision_seconds,
-        &meta,
-        path,
-    );
+    let mtime_ns = if settings.time_precision_seconds {
+        0
+    } else {
+        full_mtime_ns
+    };
+    let attr = crate::platform::rar4_file_attributes(&meta, settings.ignore_attributes);
+    let (ctime, atime) = crate::format::rar4::write::member_extra_times(settings, &meta, path);
     let mut reader = File::open(path)?;
     let mut data = Vec::with_capacity(file_size as usize);
     std::io::Read::read_to_end(&mut reader, &mut data)?;
@@ -136,10 +131,7 @@ pub(crate) fn add_batch_parallel_rar4(
             // The batch window is archive-wide (already capped by `-md`), so the
             // same bound applies to every member.
             let max_distance = 0x1_0000usize << cx.write_ctx().solid.rar4_dict_bits.unwrap_or(6);
-            let save_ctime = cx.write_ctx().meta.ctime;
-            let save_atime = cx.write_ctx().meta.atime;
-            let precision_seconds = cx.write_ctx().meta.time_precision_seconds;
-            let ignore_attributes = cx.write_ctx().meta.ignore_attributes;
+            let settings = &cx.write_ctx().meta;
             let prepared: Vec<RarResult<(usize, Rar4PreparedMember)>> = pool.install(|| {
                 wave.par_iter()
                     .map(|&(idx, entry)| {
@@ -161,10 +153,7 @@ pub(crate) fn add_batch_parallel_rar4(
                             codec,
                             filters,
                             max_distance,
-                            save_ctime,
-                            save_atime,
-                            precision_seconds,
-                            ignore_attributes,
+                            settings,
                             threads,
                         )
                         .map(|p| (idx, p))

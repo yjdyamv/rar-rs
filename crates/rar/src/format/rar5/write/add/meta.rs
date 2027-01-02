@@ -5,14 +5,11 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::engine::WriteEngine;
+use crate::engine::{MetadataSettings, WriteEngine};
 use crate::format::rar5::FILE_FLAG_TIME_UNIX;
 #[cfg(unix)]
 use crate::format::rar5::headers::build_owner_extra_record;
 use crate::format::rar5::headers::{file_time_extra_record, file_time_extra_record_windows};
-
-#[cfg(windows)]
-use crate::fs::windows;
 
 /// A `SystemTime`'s Unix seconds as the RAR5 4-byte time field: saturated
 /// past 2106 (the field's ceiling) rather than wrapped, so the header mtime
@@ -21,67 +18,45 @@ pub(crate) fn unix_time_secs_u32(t: SystemTime) -> u32 {
     u32::try_from(t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()).unwrap_or(u32::MAX)
 }
 
-/// Build the FILE_TIME extra record per explicit `-ts` settings (the
-/// off-thread parallel batch path has no engine); `None` when no
-/// time needs the extra record. On Windows the access/creation times are
-/// read through `GetFileTime` (std exposes no access-time API).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn time_extra_cfg(
-    save_ctime: bool,
-    save_atime: bool,
-    save_mtime: bool,
-    precision_seconds: bool,
+/// A path member's header fields, captured before reading the payload.
+/// Serial writes, parallel preparation and in-place replacements must apply
+/// identical omission, precision and platform rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileMetadata {
+    pub attrs: u64,
+    pub mtime: u32,
+    pub time_extra: Option<Vec<u8>>,
+    pub owner_extra: Option<Vec<u8>>,
+}
+
+impl FileMetadata {
+    pub(crate) fn capture(settings: &MetadataSettings, meta: &fs::Metadata, path: &Path) -> Self {
+        let (mtime, ns) = crate::format::dispatch::write::mtime_secs_nanos(meta);
+        Self {
+            attrs: crate::platform::file_attributes(meta, settings.ignore_attributes),
+            mtime: if settings.mtime { mtime } else { 0 },
+            time_extra: time_extra_for(settings, meta, path, mtime, ns),
+            owner_extra: owner_extra_cfg(settings.owner, meta),
+        }
+    }
+}
+
+/// Build FILE_TIME from a single metadata snapshot. Never reopen a path
+/// for individual fields: it may already refer to a different file.
+pub(super) fn time_extra_for(
+    settings: &MetadataSettings,
     meta: &fs::Metadata,
-    _path: &Path,
+    path: &Path,
     mtime: u32,
     mtime_ns: u32,
 ) -> Option<Vec<u8>> {
-    // `-ts1` drops the fractional second everywhere it is read — the header's
-    // mtime below as well as the unix/windows ctime/atime reads — so this
-    // normalizer must exist on every target, wasm included.
+    let precision_seconds = settings.time_precision_seconds;
     let ns = |v: u32| if precision_seconds { 0 } else { v };
-    let ctime = if save_ctime {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Some((meta.ctime(), ns(meta.ctime_nsec() as u32)))
-        }
-        #[cfg(windows)]
-        {
-            let _ = meta;
-            windows::file_time(_path, false).map(|(s, n)| (s, ns(n)))
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = meta;
-            let _ = _path;
-            None
-        }
-    } else {
-        None
-    };
-    let atime = if save_atime {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Some((meta.atime(), ns(meta.atime_nsec() as u32)))
-        }
-        #[cfg(windows)]
-        {
-            let _ = meta;
-            windows::file_time(_path, true).map(|(s, n)| (s, ns(n)))
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            None
-        }
-    } else {
-        None
-    };
+    let (ctime, atime) = crate::format::dispatch::write::extra_times(settings, meta, path);
     // Keep the signed value here: on Windows a pre-1970 FILETIME is valid
     // and is stored in the FILE_TIME record as-is. The 4-byte Unix form and
     // the legacy header clamp when serialized.
-    let mtime = save_mtime.then(|| {
+    let mtime = settings.mtime.then(|| {
         meta.modified()
             .ok()
             .and_then(crate::civil_time::system_time_to_unix_signed)
@@ -120,8 +95,8 @@ pub(crate) fn time_extra_cfg(
 }
 
 /// Build the OWNER extra record (numeric uid/gid) per `-ow`; `None`
-/// off-Unix or when disabled. Off-thread variant of `owner_extra_for`.
-pub(crate) fn owner_extra_cfg(save_owner: bool, meta: &fs::Metadata) -> Option<Vec<u8>> {
+/// off-Unix or when disabled.
+fn owner_extra_cfg(save_owner: bool, meta: &fs::Metadata) -> Option<Vec<u8>> {
     if !save_owner {
         return None;
     }
@@ -140,27 +115,6 @@ pub(crate) fn owner_extra_cfg(save_owner: bool, meta: &fs::Metadata) -> Option<V
     }
 }
 
-/// Build the FILE_TIME extra record for `meta`, per the current
-/// `-ts` settings; `None` when no time needs the extra record.
-pub(crate) fn time_extra_for(
-    cx: &dyn WriteEngine,
-    meta: &fs::Metadata,
-    path: &Path,
-    mtime: u32,
-    mtime_ns: u32,
-) -> Option<Vec<u8>> {
-    time_extra_cfg(
-        cx.write_ctx().meta.ctime,
-        cx.write_ctx().meta.atime,
-        cx.write_ctx().meta.mtime,
-        cx.write_ctx().meta.time_precision_seconds,
-        meta,
-        path,
-        mtime,
-        mtime_ns,
-    )
-}
-
 /// The FILE_TIME record for a member whose only time is `mtime` seconds (a
 /// raw-bytes / `-si` member, which has no filesystem metadata), in the
 /// running platform's form. `None` when the platform stores the time in the
@@ -177,12 +131,6 @@ pub(crate) fn mtime_record(cx: &dyn WriteEngine, mtime: u32) -> Option<Vec<u8>> 
     })
 }
 
-/// Build the OWNER extra record (numeric uid/gid) when `-ow` is on;
-/// `None` off-Unix or when disabled.
-pub(crate) fn owner_extra_for(cx: &dyn WriteEngine, meta: &fs::Metadata) -> Option<Vec<u8>> {
-    owner_extra_cfg(cx.write_ctx().meta.owner, meta)
-}
-
 /// Effective header time and file flags for a RAR5 member: `-tsm-`
 /// (`save_mtime == false`) omits the time field entirely, like WinRAR, and so
 /// does an all-zero time — the "unknown" sentinel the reader renders as
@@ -194,7 +142,7 @@ pub(crate) fn owner_extra_for(cx: &dyn WriteEngine, meta: &fs::Metadata) -> Opti
 /// FILETIME, unless `-ts1` asks for whole seconds) — and on Unix the header
 /// field is used only when there is no record, i.e. a whole-second
 /// modification time with no creation/access time (`has_time_record`; see
-/// `time_extra_cfg`). This mirrors WinRAR 7.30 byte-for-byte.
+/// `time_extra_for`). This mirrors WinRAR 7.30 byte-for-byte.
 pub(crate) fn rar5_time_fields(
     cx: &dyn WriteEngine,
     mtime: u32,
@@ -214,7 +162,7 @@ pub(crate) fn rar5_time_fields(
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::time_extra_cfg;
+    use super::{MetadataSettings, time_extra_for};
     use std::time::{Duration, UNIX_EPOCH};
 
     #[test]
@@ -230,7 +178,7 @@ mod tests {
             .set_times(std::fs::FileTimes::new().set_modified(old))
             .unwrap();
         let meta = std::fs::metadata(&path).unwrap();
-        let record = time_extra_cfg(false, false, true, false, &meta, &path, 0, 0)
+        let record = time_extra_for(&MetadataSettings::default(), &meta, &path, 0, 0)
             .expect("Windows always carries the mtime in FILE_TIME");
         let parsed = crate::format::rar5::headers::signed_file_times(&record).expect("HTIME");
         assert_eq!(

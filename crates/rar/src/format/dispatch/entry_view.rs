@@ -182,7 +182,10 @@ pub(crate) fn file_header_has_mtime(header: &FileHeader) -> bool {
             header.file_flags & crate::format::rar5::FILE_FLAG_TIME_UNIX != 0
                 || header.mtime_ns.is_some()
                 || header.mtime != 0
-                || has_file_time_extra(&header.extra_data)
+                // An explicit epoch mtime counts, but an HTIME containing
+                // only creation/access times must not fabricate one.
+                || crate::format::rar5::headers::signed_file_times(&header.extra_data)
+                    .is_some_and(|times| times.mtime.is_some())
         }
     }
 }
@@ -192,13 +195,4 @@ pub(crate) fn file_header_has_mtime(header: &FileHeader) -> bool {
 /// parser itself.
 pub(crate) fn redirect_of(entry: &EntryMetadata) -> Option<RedirectSpec> {
     crate::format::rar5::headers::parse_redirect_record(&entry.header.extra_data)
-}
-
-/// Whether the RAR5 extra area carries a FILE_TIME (HTIME) record. A record
-/// with all-zero seconds still marks the time as explicitly stored (WinRAR
-/// shows 1970 for it), unlike a member with no time information at all
-/// (`-ts-`, which WinRAR renders as `????-??-??`).
-fn has_file_time_extra(extra: &[u8]) -> bool {
-    crate::format::rar5::headers::extra_records(extra)
-        .any(|record| record.record_type == crate::format::rar5::EXTRA_FILE_TIME)
 }

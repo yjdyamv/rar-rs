@@ -140,6 +140,7 @@ impl RarArchive {
             .estimated_size
             .map(crate::format::rar5::headers::locator::locator_offset_width);
 
+        let meta = MetadataSettings::from(&opts);
         let archive = RarArchive {
             path,
             edit_commit: Default::default(),
@@ -206,20 +207,7 @@ impl RarArchive {
                     dict_basis: None,
                     filters: opts.filters,
                 },
-                meta: MetadataSettings {
-                    ctime: opts.save_ctime,
-                    atime: opts.save_atime,
-                    mtime: opts.save_mtime,
-                    owner: opts.save_owner,
-                    streams: opts.save_streams,
-                    ignore_attributes: opts.ignore_attributes,
-                    save_archive_metadata: opts.save_archive_metadata,
-                    archive_metadata_time: opts.archive_metadata_time,
-                    archive_metadata_base: opts.archive_metadata_base,
-                    time_precision_seconds: opts.time_precision
-                        == crate::options::TimePrecision::Seconds,
-                    blake2: opts.blake2,
-                },
+                meta,
                 locator: LocatorState {
                     quick_open,
                     quick_open_auto,

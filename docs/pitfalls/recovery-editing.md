@@ -104,10 +104,8 @@
   `d6d0cec4d7a2cacd0a`、我们给 `e4b8ade69687e6b3a8e9878a0a`）。ASCII
   注释两边逐字节一致。判定一致性时比较写入的 payload
   字节与控制台代码页，不要直接拿 `cw` 的管道输出来比较。
-- **分卷 append（RAR4/RAR5）是整集重打包，不是就地拼最后一卷**：`prepare_append`
-  把整个卷集重写到暂存目录（原卷大小 = 除末卷外最小卷长、编号、固实标志、注释、
-  逐卷 RR、`.rev` 比例），只留最后一卷的写入流打开，随后普通 `add` 追加；关闭时
-  逐卷回填 QO/RR/ENDARC 并整体换卷。两个坑：跨 10 卷时 `part1` → `part01`
+- **分卷 append（RAR4/RAR5）是整集重打包，不是就地拼最后一卷**：保留编号、固实标志、注释和逐卷 RR，按原顺序继承非尾卷长度，增长时重复最后一个已知上限。CLI 的 `a/u/f/m/mf` 只暂存原数据卷，最后一次重切后再生成 REV。没有显式 `-rv` 时按已确认的原行数继承，不按上次取整后的比例递推。这里的行数策略不改变 Rust 库直接编辑卷集的行为。
+  - 两个坑：跨 10 卷时 `part1` → `part01`
   重命名，调用方必须在 `{base}.rar` 上重新
   `discover_volumes`（旧首卷路径已不存在）； `discover_volumes`
   对不存在的输入会回退成单元素，不能拿它判断“有没有卷集”。
@@ -116,9 +114,7 @@
   大小与编号（官方 6.23/7.30 实测同样忽略，`-v0` 也只是「不切」）；`-v` 只在创建
   时生效——曾经的「按新大小整集重切」是已修掉的偏差（`7c9d929b`），回归
   `cli_rar5_set_keeps_its_size_on_append`、
-  `cli_rar5_single_file_stays_single_on_append`。 无 `-v` 时 RAR4
-  取**最大**卷长作上限（RAR5 取除末卷外最小），单文件源 `-v`
-  默认新式编号。**`-sfx` 创建的卷集首卷命名对齐 WinRAR**：单卷为
+  `cli_rar5_single_file_stays_single_on_append`。**`-sfx` 创建的卷集首卷命名对齐 WinRAR**：单卷为
   `{base}.exe`（Linux 为 `{base}.sfx`，官方 `rar s` 的拼法），卷集首卷为
   `{base}.part1.exe`（Linux `{base}.part1.sfx`），其余卷保持
   `{base}.partN.rar`；`discover_volumes` 把 `.part1.exe`/`.part1.sfx` 当作第 1

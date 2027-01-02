@@ -53,10 +53,25 @@ where
     let value_options = parse::value_options(surface);
     let command = parse::command_name(&cli_args, &value_options);
     let no_config = cli_args.iter().any(|a| a == "--no-config");
-    let defaults: Vec<String> = parse::default_switches(command.as_deref(), no_config)
+    let mut defaults: Vec<String> = parse::default_switches(command.as_deref(), no_config)
         .iter()
         .map(|a| normalize_default(a))
         .collect();
+    // Only commands declaring header encryption can request a protection
+    // change. For every other command -hp supplies the same credential as
+    // -p. Fold before filtering, reordering or merging default sources so
+    // the last explicit credential wins, even across the command token.
+    let writes_headers = command
+        .as_deref()
+        .and_then(|name| surface.find_subcommand(name))
+        .is_some_and(|sub| {
+            sub.get_arguments()
+                .any(|arg| arg.get_long() == Some("header-encrypt"))
+        });
+    if !writes_headers {
+        let supplied = password::normalize_read_credentials(&mut defaults, false);
+        password::normalize_read_credentials(&mut cli_args, supplied);
+    }
     let cli_args = parse::switches_after_command(cli_args, surface);
     let cli_args = after_command(cli_args);
     // An empty `-n`/`-x` mask (`-n` with no value) imposes no filter in

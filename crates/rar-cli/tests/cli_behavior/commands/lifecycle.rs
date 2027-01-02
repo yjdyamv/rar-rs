@@ -237,6 +237,230 @@ fn unequal_leading_limits_survive_append_and_replacement_with_survivors() {
 }
 
 #[test]
+fn inherited_recovery_rows_do_not_ratchet_across_resplits() {
+    for format in ["-ma4", "-ma5", "-ma7"] {
+        let tmp = make_temp_dir();
+        let dir = tmp.path();
+        fs::write(dir.join("keep"), b"keep").unwrap();
+        revision(dir, &vec![0; 41000], 1);
+        ok(
+            dir,
+            &[
+                "a", format, "-m0", "-v16k", "-rv1", "set.rar", "keep", "data",
+            ],
+        );
+        for (i, parts) in [4, 3, 4, 3, 4, 3].into_iter().enumerate() {
+            let size = if parts == 4 { 58000 } else { 41000 };
+            revision(dir, &vec![i as u8; size], i as u64 + 2);
+            ok(dir, &["a", "-m0", "-t", "set.rar", "data"]);
+            let reader = ArchiveReader::open(dir.join("set.part1.rar")).unwrap();
+            let report = reader.volume_ownership_report();
+            assert_eq!(report.confirmed_data_paths().len(), parts, "{format} {i}");
+            assert_eq!(report.confirmed_recovery_paths().len(), 1, "{format} {i}");
+            assert!(report.unconfirmed_recovery_paths().is_empty());
+        }
+    }
+}
+
+#[test]
+fn path_replacements_follow_the_same_metadata_switches_as_new_members() {
+    for (format, command) in [("-ma5", "u"), ("-ma7", "f")] {
+        for flag in ["-tsm-", "-tsm-a", "-tsca", "-ts1", "-ai"] {
+            let tmp = make_temp_dir();
+            let dir = tmp.path();
+            revision(dir, b"old", 1);
+            fs::write(dir.join("neighbor"), b"keep".repeat(1000)).unwrap();
+            ok(
+                dir,
+                &[
+                    "a", format, "-s", "-ts", "-ow", "set.rar", "data", "neighbor",
+                ],
+            );
+            revision(dir, b"replacement", 2);
+            ok(dir, &["a", format, flag, "control.rar", "data"]);
+            ok(dir, &[command, flag, "-t", "-df", "set.rar", "data"]);
+            assert!(!dir.join("data").exists());
+            let properties = |archive: &str, name: &str| {
+                let reader = ArchiveReader::open(dir.join(archive)).unwrap();
+                let entry = reader.entries().find(|e| e.name() == name).unwrap();
+                (
+                    entry.attributes(),
+                    entry.modified_time(),
+                    entry.created_time(),
+                    entry.accessed_time().is_some(),
+                    entry.owner().map(str::to_owned),
+                )
+            };
+            let written = properties("set.rar", "data");
+            assert_eq!(
+                written,
+                properties("control.rar", "data"),
+                "{format} {command} {flag}"
+            );
+            if flag == "-tsm-a" {
+                assert!(written.3, "access time was requested");
+                assert_eq!(written.1, None, "atime alone does not imply an epoch mtime");
+            }
+            let neighbor = properties("set.rar", "neighbor");
+            assert!(neighbor.1.is_some() && neighbor.2.is_some() && neighbor.3);
+        }
+    }
+}
+
+#[test]
+fn access_times_precede_cleanup_hashes_and_member_reads() {
+    use std::time::UNIX_EPOCH;
+    let accessed = UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+    for format in ["-ma4", "-ma5", "-ma7"] {
+        for (cmd, new, solid) in [
+            ("a", true, false),
+            ("m", true, true),
+            ("u", false, false),
+            ("f", false, true),
+        ] {
+            let tmp = make_temp_dir();
+            let dir = tmp.path();
+            revision(dir, b"old", 1);
+            fs::write(dir.join("keep"), b"keep").unwrap();
+            let mut args = vec!["a", format];
+            if solid {
+                args.push("-s");
+            }
+            args.extend(["set.rar", "keep"]);
+            if !new {
+                args.push("data");
+            }
+            ok(dir, &args);
+            revision(dir, b"new", 2);
+            let data = dir.join("data");
+            fs::File::options()
+                .write(true)
+                .open(&data)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_accessed(accessed))
+                .unwrap();
+            ok(dir, &[cmd, "-tsa", "-df", "set.rar", "data"]);
+            assert!(!data.exists());
+            let reader = ArchiveReader::open(dir.join("set.rar")).unwrap();
+            let entry = reader.entries().find(|e| e.name() == "data").unwrap();
+            assert_eq!(entry.accessed_time(), Some(accessed), "{format} {cmd}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn path_replacements_use_new_source_permissions_before_deleting_it() {
+    use std::os::unix::fs::PermissionsExt;
+    for (format, command) in [("-ma5", "f"), ("-ma7", "u")] {
+        let tmp = make_temp_dir();
+        let dir = tmp.path();
+        let path = dir.join("data");
+        revision(dir, b"old", 1);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        ok(dir, &["a", format, "set.rar", "data"]);
+        revision(dir, b"executable", 2);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        ok(dir, &[command, "-ow", "-df", "set.rar", "data"]);
+        assert!(!path.exists());
+        let reader = ArchiveReader::open(dir.join("set.rar")).unwrap();
+        let entry = reader.entries().next().unwrap();
+        assert_eq!(entry.attributes() & 0o777, 0o755);
+        assert!(entry.owner().is_some());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn path_refresh_replaces_old_ntfs_streams_with_the_source_streams() {
+    let tmp = make_temp_dir();
+    let dir = tmp.path();
+    revision(dir, b"old", 1);
+    fs::write(dir.join("data:old"), b"stale").unwrap();
+    set_mtime(&dir.join("data"), Duration::from_secs(1_600_000_000));
+    fs::write(dir.join("keep"), b"keep").unwrap();
+    ok(dir, &["a", "-ma5", "-os", "set.rar", "data", "keep"]);
+    fs::remove_file(dir.join("data:old")).unwrap();
+    revision(dir, b"new", 2);
+    fs::write(dir.join("data:current"), b"updated").unwrap();
+    set_mtime(&dir.join("data"), Duration::from_secs(1_700_000_000));
+    ok(dir, &["u", "-os", "set.rar", "data"]);
+    ok(dir, &["x", "-os", "--dest", "out", "set.rar"]);
+    assert_eq!(fs::read(dir.join("out/data")).unwrap(), b"new");
+    assert_eq!(fs::read(dir.join("out/data:current")).unwrap(), b"updated");
+    assert!(!dir.join("out/data:old").exists());
+    assert_eq!(fs::read(dir.join("out/keep")).unwrap(), b"keep");
+}
+
+#[test]
+fn header_password_is_a_read_credential_on_non_write_commands() {
+    use crate::support::{RAR_CLI, UNRAR_CLI};
+    for format in ["-ma4", "-ma5"] {
+        let tmp = make_temp_dir();
+        let dir = tmp.path();
+        revision(dir, b"data", 1);
+        fs::write(dir.join("keep"), b"other").unwrap();
+        ok(dir, &["a", format, "-hpabc", "set.rar", "data", "keep"]);
+        for bin in [RAR_CLI, UNRAR_CLI] {
+            for (args, code) in [
+                (&["t", "-hpabc"][..], 0),
+                (&["-hpbad", "t", "-pabc"], 0),
+                (&["-pbad", "t", "-hpabc"], 0),
+                (&["t", "-hpbad", "-hpabc"], 0),
+                (&["t", "-hpabc", "-p-"], 11),
+                (&["t", "-pabc", "-hpbad"], 11),
+                (&["t"], 12),
+            ] {
+                let out = std::process::Command::new(bin)
+                    .current_dir(dir)
+                    .args(args)
+                    .arg("set.rar")
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    out.status.code(),
+                    Some(code),
+                    "{bin} {format} {args:?} {out:?}"
+                );
+            }
+        }
+        ok(dir, &["lb", "-hpabc", "set.rar"]);
+        ok(dir, &["rn", "-hpabc", "set.rar", "data", "renamed"]);
+        ok(dir, &["d", "-hpabc", "set.rar", "renamed"]);
+        ok(dir, &["ch", "-hpabc", "-cu", "set.rar"]);
+        ok(dir, &["k", "-hpabc", "set.rar"]);
+        ok(dir, &["t", "-pabc", "set.rar"]);
+        ok(dir, &["a", format, "plain.rar", "data"]);
+        ok(dir, &["rn", "-hpabc", "plain.rar", "data", "renamed"]);
+        ok(dir, &["t", "plain.rar"]);
+    }
+}
+
+#[test]
+fn encrypted_legacy_set_can_be_edited_by_its_missing_base_name() {
+    let tmp = make_temp_dir();
+    let dir = tmp.path();
+    let bytes = (0..40_000).map(|n| n as u8).collect::<Vec<_>>();
+    fs::write(dir.join("data"), &bytes).unwrap();
+    fs::write(dir.join("gone"), b"delete").unwrap();
+    ok(
+        dir,
+        &[
+            "a", "-ma4", "-m0", "-v16k", "-hpabc", "set.rar", "data", "gone",
+        ],
+    );
+    assert!(!dir.join("set.rar").exists());
+    ok(dir, &["rn", "-hpabc", "set.rar", "data", "renamed"]);
+    ok(dir, &["d", "-hpabc", "set.rar", "gone"]);
+    ok(dir, &["t", "-hpabc", "set.rar"]);
+    assert!(!dir.join("set.rar").exists());
+    assert!(!run_rar(&["lb", "-p-", "set.rar"], dir).status.success());
+    ok(dir, &["x", "-hpabc", "--dest", "out", "set.rar"]);
+    assert_eq!(fs::read(dir.join("out/renamed")).unwrap(), bytes);
+    assert!(!dir.join("out/gone").exists());
+}
+
+#[test]
 fn short_tail_never_becomes_the_next_volume_limit() {
     for format in ["-ma5", "-ma7", "-ma4", "-ma2", "-ma15"] {
         for cmd in ["u", "a", "f"] {

@@ -144,7 +144,7 @@ impl ArchiveEditor {
                         self.resolve_id(id)?,
                         Replacement {
                             encrypt: false,
-                            encoding: options.replacement_encoding.get(&id).copied(),
+                            incoming: options.replacement_files.get(&id).cloned(),
                             data,
                             mtime,
                             mtime_ns,

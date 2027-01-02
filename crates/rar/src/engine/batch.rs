@@ -58,18 +58,12 @@ pub(crate) struct BatchPrepareCtx<'a> {
     /// RAR5 KDF strength for the per-member encryption records this batch
     /// writes (salted from the archive's `CreateOptions`).
     pub(crate) kdf_strength: u8,
-    pub(crate) blake2: bool,
+    pub(crate) meta: &'a crate::engine::MetadataSettings,
     pub(crate) dict_size_log: Option<u8>,
     pub(crate) dict_size_bytes: Option<u64>,
     pub(crate) force_v70: bool,
     /// Compression filter policy (`-mc`) for this batch.
     pub(crate) filters: crate::options::FilterOptions,
-    pub(crate) save_ctime: bool,
-    pub(crate) save_atime: bool,
-    pub(crate) save_mtime: bool,
-    pub(crate) save_owner: bool,
-    pub(crate) ignore_attributes: bool,
-    pub(crate) time_precision_seconds: bool,
     /// Compression worker count for this batch (per-file MT slicing).
     pub(crate) threads: usize,
     /// Members in this wave. The wave already runs one member per worker, so

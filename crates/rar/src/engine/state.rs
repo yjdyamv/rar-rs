@@ -390,6 +390,9 @@ pub(crate) struct MetadataSettings {
     pub ctime: bool,
     /// Save last access time in the FILE_TIME extra record (`-tsa`).
     pub atime: bool,
+    /// Access times observed before source hashing, keyed by input path
+    /// (not by archive name: distinct inputs may occupy equal-name slots).
+    pub original_atimes: std::collections::HashMap<PathBuf, std::time::SystemTime>,
     /// Save the modification time (`-tsm`; false with `-tsm-`/`-ts-`).
     pub mtime: bool,
     /// Save owner/group on Unix (`-ow`).
@@ -411,11 +414,31 @@ pub(crate) struct MetadataSettings {
     pub blake2: bool,
 }
 
+impl From<&crate::options::CreateOptions> for MetadataSettings {
+    fn from(opts: &crate::options::CreateOptions) -> Self {
+        Self {
+            ctime: opts.save_ctime,
+            atime: opts.save_atime,
+            original_atimes: Default::default(),
+            mtime: opts.save_mtime,
+            owner: opts.save_owner,
+            streams: opts.save_streams,
+            ignore_attributes: opts.ignore_attributes,
+            save_archive_metadata: opts.save_archive_metadata,
+            archive_metadata_time: opts.archive_metadata_time,
+            archive_metadata_base: opts.archive_metadata_base.clone(),
+            time_precision_seconds: opts.time_precision == crate::options::TimePrecision::Seconds,
+            blake2: opts.blake2,
+        }
+    }
+}
+
 impl Default for MetadataSettings {
     fn default() -> Self {
         Self {
             ctime: false,
             atime: false,
+            original_atimes: Default::default(),
             mtime: true,
             owner: false,
             streams: false,
