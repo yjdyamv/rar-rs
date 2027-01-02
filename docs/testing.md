@@ -444,6 +444,67 @@ minutes, now ~2. Only test targets are affected — `cargo build` keeps the debu
 profile — and `debug-assertions`/`overflow-checks` are still inherited from
 `dev`, so arithmetic panics and `debug_assert!` fire exactly as before.
 
+## Measuring write resources
+
+Use the [write resource cases](review-0.25.1.md#aef85c97-写入资源复审) to separate
+creation, retention, replacement, verification and publication. For example,
+these Linux commands exercise the batch cutoff and a low descriptor limit.
+Run from the checkout root; use only disposable input for `-df`. The final
+append is a **reproducer**, not a passing smoke test on `aef85c97`: it hits
+`EMFILE`, checks the original volumes and input, and exits 1. After #164
+it should succeed under the same limit.
+
+```sh
+cargo build --release -p rar-cli --bin rar
+(
+  set -eu
+  rar="$PWD/target/release/rar"
+  dir=$(mktemp -d)
+  trap 'rm -rf -- "$dir"' EXIT
+  cd "$dir"
+  for bytes in 67108863 67108864 67108865; do
+    truncate -s "$bytes" input
+    "$rar" a -mt1 -m0 -ma5 "$bytes.rar" input
+  done
+  truncate -s 3129344 keep
+  truncate -s 16 add
+  "$rar" a -mt1 -m0 -ma5 -v32k a.rar keep
+  sha256sum a.part*.rar add > before
+  (ulimit -n 64; "$rar" t -mt1 a.part01.rar)
+  if (ulimit -n 64; "$rar" a -mt1 -m0 -df a.rar add); then
+    test ! -e add
+  else
+    sha256sum -c before
+    test "$(find . -name 'a.part*.rar' | wc -l)" -eq 96
+    exit 1
+  fi
+)
+```
+
+- Measure only the CLI command under study, not Cargo, fixture creation,
+  the whole shell or an official extraction. Use a fresh process and restore
+  the same input set before each edit. For updates, give the new file a
+  strictly later mtime. Check exit status, names, lengths and contents before
+  interpreting measurements. For successful writes, extract into a fresh
+  directory with UnRAR 7.30; do not count unavailable tools as passes.
+- For peak RSS, use a small native launcher (e.g. GNU `time -f '%M'` on
+  Linux, KiB). A large Python driver that forks and then execs the CLI can
+  impose its own pre-exec high-water mark on `wait4`. Check the measurement
+  floor with `/bin/true`. Keep the build profile, features, worker count and
+  input layout fixed; compare slopes, not absolute RSS across machines.
+- For I/O, have the launcher `fork`/`exec`, call `waitid(P_PID, pid, &info,
+  WEXITED | WNOWAIT)`, read `rchar`, `wchar` and `syscr` from `/proc/<pid>/io`,
+  then reap with `wait4` for status, `ru_maxrss` and CPU time. These are
+  logical bytes and read calls, not disk traffic. Measure a successful
+  operation with and without `-t` and `-df` separately. Report failed writes
+  as failures, not as fast samples.
+- For scaling runs, use medians of at least three CPU measurements on the
+  same inputs. Compare `-qo+ -v16m` with both `-qo- -v16m` and `-qo+` without
+  splitting. Keep all entries on one physical volume to vary the number of
+  headers per budget query. For Solid verification, compare `t` on the same
+  corpus with and without `-s` at creation. Use operation counts rather than
+  timings as portable regression assertions.
+
 ## Profiling an encode
 
 **Phase timers.** The encoder carries phase timers
