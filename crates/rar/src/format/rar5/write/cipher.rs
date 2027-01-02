@@ -41,9 +41,9 @@ impl PayloadStream {
             PayloadStream::Plain => {
                 reader.seek(SeekFrom::Start(start))?;
                 let mut remaining = end - start;
-                let mut buf = vec![0u8; 1 << 20];
+                let mut buf = vec![0u8; remaining.min(1 << 20) as usize];
                 while remaining > 0 {
-                    let want = buf.len().min(remaining as usize);
+                    let want = remaining.min(buf.len() as u64) as usize;
                     let mut filled = 0usize;
                     while filled < want {
                         let n = reader.read(&mut buf[filled..want])?;

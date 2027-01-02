@@ -452,6 +452,51 @@ impl Default for MetadataSettings {
     }
 }
 
+/// Quick-open headers for a single volume. All insertion paths (new,
+/// copied, or imported on append) use the same budget as a full scan.
+#[derive(Default)]
+pub(crate) struct QuickOpenCatalog {
+    entries: Vec<(u64, Vec<u8>)>,
+    reserved: u64,
+    #[cfg(test)]
+    visits: std::sync::atomic::AtomicUsize,
+}
+
+impl QuickOpenCatalog {
+    pub(crate) fn cache(&mut self, offset: u64, header: &[u8], cost: u64) {
+        self.entries.push((offset, header.to_vec()));
+        self.reserved += cost;
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.reserved = 0;
+    }
+
+    pub(crate) fn reserved(&self) -> u64 {
+        self.reserved
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &(u64, Vec<u8>)> {
+        let entries = self.entries.iter();
+        #[cfg(test)]
+        let entries = entries.inspect(|_| {
+            self.visits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        entries
+    }
+
+    #[cfg(test)]
+    pub(crate) fn visits(&self) -> usize {
+        self.visits.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Quick-open and recovery locator backfill positions.
 #[derive(Default)]
 pub(crate) struct LocatorState {
@@ -475,7 +520,7 @@ pub(crate) struct LocatorState {
     /// size estimate (WinRAR's byte layout); `None` uses the default.
     pub offset_width: Option<usize>,
     /// Cached (offset, full header bytes) of file headers for quick-open.
-    pub quick_open_entries: Vec<(u64, Vec<u8>)>,
+    pub quick_open_entries: QuickOpenCatalog,
     /// File offset of the quick-open offset vint inside the main header's
     /// locator record (preallocated, patched at close time).
     pub qo_offset_field_pos: Option<u64>,

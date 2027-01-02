@@ -137,16 +137,31 @@ pub(crate) fn read_packed<R: ChunkReader + ?Sized>(
             short = Some((packed.len(), chunk_start + chunk.packed_size as usize));
             break;
         }
-        if !chunk.is_final
-            && let Some(expected_crc) = chunk.crc32_val
-        {
-            let actual_crc = crc32fast::hash(&packed[chunk_start..]);
-            if actual_crc != expected_crc {
-                return Err(RarError::crc(
-                    expected_crc,
-                    actual_crc,
-                    format!("{name} vol {}", chunk.volume_index),
-                ));
+        if !chunk.is_final {
+            let bytes = &packed[chunk_start..];
+            // Old rar-rs writers sometimes repeated the whole-file hash
+            // alongside a valid fragment CRC. Only a hash-only fragment
+            // unambiguously uses BLAKE2sp for its own on-disk bytes.
+            if let Some(expected) = chunk.crc32_val {
+                let actual = crc32fast::hash(bytes);
+                if actual != expected {
+                    return Err(RarError::crc(
+                        expected,
+                        actual,
+                        format!("{name} vol {}", chunk.volume_index),
+                    ));
+                }
+            } else if let (_, Some(expected)) =
+                crate::format::rar5::headers::parse::parse_hash_record(&chunk.extra_data)?
+            {
+                let actual = crate::format::rar5::blake2sp::hash(bytes);
+                if !crypto::constant_time_eq(&expected, &actual) {
+                    return Err(RarError::hash_mismatch(
+                        expected,
+                        actual,
+                        format!("{name} vol {}", chunk.volume_index),
+                    ));
+                }
             }
         }
     }

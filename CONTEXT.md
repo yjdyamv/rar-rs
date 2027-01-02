@@ -78,22 +78,18 @@
   外科重写三条路径都调它。
 - **Spill file（溢出文件）** — 大文件（≥ `STREAM_COMPRESS_THRESHOLD`，64
   MiB）压缩路径的临时落盘文件：压缩流先溢出，头写出后再流式进归档，保证内存有界。
-- **Streaming payload（流式负载）** —
-  `write_streamed_payload`（`format/rar5/write/stream.rs`）：统一流式写路径（单卷/分卷 +
-  可选流式 AES-256-CBC）；`write_store_member` 是其 STORE 特例（明文 STORE
-  不声明字节字典，与旧 `write_stored_file` 一致）。**单遍 STORE** 走
-  `write_store_file`：`HashingFile` 单遍读源文件，同长占位头在载荷后回填最终
-  CRC/BLAKE2/密文块 CRC（`-hp` 重加密），多卷明文 `-htb` 首块需终值哈希时回退
-  到临时溢出快照 + `write_store_member`。
+- **Streaming payload（流式负载）** — RAR5 的压缩溢出文件由 `format/rar5/write/stream.rs::write_streamed_payload` 发射。显式 STORE 磁盘项绕过并行准备队列；不超过 64 KiB 的项一次读完立即写出，大项用 `write_store_file` 和 `HashingFile` 边读边算整项校验，写后回填同长头。分卷 `-htb` 非末片记录该片的实际落盘字节（含可能的密文）的 BLAKE2sp，末片记录整项原文哈希（加密时按标志做 MAC）；不再为明文 STORE 复制整个临时文件。
 - **MemberPlan（`engine/plan.rs`）** — 成员发射的命名值：文件头字段 + extra
   记录（`push_extra` 追加 FILE_TIME/OWNER）；内存 `write_file_entry`、流式
-  `write_streamed_payload`、`write_store_file`/`write_store_member`
+  `write_streamed_payload`、`write_store_file`
   与多卷切分共用同一引用，`PreparedEntry`（batch）= plan + payload，原
   `SplitParams` 已并入（2026-09）。零长度成员（空文件经流式 STORE
   路径）也发射文件头（`write_split_member` 的空成员特例）；成员首个 chunk
   落卷前换卷时不置 `DATA_CONTINUES`。
 
 ## 编辑与原子事务
+
+- **源卷游标** — `VolumeReaders` 只持有当前输入卷的一个文件句柄，首次打开时记下 `InputStamp`，回访核对身份。路径和印记表随卷数增长，保留成员的 packed 数据仍按整项聚合。
 
 - **Multi-volume rewrite（`archive/edit/rar5/multivolume.rs`）** — RAR5
   分卷重写：保留成员按原压缩载荷在新卷上限处重新切分，固态链重压（`SolidChainState`），`.rev`

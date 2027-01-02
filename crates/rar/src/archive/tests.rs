@@ -248,6 +248,117 @@ fn encrypted_multiple_files() {
 }
 
 #[test]
+fn split_blake2_checks_the_fragment_before_decryption() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("set.part1.rar");
+    let data = b"fragment content".repeat(900);
+    let mut writer = RarArchive::create_with_options(
+        &first,
+        crate::options::CreateOptions {
+            volume_size: Some(4096),
+            password: Some("pw".into()),
+            blake2: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    writer.add_bytes("payload", &data, 0).unwrap();
+    writer.close().unwrap();
+    let mut reader = RarArchive::open_with_password(&first, "pw").unwrap();
+    let chunks = &reader.entries[0].chunks;
+    assert!(chunks.len() >= 3);
+    assert!(chunks.iter().all(|c| c.crc32_val.is_none()));
+    let middle = &chunks[1];
+    let path = reader.volume_paths[middle.volume_index].clone();
+    let start = middle.data_offset as usize;
+    let mut disk = std::fs::read(&path).unwrap();
+    let digest =
+        crate::format::rar5::blake2sp::hash(&disk[start..start + middle.packed_size as usize]);
+    assert!(middle.extra_data.windows(32).any(|window| window == digest));
+    assert_eq!(
+        reader
+            .read_with_options("payload", Default::default())
+            .unwrap(),
+        data
+    );
+    drop(reader);
+    disk[start] ^= 1;
+    std::fs::write(path, disk).unwrap();
+    let mut reader = RarArchive::open_with_password(&first, "pw").unwrap();
+    let err = reader
+        .read_with_options("payload", Default::default())
+        .unwrap_err();
+    assert!(
+        matches!(err, crate::error::RarError::HashMismatch { expected, .. } if expected == digest),
+        "{err}"
+    );
+}
+
+#[test]
+fn quick_open_budget_matches_a_full_scan_without_visiting_cached_headers() {
+    use crate::format::rar5::{BLOCK_FLAG_SKIP_IF_UNKNOWN, headers};
+    use crate::options::{CreateOptions, QuickOpenPolicy, RecoveryRecordChoice};
+
+    for quick_open in [QuickOpenPolicy::Always, QuickOpenPolicy::Automatic] {
+        for encrypted in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().join("budget.part1.rar");
+            let limit = 16 * 1024;
+            let mut ar = RarArchive::create_with_options(
+                &base,
+                CreateOptions {
+                    quick_open,
+                    volume_size: Some(limit),
+                    password: encrypted.then(|| "secret".into()),
+                    encrypt_headers: encrypted,
+                    recovery: RecoveryRecordChoice::Percent(3),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut saw_cached_header = false;
+            for i in 0..48 {
+                let catalog = &ar.write_ctx().locator.quick_open_entries;
+                let cached = catalog
+                    .iter()
+                    .map(|(_, h)| 16 + h.len() as u64)
+                    .sum::<u64>();
+                saw_cached_header |= cached != 0;
+                let visits = catalog.visits();
+                for pending in [None, Some(15), Some(127), Some(128), Some(16384)] {
+                    let expected = if ar.quick_open_record_wanted() {
+                        let cost =
+                            pending.map_or(0, |n| headers::quick_open::entry_len_upper(3, n));
+                        let len = ar.on_disk_header_len(cached + cost);
+                        let header = headers::build_service_block(
+                            "QO",
+                            &[],
+                            len,
+                            BLOCK_FLAG_SKIP_IF_UNKNOWN,
+                        );
+                        ar.on_disk_header_len(header.len() as u64) + len
+                    } else {
+                        0
+                    };
+                    assert_eq!(ar.quick_open_volume_reserve(pending), expected);
+                }
+                assert_eq!(catalog.visits(), visits, "budget walked cached entries");
+                let len = if i % 5 == 2 { 4501 } else { 13 };
+                ar.add_bytes(&format!("{i}{}", "x".repeat(i * 3)), &vec![42; len], 0)
+                    .unwrap();
+            }
+            assert!(saw_cached_header);
+            ar.close().unwrap();
+            let parts = discover_volumes(&base);
+            assert!(parts.len() > 2);
+            for part in parts {
+                assert!(part.metadata().unwrap().len() <= limit);
+            }
+        }
+    }
+}
+
+#[test]
 fn quick_open_volumes_cache_each_volume_headers_in_that_volume() {
     // WinRAR's `-qo` + `-v` layout: every volume ends with its own QO record
     // whose entries measure their distance back to the *local* copy of the
@@ -1718,6 +1829,15 @@ fn quick_open_only_archive_can_be_appended() {
     }
     {
         let mut archive = RarArchive::open_append(&path).unwrap();
+        let imported = &archive.write_ctx().locator.quick_open_entries;
+        assert!(!imported.is_empty());
+        assert_eq!(
+            imported.reserved(),
+            imported
+                .iter()
+                .map(|(_, h)| 16 + h.len() as u64)
+                .sum::<u64>()
+        );
         archive.add_bytes("b.txt", b"appended", 0).unwrap();
         archive.close().unwrap();
     }

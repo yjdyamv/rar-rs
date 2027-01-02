@@ -245,10 +245,7 @@ impl WriteServices for RarArchive {
             return Ok(());
         }
         let pos = self.stream_mut()?.stream_position()?;
-        self.write_ctx_mut()
-            .locator
-            .quick_open_entries
-            .push((pos, header_bytes.to_vec()));
+        self.cache_quick_open_at(pos, header_bytes);
         Ok(())
     }
 

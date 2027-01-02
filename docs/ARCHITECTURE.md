@@ -331,16 +331,11 @@ API，路径不承诺稳定。被多层同时需要的共享原语（`vint`）�
 反向依赖 `wire`。新增根导出前先判断它属于哪一层；既不是受支持 API
 也不是工作区接缝的，放 `pub(crate)`。
 
-**有界内存。** 成员从不整块进内存。
+**写入内存边界。** 路径、压缩级别和批量策略决定哪些负载会整项驻留。以下流式写入的结论不能外推到分卷重切、Solid 编辑或读回验证。
 
-- STORE（含加密 STORE）按 1 MiB 块直拷进归档；文件 STORE 由
-  `stream.rs::write_store_file` 单遍读源（`HashingFile` 边读边哈希）并回填同长
-  占位头（`-hp` 重加密），多卷明文 `-htb` 首块需终值哈希时走临时溢出快照。
-- 压缩成员走 **spill
-  文件**（`SpillGuard`，`.{归档名}.tmp`）：逐窗压缩，压缩字节先写进归档旁的临时文件，同时算明文
-  CRC/BLAKE2；等 packed 大小与校验和齐了才写成员头，再把 spill
-  流式拷入。所以磁盘上有一份 packed 大小的中间文件，内存只驻留 **编码器状态 +
-  I/O 缓冲**。
+- RAR5 磁盘 STORE 项将批次分开，按原位置立即写入，不提前读入后续 STORE 文件。至多 64 KiB 的输入用一次有界读取；较大文件由 `stream.rs::write_store_file` 按不超过 1 MiB 的子范围流式写入，`HashingFile` 计算整项明文校验，`FragmentWriter` 计算非末片实际写出的字节校验。回填同长占位头后再缓存 QO，`-hp` 重加密头。`-htb` 非末片存本片的 BLAKE2sp，末片存整项校验；明文分卷也无须 STORE 临时快照。
+- RAR5 并行准备按输入长度加最大留存输出长度（含加密填充）扣减每批 256 MiB 预算。超预算的借用字节项单独处理。`PreparedEntry` 借用调用方提供的明文，或接管读入、压缩或加密产生的缓冲区。这不是 RSS 限制，不含分配器余量、字典、滤镜临时区和目录。RAR4 的批量预算仍按输入量计。
+- 大文件的流式压缩先写入 **spill 文件**（`SpillGuard` 管理的临时文件），同时计算明文 CRC/BLAKE2。等 packed 大小与校验和齐了才写成员头，再将临时文件流式拷入。磁盘上需要一份 packed 大小的中间文件；内存主要用于编码器状态和 I/O 缓冲。
 - 内存量级：近程 tail ≤ `min(dict, near_window_max())`（默认 8 MiB）；短程 match
   finder 的 head/prev（或 BT4
   son，页按插入惰性提交）与近程窗口同阶；长程采样历史（`-mcl` 风格）≤
@@ -355,9 +350,7 @@ API，路径不承诺稳定。被多层同时需要的共享原语（`vint`）�
 - 压缩发射块合并到 ≤ 4 MiB（每块独立 Huffman
   表，符号流分布漂移时提前闭合）；解析侧分块预算上限 128
   KiB（`MAX_BLOCK_SIZE`，只为价格局部化）。
-- 内存 API（`encode()` / `encode_chunked`，ADR 0003 决策 3
-  保留的公开面）仍物化输入与输出。提取侧对称：解码直接写目标并裁剪窗口（legacy
-  `MAX_HISTORY` 1/4 MiB，RAR5 = 字典），不物化成员。
+- 内存 API（`encode()` / `encode_chunked`，ADR 0003 决策 3）仍物化输入与输出。提取到文件可流式写出，但 RAR5 的 `read_packed` 仍先聚合整个成员的压缩输入。分卷重写用 `VolumeReaders` 逐卷打开，切换前先关闭上一卷；重访时复核文件身份、长度、时间。游标只持有一个输入句柄，路径和身份信息仍按卷数存储。
 - RAR4 各代流式：v29 用其 LZ 流式引擎；v20
   用**窗口多块**编码器（`encode_member_windowed_streaming`，64 KiB
   一块、块间位连续、`ParseState` 续传匹配状态）；v15 与 RAR13 用
@@ -390,6 +383,8 @@ solid 链保持串行。压缩性能的契约与已否决方向见 [`../PLAN.md`
 `-mt<N>` / `WriterOptions::thread_count`
 是整份归档压缩并发数的上界，不会在全局池上再叠一层；`threads = 0`
 表示没有归档级覆盖，回落到进程全局默认池。
+
+**Quick-open 写入。** `QuickOpenCatalog` 按卷保存缓存头及累计预算。新写、追加导入、编辑复制共用 `cache_quick_open_at`；换卷同时清空头和预算。预算查询不扫描目录，待写头另算。加密卷按本卷最大相对距离估计变长整数宽度，QO 服务头、数据区各自计 IV 和填充，再算 RR 上界。只有写出 QO 时才遍历缓存并计算实际相对偏移。
 
 **Quick-open 与取消。** `open_quick` 只读主头 + QO 记录；没有 QO
 时回退全扫。**QO 记录不是完整目录**：官方自动模式只缓存数据块 > 4096

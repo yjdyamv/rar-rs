@@ -128,6 +128,39 @@ fn local_generations_survive_repeated_edits_or_reject_them_unchanged() {
     }
 }
 
+/// A hash-only original has no member CRC to carry across the re-split.
+/// UnRAR prefers the hash if both are present, so also check our own `-t`.
+#[test]
+fn appending_to_official_split_blake2_preserves_hash_only_members() {
+    let (Some(rar), Some(unrar)) = (rar_bin(), unrar_bin()) else {
+        return;
+    };
+    for credential in [None, Some("-pabc"), Some("-hpabc")] {
+        let tmp = temp_dir();
+        let dir = tmp.path();
+        let data = b"keep this member".repeat(9100);
+        fs::write(dir.join("keep"), &data).unwrap();
+        fs::write(dir.join("new"), b"added").unwrap();
+        let mut create = vec!["a", "-idq", "-m0", "-htb", "-v32k", "-qo+"];
+        create.extend(credential);
+        create.extend([ARCHIVE, "keep"]);
+        execute(&rar, dir, &create);
+        let mut append = vec!["a", "-m0", "-t", "-df"];
+        append.extend(credential);
+        append.extend([ARCHIVE, "new"]);
+        execute(Path::new(OURS), dir, &append);
+        assert!(!dir.join("new").exists());
+        let out = temp_dir();
+        let (ok, message) = run(Command::new(&unrar)
+            .current_dir(dir)
+            .args(["x", "-idq", "-y", "-pabc", "set.part1.rar"])
+            .arg(out.path()));
+        assert!(ok, "{credential:?}: {message}");
+        assert!(fs::read(out.path().join("keep")).unwrap() == data);
+        assert_eq!(fs::read(out.path().join("new")).unwrap(), b"added");
+    }
+}
+
 #[test]
 fn plain_update_of_official_version_chain_preserves_every_old_payload() {
     let (Some(rar), Some(unrar)) = (rar_bin(), unrar_bin()) else {

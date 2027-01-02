@@ -2,6 +2,7 @@
 //! encryption/hash extra-record assembly shared by the add and stream
 //! paths.
 
+use std::borrow::Cow;
 use std::io::{Seek, SeekFrom};
 
 use crate::crypto;
@@ -25,10 +26,12 @@ pub(crate) fn time_uses_windows_record() -> bool {
 /// The loop invokes it once in [SplitPhase::Crc] (before the block header is
 /// emitted) and again in [SplitPhase::Write] (after it), so a phase-returning
 /// `u64` is at once the chunk checksum or its on-disk `data_offset`.
-#[derive(Clone, Copy)]
-pub(super) enum SplitPhase {
-    Crc,
-    Write,
+/// A split BLAKE2sp member also needs the hash of the packed bytes of
+/// each non-final fragment. Compute it during the CRC pass, or during
+/// emission for deferred headers. The final hash is over the whole file.
+pub(super) enum SplitPhase<'a> {
+    Crc(Option<&'a mut [u8; 32]>),
+    Write(Option<&'a mut [u8; 32]>),
     /// Deferred-header mode only: the chunk's final checksum, asked after
     /// [SplitPhase::Write] has streamed its bytes (the single-pass STORE path
     /// computes both the chunk CRC and, on the last chunk, the member hash
@@ -47,8 +50,8 @@ pub(super) enum SplitPhase {
 ///
 /// `pending` is the member header the caller is about to emit — its plain
 /// length and the packed data run it will hold in this volume: the quick-open
-/// catalog caches only headers whose run passes the automatic rule, so the one
-/// still to come is part of the reservation only when it qualifies.
+/// catalog reserves a pending entry when the volume earns a record,
+/// even if the member's own run is too short to be cached.
 pub(super) fn volume_tail_reserve(
     cx: &dyn WriteEngine,
     prefix_len: u64,
@@ -98,6 +101,12 @@ fn data_budget(
     remaining: u64,
     pending: Option<(u64, u64)>,
 ) -> u64 {
+    // Plain headers use the volume-wide term, independent of the prefix.
+    // In particular, a tiny streamed STORE needs no pair of binary searches.
+    if !cx.header_encryption() && cx.write_ctx().output.volume_size.is_some() {
+        let reserve = volume_tail_reserve(cx, used + hdr, pending);
+        return remaining.saturating_sub(hdr + reserve);
+    }
     let fits = |budget: u64| {
         hdr + budget + volume_tail_reserve(cx, used + hdr + budget, pending) <= remaining
     };
@@ -148,7 +157,7 @@ pub(crate) fn write_file_entry(
             volume_index: 0,
             data_offset,
             packed_size: packed_data.len() as u64,
-            crc32_val: Some(file_crc),
+            crc32_val: fh_base.crc32_val,
             is_final: true,
             extra_data: plan.extra_data.clone(),
         };
@@ -202,7 +211,7 @@ pub(crate) fn write_file_entry(
             volume_index: cx.current_volume_index(),
             data_offset,
             packed_size: total_packed,
-            crc32_val: Some(file_crc),
+            crc32_val: fh_base.crc32_val,
             is_final: true,
             extra_data: plan.extra_data.clone(),
         };
@@ -227,18 +236,19 @@ pub(crate) fn write_file_entry(
         fh_base,
         false,
         |this, _plan, phase, offset, chunk_size, is_last| match phase {
-            SplitPhase::Crc => {
+            SplitPhase::Crc(hash) => {
                 if is_last {
                     Ok(file_crc as u64)
                 } else {
                     let chunk_packed =
                         &packed_data[offset as usize..(offset + chunk_size) as usize];
-                    let mut h = crc32fast::Hasher::new();
-                    h.update(chunk_packed);
-                    Ok(h.finalize() as u64)
+                    if let Some(hash) = hash {
+                        *hash = crate::format::rar5::blake2sp::hash(chunk_packed);
+                    }
+                    Ok(crc32fast::hash(chunk_packed) as u64)
                 }
             }
-            SplitPhase::Write => {
+            SplitPhase::Write(_) => {
                 let chunk_packed = &packed_data[offset as usize..(offset + chunk_size) as usize];
                 let stream = this.stream_mut()?;
                 stream.write_all(chunk_packed)?;
@@ -271,7 +281,7 @@ pub(super) fn write_split_member(
     mut phase: impl FnMut(
         &mut dyn WriteEngine,
         &mut MemberPlan,
-        SplitPhase,
+        SplitPhase<'_>,
         u64,
         u64,
         bool,
@@ -280,6 +290,9 @@ pub(super) fn write_split_member(
     let mut plan = plan.clone();
     let fh_mtime = fh_base.mtime;
     let fh_file_flags = fh_base.file_flags;
+    // BLAKE2sp replaces CRC32 even when split. A retained hash-only
+    // member has no original CRC; writing zero would invent one.
+    let include_crc = fh_base.crc32_val.is_some();
     let mut volume_size = volume_size;
     let mut offset = 0u64;
     let mut chunks = Vec::new();
@@ -303,6 +316,7 @@ pub(super) fn write_split_member(
         let remaining = volume_size.saturating_sub(used);
         if remaining < hdr_size + volume_tail_reserve(cx, used + hdr_size, pending) {
             cx.start_next_volume()?;
+            volume_size = cx.write_ctx().output.volume_size.unwrap_or(volume_size);
             let used = cx.bytes_written();
             let remaining = volume_size.saturating_sub(used);
             if remaining < hdr_size + volume_tail_reserve(cx, used + hdr_size, pending) {
@@ -342,7 +356,7 @@ pub(super) fn write_split_member(
                     volume_index,
                     data_offset,
                     packed_size: 0,
-                    crc32_val: Some(plan.file_crc),
+                    crc32_val: include_crc.then_some(plan.file_crc),
                     is_final: true,
                     extra_data: plan.extra_data.clone(),
                 }],
@@ -365,7 +379,7 @@ pub(super) fn write_split_member(
                 volume_index,
                 data_offset,
                 packed_size: 0,
-                crc32_val: Some(plan.file_crc),
+                crc32_val: include_crc.then_some(plan.file_crc),
                 is_final: true,
                 extra_data: plan.extra_data.clone(),
             }],
@@ -376,10 +390,10 @@ pub(super) fn write_split_member(
     }
 
     // Encrypted members: every chunk header carries the encryption
-    // extra record (WinRAR repeats it on every volume). Non-final
-    // chunks verify with a plain crc32 of the ciphertext chunk, so
-    // their record must clear the hash-key MAC bit (flags=1); the
-    // final chunk keeps the full record (flags=3, MAC'd checksum).
+    // extra record (WinRAR repeats it on every volume). Non-final chunks
+    // verify the ciphertext fragment with an unkeyed CRC or BLAKE2sp,
+    // so their record clears the hash-key MAC bit;
+    // only the last chunk carries the MAC'd whole-member checksums.
     let encr_params = if cx.password().is_some() {
         crypto::parse_encryption_extra(&plan.extra_data)?
     } else {
@@ -391,28 +405,34 @@ pub(super) fn write_split_member(
     // final chunks (the encryption record is per chunk by design).
     let file_time = file_time_record(&plan.extra_data);
     let has_time_record = file_time.is_some();
-    let chunk_extra = |plan: &MemberPlan, is_last: bool, is_first: bool| -> Vec<u8> {
-        let mut extra = if let Some(ref p) = encr_params {
+    let chunk_extra =
+        |plan: &MemberPlan, is_last: bool, is_first: bool, hash: Option<[u8; 32]>| -> Vec<u8> {
             if is_last {
-                plan.extra_data.to_vec()
-            } else {
+                return plan.extra_data.clone();
+            }
+            let mut extra = if let Some(ref p) = encr_params {
                 let mut np = p.clone();
                 np.flags &= !0x02;
                 np.to_extra_bytes()
+            } else {
+                Vec::new()
+            };
+            if let Some(hash) = hash {
+                extra.extend(crate::format::rar5::headers::hash_extra_record(hash));
             }
-        } else if is_last || is_first {
-            plan.extra_data.to_vec()
-        } else {
-            Vec::new()
+            if is_first {
+                extra.extend(crate::format::rar5::headers::retain_extra_records(
+                    &plan.extra_data,
+                    &[
+                        crate::format::rar5::EXTRA_FILE_ENCRYPTION,
+                        crate::format::rar5::EXTRA_FILE_HASH,
+                    ],
+                ));
+            } else if let Some(time) = &file_time {
+                extra.extend_from_slice(time);
+            }
+            extra
         };
-        if !is_last
-            && !is_first
-            && let Some(time) = &file_time
-        {
-            extra.extend_from_slice(time);
-        }
-        extra
-    };
 
     while offset < total_packed {
         cx.check_cancel()?;
@@ -423,9 +443,8 @@ pub(super) fn write_split_member(
             block_flags |= BLOCK_FLAG_DATA_CONTINUES;
         }
 
-        // Estimate header sizes. The final chunk's extra area can be
-        // larger than a mid chunk's (BLAKE2sp hash / OWNER records, the
-        // full encryption record), so a chunk sized by the mid estimate
+        // The final chunk's extra area can be larger (OWNER records or
+        // the full encryption record), so a chunk sized by the mid estimate
         // alone can turn out to be the last one and overflow the volume
         // by the extra-record delta. Budget against both.
         let (chunk_mtime, chunk_flags) = super::add::meta::rar5_time_fields(
@@ -440,7 +459,7 @@ pub(super) fn write_split_member(
             packed_size: remaining_vol.max(1),
             attributes: plan.attrs,
             mtime: chunk_mtime,
-            crc32_val: Some(0),
+            crc32_val: include_crc.then_some(0),
             comp_method: plan.method,
             comp_solid: plan.solid,
             comp_dict_size: plan.dict_size_log,
@@ -448,7 +467,7 @@ pub(super) fn write_split_member(
             host_os: crate::platform::host_os(),
             flags: block_flags | BLOCK_FLAG_DATA_CONTINUE_TO,
             file_flags: chunk_flags,
-            extra_data: chunk_extra(&plan, false, is_first),
+            extra_data: chunk_extra(&plan, false, is_first, plan.stored_hash),
             ..Default::default()
         };
         let hdr_size = cx.on_disk_header_len(chunk_fh.to_bytes().len() as u64);
@@ -457,7 +476,7 @@ pub(super) fn write_split_member(
         // `remaining_vol`, the continue-to flag is cleared), so this
         // length bounds the header actually written for a final chunk.
         let last_hdr_plain = FileHeader {
-            extra_data: chunk_extra(&plan, true, is_first),
+            extra_data: plan.extra_data.clone(),
             ..chunk_fh
         }
         .to_bytes();
@@ -475,7 +494,11 @@ pub(super) fn write_split_member(
         cx.mark_quick_open_data(run);
         let pending = Some((last_hdr_plain.len() as u64, total_packed));
         let bytes_for_data = data_budget(cx, used, hdr_size, remaining_vol, pending);
-        let bytes_for_last = data_budget(cx, used, last_hdr_size, remaining_vol, pending);
+        let bytes_for_last = if last_hdr_size == hdr_size {
+            bytes_for_data
+        } else {
+            data_budget(cx, used, last_hdr_size, remaining_vol, pending)
+        };
 
         // Middle chunks keep the mid estimate's budget; a chunk that
         // would swallow the member tail only does so when it also fits
@@ -520,13 +543,14 @@ pub(super) fn write_split_member(
             FILE_FLAG_TIME_UNIX | FILE_FLAG_CRC32,
             has_time_record,
         );
-        let final_header = |plan: &MemberPlan, chunk_crc: u32| FileHeader {
+        let mut fragment_hash = if is_last { None } else { plan.stored_hash };
+        let final_header = |plan: &MemberPlan, chunk_crc: u32, hash| FileHeader {
             name: plan.name.to_string(),
             unpacked_size: plan.unpacked_size,
             packed_size: chunk_size,
             attributes: plan.attrs,
             mtime: final_mtime,
-            crc32_val: Some(chunk_crc),
+            crc32_val: include_crc.then_some(chunk_crc),
             comp_method: plan.method,
             comp_solid: plan.solid,
             comp_dict_size: plan.dict_size_log,
@@ -534,7 +558,7 @@ pub(super) fn write_split_member(
             host_os: crate::platform::host_os(),
             flags: block_flags,
             file_flags: final_flags,
-            extra_data: chunk_extra(plan, is_last, is_first),
+            extra_data: chunk_extra(plan, is_last, is_first, hash),
             ..Default::default()
         };
         if late_crc {
@@ -543,13 +567,13 @@ pub(super) fn write_split_member(
             // hash-record shape), so the source can stream the chunk before its
             // checksum exists and this header is overwritten afterwards — with
             // the same length, re-encrypted under `-hp` when headers are sealed.
-            let placeholder_hdr = final_header(&plan, 0).to_bytes();
+            let placeholder_hdr = final_header(&plan, 0, fragment_hash).to_bytes();
             let header_start = cx.stream_mut()?.stream_position()?;
             cx.write_block_header(&placeholder_hdr)?;
             let data_offset = phase(
                 cx,
                 &mut plan,
-                SplitPhase::Write,
+                SplitPhase::Write(fragment_hash.as_mut()),
                 offset,
                 chunk_size,
                 is_last,
@@ -562,7 +586,8 @@ pub(super) fn write_split_member(
                 chunk_size,
                 is_last,
             )? as u32;
-            let final_hdr = final_header(&plan, chunk_crc).to_bytes();
+            let header = final_header(&plan, chunk_crc, fragment_hash);
+            let final_hdr = header.to_bytes();
             if final_hdr.len() != placeholder_hdr.len() {
                 return Err(RarError::format(
                     "internal error: deferred member header changed length",
@@ -579,14 +604,21 @@ pub(super) fn write_split_member(
                 volume_index: cx.current_volume_index(),
                 data_offset,
                 packed_size: chunk_size,
-                crc32_val: Some(chunk_crc),
+                crc32_val: header.crc32_val,
                 is_final: is_last,
-                extra_data: chunk_extra(&plan, is_last, is_first),
+                extra_data: header.extra_data,
             });
         } else {
-            let chunk_crc =
-                phase(cx, &mut plan, SplitPhase::Crc, offset, chunk_size, is_last)? as u32;
-            let final_hdr = final_header(&plan, chunk_crc).to_bytes();
+            let chunk_crc = phase(
+                cx,
+                &mut plan,
+                SplitPhase::Crc(fragment_hash.as_mut()),
+                offset,
+                chunk_size,
+                is_last,
+            )? as u32;
+            let header = final_header(&plan, chunk_crc, fragment_hash);
+            let final_hdr = header.to_bytes();
             let final_hdr_disk = cx.on_disk_header_len(final_hdr.len() as u64);
             // Cache this volume's copy of the header only when the chunk it holds
             // here exceeds the threshold — a member whose *total* run is large but
@@ -596,7 +628,7 @@ pub(super) fn write_split_member(
             let data_offset = phase(
                 cx,
                 &mut plan,
-                SplitPhase::Write,
+                SplitPhase::Write(None),
                 offset,
                 chunk_size,
                 is_last,
@@ -607,9 +639,9 @@ pub(super) fn write_split_member(
                 volume_index: cx.current_volume_index(),
                 data_offset,
                 packed_size: chunk_size,
-                crc32_val: Some(chunk_crc),
+                crc32_val: header.crc32_val,
                 is_final: is_last,
-                extra_data: chunk_extra(&plan, is_last, is_first),
+                extra_data: header.extra_data,
             });
         }
 
@@ -703,14 +735,16 @@ pub(crate) fn payload_extra_and_crc_for_session(
 }
 
 /// Encrypt a member payload with the session returned by
-/// [`payload_extra_and_crc`].
-pub(crate) fn encrypt_payload_with(
+/// [`payload_extra_and_crc`]. Plain members keep their original storage,
+/// whether a borrowed input slice or an owned compression result.
+pub(crate) fn encrypt_payload_with<'a>(
     session: Option<&crypto::MemberEncryption>,
-    plaintext: &[u8],
-) -> Vec<u8> {
+    plaintext: impl Into<Cow<'a, [u8]>>,
+) -> Cow<'a, [u8]> {
+    let plaintext = plaintext.into();
     match session {
-        Some(session) => session.encrypt(plaintext),
-        None => plaintext.to_vec(),
+        Some(session) => Cow::Owned(session.encrypt(&plaintext)),
+        None => plaintext,
     }
 }
 

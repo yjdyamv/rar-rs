@@ -6,9 +6,9 @@ use std::path::Path;
 /// [`ArchiveWriter::add_batch`](crate::ArchiveWriter::add_batch) accepts
 /// [`WriteEntry`](crate::WriteEntry) values and converts them into this type.
 ///
-/// Borrowed views only: byte payloads are copied by the library during
-/// preparation, and file entries are read (up to the batch member cap)
-/// before compression.
+/// Borrowed views only. The modern batch writer streams explicit STORE
+/// files and borrows in-memory payloads until compression or encryption
+/// produces a new buffer.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum BatchEntry<'a> {
     /// In-memory payload added under `name`.
@@ -44,9 +44,9 @@ pub(crate) enum BatchEntry<'a> {
 /// Only the parallel batch writer prepares members off-thread, so this lives
 /// behind the same gate as the wave that fills it.
 #[cfg(feature = "parallel")]
-pub(crate) struct PreparedEntry {
+pub(crate) struct PreparedEntry<'a> {
     pub(crate) plan: crate::engine::MemberPlan,
-    pub(crate) payload: Vec<u8>,
+    pub(crate) payload: std::borrow::Cow<'a, [u8]>,
 }
 
 /// Immutable snapshot of the writer settings needed to prepare a member

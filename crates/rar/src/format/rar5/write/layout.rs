@@ -4,11 +4,6 @@
 //! can apply it to bare `encode` calls too.
 #![deny(clippy::cast_possible_truncation)] // the `-md` dictionary caps are u64; a 32-bit `usize` must not truncate them
 
-use std::fs::File;
-use std::io::{self, Read, Write};
-
-use crate::error::{RarError, RarResult};
-
 pub(crate) use crate::codec::primitives::incompressible::{
     SAMPLE_PROBE_HEAD, sample_is_incompressible, sample_is_incompressible_stream,
 };
@@ -102,46 +97,6 @@ pub(crate) fn dict_params_for(
         }
         (log, None)
     }
-}
-
-/// Copy `source` to `dest` while computing its plaintext CRC32 (and optional
-/// BLAKE2sp) in one streaming pass. Used when a STORE member must be
-/// snapshotted (the multi-volume `-htb` case): the stored bytes and the header
-/// hash both come from the same immutable copy, so a concurrent in-place
-/// rewrite of the source cannot leave the archive with a stale checksum.
-pub(crate) fn copy_file_with_hash(
-    f: &mut File,
-    size: u64,
-    want_blake: bool,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
-    dest: &mut File,
-) -> RarResult<(u32, Option<[u8; 32]>)> {
-    let mut crc = crc32fast::Hasher::new();
-    let mut blake = want_blake.then(crate::format::rar5::blake2sp::Hasher::new);
-    let mut buf = vec![0u8; 1 << 20];
-    let mut total = 0u64;
-    loop {
-        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
-            return Err(RarError::Cancelled);
-        }
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        total += n as u64;
-        crc.update(&buf[..n]);
-        if let Some(h) = blake.as_mut() {
-            h.update(&buf[..n]);
-        }
-        dest.write_all(&buf[..n])?;
-    }
-    if total != size {
-        return Err(RarError::Io(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            format!("file changed size while being hashed: expected {size} bytes, read {total}"),
-        )));
-    }
-    Ok((crc.finalize(), blake.map(|h| h.finalize())))
 }
 
 #[cfg(test)]

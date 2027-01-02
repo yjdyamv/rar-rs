@@ -52,10 +52,9 @@ pub(crate) fn encode_entry(rel: u64, header: &[u8]) -> Vec<u8> {
 }
 
 /// Upper bound on one quick-open catalog entry caching a `header_len`-byte
-/// header whose distance from the record fits in `rel_width` bytes. WinRAR
-/// estimates a *pending* (not yet cached) header with a fixed 3-byte distance;
-/// an already-cached header reserves `header_len + 16` instead (see
-/// `quick_open_volume_reserve`).
+/// header whose distance from the record fits in `rel_width` bytes. The
+/// volume budget also accounts for wide offsets in encrypted catalogs and
+/// keeps WinRAR's minimum reserve for cached entries (see `cache_quick_open_at`).
 pub(crate) fn entry_len_upper(rel_width: u64, header_len: u64) -> u64 {
     let body = 1 + rel_width + crate::vint::encoded_size(header_len) as u64 + header_len;
     4 + crate::vint::encoded_size(body) as u64 + body

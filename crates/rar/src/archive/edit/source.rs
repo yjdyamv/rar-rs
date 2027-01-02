@@ -11,6 +11,40 @@ use crate::error::{RarError, RarResult};
 use crate::fs::volume::present_volume_paths;
 use crate::options::CancelToken;
 
+/// A cheap identity check for a file that must be reopened while emitting
+/// members. Unlike the transaction snapshot this does not sample content.
+#[derive(PartialEq, Eq)]
+pub(super) struct InputStamp {
+    #[cfg(any(unix, windows))]
+    id: (u64, u64),
+    pub(super) len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+
+impl InputStamp {
+    pub(super) fn read(file: &File) -> RarResult<Self> {
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(RarError::invalid_option(
+                "edit input must be a regular file",
+            ));
+        }
+        Ok(Self {
+            #[cfg(any(unix, windows))]
+            id: crate::fs::evidence::handle_identity(file)?,
+            len: meta.len(),
+            modified: meta.modified()?,
+            #[cfg(unix)]
+            changed: {
+                use std::os::unix::fs::MetadataExt;
+                (meta.ctime(), meta.ctime_nsec())
+            },
+        })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct EditSourceSnapshot {
     sources: Vec<(PathBuf, SourceStamp)>,

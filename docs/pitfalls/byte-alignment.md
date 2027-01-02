@@ -126,13 +126,7 @@
   area 都用归档密钥封装（读取时先从首个 ENCR 块取密钥）。契约
   `open_quick_lists_header_encrypted_archives` /
   `quick_open_combines_with_header_encryption`。
-- **STORE 成员单遍写、头后回填**：文件 STORE（含探测 STORE、压缩回退、大档
-  流式回退、分卷）只读源一次，`HashingFile` 边读边算 CRC/BLAKE2/密文块 CRC，
-  先写同长占位头再回填最终头（`-hp` 重加密同长头）；QO 记录与目录项必须用回填后
-  的头，分卷在卷收尾前回填。占位与最终头长度必须相等（BLAKE2 记录有无由
-  `want_blake` 决定，值固定 32 字节）。多卷明文 `-htb` 的首块头在载荷结束前就
-  要终值哈希，走临时溢出快照（复制与哈希同遍）避免竞态。回归
-  `rar5_roundtrip::store_member_checksums_follow_a_source_rewritten_mid_write`。
+- **STORE 成员单遍写、头后回填**：大于 64 KiB 的 RAR5 磁盘 STORE 由 `HashingFile` 在读取原文时计算整项校验，`FragmentWriter` 只按实际落盘字节计算分片校验。先留同长占位头，卷收尾前回填（`-hp` 重加密同长头），QO 和目录用回填后的头。压缩回退会重读源，但不复用前一遍的校验。小项有界读入直接写最终头。回归 `rar5_roundtrip::store_member_checksums_follow_a_source_rewritten_mid_write`。
 - **老容器族大文件流式成员只读源一次**：RAR4 `add_rar4_file_streaming` 的
   显式 level 0 / 压缩回退 STORE 用 `snapshot_source_to_spill` 复制源到 spill
   同时算 CRC32，再统一从 spill 发射；压缩成功路径的 spill 由 `CrcReader` 与
@@ -192,8 +186,8 @@
   记录**：这两代读取器把普通文件头当定长，多发一条 `FHD_EXTTIME`
   会顶开数据偏移、官方 2.90 直接报 `the file header is corrupt`。只有 v29
   成员发（`build_member_ext_time`），四条发射路径都走它。
-- **`-htb` 下 BLAKE2sp 记录取代 CRC32 字段**（不是并存）：序列化器顺带清
-  `FILE_FLAG_CRC32`，否则每成员比官方多 4 字节。
+- **`-htb` 下 BLAKE2sp 记录取代 CRC32 字段**：包括续片。非末片计算该片的 packed 字节（加密时是跨 CBC 块边界截取的密文，清除 MAC 标志），末片计算整项原文并按加密标志做 MAC。不把缺失的 CRC 补成零。旧版同时写出分片 CRC 和重复整项哈希时，读端按分片 CRC 验证，末片仍验证成员。回归 `streaming::winrar_extracts_split_blake2_batch_members`、`lifecycle::appending_to_official_split_blake2_preserves_hash_only_members`。
+- **加密 QO 的距离字段**：相对偏移达到 2 MiB 后，三字节估值可能少一个字节，跨 AES 块时整卷多出 16 字节。按当前卷长估计距离宽度后再分别计算 QO 头和数据的密文长度。回归 `volume_size_budget::encrypted_catalog_reserves_the_full_distance_to_a_split_header`。
 - **BLAKE2sp 的叶节点是懒压缩**：满 64 字节的 `update` 只填 `buf`，要等下一块
   或 `finalize` 才 `compress`。向量内核必须复刻这个时序（先压上一组、再缓存本
   组），否则 `t`/`buf`/`buflen` 与标量路径分叉，512 字节起归档哈希就错。

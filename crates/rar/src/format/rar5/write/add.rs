@@ -171,6 +171,23 @@ pub(crate) fn add_file_rar5(
     add_open_file(cx, &mut file, path, arcname, level)
 }
 
+/// One extra byte detects growth without reading past the admitted budget.
+/// Only for members that fit an in-memory compression wave or a single block.
+pub(super) fn read_bounded(file: &File, size: u64) -> RarResult<Vec<u8>> {
+    let mut data = Vec::with_capacity(size as usize + 1);
+    file.take(size + 1).read_to_end(&mut data)?;
+    if data.len() as u64 != size {
+        return Err(RarError::Io(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!(
+                "file changed size while being archived: expected {size} bytes, read {}",
+                data.len()
+            ),
+        )));
+    }
+    Ok(data)
+}
+
 /// Probes, metadata, payload and any STORE fallback use the same handle.
 pub(crate) fn add_open_file(
     cx: &mut dyn WriteEngine,
@@ -201,7 +218,7 @@ pub(crate) fn add_open_file(
     };
     let name = name.replace('\\', "/");
 
-    if cx.progress_handle().is_some() {
+    if file_size != 0 && cx.progress_handle().is_some() {
         cx.report_progress(0, file_size);
     }
 
@@ -223,7 +240,11 @@ pub(crate) fn add_open_file(
         cx.write_ctx().compression.force_v70,
         DICT_BASE_FLOOR,
     );
-    if method == COMP_METHOD_STORE || probe_incompressible {
+    let store = method == COMP_METHOD_STORE || probe_incompressible;
+    // A tiny STORE already fits in one bounded read. Emit it immediately
+    // with its final header, avoiding a placeholder and two output seeks.
+    // Never queue it with a wave, regardless of how many paths are pending.
+    if store && file_size > 64 * 1024 {
         // STORE is written in one pass over the file: bounded memory
         // regardless of file size, and the header checksums always describe
         // the exact bytes stored even if the source is rewritten mid-write.
@@ -280,20 +301,8 @@ pub(crate) fn add_open_file(
     // (non-solid): the decoder's window holds transformed bytes and the
     // filter positions are member-relative, so it cannot share the LZ
     // window with its neighbours.
-    let mut whole = Vec::with_capacity(file_size as usize);
-    {
-        let file = io::BufReader::with_capacity(1 << 20, source);
-        file.take(file_size + 1).read_to_end(&mut whole)?;
-    }
-    if whole.len() as u64 != file_size {
-        return Err(RarError::Io(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            format!(
-                "file changed size while being archived: expected {file_size} bytes, read {}",
-                whole.len()
-            ),
-        )));
-    }
+    let whole = read_bounded(source, file_size)?;
+    cx.check_cancel()?;
     let mut crc_hasher = crc32fast::Hasher::new();
     let mut blake_hasher = if cx.write_ctx().meta.blake2 {
         Some(crate::format::rar5::blake2sp::Hasher::new())
@@ -316,6 +325,14 @@ pub(crate) fn add_open_file(
         time_extra: time_extra.as_deref(),
         owner_extra: owner_extra.as_deref(),
     };
+
+    if store {
+        crate::format::dispatch::write::reset_solid_chain(cx);
+        fields.write_bytes_stored(cx, &whole, dict_bytes)?;
+        super::stream::write_member_streams(cx, path)?;
+        cx.report_progress(file_size, file_size);
+        return Ok(());
+    }
 
     // WinRAR `-se`: reset the solid statistics when the extension changes.
     crate::format::dispatch::write::reset_solid_chain_on_extension_change(cx, &name);

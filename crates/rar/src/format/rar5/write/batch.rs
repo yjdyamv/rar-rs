@@ -4,6 +4,7 @@
 //! Split out of `write/mod.rs`; the sequential fallback shares the
 //! progress/entry helpers here.
 
+use std::borrow::Cow;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -44,6 +45,60 @@ fn member_mt_min_len(threads: usize, wave_len: usize) -> Option<usize> {
     })
 }
 
+/// Charge both the input and the largest retained output (STORE fallback,
+/// including any encryption padding). The encoder's working set is separate.
+/// A borrowed byte member can exceed the budget and then runs alone.
+fn wave_cost(size: u64, encrypted: bool) -> u64 {
+    let output = if encrypted {
+        crate::crypto::zero_padded_len(size)
+    } else {
+        size
+    };
+    size.saturating_add(output)
+}
+
+/// A disk STORE has nothing to compress: flush any preceding wave and
+/// send it to the single-pass writer, independent of the file size.
+fn wave_input(entry: BatchEntry<'_>) -> RarResult<Option<u64>> {
+    match entry {
+        BatchEntry::Directory { .. } | BatchEntry::File { level: 0, .. } => Ok(None),
+        BatchEntry::Bytes { data, .. } => Ok(Some(data.len() as u64)),
+        BatchEntry::File { path, .. } => {
+            let meta = fs::metadata(path)?;
+            Ok(
+                (meta.is_file() && meta.len() <= PARALLEL_COMPRESS_MAX_MEMBER)
+                    .then_some(meta.len()),
+            )
+        }
+    }
+}
+
+/// Take a contiguous prefix so neither serial boundaries nor the budget
+/// can move a member ahead of an earlier one. An oversize item runs alone.
+fn next_wave<'a>(
+    entries: &[BatchEntry<'a>],
+    start: usize,
+    encrypted: bool,
+    mut remaining: u64,
+) -> RarResult<Vec<(usize, BatchEntry<'a>, u64)>> {
+    let mut wave = Vec::new();
+    for (i, &entry) in entries.iter().enumerate().skip(start) {
+        let Some(size) = wave_input(entry)? else {
+            break;
+        };
+        let cost = wave_cost(size, encrypted);
+        if cost > remaining && !wave.is_empty() {
+            break;
+        }
+        wave.push((i, entry, size));
+        if cost >= remaining {
+            break;
+        }
+        remaining -= cost;
+    }
+    Ok(wave)
+}
+
 /// RAR5 pooled batch writer.
 ///
 /// The eligibility gate and the format dispatch live in
@@ -56,34 +111,17 @@ pub(crate) fn add_batch_parallel_rar5(
 ) -> RarResult<()> {
     crate::format::dispatch::write::progress_set_batch_total(cx, entries)?;
     let progress = cx.progress_handle();
+    let encrypted = cx.password().is_some();
     let mut i = 0usize;
     while i < entries.len() {
         cx.check_cancel()?;
-        // Collect a consecutive run of eligible members into one wave
-        // (bounded total input). Directories and oversized files break
-        // the wave and are handled sequentially at their original
-        // position, preserving archive order.
-        let mut wave: Vec<(usize, BatchEntry<'_>)> = Vec::new();
-        let mut wave_bytes = 0u64;
-        while i < entries.len() {
-            let size = match entries[i] {
-                BatchEntry::Bytes { data, .. } => Some(data.len() as u64),
-                BatchEntry::File { path, .. } => {
-                    let size = fs::metadata(path)?.len();
-                    (size <= PARALLEL_COMPRESS_MAX_MEMBER).then_some(size)
-                }
-                BatchEntry::Directory { .. } => None,
-            };
-            let Some(size) = size else { break };
-            if wave_bytes + size > PARALLEL_COMPRESS_WAVE_BUDGET && !wave.is_empty() {
-                break;
-            }
-            wave_bytes += size;
-            wave.push((i, entries[i]));
-            i += 1;
-        }
+        let wave = next_wave(entries, i, encrypted, PARALLEL_COMPRESS_WAVE_BUDGET)?;
 
-        if !wave.is_empty() {
+        if wave.is_empty() {
+            cx.set_progress_member(i);
+            crate::format::dispatch::write::add_batch_entry_sequential(cx, &entries[i])?;
+            i += 1;
+        } else {
             // The whole wave compresses concurrently; the shared tracker
             // turns each member's per-chunk events (and its completion,
             // reported inside `prepare_batch_wave`) into a monotonic
@@ -92,38 +130,23 @@ pub(crate) fn add_batch_parallel_rar5(
             let threads = cx.effective_threads();
             let prepared = prepare_batch_wave(cx, &wave, progress.as_ref(), threads)?;
             cx.check_cancel()?;
+            i += wave.len();
             for (idx, entry) in prepared {
+                cx.check_cancel()?;
                 cx.set_progress_member(idx);
                 write_prepared_entry(cx, entry)?;
             }
-        }
-
-        if i < entries.len() {
-            if let BatchEntry::File { path, name, level } = entries[i] {
-                let size = fs::metadata(path)?.len();
-                // Members over the parallel wave budget stream through
-                // the sequential path: the compressed output is spilled
-                // to a temporary file instead of being buffered in
-                // memory (bounded memory for any file size), and the
-                // persistent encoder state keeps the LZ window (tail +
-                // long-range history) across chunks — byte-identical
-                // to `add_file` and with the same compression ratio.
-                let _ = (path, name, level, size);
-            }
-            cx.set_progress_member(i);
-            crate::format::dispatch::write::add_batch_entry_sequential(cx, &entries[i])?;
-            i += 1;
         }
     }
     Ok(())
 }
 
-fn prepare_batch_wave(
+fn prepare_batch_wave<'a>(
     cx: &dyn WriteEngine,
-    wave: &[(usize, BatchEntry<'_>)],
+    wave: &[(usize, BatchEntry<'a>, u64)],
     progress: Option<&ProgressHandle>,
     threads: usize,
-) -> RarResult<Vec<(usize, PreparedEntry)>> {
+) -> RarResult<Vec<(usize, PreparedEntry<'a>)>> {
     use rayon::prelude::*;
 
     // A raw-bytes member (`-si` / the binding's `bytes` entries) has no
@@ -147,16 +170,16 @@ fn prepare_batch_wave(
         wave_len: wave.len(),
         cancel: cx.cancel_token(),
     };
-    let results: Vec<RarResult<(usize, PreparedEntry)>> =
+    let results: Vec<RarResult<(usize, PreparedEntry<'a>)>> =
         crate::parallel::compression_pool_for(threads).install(|| {
             wave.par_iter()
-                .map(|&(idx, entry)| {
+                .map(|&(idx, entry, size)| {
                     let _guard = BatchWorkerGuard::new();
                     let prepared = match entry {
                         BatchEntry::Bytes { name, data, level } => prepare_data_entry(
                             &ctx,
                             name,
-                            data,
+                            Cow::Borrowed(data),
                             level,
                             0o100644,
                             bytes_mtime,
@@ -167,7 +190,7 @@ fn prepare_batch_wave(
                             progress,
                         ),
                         BatchEntry::File { path, name, level } => {
-                            prepare_file_entry(&ctx, path, name, level, idx, progress)
+                            prepare_file_entry(&ctx, path, name, level, size, idx, progress)
                         }
                         BatchEntry::Directory { .. } => {
                             unreachable!("directories never enter a compression wave")
@@ -175,14 +198,7 @@ fn prepare_batch_wave(
                     };
                     prepared.map(|p| {
                         if let Some(progress) = progress {
-                            let total = match entry {
-                                BatchEntry::Bytes { data, .. } => data.len() as u64,
-                                BatchEntry::File { path, .. } => {
-                                    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
-                                }
-                                BatchEntry::Directory { .. } => 0,
-                            };
-                            progress.report(idx, total, total);
+                            progress.report(idx, size, size);
                         }
                         (idx, p)
                     })
@@ -190,12 +206,9 @@ fn prepare_batch_wave(
                 .collect()
         });
 
-    let mut out = Vec::with_capacity(results.len());
-    for result in results {
-        out.push(result?);
-    }
-    out.sort_by_key(|(idx, _)| *idx);
-    Ok(out)
+    // Indexed parallel collection preserves the original order, including
+    // which member's error the serial writer sees first.
+    results.into_iter().collect()
 }
 
 /// Hash, filter/compress (or STORE) and encrypt one in-memory member
@@ -205,10 +218,10 @@ fn prepare_batch_wave(
 /// `member` and `progress` route per-chunk deltas into the shared tracker
 /// so the parallel wave reports live progress.
 #[allow(clippy::too_many_arguments)]
-fn prepare_data_entry(
+fn prepare_data_entry<'a>(
     ctx: &BatchPrepareCtx<'_>,
     name: &str,
-    data: &[u8],
+    input: Cow<'a, [u8]>,
     level: u8,
     attrs: u64,
     mtime: u32,
@@ -217,7 +230,8 @@ fn prepare_data_entry(
     file_origin: bool,
     member: usize,
     progress: Option<&ProgressHandle>,
-) -> RarResult<PreparedEntry> {
+) -> RarResult<PreparedEntry<'a>> {
+    let data = input.as_ref();
     let method = level_to_method(level);
     let stored = method == COMP_METHOD_STORE || sample_is_incompressible(data, method);
     // STORE members reach the write-back with their payload already in memory
@@ -269,7 +283,7 @@ fn prepare_data_entry(
             COMP_METHOD_STORE,
             0,
             None,
-            data.to_vec(),
+            input,
         );
     }
 
@@ -444,27 +458,18 @@ fn prepare_data_entry(
         }
     };
 
-    if packed.len() >= data.len() {
-        return prepared_from_payload(
-            ctx,
-            name,
-            data.len(),
-            attrs,
-            mtime,
-            time_extra,
-            owner_extra,
-            plain_crc,
-            plain_blake,
-            COMP_METHOD_STORE,
-            0,
-            None,
-            data.to_vec(),
-        );
-    }
+    let data_len = data.len();
+    let (method, dsl, dict_bytes, payload) = if packed.len() >= data_len {
+        drop(packed);
+        (COMP_METHOD_STORE, 0, None, input)
+    } else {
+        drop(input);
+        (method, dsl, dict_bytes, Cow::Owned(packed))
+    };
     prepared_from_payload(
         ctx,
         name,
-        data.len(),
+        data_len,
         attrs,
         mtime,
         time_extra,
@@ -474,7 +479,7 @@ fn prepare_data_entry(
         method,
         dsl,
         dict_bytes,
-        packed,
+        payload,
     )
 }
 
@@ -483,17 +488,23 @@ fn prepare_file_entry(
     path: &Path,
     arcname: Option<&str>,
     level: u8,
+    file_size: u64,
     member: usize,
     progress: Option<&ProgressHandle>,
-) -> RarResult<PreparedEntry> {
-    let meta = fs::metadata(path)?;
+) -> RarResult<PreparedEntry<'static>> {
+    let file = fs::File::open(path)?;
+    let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(RarError::Io(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("not a file: {}", path.display()),
         )));
     }
-    let file_size = meta.len();
+    if meta.len() != file_size {
+        return Err(RarError::invalid_state(
+            "file changed size before compression",
+        ));
+    }
     let FileMetadata {
         attrs,
         mtime,
@@ -508,20 +519,11 @@ fn prepare_file_entry(
     let name = name.replace('\\', "/");
     let name = name.trim_start_matches('/').to_string();
 
-    let data = fs::read(path)?;
-    if data.len() as u64 != file_size {
-        return Err(RarError::Io(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            format!(
-                "file changed size while being archived: expected {file_size} bytes, read {}",
-                data.len()
-            ),
-        )));
-    }
+    let data = super::add::read_bounded(&file, file_size)?;
     prepare_data_entry(
         ctx,
         &name,
-        &data,
+        Cow::Owned(data),
         level,
         attrs,
         mtime,
@@ -537,7 +539,7 @@ fn prepare_file_entry(
 /// [`PreparedEntry`], deriving the header checksum/extra records and
 /// applying encryption exactly like the sequential `add*` paths.
 #[allow(clippy::too_many_arguments)] // the prepare fields come from the batch entry
-fn prepared_from_payload(
+fn prepared_from_payload<'a>(
     ctx: &BatchPrepareCtx<'_>,
     name: &str,
     data_len: usize,
@@ -550,8 +552,8 @@ fn prepared_from_payload(
     method: u8,
     dict_size_log: u8,
     dict_size_bytes: Option<u64>,
-    payload: Vec<u8>,
-) -> RarResult<PreparedEntry> {
+    payload: Cow<'a, [u8]>,
+) -> RarResult<PreparedEntry<'a>> {
     let (header_crc, extra_data, stored_hash, encr) =
         super::emit::payload_extra_and_crc(ctx.password, ctx.kdf_strength, plain_crc, plain_blake);
     let mut plan = MemberPlan {
@@ -568,11 +570,11 @@ fn prepared_from_payload(
         stored_hash,
     };
     plan.push_extra(time_extra.as_deref(), owner_extra.as_deref());
-    let payload = super::emit::encrypt_payload_with(encr.as_ref(), &payload);
+    let payload = super::emit::encrypt_payload_with(encr.as_ref(), payload);
     Ok(PreparedEntry { plan, payload })
 }
 
-fn write_prepared_entry(cx: &mut dyn WriteEngine, entry: PreparedEntry) -> RarResult<()> {
+fn write_prepared_entry(cx: &mut dyn WriteEngine, entry: PreparedEntry<'_>) -> RarResult<()> {
     // Safety net: every member's bytes must enter the shared tracker
     // exactly once. Compression already reported most of them (LZSS per
     // 64 KiB, STORE/filtered at completion); this accounts any remaining
@@ -595,7 +597,41 @@ fn write_prepared_entry(cx: &mut dyn WriteEngine, entry: PreparedEntry) -> RarRe
 
 #[cfg(test)]
 mod tests {
-    use super::member_mt_min_len;
+    use super::{BatchEntry, member_mt_min_len, next_wave};
+
+    #[test]
+    fn wave_charges_both_payloads_and_stops_at_disk_store() {
+        let data = BatchEntry::Bytes {
+            name: "in",
+            data: &[1; 9],
+            level: 1,
+        };
+        let store = BatchEntry::File {
+            path: std::path::Path::new("not-opened"),
+            name: None,
+            level: 0,
+        };
+        let entries = [data, data, data, store, data];
+        // Two plaintext members fit exactly. AES padding costs seven extra
+        // bytes each, and a borrowed member exceeding the limit runs alone.
+        for (encrypted, budget, count) in [
+            (false, 36, 2),
+            (true, 36, 1),
+            (true, 50, 2),
+            (false, 1, 1),
+            (false, 256, 3),
+        ] {
+            let wave = next_wave(&entries, 0, encrypted, budget).unwrap();
+            assert_eq!(wave.len(), count);
+            assert!(
+                wave.iter()
+                    .enumerate()
+                    .all(|(i, &(idx, _, size))| i == idx && size == 9)
+            );
+        }
+        assert!(next_wave(&entries, 3, false, 256).unwrap().is_empty());
+        assert_eq!(next_wave(&entries, 4, false, 256).unwrap()[0].0, 4);
+    }
 
     /// The member-level MT gate is a routing decision ("did `-mt` do
     /// anything?"), and it was wrong twice: `add.rs` sliced from one chunk

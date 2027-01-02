@@ -398,7 +398,9 @@ mod compress_threshold {
     }
 }
 
-/// Total input bytes buffered per parallel compression wave.
+/// Wave admission budget. RAR5 charges input plus the largest retained
+/// payload (including encryption padding); RAR4 charges input only. This
+/// is not an RSS limit: dictionaries and encoder scratch are separate.
 #[cfg(feature = "parallel")]
 pub(crate) const PARALLEL_COMPRESS_WAVE_BUDGET: u64 = 256 * 1024 * 1024;
 

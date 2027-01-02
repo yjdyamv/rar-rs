@@ -186,6 +186,20 @@ impl RarArchive {
         Ok(())
     }
 
+    /// Record a cached header and charge it once, including headers copied
+    /// during append or a verbatim edit. The traditional 16-byte overhead
+    /// suffices unless both the distance and header-size vints are wide.
+    pub(crate) fn cache_quick_open_at(&mut self, offset: u64, header: &[u8]) {
+        let size = self.write_ctx().output.volume_size.unwrap_or_default();
+        let max_width = vint::encoded_size(size.saturating_sub(1)) as u64;
+        let len = header.len() as u64;
+        let cost = crate::format::rar5::headers::quick_open::entry_len_upper(max_width, len);
+        self.write_ctx_mut()
+            .locator
+            .quick_open_entries
+            .cache(offset, header, cost.max(len + 16));
+    }
+
     /// Bytes the per-volume quick-open record will occupy at the tail of the
     /// volume being written: the `QO` service header plus one entry per member
     /// header cached *in this volume*, including the `pending_header`-byte
@@ -202,20 +216,20 @@ impl RarArchive {
             return 0;
         }
         // Single-volume archives keep no per-volume budget for the record.
-        if self.write_ctx().output.volume_size.is_none() {
+        let Some(volume_size) = self.write_ctx().output.volume_size else {
             return 0;
-        }
-        let mut payload = 0u64;
-        for (_, header) in &self.write_ctx().locator.quick_open_entries {
-            // For an already-cached header WinRAR's per-entry reserve is a flat
-            // `header_len + 16` — measured against 7.30 across header sizes (the
-            // old `entry_len_upper` under-reserved a few bytes, moving where
-            // member data stops in a full volume).
-            payload += 16 + header.len() as u64;
-        }
+        };
+        let mut payload = self.write_ctx().locator.quick_open_entries.reserved();
         if let Some(len) = pending_header {
-            // WinRAR estimates the pending header with a fixed 3-byte distance.
-            payload += crate::format::rar5::headers::quick_open::entry_len_upper(3, len);
+            // Plain volumes have eight spare bytes after QO. A sealed
+            // payload has no such slack: for a distance >= 2 MiB even one
+            // additional vint byte can require an entire extra AES block.
+            let width = if self.header_encryption {
+                (vint::encoded_size(volume_size.saturating_sub(1)) as u64).max(3)
+            } else {
+                3
+            };
+            payload += crate::format::rar5::headers::quick_open::entry_len_upper(width, len);
         }
         // With -hp the QO payload is a second, independently sealed
         // block. Its own IV and padding also count towards the size vint.
@@ -442,7 +456,7 @@ impl RarArchive {
         let qo_pos = stream.stream_position()?;
 
         let mut payload = Vec::new();
-        for (offset, header) in &self.write_ctx().locator.quick_open_entries {
+        for (offset, header) in self.write_ctx().locator.quick_open_entries.iter() {
             let rel = qo_pos.checked_sub(*offset).ok_or_else(|| {
                 RarError::format("quick-open cached header is after the QO record")
             })?;

@@ -188,10 +188,10 @@ impl SolidChainState {
             // the sequential add_file path.
             self.enc.reset();
             self.encoded_window = None;
-            (COMP_METHOD_STORE, 0u8, None, data.to_vec())
+            (COMP_METHOD_STORE, 0u8, None, data)
         } else {
             self.encoded_window = Some(window);
-            (level, window.0, window.1, packed)
+            (level, window.0, window.1, packed.as_slice())
         };
         // A read credential alone must not encrypt plaintext neighbors.
         let member_encrypted = crate::crypto::parse_encryption_extra(&hdr.extra_data)?.is_some();
@@ -233,7 +233,7 @@ impl SolidChainState {
             );
         }
         let payload =
-            crate::format::rar5::write::emit::encrypt_payload_with(encr.as_ref(), &payload);
+            crate::format::rar5::write::emit::encrypt_payload_with(encr.as_ref(), payload);
         crate::format::rar5::write::emit::write_file_entry(
             archive,
             &MemberPlan {

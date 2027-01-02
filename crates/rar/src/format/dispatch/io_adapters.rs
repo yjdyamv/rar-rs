@@ -36,10 +36,9 @@ impl Write for CountingWriter<'_> {
     }
 }
 
-/// Wraps a writer and reports the member's written bytes through the shared
-/// progress tracker after every write. `written` may be seeded with a
-/// non-zero offset (multi-volume members resume their counter across volume
-/// boundaries).
+/// Report intermediate STORE writes. Count physical bytes across volumes
+/// but never report encrypted padding as input. The caller completes the
+/// member only after backfilling its checksums and writing any streams.
 pub(crate) struct ProgressWriter<'a> {
     pub(crate) inner: &'a mut dyn Write,
     pub(crate) total: u64,
@@ -52,33 +51,16 @@ impl Write for ProgressWriter<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let n = self.inner.write(buf)?;
         self.written += n as u64;
-        if let Some(progress) = &self.progress {
-            let member = self.member;
-            let reached_total = self.written >= self.total;
-            progress.report(member, self.written, self.total);
-            if reached_total {
-                progress.complete(member, self.total);
-            }
+        if self.written < self.total
+            && let Some(progress) = &self.progress
+        {
+            progress.report(self.member, self.written, self.total);
         }
         Ok(n)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
-    }
-}
-
-/// CRC32 sink for the streaming probe pass.
-pub(crate) struct CrcSink<'a>(pub(crate) &'a mut crc32fast::Hasher);
-
-impl Write for CrcSink<'_> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.update(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 

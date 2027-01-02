@@ -1111,7 +1111,9 @@ fn read_extra_name(data: &[u8], mut p: usize, end: usize) -> Option<(String, usi
 /// [hash bytes]`. Hash type `0` is BLAKE2sp (32 bytes). A record that
 /// declares BLAKE2sp but is malformed is a hard error: treating it as "no
 /// hash" would silently disable integrity verification for the member.
-fn parse_hash_record(extra_data: &[u8]) -> RarResult<(u8, Option<[u8; 32]>)> {
+pub(in crate::format::rar5) fn parse_hash_record(
+    extra_data: &[u8],
+) -> RarResult<(u8, Option<[u8; 32]>)> {
     let mut offset = 0usize;
     while offset < extra_data.len() {
         let (rec_size, n) = match vint::decode_from_slice(extra_data, offset) {

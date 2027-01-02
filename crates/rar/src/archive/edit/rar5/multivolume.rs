@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::io::{Read, Seek, SeekFrom};
 
 use crate::archive::RarArchive;
+use crate::archive::edit::source::InputStamp;
 use crate::archive::edit::volumes::VolumeInputs;
 use crate::engine::MemberPlan;
 use crate::error::{RarError, RarResult};
@@ -19,31 +20,49 @@ use crate::fs::atomic::{VOLUME_TAIL, parent_dir, read_write_create, temp_name};
 
 use crate::archive::{PendingCommit, volume_base_of, volume_path, volume_path_padded};
 
-/// Lazily opened readers for every volume of the original archive.
-struct VolumeReaders {
-    files: Vec<Option<File>>,
-    paths: Vec<PathBuf>,
+/// Retain one open input, not one descriptor per volume. Interleaved
+/// streams may revisit earlier parts, so remember their original identities.
+struct VolumeReaders<'a> {
+    paths: &'a [PathBuf],
+    seen: Vec<Option<InputStamp>>,
+    current: Option<(usize, File)>,
 }
 
-impl VolumeReaders {
-    fn new(paths: &[PathBuf]) -> Self {
-        VolumeReaders {
-            files: (0..paths.len()).map(|_| None).collect(),
-            paths: paths.to_vec(),
+impl<'a> VolumeReaders<'a> {
+    fn new(paths: &'a [PathBuf]) -> Self {
+        Self {
+            paths,
+            seen: paths.iter().map(|_| None).collect(),
+            current: None,
         }
+    }
+
+    fn select(&mut self, vol: usize) -> RarResult<&mut File> {
+        if self.current.as_ref().is_none_or(|(index, _)| *index != vol) {
+            let path = self.paths.get(vol).ok_or_else(|| {
+                RarError::format(format!("chunk references missing volume {vol}"))
+            })?;
+            self.current = None;
+            let file = File::open(path).map_err(|e| RarError::io_context_with("open", path, e))?;
+            let stamp = InputStamp::read(&file)?;
+            match &self.seen[vol] {
+                None => self.seen[vol] = Some(stamp),
+                Some(first) if first != &stamp => {
+                    return Err(RarError::invalid_state(
+                        "source volume changed during rewrite",
+                    ));
+                }
+                Some(_) => {}
+            }
+            self.current = Some((vol, file));
+        }
+        Ok(&mut self.current.as_mut().unwrap().1)
     }
 }
 
-impl crate::format::rar5::read::payload::ChunkReader for VolumeReaders {
+impl crate::format::rar5::read::payload::ChunkReader for VolumeReaders<'_> {
     fn read_chunk(&mut self, vol: usize, offset: u64, len: u64) -> RarResult<Vec<u8>> {
-        let file = self
-            .files
-            .get_mut(vol)
-            .ok_or_else(|| RarError::format(format!("chunk references missing volume {vol}")))?;
-        if file.is_none() {
-            *file = Some(File::open(&self.paths[vol])?);
-        }
-        let f = file.as_mut().unwrap();
+        let f = self.select(vol)?;
         f.seek(SeekFrom::Start(offset))?;
         // Grown by the read rather than pre-sized, like the other
         // `ChunkReader` implementations: `len` is a declared size, so it must
@@ -184,7 +203,7 @@ impl RarArchive {
     /// ENCR record, a plain one stays plain even when a password is set.
     fn rewrite_surviving_streams(
         &mut self,
-        readers: &mut VolumeReaders,
+        readers: &mut VolumeReaders<'_>,
         idx: usize,
     ) -> RarResult<()> {
         let records: Vec<crate::archive::StreamRecord> = self
@@ -606,5 +625,48 @@ impl RarArchive {
             self.path = first.clone();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::rar5::read::payload::ChunkReader;
+
+    #[test]
+    fn volume_cursor_revisits_and_rejects_replaced_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [dir.path().join("one"), dir.path().join("two")];
+        fs::write(&paths[0], b"first").unwrap();
+        fs::write(&paths[1], b"other").unwrap();
+        let mut reader = VolumeReaders::new(&paths);
+        assert_eq!(reader.read_chunk(0, 2, 3).unwrap(), b"rst");
+        assert_eq!(reader.read_chunk(1, 1, 2).unwrap(), b"th");
+        assert_eq!(reader.read_chunk(0, 0, 2).unwrap(), b"fi");
+        assert_eq!(reader.read_chunk(1, 0, 1).unwrap(), b"o");
+        fs::rename(&paths[0], dir.path().join("saved")).unwrap();
+        fs::write(&paths[0], b"replacement").unwrap();
+        assert!(reader.read_chunk(0, 0, 1).is_err());
+        assert!(reader.read_chunk(2, 0, 1).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn volume_cursor_holds_only_the_active_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let paths: Vec<_> = (0..12).map(|n| root.join(n.to_string())).collect();
+        let mut reader = VolumeReaders::new(&paths);
+        for (index, path) in paths.iter().enumerate() {
+            fs::write(path, b"ab").unwrap();
+            assert_eq!(reader.read_chunk(index, 1, 1).unwrap(), b"b");
+            // Other tests run concurrently. Count only this fixture's handles.
+            let open = fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .filter_map(|entry| entry.ok()?.path().read_link().ok())
+                .filter(|target| paths.contains(target))
+                .count();
+            assert_eq!(open, 1, "after reading volume {index}");
+        }
     }
 }

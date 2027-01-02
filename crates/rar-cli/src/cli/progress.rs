@@ -64,6 +64,7 @@ struct State {
     label: &'static str,
     entries: Vec<Entry>,
     slot_of: HashMap<usize, usize>,
+    next: usize,
     current: Option<usize>,
     banner_done: bool,
     open: bool,
@@ -78,6 +79,7 @@ impl State {
             label: "",
             entries: Vec::new(),
             slot_of: HashMap::new(),
+            next: 0,
             current: None,
             banner_done: false,
             open: false,
@@ -126,7 +128,7 @@ impl State {
     /// writer emits in catalog order) advance that cursor. The ignored
     /// reports belong to members whose turn has not come.
     fn next_open_slot(&self) -> Option<usize> {
-        self.entries.iter().position(|entry| entry.pct < 100)
+        (self.next < self.entries.len()).then_some(self.next)
     }
 
     fn report(&mut self, slot: usize, done: u64, total: u64) {
@@ -137,7 +139,7 @@ impl State {
             .saturating_mul(100)
             .checked_div(total)
             .map_or(100, |pct| pct.min(100));
-        if self.entries.get(slot).is_none() {
+        if slot < self.next || slot >= self.entries.len() {
             return;
         }
         // Compression waves prepare several members concurrently, so their
@@ -162,12 +164,6 @@ impl State {
             let entry = self.entries.get(slot).expect("checked above");
             (entry.pct, entry.name.clone(), entry.started)
         };
-        // A member can be completed by more than one path (the writer after
-        // its last chunk, the accounting shortcut at the total); only the
-        // first completion paints `  OK `.
-        if started && prev == 100 && pct == 100 {
-            return;
-        }
         let replay: Vec<u64> = if started {
             Vec::new()
         } else {
@@ -220,8 +216,9 @@ impl State {
         } else if pct / STEP > prev / STEP {
             self.percent(pct);
         }
-        if let Some(entry) = self.entries.get_mut(slot) {
-            entry.pct = pct;
+        self.entries[slot].pct = pct;
+        if pct == 100 {
+            self.next += 1;
         }
     }
 
@@ -369,7 +366,7 @@ pub fn abandon_next_member() {
     if !guard.cfg.enabled {
         return;
     }
-    let Some(slot) = guard.entries.iter().position(|entry| entry.pct < 100) else {
+    let Some(slot) = guard.next_open_slot() else {
         return;
     };
     let name = guard.entries[slot].name.clone();
@@ -394,7 +391,7 @@ pub fn program_aborted() {
 /// True once any member line of the current operation has been drawn.
 pub fn any_member_started() -> bool {
     let guard = lock_state();
-    guard.drew || guard.open || guard.entries.iter().any(|entry| entry.started)
+    guard.drew || guard.open || guard.next > 0 || guard.entries.first().is_some_and(|e| e.started)
 }
 
 pub fn begin(label: &'static str, operation: &str) {
@@ -478,6 +475,7 @@ static ABORT_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::ne
 pub fn set_members(members: Vec<(usize, String)>) {
     let mut guard = lock_state();
     guard.entries.clear();
+    guard.next = 0;
     guard.slot_of.clear();
     for (slot, (key, name)) in members.into_iter().enumerate() {
         guard.slot_of.insert(key, slot);
@@ -530,7 +528,7 @@ pub fn member_progress(index: usize, done: u64, total: u64) {
 /// library's per-member completion callback carries sizes but no index).
 pub fn member_finished(size: u64) {
     let mut guard = lock_state();
-    let Some(slot) = guard.entries.iter().position(|entry| entry.pct < 100) else {
+    let Some(slot) = guard.next_open_slot() else {
         return;
     };
     let unit = size.max(1);

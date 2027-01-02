@@ -232,10 +232,7 @@ impl RarArchive {
                     if let Some(qh) = qo_header {
                         self.mark_quick_open_data(*len);
                         if self.quick_open_caches(*len) {
-                            self.write_ctx_mut()
-                                .locator
-                                .quick_open_entries
-                                .push((out_pos, qh.clone()));
+                            self.cache_quick_open_at(out_pos, qh);
                         }
                     }
                     if *rebuild_header {

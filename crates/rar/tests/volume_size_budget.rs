@@ -62,6 +62,43 @@ fn blake2_multivolume_volumes_stay_within_budget() {
     }
 }
 
+/// A distance past 2 MiB needs a fourth vint byte. A pending QO entry
+/// right at an AES block boundary then needs another 16 bytes on disk.
+#[test]
+fn encrypted_catalog_reserves_the_full_distance_to_a_split_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input");
+    let size = 4 * 1024 * 1024;
+    std::fs::File::create(&input)
+        .unwrap()
+        .set_len(size + 500)
+        .unwrap();
+    for rr in [false, true] {
+        let path = dir
+            .path()
+            .join(if rr { "recovery.rar" } else { "normal.rar" });
+        let mut options = WriterOptions::new()
+            .volume_size(size)
+            .blake2(true)
+            .quick_open(true)
+            .password("abc")
+            .encrypt_headers(true);
+        if rr {
+            options = options.recovery_percent(3);
+        }
+        let mut writer = ArchiveWriter::create_with(&path, options).unwrap();
+        writer
+            .add_path_as_with(
+                &input,
+                "payload.bin",
+                EntryWriteOptions::new().compression_level(CompressionLevel::STORE),
+            )
+            .unwrap();
+        writer.finish().unwrap();
+        assert_volumes_within_budget(&path, size, "wide encrypted QO offset");
+    }
+}
+
 /// At a 3 KiB RR prefix, the actual encrypted QO can be slightly shorter
 /// than its estimate, leaving three data shards rather than four. The
 /// corresponding parity row is larger, not smaller.

@@ -1054,6 +1054,96 @@ fn parallel_extraction_matches_sequential() {
     }
 }
 
+/// A disk STORE must not be read ahead by the preceding compression wave.
+/// Change it at the previous member's write-back, keeping the same length.
+#[test]
+fn batch_store_streams_between_compression_waves() {
+    for threads in [1, 4] {
+        let dir = make_temp_dir();
+        let path = dir.path().join("mixed.rar");
+        let input = dir.path().join("store");
+        std::fs::write(&input, b"before").unwrap();
+        let at_boundary = input.clone();
+        let finished = Arc::new(Mutex::new(Vec::new()));
+        let events = finished.clone();
+        let settings = rar_rs::WriterOptions::default()
+            .thread_count(rar_rs::ThreadCount::from(threads))
+            .with_member_progress(move |index, done, total| {
+                if done == total {
+                    if index == 0 {
+                        std::fs::write(&at_boundary, b"after!").unwrap();
+                    }
+                    events.lock().unwrap().push(index);
+                }
+            });
+        let mut writer = ArchiveWriter::create_with(&path, settings).unwrap();
+        writer
+            .add_batch(&[
+                rar_rs::WriteEntry::Bytes {
+                    name: "first",
+                    data: &[1; 2048],
+                    options: opts(1),
+                },
+                rar_rs::WriteEntry::Path {
+                    path: &input,
+                    name: Some("middle"),
+                    options: opts(0),
+                },
+                rar_rs::WriteEntry::Bytes {
+                    name: "last",
+                    data: &[2; 2048],
+                    options: opts(1),
+                },
+            ])
+            .unwrap();
+        writer.finish().unwrap();
+        assert_eq!(*finished.lock().unwrap(), [0, 1, 2]);
+        let mut reader = ArchiveReader::open(&path).unwrap();
+        assert!(reader.verify().unwrap().is_ok());
+        assert_eq!(
+            reader
+                .read_entry(reader.unique_entry("middle").unwrap())
+                .unwrap(),
+            b"after!"
+        );
+    }
+}
+
+/// A streamed encrypted STORE reports progress before completion and
+/// never charges its padding to the following member.
+#[test]
+fn batch_store_progress_excludes_padding() {
+    for split in [false, true] {
+        let dir = make_temp_dir();
+        let input = dir.path().join("input");
+        let len = 1024 * 1024 + 1;
+        write_repeated(&input, 7, len);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let notify = events.clone();
+        let mut options = rar_rs::WriterOptions::new()
+            .password("secret")
+            .with_progress(move |done, total| notify.lock().unwrap().push((done, total)));
+        if split {
+            options = options.volume_size(192 * 1024);
+        }
+        let mut writer = ArchiveWriter::create_with(dir.path().join("set.rar"), options).unwrap();
+        writer
+            .add_batch(&[
+                rar_rs::WriteEntry::path_with(&input, opts(0)),
+                rar_rs::WriteEntry::bytes_with("next", &[0; 33], opts(0)),
+            ])
+            .unwrap();
+        writer.finish().unwrap();
+        let events = events.lock().unwrap();
+        let bytes = len as u64;
+        let total = bytes + 33;
+        assert!(events.iter().any(|&(done, _)| done > 0 && done < bytes));
+        assert!(events.contains(&(bytes, total)));
+        assert_eq!(events.last(), Some(&(total, total)));
+        assert!(events.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+}
+
 #[cfg(feature = "parallel")]
 #[test]
 fn batch_archive_matches_sequential_bytes() {

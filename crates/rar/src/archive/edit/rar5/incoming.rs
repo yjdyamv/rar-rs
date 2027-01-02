@@ -1,9 +1,9 @@
 //! Owned payloads for public edits, deferred path inputs for staged writes.
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use crate::archive::RarArchive;
+use crate::archive::edit::source::InputStamp;
 use crate::error::{RarError, RarResult};
 
 pub(crate) enum Replacement {
@@ -29,39 +29,7 @@ impl Replacement {
 pub(crate) struct IncomingFile {
     path: PathBuf,
     level: u8,
-    stamp: Stamp,
-}
-
-#[derive(PartialEq, Eq)]
-struct Stamp {
-    #[cfg(any(unix, windows))]
-    id: (u64, u64),
-    len: u64,
-    modified: SystemTime,
-    #[cfg(unix)]
-    changed: (i64, i64),
-}
-
-impl Stamp {
-    fn read(file: &File) -> RarResult<Self> {
-        let meta = file.metadata()?;
-        if !meta.is_file() {
-            return Err(RarError::invalid_option(
-                "replacement must be a regular file",
-            ));
-        }
-        Ok(Self {
-            #[cfg(any(unix, windows))]
-            id: crate::fs::evidence::handle_identity(file)?,
-            len: meta.len(),
-            modified: meta.modified()?,
-            #[cfg(unix)]
-            changed: {
-                use std::os::unix::fs::MetadataExt;
-                (meta.ctime(), meta.ctime_nsec())
-            },
-        })
-    }
+    stamp: InputStamp,
 }
 
 impl IncomingFile {
@@ -69,12 +37,12 @@ impl IncomingFile {
         Ok(Self {
             path: path.to_owned(),
             level,
-            stamp: Stamp::read(&File::open(path)?)?,
+            stamp: InputStamp::read(&File::open(path)?)?,
         })
     }
 
     fn check(&self, file: &File) -> RarResult<()> {
-        if Stamp::read(file)? != self.stamp {
+        if InputStamp::read(file)? != self.stamp {
             return Err(RarError::invalid_state(
                 "replacement file changed during rewrite",
             ));

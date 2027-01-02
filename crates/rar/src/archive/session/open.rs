@@ -359,10 +359,7 @@ impl RarArchive {
                 }
                 BLOCK_TYPE_FILE_HEADER => {
                     if self.write_ctx().locator.quick_open {
-                        self.write_ctx_mut()
-                            .locator
-                            .quick_open_entries
-                            .push((meta.block_start, meta.header_bytes.clone()));
+                        self.cache_quick_open_at(meta.block_start, &meta.header_bytes);
                     }
                     last_file_end = meta.data_end;
                 }

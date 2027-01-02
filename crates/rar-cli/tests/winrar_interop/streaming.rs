@@ -78,6 +78,56 @@ fn winrar_validates_streamed_hp_compressed_multivolume() {
     );
 }
 
+/// A non-final hash must cover this volume's packed bytes, including CBC
+/// carry across an unaligned split. The last header authenticates the file.
+#[test]
+fn winrar_extracts_split_blake2_batch_members() {
+    if unrar_bin().is_none() {
+        eprintln!("skipped: WinRAR not found");
+        return;
+    }
+    let dir = temp_dir();
+    let src = dir.path().join("disk.bin");
+    write_pattern_file(&src, 65537, 3);
+    let bytes = vec![17; 19235];
+    let store = EntryWriteOptions::new().compression_level(CompressionLevel::STORE);
+    for (name, password, headers) in [
+        ("plain", None, false),
+        ("data", Some("secret"), false),
+        ("headers", Some("secret"), true),
+    ] {
+        let mut options = WriterOptions::new()
+            .blake2(true)
+            .quick_open(true)
+            .volume_size(8192);
+        if let Some(pw) = password {
+            options = options.password(pw).encrypt_headers(headers);
+        }
+        let path = dir.path().join(format!("{name}.rar"));
+        let mut writer = ArchiveWriter::create_with(&path, options).unwrap();
+        writer
+            .add_batch(&[
+                rar_rs::WriteEntry::bytes_with("memory.bin", &bytes, store),
+                rar_rs::WriteEntry::path_with(&src, store),
+            ])
+            .unwrap();
+        let report = writer.finish().unwrap();
+        assert!(report.count() > 10);
+        assert!(
+            report
+                .volume_paths()
+                .iter()
+                .all(|p| p.metadata().unwrap().len() <= 8192)
+        );
+        let dest = dir.path().join(name);
+        std::fs::create_dir(&dest).unwrap();
+        let (ok, out) = unrar_extract(report.primary_path(), &dest, password);
+        assert!(ok, "WinRAR rejected {name}:\n{out}");
+        assert_eq!(std::fs::read(dest.join("memory.bin")).unwrap(), bytes);
+        assert_eq!(file_sha256(&dest.join("disk.bin")), file_sha256(&src));
+    }
+}
+
 #[test]
 fn winrar_validates_streamed_solid_archive() {
     let Some(unrar) = unrar_bin() else {
