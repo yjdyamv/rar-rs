@@ -865,7 +865,7 @@ fn cli_infers_the_archive_extension_on_read() {
 }
 
 /// The reproduced > 4 GiB case end-to-end: an all-zero sparse source
-/// compresses to a few MiB, but the member is above the default 4 GiB read
+/// compresses to a few MiB, but the member is above the legacy 4 GiB read
 /// cap, which `t` must not apply. Ignored (needs > 4 GiB of temp space and
 /// minutes of streaming); run with
 /// `cargo test -p rar-cli --test cli_behavior -- --ignored cli_test_above_the_read_cap`.

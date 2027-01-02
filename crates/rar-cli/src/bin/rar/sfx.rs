@@ -157,7 +157,7 @@ pub(crate) fn cmd_sfx(args: &SfxArgs, assume_yes: bool) -> CliResult<()> {
 
     // Creation: prepend the SFX module.
     let mut module = match &args.module {
-        Some(m) => open_sfx_module(m, false)?,
+        Some(m) => open_sfx_module(m)?,
         None => open_default_sfx_module()?,
     };
     let base = std::path::Path::new(archive_path)
@@ -215,7 +215,7 @@ pub(crate) fn module_prefix(module: &str) -> CliResult<(File, u64)> {
     let module = if module.is_empty() {
         open_default_sfx_module()?
     } else {
-        open_sfx_module(module, false)?
+        open_sfx_module(module)?
     };
     Ok((module.file, module.len))
 }
@@ -229,7 +229,7 @@ pub(crate) fn prepend_module_in_place(
     let mut input = File::open(archive).map_err(|e| format!("read: {e}"))?;
     let file_len = input.metadata().map_err(|e| format!("read: {e}"))?.len();
     let mut module = match module {
-        Some(m) if !m.is_empty() => open_sfx_module(m, false)?,
+        Some(m) if !m.is_empty() => open_sfx_module(m)?,
         _ => open_default_sfx_module()?,
     };
     let payload_offset = rar_rs::detect::sfx_offset_of_reader(&mut input)
@@ -317,31 +317,13 @@ impl SfxModule {
 }
 
 /// Open a module only if it is a regular file. Explicit `-sfx<module>` paths
-/// may be arbitrary data (tests and custom stubs), while automatically
-/// discovered modules must also look like a native executable image. The file
-/// is streamed later rather than read into memory.
-fn open_sfx_module(path: &str, require_executable_image: bool) -> Result<SfxModule, String> {
-    let mut file = File::open(path).map_err(|e| format!("read module: {e}"))?;
+/// may be arbitrary data (tests and custom stubs). The file is streamed later
+/// rather than read into memory.
+fn open_sfx_module(path: &str) -> Result<SfxModule, String> {
+    let file = File::open(path).map_err(|e| format!("read module: {e}"))?;
     let metadata = file.metadata().map_err(|e| format!("read module: {e}"))?;
     if !metadata.is_file() {
         return Err(format!("module {path} is not a regular file"));
-    }
-    if require_executable_image {
-        let mut head = [0u8; 4];
-        let mut filled = 0usize;
-        while filled < head.len() {
-            let n = read_some(&mut file, &mut head[filled..])
-                .map_err(|error| format!("read module: {error}"))?;
-            if n == 0 {
-                break;
-            }
-            filled += n;
-        }
-        if !is_executable_image(&head[..filled]) {
-            return Err(format!("module {path} is not an executable image"));
-        }
-        file.seek(SeekFrom::Start(0))
-            .map_err(|e| format!("read module: {e}"))?;
     }
     Ok(SfxModule {
         file,
@@ -360,28 +342,13 @@ fn read_some(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     }
 }
 
-fn is_executable_image(bytes: &[u8]) -> bool {
-    if bytes.starts_with(b"MZ") || bytes.starts_with(b"\x7fELF") {
-        return true;
-    }
-    if bytes.len() < 4 {
-        return false;
-    }
-    let head = [bytes[0], bytes[1], bytes[2], bytes[3]];
-    matches!(
-        u32::from_ne_bytes(head),
-        0xFEED_FACE | 0xCEFA_EDFE | 0xFEED_FACF | 0xCFFA_EDFE
-    )
-}
-
 /// Locate and open an SFX module. Our own console stub (`rar-sfx[.exe]` next
 /// to the running `rar`, or `$RAR_SFX_STUB`) is preferred so SFX creation needs
 /// no WinRAR install; the official modules are a fallback (Windows console
-/// `WinCon.SFX` before the GUI `Default.SFX`; Linux `default.sfx`). Candidates
-/// that fail validation are skipped rather than trusted.
+/// `WinCon.SFX` before the GUI `Default.SFX`; Linux `default.sfx`).
 fn open_default_sfx_module() -> Result<SfxModule, String> {
     for candidate in sfx_module_candidates() {
-        if let Ok(module) = open_sfx_module(&candidate, true) {
+        if let Ok(module) = open_sfx_module(&candidate) {
             return Ok(module);
         }
     }
@@ -519,42 +486,23 @@ fn sfx_module_candidates() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_executable_image, open_sfx_module};
-
-    #[test]
-    fn executable_image_check_accepts_native_magics_only() {
-        assert!(is_executable_image(b"MZ\x90\x00"));
-        assert!(is_executable_image(b"\x7fELF\x02\x01"));
-        assert!(is_executable_image(&[0xce, 0xfa, 0xed, 0xfe, 0]));
-        assert!(!is_executable_image(b"DUMMY-SFX-STUB-BYTES"));
-        assert!(!is_executable_image(b""));
-    }
+    use super::open_sfx_module;
 
     #[test]
     fn explicit_modules_may_be_arbitrary_small_regular_files() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("module.sfx");
         std::fs::write(&path, b"DUMMY-SFX-STUB-BYTES").unwrap();
-        let mut module = open_sfx_module(path.to_str().unwrap(), false).unwrap();
+        let mut module = open_sfx_module(path.to_str().unwrap()).unwrap();
         let mut bytes = Vec::new();
         module.copy_to(&mut bytes).unwrap();
         assert_eq!(bytes, b"DUMMY-SFX-STUB-BYTES");
     }
 
     #[test]
-    fn discovered_modules_require_an_executable_image() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("default.sfx");
-        std::fs::write(&path, b"DUMMY-SFX-STUB-BYTES").unwrap();
-        assert!(open_sfx_module(path.to_str().unwrap(), true).is_err());
-        std::fs::write(&path, b"MZSTUB").unwrap();
-        assert!(open_sfx_module(path.to_str().unwrap(), true).is_ok());
-    }
-
-    #[test]
     fn modules_must_be_regular_files() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(open_sfx_module(dir.path().to_str().unwrap(), false).is_err());
+        assert!(open_sfx_module(dir.path().to_str().unwrap()).is_err());
     }
 
     #[test]
@@ -564,7 +512,7 @@ mod tests {
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(65 * 1024 * 1024).unwrap();
         drop(file);
-        let module = open_sfx_module(path.to_str().unwrap(), false).unwrap();
+        let module = open_sfx_module(path.to_str().unwrap()).unwrap();
         assert_eq!(module.len, 65 * 1024 * 1024);
     }
 }

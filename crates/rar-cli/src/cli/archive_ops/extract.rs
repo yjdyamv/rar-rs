@@ -753,10 +753,9 @@ pub struct ExtractRequest {
 
 impl ExtractRequest {
     /// The library options for this request. Extraction is fully streaming,
-    /// so memory stays bounded regardless; the size caps (`ExtractLimits`,
-    /// resolved from the CLI switches with safe defaults) bound *output*
-    /// growth so a decompression bomb cannot fill the disk or stream forever.
-    /// The dictionary cap stays, because it bounds decoder memory and WinRAR
+    /// so memory stays bounded regardless; optional size caps from
+    /// `ExtractLimits` bound *output* growth when the caller opts in. The
+    /// dictionary cap stays, because it bounds decoder memory and WinRAR
     /// itself refuses dictionaries over 4 GiB unless `-mdx` raises it.
     pub fn options(&self) -> ExtractOptions {
         let mut options = ExtractOptions::new()

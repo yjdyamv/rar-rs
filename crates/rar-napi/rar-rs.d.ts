@@ -193,9 +193,8 @@ export declare function listEntriesQuick(
 /**
  * Read one member's uncompressed content into memory.
  *
- * Bounded by the library's 4 GiB per-member read limit; use
- * {@link extractMember} or {@link extractArchive} for arbitrarily large
- * members, which stream to disk.
+ * Materializes the whole member in memory; use {@link extractMember} or
+ * {@link extractArchive} for large members, which stream to disk.
  */
 export declare function readMember(
   archivePath: string,
@@ -206,9 +205,9 @@ export declare function readMember(
 /**
  * Extract one member into `destDir`, streaming to disk.
  *
- * Limits default to 4 GiB for the member and 32 GiB for the run; pass
- * `options.maxUnpackedBytes` / `options.maxTotalUnpackedBytes` as 0 to remove
- * a cap for a trusted archive. Resolves with the resolved output path. The
+ * Size limits are unlimited by default; `options.maxUnpackedBytes` /
+ * `options.maxTotalUnpackedBytes` impose optional caps, and 0 is the same as
+ * unset. Resolves with the resolved output path. The
  * name must identify the member uniquely. No progress callback: the single
  * member either lands or fails, and a caller that needs progress through a
  * long extraction should use {@link extractArchive}.
@@ -229,9 +228,8 @@ export declare function extractMember(
  * ({@link ExtractionResult}). By default the first failing member rejects the
  * call (WinRAR's behaviour); with `opts.collectErrors` set, the call resolves
  * and names every failure in `failures` instead. A cancellation always
- * rejects. Size limits default to 4 GiB per member and 32 GiB per run; pass
- * `maxUnpackedBytes` / `maxTotalUnpackedBytes` as 0 to remove a cap for a
- * trusted archive.
+ * rejects. Size limits are unlimited by default; `maxUnpackedBytes` /
+ * `maxTotalUnpackedBytes` impose optional caps, and 0 is the same as unset.
  */
 export declare function extractArchive(
   archivePath: string,

@@ -257,16 +257,15 @@ impl ExtractArchiveOptions {
       Some(0) => None,
       Some(value) => Some(value),
     };
-    // Unset keeps the library's safe defaults (4 GiB per member, 32 GiB per
-    // run); 0 removes the cap for trusted archives.
+    // Unpacked sizes are unlimited unless a cap is supplied; 0 also removes
+    // the cap.
     let max_unpacked_bytes = match checked_optional_js_integer(
       self.max_unpacked_bytes,
       "maxUnpackedBytes",
       0,
       JS_MAX_SAFE_INTEGER as u64,
     )? {
-      None => Some(rar_rs::ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES),
-      Some(0) => None,
+      None | Some(0) => None,
       Some(value) => Some(value),
     };
     let max_total_unpacked_bytes = match checked_optional_js_integer(
@@ -275,8 +274,7 @@ impl ExtractArchiveOptions {
       0,
       JS_MAX_SAFE_INTEGER as u64,
     )? {
-      None => Some(rar_rs::ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES),
-      Some(0) => None,
+      None | Some(0) => None,
       Some(value) => Some(value),
     };
     let threads = checked_optional_js_usize(self.threads, "threads")?;
@@ -327,9 +325,8 @@ impl ExtractArchiveOptions {
 }
 
 impl ExtractMemberOptions {
-  /// `max_unpacked_bytes` / `max_total_unpacked_bytes`: unset keeps the
-  /// library's safe defaults (4 GiB per member, 32 GiB per run); Some(0)
-  /// removes the corresponding cap for trusted archives.
+  /// `max_unpacked_bytes` / `max_total_unpacked_bytes`: unset means no cap;
+  /// Some(0) is the same as unset.
   pub(crate) fn to_extract_options(&self) -> Result<rar_rs::ExtractOptions> {
     let max_unpacked_bytes = match checked_optional_js_integer(
       self.max_unpacked_bytes,
@@ -337,8 +334,7 @@ impl ExtractMemberOptions {
       0,
       JS_MAX_SAFE_INTEGER as u64,
     )? {
-      None => Some(rar_rs::ExtractOptions::DEFAULT_MAX_UNPACKED_BYTES),
-      Some(0) => None,
+      None | Some(0) => None,
       Some(value) => Some(value),
     };
     let max_total_unpacked_bytes = match checked_optional_js_integer(
@@ -347,8 +343,7 @@ impl ExtractMemberOptions {
       0,
       JS_MAX_SAFE_INTEGER as u64,
     )? {
-      None => Some(rar_rs::ExtractOptions::DEFAULT_MAX_TOTAL_UNPACKED_BYTES),
-      Some(0) => None,
+      None | Some(0) => None,
       Some(value) => Some(value),
     };
     Ok(

@@ -497,27 +497,6 @@ pub(crate) fn cmd_move(
     files_only: bool,
     ctx: &mut CliContext,
 ) -> CliResult<()> {
-    // `m`/`mf` delete the sources of exactly what they archived. Silently
-    // ignoring an include/exclude mask or @listfile would archive (and then
-    // delete) files the caller asked to leave alone, so reject them instead.
-    if !misc.include_masks.is_empty()
-        || !misc.exclude_masks.is_empty()
-        || !misc.include_list_files.is_empty()
-        || !misc.exclude_list_files.is_empty()
-    {
-        return Err(CliError::with_code(
-            "m/mf does not support -n/-x include/exclude masks; expand the file list first",
-            crate::error::EXIT_BAD_COMMAND,
-        ));
-    }
-    if crate::listfile::enabled(misc.list_files.as_deref())
-        && args.files.iter().any(|file| file.starts_with('@'))
-    {
-        return Err(CliError::with_code(
-            "m/mf does not support @listfiles; pass the files directly",
-            crate::error::EXIT_BAD_COMMAND,
-        ));
-    }
     let resolved_archive = crate::archive_ops::resolve_archive_path(&args.archive);
     let archive_path = &resolved_archive;
     // `m`/`mf` with no file arguments imply `*.*` in the current directory.
@@ -542,7 +521,7 @@ pub(crate) fn cmd_move(
         names.sort();
         names
     } else {
-        std::mem::take(&mut args.files)
+        crate::listfile::expand(&args.files, misc.list_files.as_deref())?
     };
     if source_specs.is_empty() && args.stdin_name.is_none() {
         return Err(CliError::silent(crate::error::EXIT_NO_FILES));
@@ -552,13 +531,11 @@ pub(crate) fn cmd_move(
     // through a link supplied in the middle of an explicit path.
     for spec in &mut source_specs {
         let path = std::path::Path::new(spec).components().as_path();
-        if spec.contains(['*', '?']) {
-            return Err(CliError::with_code(
-                "m/mf does not support wildcards; expand the file list first",
-                crate::error::EXIT_BAD_COMMAND,
-            ));
-        }
-        if (path.as_os_str() != std::ffi::OsStr::new(&*spec) && !path.is_dir())
+        let trailing_separator = spec
+            .chars()
+            .next_back()
+            .is_some_and(std::path::is_separator);
+        if (trailing_separator && !path.is_dir())
             || path
                 .ancestors()
                 .skip(1)

@@ -1690,46 +1690,93 @@ fn cli_move_does_not_follow_symlinked_directories() {
     assert!(dir.path().join("outside").join("keep.txt").exists());
 }
 
-/// `m`/`mf` delete the sources of exactly what they archived, so include and
-/// exclude masks (and `@listfiles`) are rejected instead of being silently
-/// ignored: ignoring `-x` would archive and delete files the caller asked to
-/// leave alone.
+/// `m`/`mf` apply the same selection as `a` before deleting sources:
+/// include/exclude masks, `@listfiles` and wildcards only archive and remove
+/// the selected files.
 #[test]
-fn cli_move_rejects_masks_and_listfiles() {
+fn cli_move_applies_masks_listfiles_and_wildcards() {
     let dir = make_temp_dir();
     std::fs::write(dir.path().join("keep.txt"), b"keep").unwrap();
-    std::fs::write(dir.path().join("move.txt"), b"move").unwrap();
-    std::fs::write(dir.path().join("files.lst"), b"ok.txt\n").unwrap();
-    std::fs::write(dir.path().join("ok.txt"), b"ok").unwrap();
-
-    let archive = dir.path().join("m.rar");
+    std::fs::write(dir.path().join("skip.log"), b"skip").unwrap();
+    let archive = dir.path().join("exclude.rar");
     let output = std::process::Command::new(RAR_CLI)
-        .args(["m", "-x*.txt", "-idq"])
+        .args(["m", "-x*.log", "-idq"])
         .arg(&archive)
-        .arg("move.txt")
+        .args(["keep.txt", "skip.log"])
         .current_dir(dir.path())
         .output()
         .unwrap();
-    assert_eq!(
-        output.status.code(),
-        Some(7),
-        "-x must be rejected as usage"
-    );
-    assert!(!archive.exists(), "no archive is created");
-    assert!(dir.path().join("move.txt").exists(), "the source survives");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(cli_names(&archive), ["keep.txt"]);
+    assert!(!dir.path().join("keep.txt").exists());
+    assert!(dir.path().join("skip.log").exists());
 
-    for arg in ["@files.lst", "-n*.txt"] {
-        let output = std::process::Command::new(RAR_CLI)
-            .args(["mf", "-idq"])
-            .arg(dir.path().join("mf.rar"))
-            .arg(arg)
-            .current_dir(dir.path())
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(7), "{arg} must be rejected");
-        assert!(dir.path().join("move.txt").exists());
-        assert!(dir.path().join("keep.txt").exists());
-    }
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("keep.log"), b"keep").unwrap();
+    std::fs::write(dir.path().join("skip.txt"), b"skip").unwrap();
+    let archive = dir.path().join("include.rar");
+    let output = std::process::Command::new(RAR_CLI)
+        .args(["m", "-n*.log", "-idq"])
+        .arg(&archive)
+        .args(["keep.log", "skip.txt"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(cli_names(&archive), ["keep.log"]);
+    assert!(!dir.path().join("keep.log").exists());
+    assert!(dir.path().join("skip.txt").exists());
+
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("listed.txt"), b"listed").unwrap();
+    std::fs::write(dir.path().join("other.txt"), b"other").unwrap();
+    std::fs::write(dir.path().join("files.lst"), b"listed.txt\n").unwrap();
+    let archive = dir.path().join("list.rar");
+    let output = std::process::Command::new(RAR_CLI)
+        .args(["m", "-idq"])
+        .arg(&archive)
+        .arg("@files.lst")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(cli_names(&archive), ["listed.txt"]);
+    assert!(!dir.path().join("listed.txt").exists());
+    assert!(dir.path().join("other.txt").exists());
+    assert!(dir.path().join("files.lst").exists());
+
+    let dir = make_temp_dir();
+    std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
+    std::fs::write(dir.path().join("b.txt"), b"b").unwrap();
+    std::fs::write(dir.path().join("c.log"), b"c").unwrap();
+    let archive = dir.path().join("wild.rar");
+    let output = std::process::Command::new(RAR_CLI)
+        .args(["m", "-idq"])
+        .arg(&archive)
+        .arg("*.txt")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(cli_names(&archive), ["a.txt", "b.txt"]);
+    assert!(!dir.path().join("a.txt").exists());
+    assert!(!dir.path().join("b.txt").exists());
+    assert!(dir.path().join("c.log").exists());
+
+    let dir = make_temp_dir();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    std::fs::write(dir.path().join("sub/f.txt"), b"f").unwrap();
+    let archive = dir.path().join("dot.rar");
+    let output = std::process::Command::new(RAR_CLI)
+        .args(["m", "-idq"])
+        .arg(&archive)
+        .arg("./sub/f.txt")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(cli_names(&archive), ["sub/f.txt"]);
+    assert!(!dir.path().join("sub/f.txt").exists());
 }
 
 /// `lta` / `vta` are accepted aliases of `lt` / `vt`.

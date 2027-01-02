@@ -27,8 +27,8 @@ pub(crate) struct ReadLimits {
 impl Default for ReadLimits {
     fn default() -> Self {
         Self {
-            max_unpacked_bytes: Some(super::DEFAULT_MAX_UNPACKED_BYTES),
-            max_total_unpacked_bytes: Some(super::DEFAULT_MAX_TOTAL_UNPACKED_BYTES),
+            max_unpacked_bytes: None,
+            max_total_unpacked_bytes: None,
             max_dict_size: Some(4 * 1024 * 1024 * 1024),
             max_memory_bytes: None,
             max_kdf_strength: MAX_KDF_COUNT_LOG,
@@ -112,9 +112,9 @@ impl ReadLimits {
 /// Options controlling single-member reads, streaming copies and verification.
 ///
 /// Build with [`ReadOptions::new`] or `Default` and chain the setters. Fields
-/// are private so future additions do not break callers. The defaults are the
-/// same safe bounds as [`ExtractOptions`]: 4 GiB per member, 32 GiB total,
-/// 4 GiB dictionary, and 64 MiB service payloads.
+/// are private so future additions do not break callers. Unpacked sizes are
+/// unlimited by default, like WinRAR; the 4 GiB dictionary cap and 64 MiB
+/// service-payload cap match the same defaults as [`ExtractOptions`].
 ///
 /// [`ExtractOptions`] carries the same read limits plus extraction-only
 /// policies (destination layout, overwrite policy, timestamp restoration,
@@ -140,7 +140,7 @@ impl ReadOptions {
     /// Default service-payload ceiling (64 MiB).
     pub const DEFAULT_MAX_METADATA_BYTES: u64 = MAX_METADATA_BYTES;
 
-    /// Create options with the safe defaults.
+    /// Create options with the default limits.
     pub fn new() -> Self {
         Self::default()
     }

@@ -235,9 +235,8 @@ fn entry_infos(archive: &rar_rs::ArchiveReader) -> Vec<EntryInfo> {
 }
 
 /// Read one member's uncompressed content into memory (like previewing a
-/// file inside the archive). Bounded by the library's default 4 GiB
-/// per-member read limit; use `extractArchive` for arbitrarily large
-/// members.
+/// file inside the archive). Materializes the whole member; use
+/// `extractArchive` or `extractMember` for large members.
 #[napi(ts_return_type = "Promise<Buffer>")]
 pub fn read_member(
   archive_path: String,

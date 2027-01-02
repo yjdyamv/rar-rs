@@ -56,7 +56,7 @@ Import functions and [TypeScript types](https://github.com/yjdyamv/rar-rs/blob/m
 | `listEntries(path, password?)` | `string[]` in archive order |
 | `listEntriesDetailed(path, password?)` | `EntryInfo[]` with sizes, timestamps, compression, and attributes |
 | `listEntriesQuick(path, password?)` | `EntryInfo[]` via the quick-open record, falling back to a scan |
-| `readMember(path, name, password?)` | `Buffer` — up to 4 GiB, subject to Node's buffer limit |
+| `readMember(path, name, password?)` | `Buffer` — loaded into memory, subject to Node's buffer limit |
 | `extractMember(path, name, destDir, password?, signal?, opts?)` | `string` — output path; the name must be unique |
 | `extractArchive(path, opts, onProgress?, signal?)` | `ExtractionResult` — `written`, `skipped`, `refused`, `corrected`, `failures` |
 | `testArchive(path, password?)` | `[checked, failed]` |
@@ -94,7 +94,7 @@ Pass `outPath` in `CreateArchiveOptions` or `archivePath` in `AppendArchiveOptio
 - **Metadata** — `EntryInfo.size` and `packedSize` are byte counts. Sizes and Unix seconds are JS numbers; integers above `Number.MAX_SAFE_INTEGER` may lose precision. `mtime` is 0 when unknown. Optional `mtimeNs`, `ctimeNs`, and `atimeNs` hold the nanosecond component, not a full timestamp.
 - **Verification** — both checks count non-directory members (`checked = passed + failed`). Member failures resolve in the result; archive errors reject. `verifyArchive` reports `{ index, name, code }` in archive order. `index` is zero-based in the full listing, including directories, so duplicate names remain distinct. `code` is a `RarErrorCode`.
 - **Extraction** — `ExtractArchiveOptions` requires `destPath`. Use `flat` for basenames, `autoRename` or `skipExisting` for collisions, `freshen` for newer versions of existing files, or `update` to include missing files too. `skipLinks` skips symlinks; avoid `allowUnsafeLinks` for untrusted input.
-- **Limits** — `maxUnpackedBytes` defaults to 4 GiB per member and `maxTotalUnpackedBytes` to 32 GiB per run. Both apply to `extractMember` via its trailing `ExtractMemberOptions`. `extractArchive` also caps `maxDictSize` at 4 GiB and `maxMetadataBytes` at 64 MiB by default. Set a cap to `0` only for trusted archives.
+- **Limits** — `maxUnpackedBytes` and `maxTotalUnpackedBytes` are optional caps and unlimited when unset; both apply to `extractMember` via its trailing `ExtractMemberOptions`. `extractArchive` also caps `maxDictSize` at 4 GiB and `maxMetadataBytes` at 64 MiB by default. Pass `0` to remove a cap.
 - **Partial results** — `collectErrors: true` collects member failures as `{ index, name, message }` instead of rejecting on the first one. `keepBroken` retains partial files after decode errors. Cancellation still rejects.
 
 ### Progress, cancellation, and errors

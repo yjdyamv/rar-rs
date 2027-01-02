@@ -71,9 +71,9 @@ impl Eq for ExistingFilePolicy {}
 /// Build with [`ExtractOptions::new`] or `Default` and chain the setters. Fields
 /// are private so future policy additions do not break callers.
 ///
-/// The defaults are deliberately safe: unsafe member names are rejected, and
-/// per-file / total output sizes are bounded (4 GiB / 32 GiB). Relax limits
-/// only for trusted archives or streaming workflows that explicitly opt out.
+/// Unsafe member names are rejected by default; unpacked output sizes are
+/// unlimited unless a per-member or total cap is explicitly set. The default
+/// dictionary and service-payload caps match WinRAR's limits.
 ///
 /// The type is `Clone` but deliberately not `Copy`: it carries per-run policies
 /// and callback handles. Cloning copies callback *handles*, not the closures: a
@@ -210,7 +210,7 @@ impl DiskWriteBudget {
 }
 
 impl ExtractOptions {
-    /// Create options with the safe defaults.
+    /// Create options with the default limits.
     pub fn new() -> Self {
         Self::default()
     }
@@ -220,10 +220,10 @@ impl ExtractOptions {
     /// raises the cap.
     pub const DEFAULT_MAX_DICT_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 
-    /// Default per-member uncompressed-size cap (4 GiB).
+    /// Optional 4 GiB per-member uncompressed-size cap (not applied by default).
     pub const DEFAULT_MAX_UNPACKED_BYTES: u64 = super::DEFAULT_MAX_UNPACKED_BYTES;
 
-    /// Default per-operation total-uncompressed cap (32 GiB).
+    /// Optional 32 GiB per-operation total-uncompressed cap (not applied by default).
     pub const DEFAULT_MAX_TOTAL_UNPACKED_BYTES: u64 = super::DEFAULT_MAX_TOTAL_UNPACKED_BYTES;
 
     /// Default service-payload ceiling (64 MiB): generous enough for real
@@ -233,10 +233,7 @@ impl ExtractOptions {
 
     /// Reject limits that cannot mean what the caller asked for: a zero cap
     /// silently rejects every member. (The per-member ≤ total cross-check lives
-    /// in the CLI, where both caps are `Option`s from flags; the library's
-    /// defaults make `max_unpacked_bytes` a large `Some`, so the same
-    /// comparison here would wrongly reject a caller who only lowers the total
-    /// cap.)
+    /// in the CLI, where both caps come from flags.)
     pub(crate) fn validate(&self) -> RarResult<()> {
         if self.max_disk_write_bytes == Some(0) {
             return Err(RarError::invalid_option(

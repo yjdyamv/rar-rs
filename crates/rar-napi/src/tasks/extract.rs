@@ -88,9 +88,8 @@ impl Task for ExtractArchiveTask {
 }
 
 /// Extract an archive into a directory (streaming, so memory stays bounded).
-/// Limits default to 4 GiB per member and 32 GiB per run; pass
-/// `maxUnpackedBytes` / `maxTotalUnpackedBytes` as 0 to remove a cap for a
-/// trusted archive.
+/// `maxUnpackedBytes` / `maxTotalUnpackedBytes` impose optional per-member
+/// and per-run caps; unset or 0 means unlimited.
 ///
 /// Resolves with what the run did member by member. With `collectErrors` unset
 /// a failing member rejects the whole call (WinRAR's behaviour); with it set
@@ -117,10 +116,10 @@ pub fn extract_archive(
 }
 
 /// Extract one member into `dest_dir` by its archive name, streaming to
-/// disk (bounded memory). Limits default to 4 GiB for the member and 32 GiB
-/// for the run; pass `options.maxUnpackedBytes` / `options.maxTotalUnpackedBytes`
-/// as 0 to remove a cap for a trusted archive. The name must identify the
-/// member uniquely. Returns the resolved output path inside `dest_dir`.
+/// disk (bounded memory). Optional `options.maxUnpackedBytes` /
+/// `options.maxTotalUnpackedBytes` caps; unset or 0 means unlimited. The
+/// name must identify the member uniquely. Returns the resolved output path
+/// inside `dest_dir`.
 #[napi(ts_return_type = "Promise<string>")]
 pub fn extract_member(
   archive_path: String,
@@ -170,9 +169,8 @@ impl Task for ExtractMemberTask {
         fs::create_dir_all(dest)
           .map_err(|err| Error::new(Status::GenericFailure, format!("mkdir: {err}")))?;
       }
-      // Streaming extract with the library's safe defaults (4 GiB per
-      // member, 32 GiB per run, 4 GiB dictionary). Callers can raise or
-      // remove the size caps through `options` for trusted archives.
+      // Streaming extract with the library's defaults (4 GiB dictionary,
+      // unlimited unpacked size). Callers can set caps through `options`.
       let mut extract_opts = match &self.options {
         Some(options) => options.to_extract_options()?,
         None => rar_rs::ExtractOptions::new(),
