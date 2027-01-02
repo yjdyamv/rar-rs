@@ -60,19 +60,16 @@ impl ArchiveWriter {
         })
     }
 
-    /// Begin appending to an existing single-volume archive (RAR5, or the
-    /// legacy RAR 1.5–4.x container through its append path) with default
-    /// [`AppendOptions`]. A multi-volume set is rebuilt whole; see
-    /// [`Self::append_with`].
+    /// Append to an existing RAR 1.5–4.x or RAR5/7 archive with default
+    /// [`AppendOptions`]. For volume sets, see [`Self::append_with`].
     pub fn append(path: impl AsRef<Path>) -> RarResult<Self> {
         Self::append_with(path, AppendOptions::default())
     }
 
-    /// Validate options and begin appending to an existing archive. Works for
-    /// single-volume RAR5 and legacy RAR4 containers; a multi-volume set is
-    /// rebuilt as a whole set (every member copied verbatim into fresh
-    /// volumes). [`AppendOptions::volume_size`] reshapes the archive into a set
-    /// of the requested size.
+    /// Validate options and begin appending. A multi-volume set is rebuilt
+    /// as a whole. Legacy solid archives may require recompression. Split
+    /// self-extracting archives cannot be appended to. Use
+    /// [`AppendOptions::volume_size`] to request a new volume size.
     pub fn append_with(path: impl AsRef<Path>, options: AppendOptions) -> RarResult<Self> {
         let path = path.as_ref().to_path_buf();
         let AppendOptions {
@@ -254,19 +251,15 @@ impl ArchiveWriter {
     /// Finalize the transaction and commit the staged output to its final
     /// path(s), returning the final data paths in volume order.
     ///
-    /// Commit granularity: a single-volume archive appears at its final path
-    /// atomically (the whole file is moved into place). A multi-volume set is
-    /// committed as one transaction: pre-existing volumes are parked, the
-    /// staged set is installed, and any error restores the previous set, so a
-    /// failed commit never leaves a mix of old and new parts. A shorter
-    /// overwrite retires the leftovers of a longer previous set, and the
-    /// stale `.rev` files of an overwritten set go with it. The commit is
-    /// journaled, so a process killed between the renames is rolled back or
-    /// completed the next time the archive is written. `.rev` recovery
-    /// volumes, when requested, are generated from the staged volumes and
-    /// installed by that same transaction, so a committed set always carries
-    /// its parity and a failed recovery build aborts the whole commit (the
-    /// previous set stays intact).
+    /// The report lists data volumes, not `.rev` files. Requested recovery
+    /// volumes are generated before installation and committed with the data.
+    /// A set is installed through a sequence of renames, not one atomic
+    /// filesystem operation. Concurrent readers may observe intermediate paths.
+    ///
+    /// On failure the writer attempts to restore the previous set. If rollback
+    /// or cleanup cannot finish, keep the journal, backups and staging files
+    /// together. A later write can resume recovery unless file identities
+    /// conflict. Check the destination before retrying an append.
     pub fn finish(mut self) -> RarResult<WriteReport> {
         let mut archive = self.archive.take().ok_or_else(Self::poisoned_error)?;
         if let Err(error) = archive.close() {

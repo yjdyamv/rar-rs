@@ -1,41 +1,21 @@
-# Security Policy
+# Security policy
 
-## Supported versions
+**Report security issues privately.** Do not post exploit details, passwords or malicious archives in public issues.
 
-- **Latest release and `main`** — security fixes target the latest released
-  version and the current `main` branch.
-- **Older releases** — not maintained separately unless a release note says
-  otherwise.
+## How to report
 
-## Reporting a vulnerability
+1. Use the repository host's private vulnerability reporting or advisory channel if available.
+2. Otherwise, contact a maintainer privately through a channel listed on their profile.
+3. If neither is available, open a public issue asking only for a private contact.
 
-Please report vulnerabilities privately when the repository host offers a
-private security-report or advisory channel. If no private channel is available,
-contact a maintainer through a private channel listed on their host profile. As
-a last resort, open a public issue asking for a private contact, but do not
-include exploit details or attach a malicious archive.
+Include the version or commit, archive format, operation, expected and observed behavior, impact, and any suggested mitigation. Share a minimal reproducer privately if possible. Remove unrelated personal data from samples, paths and extracted content.
 
-Include, when possible:
+## Scope and support
 
-- the affected version or commit;
-- the archive format and operation involved;
-- a minimal reproducer shared privately;
-- expected and observed behavior;
-- impact, including resource exhaustion, path traversal, memory safety, data
-  loss, or integrity concerns;
-- any suggested mitigation.
+| Area | Policy |
+| --- | --- |
+| Supported versions | The latest release and `main`. Older releases are not maintained separately unless their release notes say otherwise. |
+| In scope | Parsers, decoders, extraction paths, resource limits, cryptographic handling, archive rewrite integrity, destructive CLI operations, and native and WASI bindings. |
+| Other products | Report issues in the proprietary RAR or WinRAR products directly to their vendor. |
 
-Treat crafted archives, passwords, filesystem paths, and extracted content as
-potentially sensitive. Remove unrelated personal data before sharing samples.
-
-## Scope and disclosure
-
-**In scope:** parser and decoder robustness, extraction path safety, resource
-limits, cryptographic handling, archive rewrite integrity, CLI destructive
-operations, and native/WASI binding boundaries.
-
-**Out of scope:** reports about the proprietary RAR/WinRAR products should be
-sent to their vendor instead.
-
-Maintainers will coordinate validation, remediation, release timing, and public
-disclosure with the reporter. No fixed response-time SLA is currently offered.
+Maintainers coordinate validation, remediation, release timing and public disclosure with the reporter. There is no fixed response-time guarantee.

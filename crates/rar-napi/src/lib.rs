@@ -144,12 +144,12 @@ pub struct ProgressData {
 }
 #[napi(object)]
 pub struct CreateResult {
-  /// Paths of all files produced (single archive or volumes).
+  /// Data paths in volume order, excluding `.rev` recovery volumes.
   pub files: Vec<String>,
 }
 #[napi(object)]
 pub struct AppendArchiveOptions {
-  /// Existing archive to append to (single-volume only).
+  /// Existing archive or first volume of the set to rebuild.
   pub archive_path: String,
   pub entries: Vec<EntryInput>,
   /// Compression level 0..=5 (default 3).

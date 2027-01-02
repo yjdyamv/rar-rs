@@ -17,7 +17,7 @@ use crate::options::{
 };
 use crate::{AppendArchiveOptions, CreateArchiveOptions, CreateResult, EntryInput, ProgressData};
 
-/// Maximum per-file size read into memory by the rar-rs library (4 GiB).
+/// Maximum size accepted by the binding for one file or byte buffer (4 GiB).
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Maximum total input size across all entries (32 GiB).
 const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
@@ -73,7 +73,7 @@ struct PreparedEntries {
   total_bytes: u64,
 }
 
-/// One redirect entry ready for `ArchiveWriter::add_redirect_member`.
+/// One redirect entry ready for `ArchiveWriter::add_redirect`.
 struct PlannedRedirect {
   name: String,
   kind: rar_rs::RedirectType,
@@ -459,12 +459,10 @@ impl Task for AppendArchiveTask {
   }
 }
 
-/// Append entries to an existing archive without rebuilding it.
+/// Append entries to an existing RAR 1.5–4.x or RAR5/7 archive.
 ///
-/// Existing members are preserved verbatim (never recompressed); only the
-/// trailing quick-open/recovery/end blocks are truncated and rewritten.
-/// Recovery records are regenerated over the whole archive. Multi-volume
-/// archives are not supported (matching the official `rar` CLI).
+/// A volume set is rebuilt as a whole. Legacy solid archives may require
+/// recompression. Split self-extracting archives do not support append.
 #[napi]
 pub fn append_entries(
   opts: AppendArchiveOptions,

@@ -26,7 +26,7 @@ rust-version = "1.95"
 # redistributor has to read those as well.
 license = "BSD-2-Clause"
 repository = "https://github.com/yjdyamv/rar-rs"
-description = "Pure-Rust library and tools for RAR 1.5-4.x, RAR5, and RAR7 archives"
+description = "Pure-Rust library and tools for RAR 1.3–4.x, RAR5 and RAR7 archives"
 
 [workspace.dependencies]
 crc32fast = "1"

@@ -132,8 +132,8 @@ export type LegacyProgressCallback = (err: null, progress: ProgressData) => void
 /**
  * Create an archive at `opts.outPath`.
  *
- * Rejects with {@link RarError} (`error.rarCode`); resolves with the paths of
- * every file produced, which for a multi-volume set is the whole set.
+ * Resolves with data paths in volume order, excluding `.rev` files.
+ * Rejects with {@link RarError} (`error.rarCode`).
  */
 export declare function createArchive(
   opts: CreateArchiveOptions,
@@ -149,8 +149,9 @@ export declare function createArchive(
 /**
  * Append entries to an existing archive.
  *
- * Works for RAR5 and legacy RAR 1.5–4.x archives; a multi-volume set is
- * rebuilt as a whole. Rejects with {@link RarError}.
+ * Works for RAR 1.5–4.x and RAR5/7. A volume set is rebuilt as a whole;
+ * split self-extracting archives are unsupported. Resolves with data paths
+ * excluding `.rev` files. Rejects with {@link RarError}.
  */
 export declare function appendEntries(
   opts: AppendArchiveOptions,
@@ -332,7 +333,8 @@ export declare function setRecovery(
 /**
  * Lock the archive against further modification (like `rar k`).
  *
- * Refused on a multi-volume set: lock the first volume instead.
+ * RAR 1.5–4.x sets are locked via the first volume. RAR5/7 volume sets
+ * do not support locking.
  */
 export declare function lockArchive(
   archivePath: string,
