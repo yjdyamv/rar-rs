@@ -34,6 +34,7 @@
 | 推迟距离选择 | 实验没有达到预期。见 [0012](adr/0012-deferred-distance-adjudication.md) |
 | 短表、融合、预取 | 同时考虑缓存占用、分支成本和输出一致性。见[成帧实验](pitfalls/short-tables-fusion-framing.md) |
 | 固实档多线程 | 连续窗口不允许任意拆分成员。比较时固定线程数、字典和文件顺序。见[行索引与固实压缩](pitfalls/mt-row-index-solid.md) |
+| 小文件批次 | `crates/` 默认 `-m3`：v0.24–v0.26 约 20–21 s / 39.74 MiB，修复后 2.4 s / 39.32 MiB（官方 2.0–2.1 s / 36.92 MiB）。每成员 32 MiB 头表是小文件目录的主要开销，见[压缩内核](pitfalls/compression-core.md) | 对照上一发版和官方工具，同时测单个大文件与多小文件目录，并记录耗时和归档大小 |
 
 ## 兼容性基准
 

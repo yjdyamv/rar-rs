@@ -259,6 +259,12 @@ cargo build --release -p rar-cli --bin rar
   headers per budget query. For Solid verification, compare `t` on the same
   corpus with and without `-s` at creation. Use operation counts rather than
   timings as portable regression assertions.
+- Benchmark a many-small-file directory as well as a single large file.
+  Per-member fixed costs (hash tables, probes, progress work) vanish in
+  large-file timings and dominate thousands of tiny members. Compare against
+  the previous release and the official tool in alternating clean runs,
+  recording wall time and archive size; `crates/` default `-m3` is the local
+  shape.
 
 ## Profiling an encode
 
