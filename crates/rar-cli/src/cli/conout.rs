@@ -39,6 +39,30 @@ pub fn write_stderr(bytes: &[u8]) {
     }
 }
 
+/// Push buffered stdout to the OS.
+///
+/// `std::io::Stdout` is line-buffered, so in-place progress repaints (which
+/// never contain a newline) would otherwise sit in the buffer until the
+/// member's closing CRLF or process exit.
+pub fn flush_stdout() {
+    if test_capture::active() {
+        return;
+    }
+    if let Err(error) = std::io::stdout().lock().flush() {
+        handle_write_error(error, "stdout");
+    }
+}
+
+/// Push buffered stderr to the OS, for redirected progress output.
+pub fn flush_stderr() {
+    if test_capture::active() {
+        return;
+    }
+    if let Err(error) = std::io::stderr().lock().flush() {
+        handle_write_error(error, "stderr");
+    }
+}
+
 /// A closed pipe (`rar l big.rar | head -1`) is not an output failure worth
 /// a panic: the reader is gone on purpose. Every other error keeps the loud
 /// behavior so a full disk or a broken console handle is not swallowed.
@@ -231,6 +255,13 @@ pub mod test_capture {
 
     pub fn start() {
         *CAPTURE.lock().unwrap_or_else(|error| error.into_inner()) = Some(Vec::new());
+    }
+
+    pub fn active() -> bool {
+        CAPTURE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some()
     }
 
     pub fn take() -> Option<Vec<u8>> {

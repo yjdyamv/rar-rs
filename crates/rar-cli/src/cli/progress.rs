@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use crate::cli::conout::{write_stderr, write_stdout};
+use crate::cli::conout::{flush_stderr, flush_stdout, write_stderr, write_stdout};
 
 /// Width of a member line before the first progress backspace.
 const LINE_WIDTH: usize = 73;
@@ -90,8 +90,10 @@ impl State {
     fn sink(&self, bytes: &[u8]) {
         if self.cfg.to_stderr {
             write_stderr(bytes);
+            flush_stderr();
         } else {
             write_stdout(bytes);
+            flush_stdout();
         }
     }
 
