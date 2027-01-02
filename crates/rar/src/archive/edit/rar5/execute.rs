@@ -151,6 +151,29 @@ impl RarArchive {
         self.finish_volume_from(false, Some(tmp_path))
     }
 
+    fn write_copy_header(
+        &mut self,
+        header: &[u8],
+        rebuild: bool,
+        qo: Option<&[u8]>,
+        packed: u64,
+    ) -> RarResult<()> {
+        if let Some(qh) = qo {
+            self.mark_quick_open_data(packed);
+            if self.quick_open_caches(packed) {
+                let offset = self.stream.as_mut().unwrap().stream_position()?;
+                self.cache_quick_open_at(offset, qh);
+            }
+        }
+        if rebuild {
+            // A changed header is plaintext, even under `-hp`.
+            self.write_block_header(header)?;
+        } else {
+            self.stream.as_mut().unwrap().write_all(header)?;
+        }
+        Ok(())
+    }
+
     /// Leave the tail open for additions. QO and RR depend on the eventual
     /// end of the last member, not on the end of the surviving prefix.
     pub(super) fn write_rewrite_prefix(
@@ -228,22 +251,12 @@ impl RarArchive {
                     rebuild_header,
                     qo_header,
                 } => {
-                    let out_pos = self.stream.as_mut().unwrap().stream_position()?;
-                    if let Some(qh) = qo_header {
-                        self.mark_quick_open_data(*len);
-                        if self.quick_open_caches(*len) {
-                            self.cache_quick_open_at(out_pos, qh);
-                        }
-                    }
-                    if *rebuild_header {
-                        // Re-serialized plaintext header (a rename): emit it
-                        // through the encrypting writer so `-hp` re-encrypts it.
-                        self.write_block_header(header_bytes)?;
-                    } else {
-                        // Verbatim copy: the on-disk header bytes are already
-                        // encrypted on an `-hp` archive.
-                        self.stream.as_mut().unwrap().write_all(header_bytes)?;
-                    }
+                    self.write_copy_header(
+                        header_bytes,
+                        *rebuild_header,
+                        qo_header.as_deref(),
+                        *len,
+                    )?;
                     processed += len;
                     // Prefetched in waves when the pipeline runs; anything the
                     // pipeline did not cover (or every byte, without it) is
@@ -295,6 +308,19 @@ impl RarArchive {
                         reader: &mut reader,
                     };
                     match action {
+                        ChainAction::CopyPrefix {
+                            header_bytes,
+                            qo_header,
+                        } => {
+                            self.write_copy_header(
+                                header_bytes,
+                                false,
+                                qo_header.as_deref(),
+                                self.entries[*idx].header.packed_size,
+                            )?;
+                            state.copy_prefix(self, &mut source, *idx)?;
+                            processed += self.entries[*idx].header.unpacked_size;
+                        }
                         ChainAction::Delete => {
                             state.advance(self, &mut source, *idx)?;
                             processed += self.entries[*idx].header.unpacked_size;

@@ -18,9 +18,7 @@ mod test_support;
 mod tests;
 
 // Re-exported for this module's children, which reach them as `super::X`.
-pub(crate) use crate::engine::{
-    ArchiveStream, DecryptedPayload, PendingCommit, StreamRecord, cancel_requested,
-};
+pub(crate) use crate::engine::{ArchiveStream, PendingCommit, StreamRecord, cancel_requested};
 
 pub(crate) use crate::engine::BatchEntry;
 pub use crate::engine::discover_volumes;

@@ -149,11 +149,43 @@ fn retryable(error: &io::Error, attempt: usize, path: &Path) -> bool {
 /// The returned path is what the caller stages into and later installs; the
 /// final destination name is never derived from it.
 pub(crate) fn create_temp(dest: &Path) -> io::Result<(PathBuf, File)> {
+    create_sibling(dest, read_write_create)
+}
+
+/// Private rewindable scratch for a member of possibly encrypted input.
+/// Remove the directory entry before any plaintext is written. Windows
+/// opens without sharing and removes the file on close (also on exit).
+pub(crate) fn scratch_file(dest: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+        options
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+    }
+    let (_path, file) = create_sibling(dest, |path| options.open(path))?;
+    #[cfg(not(windows))]
+    fs::remove_file(_path)?;
+    Ok(file)
+}
+
+fn create_sibling(
+    dest: &Path,
+    open: impl Fn(&Path) -> io::Result<File>,
+) -> io::Result<(PathBuf, File)> {
     let base = base_name(dest);
     let mut attempt = 0;
     loop {
         let path = temp_sibling_named(dest, &temp_name(&base, attempt, ""));
-        match read_write_create(&path) {
+        match open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(error) if retryable(&error, attempt, &path) => attempt += 1,
             Err(error) => return Err(error),

@@ -55,6 +55,10 @@ impl RarArchive {
         // Cursor into the sorted, disjoint affected-chain ranges: advance it
         // as each chain closes.
         let mut chain_cursor = 0usize;
+        // A filesystem replacement already resets the output encoder. Nothing
+        // after that reset can refer to the unchanged prefix. Public byte
+        // replacements, on the other hand, continue the encoder's window.
+        let mut copy_until = 0;
         // Some(0) is an explicit removal: do not carry an existing RR block
         // over and do not rebuild one.
         let explicit_rr = force_rr;
@@ -93,11 +97,19 @@ impl RarArchive {
                         .get(chain_cursor)
                         .copied()
                         .filter(|&(start, _)| idx >= start);
-                    let replacement = replacements.remove(&idx);
                     if let Some((start, end)) = chain {
+                        if idx == start {
+                            copy_until = (start..=end)
+                                .find(|i| deleted[*i] || replacements.contains_key(i))
+                                .filter(|i| {
+                                    matches!(replacements.get(i), Some(Replacement::File(_)))
+                                })
+                                .unwrap_or(start);
+                        }
                         if idx == end {
                             chain_cursor += 1;
                         }
+                        let replacement = replacements.remove(&idx);
                         let entry = &self.entries[idx];
                         // Directories and STORE payloads do not advance the
                         // LZ window. Keep them on the ordinary copy path.
@@ -107,6 +119,24 @@ impl RarArchive {
                             let action = match replacement {
                                 Some(value) => ChainAction::Replace(value),
                                 None if removed => ChainAction::Delete,
+                                None if idx < copy_until => {
+                                    // No rename/version changes are legal within a
+                                    // repacked chain. Require the catalog and the
+                                    // reopened block to agree before forwarding it.
+                                    if !matches!(entry.chunks.as_slice(), [chunk]
+                                        if chunk.data_offset == meta.data_offset && chunk.packed_size == meta.raw.data_size)
+                                    {
+                                        return Err(RarError::StaleEntryId);
+                                    }
+                                    ChainAction::CopyPrefix {
+                                        header_bytes: meta.header_bytes,
+                                        qo_header: quick_open.reserves_locator().then(|| {
+                                            crate::format::rar5::headers::frame_block(
+                                                &meta.raw.header_data,
+                                            )
+                                        }),
+                                    }
+                                }
                                 None => ChainAction::Keep,
                             };
                             ops.push(RewriteOp::Recompress {
@@ -116,7 +146,7 @@ impl RarArchive {
                             });
                             continue;
                         }
-                    } else if let Some(replacement) = replacement {
+                    } else if let Some(replacement) = replacements.remove(&idx) {
                         if crate::format::rar5::read::solid::is_solid_chain_member(self, idx) {
                             return Err(RarError::unsupported(
                                 "cannot replace a member of a solid chain in place",

@@ -87,6 +87,7 @@ pub(crate) struct PackedInput<'a, R: ?Sized> {
     check: FragmentCheck,
     allow_truncated: bool,
     short: Option<(u64, u64)>,
+    forward: Option<&'a mut dyn std::io::Write>,
 }
 
 impl<'a, R: ChunkReader + ?Sized> PackedInput<'a, R> {
@@ -120,9 +121,17 @@ impl<'a, R: ChunkReader + ?Sized> PackedInput<'a, R> {
             check: FragmentCheck::None,
             allow_truncated: limits.allow_truncated,
             short: None,
+            forward: None,
         };
         input.check_cancel()?;
         Ok(input)
+    }
+
+    /// Mirror exactly the bytes we validate, before in-place decryption.
+    /// The writer must be staged: a later checksum can still fail.
+    pub(crate) fn forward_to(mut self, writer: &'a mut dyn std::io::Write) -> Self {
+        self.forward = Some(writer);
+        self
     }
 
     pub(crate) fn len(&self) -> u64 {
@@ -179,6 +188,9 @@ impl<'a, R: ChunkReader + ?Sized> PackedInput<'a, R> {
                 self.in_chunk = 0;
                 self.chunks = rest;
             }
+        }
+        if let Some(writer) = &mut self.forward {
+            writer.write_all(&buf[..filled])?;
         }
         Ok(filled)
     }

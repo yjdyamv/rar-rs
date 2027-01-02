@@ -99,6 +99,11 @@ enum RewriteOp {
 }
 
 enum ChainAction {
+    /// Feed the original decoder and the staged output from the same read.
+    CopyPrefix {
+        header_bytes: Vec<u8>,
+        qo_header: Option<Vec<u8>>,
+    },
     Keep,
     Delete,
     Replace(Replacement),

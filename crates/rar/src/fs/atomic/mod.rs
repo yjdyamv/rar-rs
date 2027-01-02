@@ -31,7 +31,7 @@ pub(crate) use primitives::inherit_mode;
 pub use primitives::is_staging_name;
 pub(crate) use primitives::{
     VOLUME_TAIL, copy_prefix, create_staged_volume, create_temp, install_durable, parent_dir,
-    read_write_create, replace_file, temp_name,
+    read_write_create, replace_file, scratch_file, temp_name,
 };
 pub(crate) use set::{StagedSet, commit_files_locked, recover_interrupted_commit};
 pub(crate) use set::{

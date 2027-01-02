@@ -412,6 +412,180 @@ fn discarded_solid_plaintext_still_verifies_before_commit() {
     }
 }
 
+/// A producer may choose compression even when its output is larger. Build
+/// such a member deliberately: normal creation would STORE it immediately.
+#[test]
+fn streamed_solid_fallback_rewinds_plaintext_and_resets_the_next_member() {
+    use super::{ResolvedEdit, edit_plan};
+    use crate::archive::edit::EditMode;
+    use crate::codec::lzss_huff::{DEFAULT_CHUNK_SIZE, EncodeSpec, encode_chunked_raw_with_lead};
+    use crate::format::rar5::headers::{ArchiveHeader, EndOfArchiveHeader};
+    use crate::format::rar5::{ARCHIVE_FLAG_SOLID, COMP_METHOD_STORE, FILE_FLAG_CRC32};
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fallback.rar");
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.write_all(RAR5_SIGNATURE).unwrap();
+    file.write_all(
+        &ArchiveHeader {
+            flags: ARCHIVE_FLAG_SOLID,
+            extra_data: Vec::new(),
+            volume_number: None,
+            original_name: None,
+            original_time: None,
+        }
+        .to_bytes(),
+    )
+    .unwrap();
+    let mut seed = 7u64;
+    let noise = (0..DEFAULT_CHUNK_SIZE + 17)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) as u8
+        })
+        .collect::<Vec<_>>();
+    let tail = vec![1; 65536];
+    for (name, bytes) in [("head", &tail), ("noise", &noise), ("tail", &tail)] {
+        let packed = encode_chunked_raw_with_lead(
+            bytes,
+            EncodeSpec {
+                method: 1,
+                dict_size_log: 0,
+                chunk_size: DEFAULT_CHUNK_SIZE,
+                is_final: true,
+                variant: crate::version::ArchiveVersion::V50,
+                filter_records: &[],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        let hdr = crate::model::FileHeader {
+            name: name.into(),
+            unpacked_size: bytes.len() as u64,
+            packed_size: packed.len() as u64,
+            file_flags: FILE_FLAG_CRC32,
+            crc32_val: Some(crc32fast::hash(bytes)),
+            comp_method: 1,
+            comp_solid: name != "head",
+            ..Default::default()
+        };
+        file.write_all(&hdr.to_bytes()).unwrap();
+        file.write_all(&packed).unwrap();
+    }
+    file.write_all(&EndOfArchiveHeader { flags: 0 }.to_bytes())
+        .unwrap();
+    drop(file);
+    let mut archive = RarArchive::open(&path).unwrap();
+    edit_plan(
+        &mut archive,
+        ResolvedEdit {
+            deletes: vec![0],
+            ..Default::default()
+        },
+        EditMode::Apply,
+    )
+    .unwrap();
+    assert_eq!(archive.entries[0].header.comp_method, COMP_METHOD_STORE);
+    assert!(!archive.entries[1].header.comp_solid);
+    assert!(
+        archive
+            .read_with_options("noise", Default::default())
+            .unwrap()
+            == noise
+    );
+    assert_eq!(
+        archive
+            .read_with_options("tail", Default::default())
+            .unwrap(),
+        tail
+    );
+}
+
+#[test]
+fn file_replacement_verifies_and_preserves_encrypted_solid_prefix() {
+    use super::{IncomingFile, Replacement, ResolvedEdit, edit_plan};
+    use crate::archive::edit::EditMode;
+    use crate::options::{CreateOptions, QuickOpenPolicy};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("solid.rar");
+    let replacement = dir.path().join("new");
+    std::fs::write(&replacement, b"new tail").unwrap();
+    let mut writer = RarArchive::create_with_options(
+        &path,
+        CreateOptions {
+            solid: crate::SolidMode::Continuous,
+            dict_size_log: Some(0),
+            password: Some("pw".into()),
+            encrypt_headers: true,
+            blake2: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let data = b"solid prefix".repeat(16384);
+    for name in ["head", "keep", "tail"] {
+        writer.add_bytes(name, &data, 1).unwrap();
+    }
+    writer.close().unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let packed = |archive: &RarArchive, bytes: &[u8]| {
+        archive
+            .entries
+            .iter()
+            .take(2)
+            .map(|entry| {
+                let chunk = &entry.chunks[0];
+                let offset = chunk.data_offset as usize;
+                bytes[offset..offset + chunk.packed_size as usize].to_vec()
+            })
+            .collect::<Vec<_>>()
+    };
+    for corrupt in [true, false] {
+        let mut archive = RarArchive::open_with_password(&path, "pw").unwrap();
+        assert!(archive.entries[1].header.comp_solid && archive.entries[2].header.comp_solid);
+        let before = packed(&archive, &original);
+        if corrupt {
+            let mut entries = archive.entries.to_vec();
+            entries[1].header.hash_value.as_mut().unwrap()[0] ^= 1;
+            archive.entries.replace_entries_preserving_ids(entries);
+        }
+        let mut plan = ResolvedEdit::default();
+        plan.archive.quick_open = Some(QuickOpenPolicy::Always);
+        plan.replacements.insert(
+            2,
+            Replacement::File(IncomingFile::capture(&replacement, 1).unwrap()),
+        );
+        let result = edit_plan(&mut archive, plan, EditMode::Apply);
+        let bytes = std::fs::read(&path).unwrap();
+        if corrupt {
+            assert!(matches!(result, Err(RarError::HashMismatch { .. })));
+            assert_eq!(bytes, original);
+        } else {
+            result.unwrap();
+            assert_eq!(packed(&archive, &bytes), before);
+            assert!(archive.entries[1].header.comp_solid);
+            assert!(!archive.entries[2].header.comp_solid);
+            assert_eq!(
+                archive
+                    .read_with_options("keep", Default::default())
+                    .unwrap(),
+                data
+            );
+            assert_eq!(
+                archive
+                    .read_with_options("tail", Default::default())
+                    .unwrap(),
+                b"new tail"
+            );
+        }
+    }
+}
+
 #[test]
 fn resplit_forwards_original_ciphertext_across_unrelated_boundaries() {
     use crate::archive::ArchiveEditor;

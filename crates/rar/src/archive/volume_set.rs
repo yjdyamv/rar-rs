@@ -325,17 +325,24 @@ mod tests {
                         fs::rename(stage, path).unwrap();
                     }
                 }
-                let (prepared, reader) =
-                    PreparedVolumeSet::prepare(&dest, |p| ArchiveReader::open(p)).unwrap();
-                assert_eq!(reader.is_some(), existing, "{version:?}");
-                assert!(!workspace.path().exists());
-                if existing {
-                    assert_eq!(prepared.inputs(), paths);
-                    for (path, bytes) in paths.iter().zip(originals) {
-                        assert_eq!(fs::read(path).unwrap(), bytes);
+                // The first retry uses the logical name. Re-enter recovery
+                // through part one as well: it must observe the same decision
+                // and the same contents, not merely the same directory names.
+                for entry in [&dest, &paths[0]] {
+                    let (prepared, reader) =
+                        PreparedVolumeSet::prepare(entry, |p| ArchiveReader::open(p)).unwrap();
+                    assert_eq!(reader.is_some(), existing, "{version:?} {entry:?}");
+                    assert!(!workspace.path().exists());
+                    if let Some(mut reader) = reader {
+                        assert_eq!(prepared.inputs(), paths);
+                        let id = reader.unique_entry("old").unwrap();
+                        assert!(reader.read_entry(id).unwrap() == [5; 12000]);
+                        for (path, bytes) in paths.iter().zip(&originals) {
+                            assert_eq!(&fs::read(path).unwrap(), bytes);
+                        }
+                    } else {
+                        assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
                     }
-                } else {
-                    assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
                 }
             }
         }

@@ -178,7 +178,7 @@ fn x86_region_span(regions: &mut Vec<std::ops::Range<usize>>, file_size: usize) 
     regions.push(start..file_size);
 }
 
-/// Stream the compression spill into the archive with bounded memory,
+/// Stream a completed payload into the archive with bounded memory,
 /// splitting across volumes when needed. Progress was reported while
 /// encoding the spill; the single-pass disk STORE path is `write_store_file`.
 ///
@@ -186,17 +186,20 @@ fn x86_region_span(regions: &mut Vec<std::ops::Range<usize>>, file_size: usize) 
 /// (the IV chain carries across chunk boundaries), the header checksum
 /// is MAC'd, and non-final volume chunks carry a checksum of their
 /// on-disk ciphertext bytes — matching WinRAR's per-volume records.
-/// `plain_len` is the number of plaintext bytes available in `reader`;
-/// `packed_size` is the total on-disk data size (the zero-padded
-/// ciphertext length when encrypted).
-fn write_streamed_payload(
+/// `plain_len` counts bytes before the final encryption and padding.
+pub(crate) fn write_streamed_payload(
     cx: &mut dyn WriteEngine,
     plan: &MemberPlan,
-    packed_size: u64,
     reader: &mut File,
     plain_len: u64,
     encr: Option<&crypto::MemberEncryption>,
 ) -> RarResult<()> {
+    cx.check_cancel()?;
+    let packed_size = if encr.is_some() {
+        crypto::zero_padded_len(plain_len)
+    } else {
+        plain_len
+    };
     let file_crc = plan.file_crc;
     let has_time_record = super::emit::file_time_record(&plan.extra_data).is_some();
     let (mtime, file_flags) = super::add::meta::rar5_time_fields(
@@ -224,16 +227,18 @@ fn write_streamed_payload(
         cx.mark_quick_open_data(packed_size);
         cx.record_quick_open_entry(&hdr_bytes, packed_size)?;
         cx.write_block_header(&hdr_bytes)?;
-        let mut counting = CountingWriter::new(cx.stream_mut()?);
-        write_src.emit_to(reader, plain_len, 0, packed_size, &mut counting)?;
-        let written = counting.written();
-        if written != packed_size {
-            return Err(RarError::Io(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!(
-                    "file changed size while being archived: expected {packed_size} bytes, wrote {written}"
-                ),
-            )));
+        let mut offset = 0;
+        while offset < packed_size {
+            cx.check_cancel()?;
+            let end = packed_size.min(offset.saturating_add(4 << 20));
+            let mut counting = CountingWriter::new(cx.stream_mut()?);
+            write_src.emit_to(reader, plain_len, offset, end, &mut counting)?;
+            if counting.written() != end - offset {
+                return Err(
+                    io::Error::new(io::ErrorKind::UnexpectedEof, "short payload write").into(),
+                );
+            }
+            offset = end;
         }
         let stream = cx.stream_mut()?;
         let data_offset = stream.stream_position()? - packed_size;
@@ -957,37 +962,19 @@ pub(super) fn add_file_streaming(
                         ..*f
                     })
                     .collect();
-                let compressed = if !chunk_records.is_empty() {
-                    lzss_huff::encode_chunked_raw_with_lead(
-                        &work[offset..end],
-                        lzss_huff::EncodeSpec {
-                            method,
-                            dict_size_log: dsl,
-                            chunk_size: crate::codec::DEFAULT_CHUNK_SIZE,
-                            is_final: is_final && end >= work.len(),
-                            variant: crate::version::ArchiveVersion::v50_or_v70(
-                                dict_bytes.is_some(),
-                            ),
-                            filter_records: &chunk_records,
-                        },
-                        state.as_mut(),
-                        None,
-                    )?
-                } else {
-                    lzss_huff::encode_chunked(
-                        &work[offset..end],
-                        lzss_huff::EncodeOptions {
-                            chunk_size: crate::codec::DEFAULT_CHUNK_SIZE,
-                            state: state.as_mut(),
-                            is_final: is_final && end >= work.len(),
-                            variant: crate::version::ArchiveVersion::v50_or_v70(
-                                dict_bytes.is_some(),
-                            ),
-                            skip_incompressible_probe: true,
-                            ..lzss_huff::EncodeOptions::new(method, dsl)
-                        },
-                    )?
-                };
+                let compressed = lzss_huff::encode_chunked_raw_with_lead(
+                    &work[offset..end],
+                    lzss_huff::EncodeSpec {
+                        method,
+                        dict_size_log: dsl,
+                        chunk_size: crate::codec::DEFAULT_CHUNK_SIZE,
+                        is_final: is_final && end >= work.len(),
+                        variant: crate::version::ArchiveVersion::v50_or_v70(dict_bytes.is_some()),
+                        filter_records: &chunk_records,
+                    },
+                    state.as_mut(),
+                    None,
+                )?;
                 spill.write_all(&compressed)?;
                 *packed_size += compressed.len() as u64;
                 offset = end;
@@ -1153,14 +1140,7 @@ pub(super) fn add_file_streaming(
         stored_hash,
     };
     plan.push_extra(time_extra.as_deref(), owner_extra.as_deref());
-    // Encrypted members store the zero-padded ciphertext length in
-    // the header and on disk (the streaming encryptor pads the final
-    // partial block); plain members store the packed length as-is.
-    let (packed_size, plain_len) = match encr {
-        Some(_) => (crypto::zero_padded_len(packed_size), packed_size),
-        None => (packed_size, packed_size),
-    };
-    write_streamed_payload(cx, &plan, packed_size, &mut spill, plain_len, encr.as_ref())?;
+    write_streamed_payload(cx, &plan, &mut spill, packed_size, encr.as_ref())?;
     write_member_streams(cx, path)?;
     // Non-solid members use an independent LZ window: drop the
     // encoder state so the next member starts fresh. A delta/x86-

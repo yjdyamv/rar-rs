@@ -5,20 +5,6 @@ use crate::engine::ReadEngine;
 use crate::error::{RarError, RarResult};
 use crate::model::FileHeader;
 
-/// Verify CRC32 and BLAKE2sp integrity of decoded data. Encrypted
-/// members use the hash-key MAC when the encryption record requests it.
-pub(crate) fn verify_integrity(
-    cx: &dyn ReadEngine,
-    idx: usize,
-    crc: u32,
-    blake: Option<[u8; 32]>,
-    params: Option<&crypto::EncryptionParams>,
-    keys: Option<&crypto::DerivedKeys>,
-) -> RarResult<()> {
-    let hdr = &cx.entries()[idx].header;
-    verify_integrity_for(hdr, crc, blake, params, keys)
-}
-
 /// The key a header-encrypted block is decrypted with, for
 /// [`crate::format::rar5::headers::read_block`]. `None` when the archive has
 /// no archive-level encryption header.

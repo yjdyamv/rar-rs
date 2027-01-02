@@ -46,7 +46,7 @@ pub fn decode_to_writer(
     }
     match opts.state {
         Some(st) => run_engine(
-            data,
+            Input::Slice(Some(data)),
             unpacked_size,
             &mut st.window,
             &mut st.symbols,
@@ -82,7 +82,7 @@ pub fn decode_standalone_to_writer(
     })?;
     let mut symbols = SymbolState::default();
     run_engine(
-        data,
+        Input::Slice(Some(data)),
         unpacked_size,
         &mut window,
         &mut symbols,
@@ -159,13 +159,77 @@ pub(crate) fn checked_dict_size(
     })
 }
 
+/// Supply complete RAR5 blocks rather than a complete packed member. The
+/// exact-read callback owns fragment validation, CBC carry and cancellation.
+pub(crate) fn decode_blocks(
+    read: &mut dyn FnMut(&mut [u8]) -> RarResult<()>,
+    unpacked_size: u64,
+    state: &mut DecoderState,
+    variant: ArchiveVersion,
+    writer: &mut dyn std::io::Write,
+) -> RarResult<u64> {
+    run_engine(
+        Input::Blocks {
+            read,
+            frame: Vec::new(),
+            last: false,
+        },
+        unpacked_size,
+        &mut state.window,
+        &mut state.symbols,
+        variant,
+        writer,
+    )
+}
+
+enum Input<'a> {
+    Slice(Option<&'a [u8]>),
+    Blocks {
+        read: &'a mut dyn FnMut(&mut [u8]) -> RarResult<()>,
+        frame: Vec<u8>,
+        last: bool,
+    },
+}
+
+impl Input<'_> {
+    fn next(&mut self) -> RarResult<Option<&[u8]>> {
+        match self {
+            Self::Slice(data) => Ok(data.take()),
+            Self::Blocks { last: true, .. } => Ok(None),
+            Self::Blocks { read, frame, last } => {
+                // RAR5's block size occupies one to three little-endian
+                // bytes. Refuse the reserved width before allocating.
+                let mut prefix = [0u8; 5];
+                read(&mut prefix[..2])?;
+                let width = super::symbols::block_width(prefix[0]);
+                if width > 3 {
+                    return Err(RarError::format("invalid RAR5 block size width"));
+                }
+                let head = 2 + width;
+                read(&mut prefix[2..head])?;
+                let size =
+                    super::symbols::block_len(prefix[0], prefix[1], &prefix[2..head])? as usize;
+                *last = prefix[0] & 0x40 != 0;
+                frame.clear();
+                frame.try_reserve_exact(head + size).map_err(|_| {
+                    RarError::limit_exceeded(size as u64, "cannot allocate RAR5 block")
+                })?;
+                frame.extend_from_slice(&prefix[..head]);
+                frame.resize(head + size, 0);
+                read(&mut frame[head..])?;
+                Ok(Some(frame))
+            }
+        }
+    }
+}
+
 /// The single decode loop: apply every symbol to the window and stream the
 /// produced bytes through [`OutputSink`].
 ///
 /// `window` and `symbols` are the two halves of the decoder state; a
 /// standalone member gets fresh ones, a solid-chain member the shared ones.
 fn run_engine(
-    data: &[u8],
+    mut input: Input<'_>,
     unpacked_size: u64,
     window: &mut SlidingWindow,
     symbols: &mut SymbolState,
@@ -175,7 +239,7 @@ fn run_engine(
     const COPY_THRESHOLD: u64 = 64 * 1024;
 
     let output_start = window.total_written();
-    let mut symbols = SymbolReader::new(data, variant, output_start, unpacked_size, symbols);
+    let framed = matches!(input, Input::Blocks { .. });
     let mut pending_filters: Vec<PendingFilter> = Vec::new();
     let mut sink = OutputSink::new(writer, output_start);
     let mut copied_abs = output_start;
@@ -185,60 +249,77 @@ fn run_engine(
     // only this loop changes.
     let mut written = output_start;
 
-    while let Some(symbol) = symbols.next() {
-        match symbol {
-            Symbol::Literal(byte) => {
-                window.put_byte(byte);
-                written = written
-                    .checked_add(1)
-                    .ok_or_else(|| RarError::format("decoded output position overflow"))?;
-            }
-            Symbol::Match { dist, len, .. } => {
-                // Reject distances no real encoder can emit: zero (a match
-                // must refer back) and those beyond the retained window /
-                // produced output. `copy_match` masks the source address, so
-                // an out-of-window match would silently decode aliased ring
-                // bytes instead of failing like unrar/libarchive.
-                let max_dist = written.min(window.capacity() as u64);
-                if dist == 0 || dist > max_dist {
-                    return Err(RarError::format(format!(
-                        "match distance {dist} exceeds the {max_dist}-byte window"
-                    )));
+    // Neither pending filters nor the member-relative output origin reset
+    // at a block boundary. Only the bit reader borrows a different slice.
+    while written - output_start < unpacked_size
+        && let Some(data) = input.next()?
+    {
+        let mut symbols = SymbolReader::new(
+            data,
+            variant,
+            written,
+            unpacked_size - (written - output_start),
+            symbols,
+        );
+        if framed {
+            symbols.one_block()?;
+        }
+        while let Some(symbol) = symbols.next() {
+            match symbol {
+                Symbol::Literal(byte) => {
+                    window.put_byte(byte);
+                    written = written
+                        .checked_add(1)
+                        .ok_or_else(|| RarError::format("decoded output position overflow"))?;
                 }
-                let dist = usize::try_from(dist)
-                    .map_err(|_| RarError::format("match distance overflows usize"))?;
-                let len = usize::try_from(len)
-                    .map_err(|_| RarError::format("match length overflows usize"))?;
-                window.copy_match(dist, len);
-                written = written
-                    .checked_add(len as u64)
-                    .ok_or_else(|| RarError::format("decoded output position overflow"))?;
+                Symbol::Match { dist, len, .. } => {
+                    // Reject distances no real encoder can emit: zero (a match
+                    // must refer back) and those beyond the retained window /
+                    // produced output. `copy_match` masks the source address, so
+                    // an out-of-window match would silently decode aliased ring
+                    // bytes instead of failing like unrar/libarchive.
+                    let max_dist = written.min(window.capacity() as u64);
+                    if dist == 0 || dist > max_dist {
+                        return Err(RarError::format(format!(
+                            "match distance {dist} exceeds the {max_dist}-byte window"
+                        )));
+                    }
+                    let dist = usize::try_from(dist)
+                        .map_err(|_| RarError::format("match distance overflows usize"))?;
+                    let len = usize::try_from(len)
+                        .map_err(|_| RarError::format("match length overflows usize"))?;
+                    window.copy_match(dist, len);
+                    written = written
+                        .checked_add(len as u64)
+                        .ok_or_else(|| RarError::format("decoded output position overflow"))?;
+                }
+                Symbol::Filter(filter) => pending_filters.push(*filter),
             }
-            Symbol::Filter(filter) => pending_filters.push(*filter),
+
+            // Copy newly produced window bytes into staging before the ring can
+            // overwrite them, then drain as far as filters allow.
+            debug_assert_eq!(
+                written,
+                window.total_written(),
+                "window write counter diverged"
+            );
+            debug_assert_eq!(
+                written,
+                symbols.pos(),
+                "symbol reader and window positions diverged"
+            );
+            if written - copied_abs >= COPY_THRESHOLD {
+                sink.append_window(window, copied_abs, written)?;
+                copied_abs = written;
+                sink.apply_complete_filters(&mut pending_filters)?;
+                sink.drain_up_to(window.total_written(), &pending_filters)?;
+                pending_filters.retain(|filter| !filter.applied);
+            }
         }
 
-        // Copy newly produced window bytes into staging before the ring can
-        // overwrite them, then drain as far as filters allow.
-        debug_assert_eq!(
-            written,
-            window.total_written(),
-            "window write counter diverged"
-        );
-        debug_assert_eq!(
-            written,
-            symbols.pos(),
-            "symbol reader and window positions diverged"
-        );
-        if written - copied_abs >= COPY_THRESHOLD {
-            sink.append_window(window, copied_abs, written)?;
-            copied_abs = written;
-            sink.apply_complete_filters(&mut pending_filters)?;
-            sink.drain_up_to(window.total_written(), &pending_filters)?;
+        if let Some(err) = symbols.take_error() {
+            return Err(err);
         }
-    }
-
-    if let Some(err) = symbols.take_error() {
-        return Err(err);
     }
 
     let written = window.total_written();

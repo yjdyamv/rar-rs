@@ -292,6 +292,45 @@ fn filtered_and_plain_pipelines_share_the_emitted_block_policy() {
 }
 
 #[test]
+fn expanded_final_window_is_not_cut_short_when_the_whole_member_compresses() {
+    let first = vec![42; 256 * 1024];
+    let last = pseudo_random(128 * 1024 + 1, 27);
+    let mut packed = Vec::new();
+    let mut state = EncoderState::default();
+    for (bytes, is_final) in [(&first, false), (&last, true)] {
+        let window = encode_chunked_raw_with_lead(
+            bytes,
+            EncodeSpec {
+                method: 1,
+                dict_size_log: 0,
+                chunk_size: 64 * 1024,
+                is_final,
+                variant: ArchiveVersion::V50,
+                filter_records: &[],
+            },
+            Some(&mut state),
+            None,
+        )
+        .unwrap();
+        if is_final {
+            assert!(window.len() > bytes.len());
+        }
+        packed.extend(window);
+    }
+    let expected = [first, last].concat();
+    assert!(packed.len() < expected.len());
+    let decoded = crate::codec::decode_standalone(
+        &packed,
+        expected.len() as u64,
+        0,
+        None,
+        ArchiveVersion::V50,
+    )
+    .unwrap();
+    assert!(decoded == expected);
+}
+
+#[test]
 fn encoder_state_carries_matches_across_chunks() {
     // A long run of identical bytes must still compress when the input
     // is split across chunk boundaries with a shared encoder state.

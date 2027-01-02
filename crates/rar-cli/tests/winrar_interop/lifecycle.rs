@@ -372,6 +372,58 @@ fn replacing_the_first_rar15_solid_file_promotes_its_stored_successor() {
 }
 
 #[test]
+fn official_encrypted_solid_members_survive_windowed_repacking() {
+    let (Some(rar), Some(unrar)) = (rar_bin(), unrar_bin()) else {
+        return;
+    };
+    let ours = Path::new(OURS);
+    for split in [false, true] {
+        let tmp = temp_dir();
+        let dir = tmp.path();
+        // More than one encoder window plus an incompressible last window.
+        // The first and third files share data with the large middle member.
+        let pattern = b"long solid member".repeat(300000);
+        let mut middle = pattern.clone();
+        let mut seed = 107u64;
+        middle.extend((0..600_017).map(|_| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 32) as u8
+        }));
+        fs::write(dir.join("a"), &pattern[..16384]).unwrap();
+        fs::write(dir.join("b"), &middle).unwrap();
+        fs::write(dir.join("c"), &pattern[..65536]).unwrap();
+        let mut args = vec![
+            "a", "-idq", "-s", "-ds", "-hpabc", "-m1", "-md1m", "-htb", "-qo+",
+        ];
+        if split {
+            args.push("-v256k");
+        }
+        args.extend([ARCHIVE, "a", "b", "c"]);
+        execute(&rar, dir, &args);
+        let first = || rar_rs::discover_volumes(dir.join(ARCHIVE))[0].clone();
+        let reader = ArchiveReader::open_with_password(first(), "abc").unwrap();
+        assert!(reader.entries().nth(1).unwrap().comp_solid());
+        drop(reader);
+        let (ok, message) = run(Command::new(ours)
+            .current_dir(dir)
+            .args(["d", "-pabc"])
+            .arg(first())
+            .arg("a"));
+        assert!(ok, "{message}");
+        assert_eq!(rar_rs::discover_volumes(dir.join(ARCHIVE)).len() > 1, split);
+        let (ok, message) = run(Command::new(&unrar)
+            .current_dir(dir)
+            .args(["x", "-pabc", "-y"])
+            .arg(first())
+            .arg("out/"));
+        assert!(ok, "{message}");
+        assert!(!dir.join("out/a").exists());
+        assert!(fs::read(dir.join("out/b")).unwrap() == middle);
+        assert!(fs::read(dir.join("out/c")).unwrap() == pattern[..65536]);
+    }
+}
+
+#[test]
 fn official_solid_archives_survive_repeated_edits() {
     let Some(unrar) = unrar_bin() else { return };
     if let Some(rar) = rar_bin() {

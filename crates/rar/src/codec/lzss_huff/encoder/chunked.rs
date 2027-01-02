@@ -141,6 +141,7 @@ pub fn encode_chunked_raw(
         },
         state,
         progress,
+        is_final.then_some(data.len()),
     )
 }
 
@@ -154,7 +155,9 @@ pub(crate) fn encode_chunked_raw_with_lead(
     state: Option<&mut EncoderState>,
     progress: Option<&mut dyn FnMut(u64, u64)>,
 ) -> RarResult<Vec<u8>> {
-    encode_chunked_raw_inner(data, spec, state, progress)
+    // A streaming window (including the last one) may expand even when
+    // the complete member beats STORE. Never return a partial block list.
+    encode_chunked_raw_inner(data, spec, state, progress, None)
 }
 
 // Private entry point of the encoder. Everything that describes the stream
@@ -228,6 +231,7 @@ fn encode_chunked_raw_inner(
     spec: EncodeSpec<'_>,
     state: Option<&mut EncoderState>,
     mut progress: Option<&mut dyn FnMut(u64, u64)>,
+    bail_len: Option<usize>,
 ) -> RarResult<Vec<u8>> {
     let EncodeSpec {
         method,
@@ -331,7 +335,7 @@ fn encode_chunked_raw_inner(
             output.extend(encode_literal_blocks(chunk, &lead, is_last, variant));
             state.absorb_skipped(chunk, dict_size, long_range);
             super::profile::add(super::profile::EMIT, emit_started);
-            if output.len() > data.len() {
+            if bail_len.is_some_and(|limit| output.len() > limit) {
                 break;
             }
             chunk_start = chunk_end;
@@ -408,10 +412,10 @@ fn encode_chunked_raw_inner(
             is_final && chunk_end >= data.len(),
             variant,
             &mut output,
-            Some(data.len()),
+            bail_len,
         );
         super::profile::add(super::profile::EMIT, emit_started);
-        if output.len() > data.len() {
+        if bail_len.is_some_and(|limit| output.len() > limit) {
             break;
         }
 

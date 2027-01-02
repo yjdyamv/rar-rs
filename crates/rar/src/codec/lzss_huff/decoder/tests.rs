@@ -106,6 +106,40 @@ fn underproduced_stream_is_rejected() {
     assert!(matches!(err, RarError::Format(_)), "got {err}");
 }
 
+/// Feed the same corpus through the physical-block reader. An exact-read
+/// request must never cross the end of the member, even with padding absent.
+fn framed(
+    data: &[u8],
+    size: usize,
+    output: &mut dyn std::io::Write,
+) -> crate::error::RarResult<u64> {
+    use std::io::Read;
+    let mut src = data;
+    decode_blocks(
+        &mut |buf| Ok(src.read_exact(buf)?),
+        size as u64,
+        &mut DecoderState::try_new(128 * 1024)?,
+        ArchiveVersion::V50,
+        output,
+    )
+}
+
+#[test]
+fn streamed_blocks_reject_truncation_bad_lengths_and_unfinished_output() {
+    let data = b"rar5 streamed block".repeat(16000);
+    let packed = crate::codec::lzss_huff::encode::encode_raw(&data, 1, 0, ArchiveVersion::V50);
+    for n in [0, 1, 2, packed.len() - 1] {
+        assert!(framed(&packed[..n], data.len(), &mut Vec::new()).is_err());
+    }
+    assert!(framed(&packed, data.len() + 1, &mut Vec::new()).is_err());
+    for prefix in [&[0x18, 0][..], &[0x10, 0, 255, 255, 255]] {
+        assert!(matches!(
+            framed(prefix, 1, &mut Vec::new()),
+            Err(RarError::Format(_))
+        ));
+    }
+}
+
 /// Regression: decode applied split filter records at the wrong staging
 /// offset once part of the staging buffer had already been written out.
 /// Members whose filter region exceeds MAX_FILTER_BLOCK_LENGTH are split
@@ -171,6 +205,12 @@ fn split_filter_records_decode_across_staging_boundaries() {
             assert_eq!(
                 streamed, data,
                 "decoded != original for filter {filter_type:#x}, channels {channels}, size {size}"
+            );
+            streamed.clear();
+            assert_eq!(framed(&packed, size, &mut streamed).unwrap(), size as u64);
+            assert_eq!(
+                streamed, data,
+                "filter {filter_type:#x} across codec blocks"
             );
         }
     }

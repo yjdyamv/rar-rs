@@ -31,8 +31,16 @@ impl<'a> IntegritySink<'a> {
         }
     }
 
-    fn finish(self) -> (u32, Option<[u8; 32]>) {
-        (self.crc.finalize(), self.blake.map(|h| h.finalize()))
+    fn verify(
+        self,
+        hdr: &FileHeader,
+        params: Option<&crate::crypto::EncryptionParams>,
+        keys: Option<&crate::crypto::DerivedKeys>,
+    ) -> RarResult<VerifiedChecksums> {
+        let crc = self.crc.finalize();
+        let blake = self.blake.map(|h| h.finalize());
+        verify::verify_integrity_for(hdr, crc, blake, params, keys)?;
+        Ok(VerifiedChecksums { crc, blake })
     }
 }
 
@@ -302,43 +310,92 @@ fn copy_store(
         max_packed,
         ..payload_limits(spec)
     };
-    let mut input =
-        payload::PackedInput::new(&mut reader, &entry.chunks, &hdr.name, limits, p.cancel)?;
-    let credentials = payload::unlock(hdr, p.password, limits.max_kdf_strength)?;
+    let input = payload::PackedInput::new(&mut reader, &entry.chunks, &hdr.name, limits, p.cancel)?;
+    decode_streamed(input, hdr, limits, p.password, writer, None)?;
+    Ok(hdr.unpacked_size)
+}
+
+/// Strict Solid rewrites and STORE reads share the same fragment checks,
+/// continuous decryption and integrity sink. Filtered data crosses codec
+/// block boundaries; encrypted blocks may also span volume boundaries.
+pub(crate) fn decode_streamed<R: payload::ChunkReader + ?Sized>(
+    mut input: payload::PackedInput<'_, R>,
+    hdr: &FileHeader,
+    limits: payload::PayloadLimits,
+    password: Option<&str>,
+    writer: &mut dyn Write,
+    state: Option<&mut DecoderState>,
+) -> RarResult<VerifiedChecksums> {
+    let credentials = payload::unlock(hdr, password, limits.max_kdf_strength)?;
     let mut cipher = credentials
         .as_ref()
         .map(|(params, keys)| crate::crypto::Aes256CbcStream::new(&keys.key, &params.iv));
     let mut sink = IntegritySink::new(writer, hdr.hash_value.is_some());
     let mut buf = input.buffer();
-    let mut written = 0u64;
-    loop {
-        let mut n = input.fill(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        if let Some(cipher) = &mut cipher {
-            // Salvage every *complete* AES block before reporting a cut.
-            if limits.allow_truncated {
-                n -= n % 16;
+    if hdr.comp_method == crate::format::rar5::COMP_METHOD_STORE {
+        let mut written = 0u64;
+        loop {
+            let mut n = input.fill(&mut buf)?;
+            if n == 0 {
+                break;
             }
-            cipher.decrypt_in_place(&mut buf[..n])?;
+            if let Some(cipher) = &mut cipher {
+                // Salvage every *complete* AES block before reporting a cut.
+                if limits.allow_truncated {
+                    n -= n % 16;
+                }
+                cipher.decrypt_in_place(&mut buf[..n])?;
+            }
+            let take = (n as u64).min(hdr.unpacked_size - written) as usize;
+            sink.write_all(&buf[..take])?;
+            written += take as u64;
         }
-        let take = (n as u64).min(hdr.unpacked_size - written) as usize;
-        sink.write_all(&buf[..take])?;
-        written += take as u64;
+        input.require_complete()?;
+        if written != hdr.unpacked_size {
+            return Err(RarError::format(format!(
+                "member {}: decoded {written} bytes, header declares {}",
+                hdr.name, hdr.unpacked_size
+            )));
+        }
+        payload::check_store_length(hdr, input.len(), cipher.is_some())?;
+    } else {
+        let state = state.ok_or_else(|| RarError::invalid_state("missing Solid decoder"))?;
+        let mut pending = 0..0;
+        crate::codec::lzss_huff::decode_blocks(
+            &mut |mut dst| {
+                while !dst.is_empty() {
+                    if pending.is_empty() {
+                        let n = input.fill(&mut buf)?;
+                        if n == 0 {
+                            return Err(RarError::format("truncated RAR5 compressed block"));
+                        }
+                        if let Some(cipher) = &mut cipher {
+                            cipher.decrypt_in_place(&mut buf[..n])?;
+                        }
+                        pending = 0..n;
+                    }
+                    let take = pending.len().min(dst.len());
+                    dst[..take].copy_from_slice(&buf[pending.start..pending.start + take]);
+                    pending.start += take;
+                    dst = &mut dst[take..];
+                }
+                Ok(())
+            },
+            hdr.unpacked_size,
+            state,
+            crate::version::ArchiveVersion::v50_or_v70(hdr.comp_version == 1),
+            &mut sink,
+        )?;
+        // Reaching the declared output size is not proof we consumed the
+        // final fragment. Drain even trailing padding and validate its extent.
+        while input.fill(&mut buf)? != 0 {}
+        input.require_complete()?;
+        if cipher.is_some() && !input.len().is_multiple_of(16) {
+            return Err(RarError::format("misaligned encrypted RAR5 stream"));
+        }
     }
-    input.require_complete()?;
-    if written != hdr.unpacked_size {
-        return Err(RarError::format(format!(
-            "member {}: decoded {written} bytes, header declares {}",
-            hdr.name, hdr.unpacked_size
-        )));
-    }
-    payload::check_store_length(hdr, input.len(), cipher.is_some())?;
-    let (crc, blake) = sink.finish();
     let (params, keys) = credentials.as_ref().map(|(p, k)| (p, k)).unzip();
-    verify::verify_integrity_for(hdr, crc, blake, params, keys)?;
-    Ok(written)
+    sink.verify(hdr, params, keys)
 }
 
 /// Verify the stored checksums of a zero-size member without decoding
@@ -457,9 +514,9 @@ pub(crate) struct VerifiedChecksums {
     pub blake: Option<[u8; 32]>,
 }
 
-/// Shared by extraction and Solid editing. Only the destination differs:
-/// a user writer, retained member buffer or a discard sink for old content.
-pub(crate) fn decode_verified(
+/// Verify an assembled payload. Solid rewrites use `decode_streamed`
+/// instead, with the same integrity sink and no whole-member allocation.
+fn decode_verified(
     cx: &dyn ReadEngine,
     idx: usize,
     payload: &DecryptedPayload,
@@ -473,16 +530,7 @@ pub(crate) fn decode_verified(
         reject_truncated(payload, &hdr.name)?;
         decoded?;
     }
-    let (crc, blake) = sink.finish();
-    crate::format::rar5::read::verify::verify_integrity(
-        cx,
-        idx,
-        crc,
-        blake,
-        payload.params.as_ref(),
-        payload.keys.as_ref(),
-    )?;
-    Ok(VerifiedChecksums { crc, blake })
+    sink.verify(hdr, payload.params.as_ref(), payload.keys.as_ref())
 }
 
 #[cfg(test)]

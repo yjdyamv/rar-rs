@@ -20,6 +20,30 @@ use crate::codec::primitives::huffman::{DecodeTable, decode_symbol};
 use crate::error::{RarError, RarResult};
 use crate::version::ArchiveVersion;
 
+/// Both the slice reader and streaming framer validate this prefix. The
+/// latter must not allocate a block body from an unchecked length.
+pub(super) fn block_width(flags: u8) -> usize {
+    usize::from((flags >> 3) & 3) + 1
+}
+
+pub(super) fn block_len(flags: u8, checksum: u8, size_bytes: &[u8]) -> RarResult<u32> {
+    let expected = size_bytes
+        .iter()
+        .fold(BLOCK_CHECKSUM_SEED ^ flags, |a, b| a ^ b);
+    if checksum != expected {
+        return Err(RarError::format(format!(
+            "block checksum mismatch: got {checksum:#x}, expected {expected:#x}"
+        )));
+    }
+    let mut le = [0; 4];
+    le[..size_bytes.len()].copy_from_slice(size_bytes);
+    let size = u32::from_le_bytes(le);
+    if size == 0 {
+        return Err(RarError::format("zero-length block"));
+    }
+    Ok(size)
+}
+
 /// Static facts about a block, read when the block starts. The four table
 /// symbol counts are zero when the block reuses the previous block's tables.
 pub(super) struct BlockInfo {
@@ -127,6 +151,15 @@ impl<'d, 's> SymbolReader<'d, 's> {
             error: None,
             block_info: None,
         }
+    }
+
+    /// The caller has supplied exactly one physical block. Check its real
+    /// header as usual, but do not try to consume the next header from the
+    /// same slice. The outer loop handles the on-disk last-block bit.
+    pub(super) fn one_block(&mut self) -> RarResult<()> {
+        self.read_block_header()?;
+        self.block.as_mut().unwrap().is_last = true;
+        Ok(())
     }
 
     /// The block header decoded since the last call, if any.
@@ -250,31 +283,12 @@ impl<'d, 's> SymbolReader<'d, 's> {
         let block_flags_byte = self.reader.read_byte().map_err(format_err)?;
         let table_present = (block_flags_byte >> 7) & 1 != 0;
         let is_last = (block_flags_byte >> 6) & 1 != 0;
-        let byte_count = ((block_flags_byte >> 3) & 3) + 1;
+        let byte_count = block_width(block_flags_byte);
         let bit_size = block_flags_byte & 7;
 
         let checksum_byte = self.reader.read_byte().map_err(format_err)?;
-        let size_bytes = self
-            .reader
-            .read_bytes(byte_count as usize)
-            .map_err(format_err)?;
-        let mut block_size: u32 = 0;
-        for (i, &b) in size_bytes.iter().enumerate() {
-            block_size |= (b as u32) << (i * 8);
-        }
-
-        let mut expected_ck = BLOCK_CHECKSUM_SEED ^ block_flags_byte;
-        for &b in size_bytes {
-            expected_ck ^= b;
-        }
-        if checksum_byte != expected_ck {
-            return Err(RarError::format(format!(
-                "block checksum mismatch: got {checksum_byte:#x}, expected {expected_ck:#x}"
-            )));
-        }
-        if block_size == 0 {
-            return Err(RarError::format("zero-length block"));
-        }
+        let size_bytes = self.reader.read_bytes(byte_count).map_err(format_err)?;
+        let block_size = block_len(block_flags_byte, checksum_byte, size_bytes)?;
 
         let bits = ((block_size as u64) - 1) * 8 + (1 + bit_size as u64);
         let start_bits = self.reader.byte_position() as u64 * 8 + self.reader.bit_position() as u64;

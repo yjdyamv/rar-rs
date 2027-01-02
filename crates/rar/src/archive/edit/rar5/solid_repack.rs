@@ -7,20 +7,29 @@
 //! supplies its reader adapter (a single archive file or a lazy set of
 //! volume files).
 
+mod stream;
+
 use super::Replacement;
-use crate::archive::{DecryptedPayload, RarArchive};
+use crate::archive::RarArchive;
 use crate::codec::lzss_huff::{self as compression, DecoderState, EncoderState};
 use crate::engine::MemberPlan;
 use crate::error::RarResult;
 use crate::format::rar5::COMP_METHOD_STORE;
 use crate::format::rar5::headers::retain_extra_records;
-use crate::format::rar5::read::decode::{VerifiedChecksums, decode_verified};
-use crate::format::rar5::read::payload::ChunkReader;
+use crate::format::rar5::read::decode::{VerifiedChecksums, decode_streamed};
+use crate::format::rar5::read::payload::{ChunkReader, PackedInput};
 use crate::format::rar5::{EXTRA_FILE_ENCRYPTION, EXTRA_FILE_HASH, EXTRA_FILE_TIME};
 
-enum Content {
-    Retained(VerifiedChecksums),
-    Replaced { mtime: u32, mtime_ns: u64 },
+enum Payload<'a> {
+    Memory(&'a [u8]),
+    Scratch(std::fs::File, u64),
+}
+
+struct Encoded<'a> {
+    payload: Payload<'a>,
+    unpacked: u64,
+    checksums: VerifiedChecksums,
+    new_time: Option<(u32, u64)>,
 }
 
 /// Shared window/encoder state of the solid chain being rewritten.
@@ -67,15 +76,70 @@ impl SolidChainState {
     }
 
     fn decode_to<R: ChunkReader + ?Sized>(
-        &mut self,
+        dec: &mut DecoderState,
         archive: &RarArchive,
         reader: &mut R,
         idx: usize,
         out: &mut dyn std::io::Write,
     ) -> RarResult<VerifiedChecksums> {
+        let entry = &archive.entries[idx];
+        let limits = archive.rewrite_payload_limits();
+        let input = PackedInput::new(
+            reader,
+            &entry.chunks,
+            &entry.header.name,
+            limits,
+            archive.cancel.as_ref(),
+        )?;
+        let result = decode_streamed(
+            input,
+            &entry.header,
+            limits,
+            archive.password.as_deref(),
+            out,
+            Some(dec),
+        );
+        archive.check_cancel()?;
+        result
+    }
+
+    fn begin_member(&mut self, hdr: &crate::model::FileHeader) {
+        let window = (encoder_dict_log(hdr), hdr.dict_size_bytes);
+        if self.encoded_window.is_some_and(|old| old != window) {
+            self.enc.reset();
+            self.encoded_window = None;
+        }
+        self.enc.begin_member();
+    }
+
+    /// The caller has emitted an unchanged header. Verify the old window
+    /// while forwarding its original (possibly encrypted) packed bytes.
+    pub(super) fn copy_prefix<R: ChunkReader + ?Sized>(
+        &mut self,
+        archive: &mut RarArchive,
+        reader: &mut R,
+        idx: usize,
+    ) -> RarResult<()> {
         self.grow_to_member_dict(archive, idx)?;
-        let payload = archive.read_member_packed(reader, idx)?;
-        decode_verified(archive, idx, &payload, Some(&mut self.dec), out)
+        let entry = &archive.entries[idx];
+        let limits = archive.rewrite_payload_limits();
+        let input = PackedInput::new(
+            reader,
+            &entry.chunks,
+            &entry.header.name,
+            limits,
+            archive.cancel.as_ref(),
+        )?
+        .forward_to(archive.stream.as_mut().unwrap());
+        decode_streamed(
+            input,
+            &entry.header,
+            limits,
+            archive.password.as_deref(),
+            &mut std::io::sink(),
+            Some(&mut self.dec),
+        )?;
+        archive.check_cancel()
     }
 
     /// A successor may still depend on deleted or replaced bytes. Advance
@@ -86,7 +150,8 @@ impl SolidChainState {
         reader: &mut R,
         idx: usize,
     ) -> RarResult<()> {
-        self.decode_to(archive, reader, idx, &mut std::io::sink())?;
+        self.grow_to_member_dict(archive, idx)?;
+        Self::decode_to(&mut self.dec, archive, reader, idx, &mut std::io::sink())?;
         Ok(())
     }
 
@@ -99,9 +164,29 @@ impl SolidChainState {
         idx: usize,
         name: &str,
     ) -> RarResult<()> {
+        self.grow_to_member_dict(archive, idx)?;
+        let hdr = &archive.entries[idx].header;
+        if hdr.unpacked_size > crate::codec::DEFAULT_CHUNK_SIZE as u64 {
+            if !(1..=5).contains(&hdr.comp_method) {
+                return Err(crate::error::RarError::unsupported(
+                    "unknown Solid compression method",
+                ));
+            }
+            self.begin_member(hdr);
+            let mut sink = stream::RepackSink::new(archive, &mut self.enc, hdr)?;
+            let decoded = Self::decode_to(&mut self.dec, archive, reader, idx, &mut sink);
+            let (checksums, file, len) = sink.finish(decoded)?;
+            let encoded = Encoded {
+                payload: Payload::Scratch(file, len),
+                unpacked: hdr.unpacked_size,
+                checksums,
+                new_time: None,
+            };
+            return self.emit(archive, idx, name, encoded);
+        }
         let mut data = Vec::new();
-        let checksums = self.decode_to(archive, reader, idx, &mut data)?;
-        self.emit_encoded(archive, idx, name, &data, Content::Retained(checksums))
+        let checksums = Self::decode_to(&mut self.dec, archive, reader, idx, &mut data)?;
+        self.emit_encoded(archive, idx, name, &data, checksums, None)
     }
 
     /// Advance the original decoder before encoding the new content, so
@@ -134,10 +219,14 @@ impl SolidChainState {
                 idx,
                 &name,
                 data,
-                Content::Replaced {
-                    mtime: *mtime,
-                    mtime_ns: *mtime_ns,
+                VerifiedChecksums {
+                    crc: crc32fast::hash(data),
+                    blake: archive.entries[idx]
+                        .header
+                        .hash_value
+                        .map(|_| crate::format::rar5::blake2sp::hash(data)),
                 },
+                Some((*mtime, *mtime_ns)),
             ),
             Replacement::File(file) => {
                 self.enc.reset();
@@ -155,24 +244,13 @@ impl SolidChainState {
         idx: usize,
         name: &str,
         data: &[u8],
-        content: Content,
+        checksums: VerifiedChecksums,
+        new_time: Option<(u32, u64)>,
     ) -> RarResult<()> {
         let hdr = &archive.entries[idx].header;
-        let (plain_crc, plain_blake, new_time) = match content {
-            Content::Retained(verified) => (verified.crc, verified.blake, None),
-            Content::Replaced { mtime, mtime_ns } => (
-                crc32fast::hash(data),
-                hdr.hash_value
-                    .map(|_| crate::format::rar5::blake2sp::hash(data)),
-                Some((mtime, mtime_ns)),
-            ),
-        };
+        self.begin_member(hdr);
         let level = hdr.comp_method;
         let window = (encoder_dict_log(hdr), hdr.dict_size_bytes);
-        if self.encoded_window.is_some_and(|old| old != window) {
-            self.enc.reset();
-            self.encoded_window = None;
-        }
         let variant = crate::version::ArchiveVersion::v50_or_v70(window.1.is_some());
         let packed = compression::encode_chunked(
             data,
@@ -185,18 +263,48 @@ impl SolidChainState {
             },
         )?;
 
+        let encoded = Encoded {
+            payload: Payload::Memory(if packed.len() < data.len() {
+                &packed
+            } else {
+                data
+            }),
+            unpacked: data.len() as u64,
+            checksums,
+            new_time,
+        };
+        self.emit(archive, idx, name, encoded)
+    }
+
+    fn emit(
+        &mut self,
+        archive: &mut RarArchive,
+        idx: usize,
+        name: &str,
+        encoded: Encoded<'_>,
+    ) -> RarResult<()> {
+        let Encoded {
+            payload,
+            unpacked,
+            checksums,
+            new_time,
+        } = encoded;
+        let hdr = &archive.entries[idx].header;
+        let stored = match &payload {
+            Payload::Memory(bytes) => bytes.len() as u64 == unpacked,
+            Payload::Scratch(_, len) => *len == unpacked,
+        };
         // The solid bit describes the window on entry, not the one this
         // member leaves for its successor. STORE uses neither window.
         let has_predecessor = self.encoded_window.is_some();
-        let (method, dict_size_log, dict_size_bytes, payload) = if packed.len() >= data.len() {
-            // Compression is a net loss: STORE resets the chain, matching
-            // the sequential add_file path.
+        let (method, dict_size_log, dict_size_bytes) = if stored {
             self.enc.reset();
             self.encoded_window = None;
-            (COMP_METHOD_STORE, 0u8, None, data)
+            (COMP_METHOD_STORE, 0u8, None)
         } else {
+            let window = (encoder_dict_log(hdr), hdr.dict_size_bytes);
             self.encoded_window = Some(window);
-            (level, window.0, window.1, packed.as_slice())
+            (hdr.comp_method, window.0, window.1)
         };
         // A read credential alone must not encrypt plaintext neighbors.
         let member_encrypted = crate::crypto::parse_encryption_extra(&hdr.extra_data)?.is_some();
@@ -209,8 +317,8 @@ impl SolidChainState {
             crate::format::rar5::write::emit::payload_extra_and_crc(
                 password,
                 archive.kdf_strength,
-                plain_crc,
-                plain_blake,
+                checksums.crc,
+                checksums.blake,
             );
         // Carry the member's own metadata records (nanosecond/ctime/atime
         // FILE_TIME, OWNER, ...) over to the rebuilt header; the ENCR/HASH
@@ -237,11 +345,9 @@ impl SolidChainState {
                 ),
             );
         }
-        let payload =
-            crate::format::rar5::write::emit::encrypt_payload_with(encr.as_ref(), payload);
         let plan = MemberPlan {
             name: name.to_string(),
-            unpacked_size: data.len() as u64,
+            unpacked_size: unpacked,
             file_crc: header_crc,
             method,
             dict_size_log,
@@ -252,31 +358,20 @@ impl SolidChainState {
             solid: has_predecessor && self.encoded_window.is_some(),
             stored_hash,
         };
-        crate::format::rar5::write::emit::write_file_entry(archive, &plan, &payload)
+        use crate::format::rar5::write::{emit, stream};
+        match payload {
+            Payload::Memory(data) => {
+                let bytes = emit::encrypt_payload_with(encr.as_ref(), data);
+                emit::write_file_entry(archive, &plan, &bytes)
+            }
+            Payload::Scratch(mut file, len) => {
+                stream::write_streamed_payload(archive, &plan, &mut file, len, encr.as_ref())
+            }
+        }
     }
 }
 
 impl RarArchive {
-    /// Read the full packed (and decrypted, when applicable) payload of a
-    /// member through any [`ChunkReader`], with the archive's password and
-    /// packed-size bound. Verbatim re-splitting uses PackedInput directly.
-    pub(crate) fn read_member_packed<R: ChunkReader + ?Sized>(
-        &self,
-        reader: &mut R,
-        idx: usize,
-    ) -> RarResult<DecryptedPayload> {
-        let entry = &self.entries[idx];
-        let hdr = &entry.header;
-        crate::format::rar5::read::payload::read_packed(
-            reader,
-            hdr,
-            &entry.chunks,
-            self.password.as_deref(),
-            self.rewrite_payload_limits(),
-            self.cancel.as_ref(),
-        )
-    }
-
     pub(super) fn rewrite_payload_limits(
         &self,
     ) -> crate::format::rar5::read::payload::PayloadLimits {
