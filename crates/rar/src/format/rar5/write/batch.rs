@@ -33,16 +33,12 @@ pub(crate) static MEMBER_MT_USES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 /// Smallest member a wave will slice across the pool, or `None` when it cannot
-/// slice at all. A wave already runs one member per worker, so a member only
-/// has spare workers for its own MT slices when the wave is smaller than the
-/// pool; otherwise it keeps the three-chunk floor that kept member-level MT
-/// from nesting inside a saturated pool.
-fn member_mt_min_len(threads: usize, wave_len: usize) -> Option<usize> {
-    (threads > 1).then_some(if wave_len < threads {
-        crate::codec::DEFAULT_CHUNK_SIZE
-    } else {
-        3 * crate::codec::DEFAULT_CHUNK_SIZE
-    })
+/// slice at all. Work-stealing on the shared pool lets a member that is much
+/// larger than its siblings fan out inside a full wave too, so this uses the
+/// same threshold as the standalone/filtered MT paths instead of a wave-shape
+/// dependent floor that left multi-megabyte members serial.
+fn member_mt_min_len(threads: usize, _wave_len: usize) -> Option<usize> {
+    (threads > 1).then(crate::codec::lzss_huff::mt_min_len)
 }
 
 /// Charge both the input and the largest retained output (STORE fallback,
@@ -634,19 +630,15 @@ mod tests {
     }
 
     /// The member-level MT gate is a routing decision ("did `-mt` do
-    /// anything?"), and it was wrong twice: `add.rs` sliced from one chunk
-    /// while the batch path the CLI actually uses kept a three-chunk floor,
-    /// so a 4.88 MiB member ignored `--threads 8` entirely (measured: a source
-    /// tree encoded identically at `--threads 1` and `8`).
+    /// anything?"): every path must use the same threshold, including a
+    /// member inside a full wave (the shared pool work-steals its slices).
     #[test]
-    fn member_mt_gate_follows_the_wave_shape() {
-        let chunk = crate::codec::DEFAULT_CHUNK_SIZE;
-        // A solo member has the rest of the pool for its slices.
-        assert_eq!(member_mt_min_len(8, 1), Some(chunk));
-        assert_eq!(member_mt_min_len(8, 7), Some(chunk));
-        // A wave that fills the pool leaves no workers to slice with.
-        assert_eq!(member_mt_min_len(8, 8), Some(3 * chunk));
-        assert_eq!(member_mt_min_len(8, 64), Some(3 * chunk));
+    fn member_mt_gate_matches_the_shared_threshold() {
+        let threshold = crate::codec::lzss_huff::mt_min_len();
+        assert_eq!(member_mt_min_len(8, 1), Some(threshold));
+        assert_eq!(member_mt_min_len(8, 7), Some(threshold));
+        assert_eq!(member_mt_min_len(8, 8), Some(threshold));
+        assert_eq!(member_mt_min_len(8, 64), Some(threshold));
         // One thread cannot slice at all.
         assert_eq!(member_mt_min_len(1, 1), None);
     }

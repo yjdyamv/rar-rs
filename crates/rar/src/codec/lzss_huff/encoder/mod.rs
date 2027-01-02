@@ -34,11 +34,13 @@ pub use chunked::{
 };
 #[cfg(all(test, feature = "parallel"))]
 pub(crate) use chunked::{SliceToggles, encode_chunked_mt_toggled};
+#[cfg(test)]
+pub use filter::FILTER_PROBE_LEN;
 pub use filter::{
-    FILTER_PROBE_LEN, FilterProbe, MAX_FILTER_BLOCK_LENGTH, best_combined_specs,
-    encode_with_auto_delta_filter, encode_with_auto_x86_filter, encode_with_filters,
-    encode_with_filters_continue, encode_with_filters_mt, filter_transform_wins,
-    forced_combined_specs, member_filter_probes, pick_delta_channel,
+    FilterProbe, MAX_FILTER_BLOCK_LENGTH, best_combined_specs, encode_with_auto_delta_filter,
+    encode_with_auto_x86_filter, encode_with_filters, encode_with_filters_continue,
+    encode_with_filters_mt, filter_transform_wins, forced_combined_specs, member_filter_probes,
+    pick_delta_channel,
 };
 pub(crate) use filter::{
     delta_stream_window, forced_combined_stream_window, merge_ranges, solid_filter_specs,

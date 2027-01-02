@@ -46,6 +46,25 @@ fn mt_window_bytes(threads: usize) -> usize {
     (threads.max(2) * 8 * 1024 * 1024).clamp(24 * 1024 * 1024, 64 * 1024 * 1024)
 }
 
+/// Split a member into near-equal windows no larger than the streaming cap.
+///
+/// A fixed cap leaves the remainder as a second, serial window (a 69 MB member
+/// flushed at 64 MB and sent the last 2.7 MB through the single-thread chunk
+/// loop — longer than the parallel pass). Equal windows keep every window
+/// above [`MT_MIN_WINDOW`] and parallelized.
+#[cfg(feature = "parallel")]
+fn balanced_mt_window(file_size: u64, max_window: usize) -> usize {
+    let max_window = max_window.max(1);
+    if file_size <= max_window as u64 {
+        return max_window;
+    }
+    let windows = file_size.div_ceil(max_window as u64);
+    usize::try_from(file_size.div_ceil(windows))
+        .unwrap_or(max_window)
+        .max(MT_MIN_WINDOW)
+        .min(max_window)
+}
+
 /// Encode one buffered window across the pool's workers.
 ///
 /// `None` means "too small to split, or a single worker": the caller then runs
@@ -135,10 +154,14 @@ fn probe_filter_candidate<F>(
 where
     F: Fn(&[u8], u64) -> Vec<u8>,
 {
+    // A filter probe is a coarse gate, not an archive encode: 64 KiB at each
+    // probe point already separates correlated data from code/random, while
+    // packing 512 KiB per candidate made a rejected delta scan cost seconds on
+    // a large binary before the real encode even started.
+    const PROBE_LEN: usize = 64 * 1024;
     let mut windows: Vec<(u64, Vec<u8>)> = Vec::with_capacity(2);
     for offset in [0u64, file_size / 2] {
-        let len = crate::codec::lzss_huff::FILTER_PROBE_LEN
-            .min(file_size.saturating_sub(offset) as usize);
+        let len = PROBE_LEN.min(file_size.saturating_sub(offset) as usize);
         if len < 64 * 1024 {
             continue;
         }
@@ -984,7 +1007,7 @@ pub(super) fn add_file_streaming(
         }
 
         #[cfg(feature = "parallel")]
-        let mt_window = mt_window_bytes(threads);
+        let mt_window = balanced_mt_window(file_size, mt_window_bytes(threads));
         // No pool in this build: flush per read chunk, as the serial chunk
         // loop expects.
         #[cfg(not(feature = "parallel"))]
@@ -1002,7 +1025,14 @@ pub(super) fn add_file_streaming(
         let mut buf = vec![0u8; crate::codec::DEFAULT_CHUNK_SIZE];
         let mut member_offset = 0u64;
         while !eof {
-            let n = file.read(&mut buf)?;
+            // Stop exactly at the window boundary so the equal split chosen
+            // by `balanced_mt_window` is not shifted by the 4 MiB read size.
+            let want = if gave_up || mt_window == 0 {
+                buf.len()
+            } else {
+                (mt_window - work.len()).min(buf.len()).max(1)
+            };
+            let n = file.read(&mut buf[..want])?;
             if n == 0 {
                 eof = true;
             } else {

@@ -59,13 +59,14 @@ pub(crate) use encode::encode_chunked_raw_with_lead;
 pub(crate) use encode::set_fast_path_enabled;
 pub(crate) use encode::solid_filter_specs;
 pub(crate) use encode::{
-    EncoderState, FILTER_PROBE_LEN, FilterProbe, encode_chunked_mt, filter_transform_wins,
-    member_filter_probes,
+    EncoderState, FilterProbe, encode_chunked_mt, filter_transform_wins, member_filter_probes,
 };
 pub(crate) use encode::{
     FilterSpec, encode_with_auto_delta_filter, encode_with_auto_x86_filter, encode_with_filters,
     encode_with_filters_continue, encode_with_filters_mt, mt_min_len, pick_delta_channel,
 };
+#[cfg(test)]
+pub(crate) use encoder::FILTER_PROBE_LEN;
 #[cfg(all(test, feature = "parallel"))]
 pub(crate) use encoder::{SliceToggles, encode_chunked_mt_toggled};
 pub(crate) use encoder::{
