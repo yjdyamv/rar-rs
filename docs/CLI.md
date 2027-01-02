@@ -7,7 +7,7 @@ rar   COMMAND [SWITCHES] ARCHIVE [FILES...]
 unrar COMMAND [SWITCHES] ARCHIVE [MEMBERS...]
 ```
 
-Use `rar --help` or `unrar --help` for long options and aliases. The compatibility target is the RAR/UnRAR 7.30 console tools, not the WinRAR GUI. See [format support](CAPABILITIES.md) and [differences](#compatibility-notes).
+Use `rar --help` or `unrar --help` for the command list and options. WinRAR's short command names (`a`, `x`, `t`, …) and switch spellings (`-df`, `-idq`, …) are displayed; the English names (`create`, `extract`, …) and long options remain accepted as aliases. The compatibility target is the RAR/UnRAR 7.30 console tools, not the WinRAR GUI. See [format support](CAPABILITIES.md) and [differences](#compatibility-notes).
 
 ## Examples
 

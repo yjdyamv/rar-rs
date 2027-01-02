@@ -8,7 +8,7 @@
 
 use std::process;
 
-use clap::{Command, Parser};
+use clap::{Command, FromArgMatches};
 
 use crate::cli::{charset, error, output, parse, password, runtime};
 
@@ -104,8 +104,11 @@ pub fn print_version_info(args: &[String], text: &str) -> bool {
 }
 
 /// Parse arguments with clap, using the binary name as `argv[0]`.
-pub fn parse_args<T: Parser>(program: &str, args: &[String]) -> T {
-    error::parse_args::<T>(std::iter::once(program.to_string()).chain(args.iter().cloned()))
+pub fn parse_args<T: FromArgMatches>(program: &str, args: &[String], command: Command) -> T {
+    error::parse_args::<T>(
+        std::iter::once(program.to_string()).chain(args.iter().cloned()),
+        command,
+    )
 }
 
 /// Apply quiet/silent/error output flags.

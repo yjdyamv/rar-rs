@@ -2598,8 +2598,9 @@ fn cli_list_file_expands_exclusions() {
 /// `-?` is the help alias shared with the official tools: it prints the same
 /// pages as `--help` and exits 0, with or without a subcommand, in both
 /// binaries. WinRAR's manual documents `-?` as "display help on commands and
-/// switches", which clap already renders for `--help`, so `-?` is translated
-/// onto it.
+/// switches", which clap renders for `--help`, so `-?` is translated onto it.
+/// The short WinRAR spellings are the canonical subcommand names; long
+/// names such as `create` or `extract` remain hidden aliases.
 #[test]
 fn cli_question_mark_prints_help_like_dash_dash_help() {
     let run_output =
@@ -2608,6 +2609,13 @@ fn cli_question_mark_prints_help_like_dash_dash_help() {
     for (bin, label) in [(RAR_CLI, "rar"), (UNRAR_CLI, "unrar")] {
         let root = run_output(bin, &["--help"]);
         assert_eq!(root.status.code(), Some(0), "{label} --help exits 0");
+        let root_text = String::from_utf8_lossy(&root.stdout);
+        assert!(root_text.contains("\n  a ") || root_text.contains("\n  x "));
+        assert!(root_text.contains("\n  l"), "{root_text}");
+        assert!(!root_text.contains("[alias"), "{root_text}");
+        assert!(root_text.contains("\n  -idq"), "{root_text}");
+        assert!(!root_text.contains("\n      --quiet"), "{root_text}");
+        assert_eq!(root_text.matches("\nOptions:\n").count(), 1, "{root_text}");
 
         // Bare `-?`, no subcommand: full root help, exit 0, identical to
         // `--help`.

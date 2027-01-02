@@ -5,8 +5,9 @@ extern crate rar_cli;
 
 #[allow(unused_imports)]
 use rar_cli::cli::{
-    archive_ops, attrs, bootstrap, charset, cleanup, conout, error, input, listfile, name_policy,
-    output, parse, password, priority, progress, recycle, runtime, secret, selector, time,
+    archive_ops, attrs, bootstrap, charset, cleanup, conout, error, help, input, listfile,
+    name_policy, output, parse, password, priority, progress, recycle, runtime, secret, selector,
+    time,
 };
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -63,34 +64,34 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Extract with full paths
-    #[command(visible_alias = "x")]
+    #[command(name = "x", alias = "extract")]
     Extract(ExtractArgs),
     /// Extract flat (no paths)
-    #[command(visible_alias = "e")]
+    #[command(name = "e", alias = "extract-flat")]
     ExtractFlat(ExtractArgs),
     /// List contents
-    #[command(visible_aliases = ["l", "la"])]
+    #[command(name = "l", aliases = ["la", "list"])]
     List(ArchiveArgs),
     /// List bare (names only, like `lb`)
-    #[command(visible_aliases = ["lb", "lba"])]
+    #[command(name = "lb", aliases = ["lba", "list-bare"])]
     ListBare(ArchiveArgs),
     /// List technical (like `lt`)
-    #[command(visible_aliases = ["lt", "lta"])]
+    #[command(name = "lt", aliases = ["lta", "list-technical"])]
     ListTechnical(ArchiveArgs),
     /// Verbosely list contents
-    #[command(visible_aliases = ["v", "va"])]
+    #[command(name = "v", aliases = ["va", "verbose-list"])]
     VerboseList(ArchiveArgs),
     /// Verbosely list bare (like `vb`)
-    #[command(visible_aliases = ["vb", "vba"])]
+    #[command(name = "vb", aliases = ["vba", "verbose-list-bare"])]
     VerboseListBare(ArchiveArgs),
     /// Verbosely list technical (like `vt`)
-    #[command(visible_aliases = ["vt", "vta"])]
+    #[command(name = "vt", aliases = ["vta", "verbose-list-technical"])]
     VerboseListTechnical(ArchiveArgs),
     /// Test integrity
-    #[command(visible_alias = "t")]
+    #[command(name = "t", alias = "test")]
     Test(ArchiveArgs),
     /// Print file to stdout
-    #[command(visible_alias = "p")]
+    #[command(name = "p", alias = "print")]
     Print(PrintArgs),
     /// A bare archive path is treated as a list command
     #[command(external_subcommand)]
@@ -238,7 +239,7 @@ fn main() {
     // Configuration sources (priority: command line > RARINISWITCHES >
     // rar.ini / .rarrc); normalized first so `-cfg-` and `--no-config` are
     // the same check.
-    let surface = Cli::command();
+    let surface = help::configure(Cli::command());
     let bootstrap::PreparedArgs { command, mut args } = bootstrap::prepare_args(
         &raw,
         &surface,
@@ -268,7 +269,7 @@ fn main() {
     ) {
         return;
     }
-    let cli = bootstrap::parse_args::<Cli>("unrar", &args);
+    let cli = bootstrap::parse_args::<Cli>("unrar", &args, surface);
     password::zeroize_password_args(&mut args);
     bootstrap::configure_output(cli.quiet, cli.silent, cli.err);
     bootstrap::configure_charset_or_exit("unrar", cli.misc.charset.as_deref());

@@ -12,7 +12,7 @@
 
 use std::fmt;
 
-use clap::Parser;
+use clap::FromArgMatches;
 use clap::error::ErrorKind;
 use rar_rs::{ErrorCode, RarError};
 
@@ -433,14 +433,28 @@ fn open_denied(error: &std::io::Error) -> bool {
 /// print and exit 0, while any other command-line error (an unknown switch,
 /// a missing value) exits 7 (`EXIT_BAD_COMMAND`). Clap's own default for a
 /// parse error is 2; official 7.30 exits 7 for `-j` / `--verbose`.
-pub fn parse_args<T: Parser>(args: impl IntoIterator<Item = String>) -> T {
-    match T::try_parse_from(args) {
-        Ok(parsed) => parsed,
+pub fn parse_args<T: FromArgMatches>(
+    args: impl IntoIterator<Item = String>,
+    mut command: clap::Command,
+) -> T {
+    let mut matches = match command.try_get_matches_from_mut(args) {
+        Ok(matches) => matches,
         Err(error) => {
             let code = match error.kind() {
                 ErrorKind::DisplayHelp
                 | ErrorKind::DisplayVersion
                 | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => EXIT_SUCCESS,
+                _ => EXIT_BAD_COMMAND,
+            };
+            let _ = error.print();
+            std::process::exit(code);
+        }
+    };
+    match T::from_arg_matches_mut(&mut matches) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let code = match error.kind() {
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => EXIT_SUCCESS,
                 _ => EXIT_BAD_COMMAND,
             };
             let _ = error.print();

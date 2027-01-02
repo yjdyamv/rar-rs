@@ -12,6 +12,7 @@ pub mod bootstrap;
 pub mod charset;
 pub mod cleanup;
 pub mod error;
+pub mod help;
 pub mod input;
 pub mod listfile;
 pub mod name_policy;

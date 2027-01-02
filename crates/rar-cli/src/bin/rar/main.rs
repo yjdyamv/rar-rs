@@ -5,8 +5,9 @@ extern crate rar_cli;
 
 #[allow(unused_imports)]
 use rar_cli::cli::{
-    archive_ops, attrs, bootstrap, charset, cleanup, conout, error, input, listfile, name_policy,
-    output, parse, password, priority, progress, recycle, runtime, secret, selector, temp, time,
+    archive_ops, attrs, bootstrap, charset, cleanup, conout, error, help, input, listfile,
+    name_policy, output, parse, password, priority, progress, recycle, runtime, secret, selector,
+    temp, time,
 };
 
 mod args;
@@ -39,7 +40,7 @@ fn main() {
     // Configuration sources (priority: command line > RARINISWITCHES >
     // rar.ini); normalized first so `-cfg-` and `--no-config` are the same
     // check.
-    let surface = Cli::command();
+    let surface = help::configure(Cli::command());
     let bootstrap::PreparedArgs { command, args } = bootstrap::prepare_args(
         &raw,
         &surface,
@@ -58,7 +59,7 @@ fn main() {
             .as_deref()
             .and_then(|cmd| surface.find_subcommand(cmd))
             .map(clap::Command::get_name),
-        Some("create" | "update" | "freshen" | "move" | "mf")
+        Some("a" | "u" | "f" | "m" | "mf")
     );
     let mut args = parse::expand_stdin_masks(args, writing).unwrap_or_else(|error| {
         eprintln!("rar: read mask list: {error}");
@@ -74,7 +75,7 @@ fn main() {
     ) {
         return;
     }
-    let cli = bootstrap::parse_args::<Cli>("rar", &args);
+    let cli = bootstrap::parse_args::<Cli>("rar", &args, surface);
     password::zeroize_password_args(&mut args);
     bootstrap::configure_output(cli.quiet, cli.silent, cli.err);
     progress::configure(&cli.misc.id_flags, cli.quiet, cli.silent, cli.err);

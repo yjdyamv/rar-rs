@@ -43,92 +43,92 @@ pub(crate) struct Cli {
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Command {
     /// Add files to the archive (creates it when missing)
-    #[command(visible_alias = "a")]
+    #[command(name = "a", alias = "create")]
     Create(CreateArgs),
     /// Update: add missing files, replace newer ones
-    #[command(visible_alias = "u")]
+    #[command(name = "u", alias = "update")]
     Update(CreateArgs),
     /// Freshen: update existing members only
-    #[command(visible_alias = "f")]
+    #[command(name = "f", alias = "freshen")]
     Freshen(CreateArgs),
     /// Move: add files, then erase the sources
-    #[command(visible_alias = "m")]
+    #[command(name = "m", alias = "move")]
     Move(CreateArgs),
     /// Move files only: like `m`, but directories are neither archived nor
     /// removed
     #[command(name = "mf")]
     MoveFiles(CreateArgs),
     /// Delete members without rebuilding the archive
-    #[command(visible_alias = "d")]
+    #[command(name = "d", alias = "delete")]
     Delete(DeleteArgs),
     /// Rename archived members
-    #[command(visible_alias = "rn")]
+    #[command(name = "rn", alias = "rename")]
     Rename(RenameArgs),
     /// Change archive parameters (like `rar ch`; currently `-cl`/`-cu`
     /// member name case conversion)
-    #[command(visible_alias = "ch")]
+    #[command(name = "ch", alias = "change")]
     Change(ChangeArgs),
     /// Lock the archive
-    #[command(visible_alias = "k")]
+    #[command(name = "k", alias = "lock")]
     Lock(ArchiveArgs),
     /// Add a recovery record
-    #[command(visible_alias = "rr")]
+    #[command(name = "rr", alias = "recovery")]
     Recovery(RecoveryArgs),
     /// Create recovery volumes for an existing volume set
-    #[command(visible_alias = "rv")]
+    #[command(name = "rv", alias = "recovery-volumes")]
     RecoveryVolumes(RecoveryVolumesArgs),
     /// Repair the archive with its recovery record
-    #[command(visible_alias = "r")]
+    #[command(name = "r", alias = "repair")]
     Repair(RepairArgs),
     /// Rebuild missing volumes from the .rev files
-    #[command(visible_alias = "rc")]
+    #[command(name = "rc", alias = "rebuild-volumes")]
     RebuildVolumes(ArchiveArgs),
     /// Convert the archive to SFX
-    #[command(visible_alias = "s")]
+    #[command(name = "s", alias = "sfx")]
     Sfx(SfxArgs),
     /// Remove the SFX module from an SFX archive
-    #[command(visible_alias = "s-")]
+    #[command(name = "s-", alias = "sfx-strip")]
     SfxStrip(ArchiveArgs),
     /// Set the archive comment (from stdin, or `-z<file>`)
-    #[command(visible_alias = "c")]
+    #[command(name = "c", alias = "comment-set")]
     CommentSet(CommentArgs),
     /// Write the archive comment to stdout
-    #[command(visible_alias = "cw")]
+    #[command(name = "cw", alias = "comment-write")]
     CommentWrite(CommentWriteArgs),
     /// Set a member's file comment (from stdin, or `-z<file>`)
-    #[command(visible_alias = "cf")]
+    #[command(name = "cf", alias = "comment-file-set")]
     CommentFileSet(FileCommentArgs),
     /// Print file to stdout (like `rar p`)
-    #[command(visible_alias = "p")]
+    #[command(name = "p", alias = "print")]
     Print(PrintArgs),
     /// Extract with full paths
-    #[command(visible_alias = "x")]
+    #[command(name = "x", alias = "extract")]
     Extract(ExtractArgs),
     /// Extract without paths
-    #[command(visible_alias = "e")]
+    #[command(name = "e", alias = "extract-flat")]
     ExtractFlat(ExtractArgs),
     /// Test archive contents
-    #[command(visible_alias = "t")]
+    #[command(name = "t", alias = "test")]
     Test(ListArgs),
     /// Verbosely list archive contents
-    #[command(visible_aliases = ["v", "va"])]
+    #[command(name = "v", aliases = ["va", "verbose-list"])]
     VerboseList(ListArgs),
     /// List archive contents (`la` asks for the service blocks WinRAR 7.30
     /// adds; our listing does not render them yet, so it matches `l`)
-    #[command(visible_aliases = ["l", "la"])]
+    #[command(name = "l", aliases = ["la", "list"])]
     List(ListArgs),
     /// List bare (names only, like `lb`)
-    #[command(visible_aliases = ["lb", "lba"])]
+    #[command(name = "lb", aliases = ["lba", "list-bare"])]
     ListBare(ListArgs),
     /// List technical (like `lt`; `lta` is accepted as an alias — service
     /// records are not listed)
-    #[command(visible_aliases = ["lt", "lta"])]
+    #[command(name = "lt", aliases = ["lta", "list-technical"])]
     ListTechnical(ListArgs),
     /// Verbosely list bare (like `vb`)
-    #[command(visible_aliases = ["vb", "vba"])]
+    #[command(name = "vb", aliases = ["vba", "verbose-list-bare"])]
     VerboseListBare(ListArgs),
     /// Verbosely list technical (like `vt`; `vta` is accepted as an alias)
-    #[command(visible_aliases = ["vt", "vta"])]
+    #[command(name = "vt", aliases = ["vta", "verbose-list-technical"])]
     VerboseListTechnical(ListArgs),
     /// Show archive info (rar-rs extension; WinRAR's `i` is the search)
     Info(ArchiveArgs),
@@ -503,8 +503,7 @@ pub(crate) struct CreateArgs {
     /// Disable solid archive (`-s-`)
     #[arg(long = "no-solid", overrides_with = "solid")]
     pub(crate) no_solid: bool,
-    /// Split the solid chain (WinRAR `-s` modifiers `-sd`/`-sv`/`-se`).
-    /// BLAKE2sp hash records
+    /// BLAKE2sp hash records (like `-htb`)
     #[arg(long = "blake2")]
     pub(crate) blake2: bool,
     /// Quick-open record for every volume (`-qo+`). By default the record is

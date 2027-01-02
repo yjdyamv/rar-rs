@@ -591,6 +591,7 @@ dependencies = [
  "rar-rs",
  "sha2",
  "tempfile",
+ "terminal_size",
  "windows-sys 0.101.0",
  "zeroize",
 ]

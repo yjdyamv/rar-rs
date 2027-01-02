@@ -38,6 +38,7 @@ rar-rs = { workspace = true }
 clap = { workspace = true }
 crc32fast = { workspace = true }
 rand = { workspace = true }
+terminal_size = "0.4"
 zeroize = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
